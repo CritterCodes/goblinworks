@@ -72,6 +72,40 @@ class NotifyRoundTest {
         assertEquals("demo", JSONObject(u.toResend(now = 0).single()).getString("session"))
     }
 
+    // ---- review 1: a reply's line says where it is; replies held across the service being off ----
+
+    @Test fun `a reply's line says plainly whether it went`() {
+        assertEquals("ship it", NotifyThreads.replyText("ship it", NotifyThreads.Reply.SENT))
+        assertEquals("ship it (sends when the hub is back)", NotifyThreads.replyText("ship it", NotifyThreads.Reply.HELD))
+        assertEquals("ship it (sends when Goblinworks Voice is on)", NotifyThreads.replyText("ship it", NotifyThreads.Reply.VOICE_OFF))
+        assertEquals("ship it (not sent: the hub refused this phone's key)", NotifyThreads.replyText("ship it", NotifyThreads.Reply.REFUSED))
+        assertEquals("ship it (not sent: too long without the hub)", NotifyThreads.replyText("ship it", NotifyThreads.Reply.DROPPED))
+    }
+
+    @Test fun `a held reply's line is redrawn once it is sent`() {
+        val t = NotifyThreads()
+        t.add("demo", NotifyThreads.Line(false, NotifyThreads.replyText("ship it", NotifyThreads.Reply.HELD), 1, id = "p-1"))
+        assertTrue(t.update("demo", "p-1", "ship it"))
+        assertEquals("ship it", t.lines("demo").single().text)
+        assertFalse(t.update("demo", "p-2", "x"))
+    }
+
+    @Test fun `held replies survive as text, and old ones are told apart from due ones`() {
+        val a = HeldReplies.Held("p-1", "demo", "ship it", at = 0)
+        val b = HeldReplies.Held("p-2", "goblin", "and push \"now\"", at = 9 * 60_000L)
+        val back = HeldReplies.decode(HeldReplies.encode(listOf(a, b)))
+        assertEquals(listOf(a, b), back)
+        val (due, old) = HeldReplies.split(back, now = 11 * 60_000L)
+        assertEquals(listOf(b), due); assertEquals(listOf(a), old)
+        assertTrue(HeldReplies.decode("not json").isEmpty())
+        assertTrue(HeldReplies.decode(null).isEmpty())
+    }
+
+    @Test fun `a held reply goes as a typed say to its own session, under its own id`() {
+        val j = JSONObject(HeldReplies.Held("p-1", "demo", "ship it", at = 0).frame())
+        assertEquals("p-1", j.getString("id")); assertEquals("demo", j.getString("session")); assertEquals(true, j.getBoolean("typed"))
+    }
+
     // ---- reconnect polish ----
 
     @Test fun `401 and 403 on the upgrade are a refused key, anything else is not`() {

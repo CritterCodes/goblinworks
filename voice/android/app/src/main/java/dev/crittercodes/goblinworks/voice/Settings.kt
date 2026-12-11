@@ -16,6 +16,11 @@ class Settings(context: Context) {
         }
         set(v) { p.edit().putString("url", v?.url ?: "").putString("token", v?.token ?: "").apply() }
 
+    /** Replies from notifications not sent yet (core/HeldReplies.kt). */
+    var heldReplies: List<dev.crittercodes.goblinworks.voice.core.HeldReplies.Held>
+        get() = dev.crittercodes.goblinworks.voice.core.HeldReplies.decode(p.getString("heldReplies", null))
+        set(v) { p.edit().putString("heldReplies", dev.crittercodes.goblinworks.voice.core.HeldReplies.encode(v)).apply() }
+
     /** The last message number the app has shown; the server sends what came after. */
     var lastSeq: Long
         get() = p.getLong("lastSeq", 0)

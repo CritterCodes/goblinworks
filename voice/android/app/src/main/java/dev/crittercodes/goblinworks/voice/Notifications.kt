@@ -89,6 +89,11 @@ object Notifications {
     const val KEY_REPLY = "reply"
     /** To the receiver: the session's answers were read (Mark as read, for Android Auto) or swiped away. */
     const val ACTION_SEEN = "dev.crittercodes.goblinworks.voice.SEEN"
+    /** To the receiver: Reply, his words in RemoteInput KEY_REPLY. */
+    const val ACTION_REPLY = "dev.crittercodes.goblinworks.voice.REPLY"
+    /** Answers and prompts are told apart by tag, so their ids (hashes of the session) never meet (review 1). */
+    private const val ANSWER_TAG = "answer"
+    private const val PROMPT_TAG = "prompt"
     /** On the intent that opens the app: a page to show ("settings", from the Pair button). */
     const val EXTRA_OPEN = "open"
 
@@ -123,22 +128,29 @@ object Notifications {
     }
 
     /**
-     * He replied from the notification: his words join the conversation (`sent` false: they go once the hub is back),
-     * and the notification is posted again, which also ends the system's "sending" spinner. Silent.
+     * He replied from the notification: his words join the conversation, saying where they are (sent, held, not sent),
+     * and the notification is posted again, which also ends the system's "sending" spinner. Silent. Blank: the spinner only.
      */
     @Synchronized
-    fun replied(context: Context, session: String, text: String, sent: Boolean) {
+    fun replied(context: Context, session: String, id: String, text: String, r: dev.crittercodes.goblinworks.voice.core.NotifyThreads.Reply) {
         val s = shown[session] ?: Shown(null, 0, false, true)
         if (text.isNotBlank()) threads.add(session, dev.crittercodes.goblinworks.voice.core.NotifyThreads.Line(
-            false, if (sent) text else "$text (sends when the hub is back)", System.currentTimeMillis()))
+            false, dev.crittercodes.goblinworks.voice.core.NotifyThreads.replyText(text, r), System.currentTimeMillis(), id = id))
         postAnswers(context, session, s, alert = false)
+    }
+
+    /** A held reply went, or never will: its line says so, if it is still shown. Silent. */
+    @Synchronized
+    fun replyNow(context: Context, session: String, id: String, text: String, r: dev.crittercodes.goblinworks.voice.core.NotifyThreads.Reply) {
+        if (!threads.update(session, id, dev.crittercodes.goblinworks.voice.core.NotifyThreads.replyText(text, r))) return
+        postAnswers(context, session, shown[session] ?: Shown(null, 0, false, true), alert = false)
     }
 
     /** He opened or heard the session: its answers' notification goes, and its conversation starts again. */
     @Synchronized
     fun seen(context: Context, session: String?) {
         threads.clear(session); shown.remove(session ?: "")
-        context.getSystemService(NotificationManager::class.java).cancel(answerId(session))
+        context.getSystemService(NotificationManager::class.java).cancel(ANSWER_TAG, answerId(session))
     }
 
     /** The notification was swiped away: forget its lines (nothing to cancel). */
@@ -147,7 +159,7 @@ object Notifications {
 
     private fun postAnswers(context: Context, session: String?, s: Shown, alert: Boolean) {
         val lines = threads.lines(session)
-        if (lines.isEmpty()) { context.getSystemService(NotificationManager::class.java).cancel(answerId(session)); return }
+        if (lines.isEmpty()) { context.getSystemService(NotificationManager::class.java).cancel(ANSWER_TAG, answerId(session)); return }
         val code = codeOf(context, session) % 4_000
         val tap = PendingIntent.getActivity(context, 100 + code,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_SESSION, session),
@@ -179,7 +191,7 @@ object Notifications {
                     .setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ).addExtras(noUi()).build())
             }
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(answerId(session), n)
+        context.getSystemService(NotificationManager::class.java).notify(ANSWER_TAG, answerId(session), n)
     }
 
     private fun shortcutId(session: String) = dev.crittercodes.goblinworks.voice.core.NotifyThreads.shortcutId(session)
@@ -211,9 +223,10 @@ object Notifications {
     /** Reply: his words, typed on the notification (or spoken to a watch or the car), to this session. */
     private fun replyAction(context: Context, session: String, code: Int): Notification.Action {
         val input = android.app.RemoteInput.Builder(KEY_REPLY).setLabel("Reply to $session").build()
-        // Mutable: the system adds his words to the intent. A foreground-service start, so it works with the service away.
-        val pi = PendingIntent.getForegroundService(context, 40_000 + code,
-            Intent(context, VoiceService::class.java).setAction(VoiceService.ACTION_REPLY).putExtra(EXTRA_SESSION, session),
+        // Mutable: the system adds his words to the intent. To a receiver, never starting the service (review 1: he may
+        // have pressed Exit, and from a car or a watch Android would refuse it the mic): held until it is on.
+        val pi = PendingIntent.getBroadcast(context, 40_000 + code,
+            Intent(context, NotificationReceiver::class.java).setAction(ACTION_REPLY).putExtra(EXTRA_SESSION, session),
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Action.Builder(null, "Reply", pi)
             .addRemoteInput(input)
@@ -261,11 +274,11 @@ object Notifications {
                 }
             }
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(promptId(session), n)
+        context.getSystemService(NotificationManager::class.java).notify(PROMPT_TAG, promptId(session), n)
     }
 
     fun cancelPrompt(context: Context, session: String) =
-        context.getSystemService(NotificationManager::class.java).cancel(promptId(session))
+        context.getSystemService(NotificationManager::class.java).cancel(PROMPT_TAG, promptId(session))
 
     private fun promptId(session: String) = 3000 + (session.hashCode() and 0xffff)
 

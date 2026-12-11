@@ -15,6 +15,8 @@ import android.net.Network
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import dev.crittercodes.goblinworks.voice.core.HeldReplies
+import dev.crittercodes.goblinworks.voice.core.NotifyThreads
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.TurnMachine
 import dev.crittercodes.goblinworks.voice.core.TurnMachine.Action
@@ -52,10 +54,6 @@ class VoiceService : Service() {
         /** A prompt's button on its notification (DECISIONS 56): extras EXTRA_SESSION, EXTRA_PROMPT, EXTRA_CHOICE. */
         const val ACTION_ANSWER = "answer"
         const val EXTRA_PROMPT = "prompt"
-        /** Reply on an answer's notification (IDEAS 8): extra EXTRA_SESSION, his words in RemoteInput KEY_REPLY. */
-        const val ACTION_REPLY = "reply"
-        /** Replies held while the hub was away are sent when it is back, if this recent. */
-        private const val REPLY_KEPT_MS = 10 * 60_000L
         const val EXTRA_CHOICE = "choice"
         /** In a call, while the session works: a soft tick this often. */
         private const val TICK_MS = 8_000L
@@ -183,6 +181,7 @@ class VoiceService : Service() {
         super.onCreate()
         instance = this
         settings = Settings(this)
+        AppState.hubLine.value = "Connecting…"
         machine = TurnMachine()
         Notifications.channels(this)
         startForeground(
@@ -229,7 +228,6 @@ class VoiceService : Service() {
                 if (machine.conversation) connection.send(Protocol.call(true))
                 hubRefused = false; retryS = null
                 linkStatus()
-                flushReplies()
             },
             onDown = { reason, refused, retryMs ->
                 catchingUp = true
@@ -238,6 +236,7 @@ class VoiceService : Service() {
                 feed(Input.Connection(false))
                 main.removeCallbacks(hubGone); main.postDelayed(hubGone, 5_000)
                 hubRefused = refused; retryS = retryMs?.let { it / 1000 }
+                if (refused) flushReplies(refused = true)
                 AppState.linkDetail.value = reason
                 linkStatus()
             },
@@ -259,14 +258,6 @@ class VoiceService : Service() {
             ACTION_END_CALL -> if (machine.conversation) setConversation(false)
             ACTION_QUIET -> setQuiet(!machine.quiet)
             ACTION_PLAY -> playSeq(intent.getLongExtra(EXTRA_SEQ, 0))
-            ACTION_REPLY -> {
-                // Started as a foreground service (the notification's Reply works with the service away): say so again.
-                startForeground(Notifications.SERVICE_ID, Notifications.service(this, shownView ?: Notifications.ServiceView(statusText)),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-                val s = intent.getStringExtra(Notifications.EXTRA_SESSION)
-                val words = android.app.RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.KEY_REPLY)?.toString()
-                if (s != null && words != null) reply(s, words)
-            }
             ACTION_ANSWER -> {
                 val s = intent.getStringExtra(Notifications.EXTRA_SESSION); val id = intent.getStringExtra(EXTRA_PROMPT)
                 val c = intent.getStringExtra(EXTRA_CHOICE)
@@ -312,28 +303,40 @@ class VoiceService : Service() {
         return sent
     }
 
-    /** Replies from a notification not sent yet (the hub away): (frame, when), sent when it is back. */
-    private val heldReplies = ArrayList<Pair<String, Long>>()
-
     /**
-     * Reply on an answer's notification (IDEAS 8): his words to that session, typed (never a voice command), by the same
-     * path as the composer. The hub away: kept and sent when it is back. Either way they show in the conversation.
+     * Reply on an answer's notification (IDEAS 8, from NotificationReceiver): his words to that session, typed (never a
+     * voice command), by the same path as the composer. The hub away: held (core/HeldReplies.kt) and sent when it is
+     * back; the key refused: not sent. His words show in the conversation, saying which.
      */
     fun reply(session: String, words: String) {
         val t = words.trim()
-        if (t.isEmpty()) { Notifications.replied(this, session, "", sent = true); return }   // ends the spinner only
-        val frame = Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true, session = session)
-        val sent = connection.send(frame)
-        if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
-        else { heldReplies += frame to System.currentTimeMillis(); connection.kick() }
-        Notifications.replied(this, session, t, sent)
+        val id = "p-" + UUID.randomUUID().toString().take(8)
+        val r = when {
+            t.isEmpty() -> NotifyThreads.Reply.SENT                    // nothing to send: ends the spinner only
+            connection.refused -> NotifyThreads.Reply.REFUSED
+            connection.send(Protocol.say(id, t, typed = true, session = session)) -> {
+                AppState.lastSendMs.longValue = System.currentTimeMillis(); NotifyThreads.Reply.SENT
+            }
+            else -> {
+                settings.heldReplies = settings.heldReplies + HeldReplies.Held(id, session, t, System.currentTimeMillis())
+                connection.kick(); NotifyThreads.Reply.HELD
+            }
+        }
+        Notifications.replied(this, session, id, t, r)
     }
 
-    private fun flushReplies() {
-        val now = System.currentTimeMillis()
-        val due = heldReplies.filter { now - it.second <= REPLY_KEPT_MS }
-        heldReplies.clear()
-        for (r in due) if (!connection.send(r.first)) heldReplies += r
+    /**
+     * The hub is up (its "ready", after the connection re-sent what it never acked): held replies go now, under their
+     * own ids; ones held too long are not sent, and their lines say so. The key refused: none will go.
+     */
+    private fun flushReplies(refused: Boolean = false) {
+        val held = settings.heldReplies
+        if (held.isEmpty()) return
+        val (due, old) = if (refused) emptyList<HeldReplies.Held>() to held else HeldReplies.split(held, System.currentTimeMillis())
+        val gone = if (refused) NotifyThreads.Reply.REFUSED else NotifyThreads.Reply.DROPPED
+        for (h in old) Notifications.replyNow(this, h.session, h.id, h.text, gone)
+        val left = due.filterNot { h -> connection.send(h.frame()).also { if (it) Notifications.replyNow(this, h.session, h.id, h.text, NotifyThreads.Reply.SENT) } }
+        settings.heldReplies = left
     }
 
     /**
@@ -604,7 +607,7 @@ class VoiceService : Service() {
                 if (before.log != null && before.log != f.id) { AppState.bySeq.clear(); AppState.answers.clear(); AppState.tick.intValue++ }
             }
             // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
-            is Protocol.Frame.Ready -> { catchingUp = false; if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
+            is Protocol.Frame.Ready -> { catchingUp = false; flushReplies(); if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
             is Protocol.Frame.Error -> {
                 AppState.error.value = f.error; AppState.projectBusy.value = false
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
