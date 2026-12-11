@@ -14,8 +14,10 @@ import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 
 /**
- * The light connection to the server: one WebSocket, a ping a minute, reconnects with back-off.
- * All callbacks arrive on the main thread.
+ * The light connection to the server: one WebSocket, reconnects with back-off. All callbacks arrive on the main thread.
+ * A dead socket is noticed fast (call round 2, 2026-12-11): a ping every 15 s (no pong fails the socket), a new socket
+ * when the phone's default network changes (`reconnect`, from VoiceService), and a new socket when words sent get no
+ * ack within 5 s.
  */
 class Connection(
     private val settings: () -> ServerSettings?,
@@ -26,9 +28,15 @@ class Connection(
     private val onUp: () -> Unit,
     private val onDown: (String) -> Unit,
 ) {
+    companion object {
+        private const val PING_S = 15L
+        /** Words sent and not acked in this long: the socket is taken for dead. */
+        private const val ACK_MS = 5_000L
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
-        .pingInterval(60, TimeUnit.SECONDS)
+        .pingInterval(PING_S, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .build()
@@ -45,7 +53,7 @@ class Connection(
 
     fun stop() {
         stopped = true
-        main.removeCallbacks(retry)
+        main.removeCallbacks(retry); main.removeCallbacks(ackCheck)
         generation++
         socket?.close(1000, "bye")
         socket = null
@@ -60,10 +68,32 @@ class Connection(
         open()
     }
 
+    /**
+     * A new socket now, though this one looks up (the default network changed, or words got no ack): the old one is
+     * dropped without waiting for it to fail. Its down and up are reported as any (a blip keeps the turn).
+     */
+    fun reconnect(reason: String) {
+        if (stopped) return
+        main.removeCallbacks(retry); main.removeCallbacks(ackCheck)
+        generation++                     // the old socket's callbacks are ignored from now
+        socket?.cancel()
+        socket = null
+        if (isUp) { isUp = false; onDown(reason) }
+        backoff.reset()
+        open()
+    }
+
     /** His words and commands not yet acked by the hub: sent again after a reconnect (item 11, review 1). */
     private val unechoed = Unechoed()
 
-    fun send(text: String): Boolean = (isUp && socket?.send(text) == true).also { if (it) unechoed.sent(text) }
+    /** Words out and no ack in ACK_MS: the socket is dead though it looks open. */
+    private val ackCheck = Runnable { if (isUp && unechoed.overdue(ms = ACK_MS)) reconnect("no answer from the hub") }
+
+    fun send(text: String): Boolean = (isUp && socket?.send(text) == true).also {
+        if (it && Unechoed.sayId(text) != null) { unechoed.sent(text); armAckCheck() }
+    }
+
+    private fun armAckCheck() { main.removeCallbacks(ackCheck); main.postDelayed(ackCheck, ACK_MS + 100) }
 
     private fun open() {
         if (stopped) return
@@ -86,7 +116,9 @@ class Connection(
                     if (f is Protocol.Frame.Ready && !isUp) {
                         isUp = true; backoff.reset(); onUp()
                         // What the hub never acked goes again, to the session it was spoken to (it runs an id once).
-                        for (w in unechoed.toResend()) socket?.send(w)
+                        val again = unechoed.toResend()
+                        for (w in again) socket?.send(w)
+                        if (again.isNotEmpty()) armAckCheck()
                     }
                     onFrame(f)
                 }

@@ -71,6 +71,7 @@ class Mic(
         private const val WATCH_READY_MS = 2_500L
         private const val LEVEL_RATE = 16_000
         private const val LEVEL_FRAME_MS = 20
+        private const val EARLY_DEAF_UNTIL_MS = 6_000L
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -89,6 +90,18 @@ class Mic(
     private var settledAt = 0L
     private val limit = Runnable { if (isOpen) decide(utterance.timeLimit()) }
     private val grace = Runnable { if (isOpen) decide(utterance.graceOver()) }
+    /**
+     * Round 2 (2026-12-11): a deaf held link is told in the turn's first seconds (core/MicHealth.kt deafEarly), not
+     * after a whole turn: looked at every half second from 3 s to 6 s after the mic opened.
+     */
+    private val earlyDeaf = object : Runnable {
+        override fun run() {
+            if (!isOpen || watching || !onGlasses || !linkHeld()) return
+            val now = SystemClock.elapsedRealtime()
+            if (health.deafEarly(now)) { finish(heard = false) { onDeaf() }; return }
+            if (now - openedAt < EARLY_DEAF_UNTIL_MS) main.postDelayed(this, 500)
+        }
+    }
 
     val isOpen: Boolean get() = openedAt != 0L
 
@@ -99,7 +112,8 @@ class Mic(
     /** What Claude is saying now and said just before: its echo is not him. */
     private var watchTexts: List<String> = emptyList()
     /** The recognizer could not run while Claude talks here: the level detector, for the rest of this run. */
-    private var levelOnly = false
+    var levelOnly = false
+        private set
     private var watchFails = 0
     private var watchReady = false
     @Volatile private var level: Thread? = null
@@ -137,6 +151,7 @@ class Mic(
         utterance = Utterance(graceMs(), patient)
         startBeeped = true
         openedAt = SystemClock.elapsedRealtime()
+        health.startTurn(openedAt); health.heard()   // he is talking: never judged deaf early
         main.postDelayed(limit, MAX_OPEN_MS)
         val t = turn
         when {
@@ -227,6 +242,8 @@ class Mic(
         startBeeped = false
         openedAt = SystemClock.elapsedRealtime()
         main.postDelayed(limit, MAX_OPEN_MS)
+        health.startTurn(openedAt)
+        main.removeCallbacks(earlyDeaf); main.postDelayed(earlyDeaf, MicHealth.EARLY_MS)
         if (phoneMic) { onGlasses = false; startRecognizer(t) }
         else routeToGlasses { routed -> if (t == turn) { onGlasses = routed; startRecognizer(t) } }
     }
@@ -290,12 +307,13 @@ class Mic(
                     if (t == turn && !startBeeped) { startBeeped = true; chime(startChime) }
                 }
                 override fun onBeginningOfSpeech() {
-                    if (t == turn && !watching) main.removeCallbacks(grace) // still talking: no send yet
+                    if (t == turn && !watching) { main.removeCallbacks(grace); health.heard() } // still talking: no send yet
                 }
                 override fun onResults(results: Bundle) {
                     if (t != turn) return
                     val words = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                     if (watching) { watchHeard(words, final = true, t); return }
+                    if (words.isNotBlank()) health.heard()
                     decide(utterance.heard(words))
                 }
                 override fun onError(error: Int) {
@@ -310,13 +328,14 @@ class Mic(
                     decide(utterance.failed(describe(error), silence))
                 }
                 // Claude's own voice must not count as the link working (MicHealth): only a turn's own level is read.
-                override fun onRmsChanged(rmsdB: Float) { if (t == turn && !watching) health.level(rmsdB) }
+                override fun onRmsChanged(rmsdB: Float) { if (t == turn && !watching) health.level(rmsdB, SystemClock.elapsedRealtime()) }
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (t != turn) return
                     val words = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
                     if (watching) { watchHeard(words, final = false, t); return }
+                    if (words.isNotBlank()) health.heard()
                     decide(utterance.partial(words))
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -353,7 +372,6 @@ class Mic(
         }
     }
 
-    /** "Recording stopped": the stop beep over the link, then report (the caller closes the link). */
     /** Over the held call link, and not a sound all turn: the link is deaf (DECISIONS 56's known risk). */
     private fun deaf() = onGlasses && linkHeld() && health.deaf()
 
@@ -364,7 +382,7 @@ class Mic(
         health.endTurn()
         val t = ++turn
         main.removeCallbacks(grace)
-        main.removeCallbacks(limit)
+        main.removeCallbacks(limit); main.removeCallbacks(earlyDeaf)
         recognizer?.let { it.cancel(); it.destroy() }
         recognizer = null
         chime(endChime)
@@ -392,6 +410,7 @@ class Mic(
         stopLevel()
         main.removeCallbacks(limit)
         main.removeCallbacks(grace)
+        main.removeCallbacks(earlyDeaf)
         recognizer?.let { it.cancel(); it.destroy() }
         recognizer = null
         if (!linkHeld() && audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {

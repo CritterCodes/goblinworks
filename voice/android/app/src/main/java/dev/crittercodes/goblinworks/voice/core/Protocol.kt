@@ -151,6 +151,8 @@ object Protocol {
     fun interrupt(session: String) = frame("interrupt", "session" to session)
     /** A call started / ended here: in a call the hub tells the session, and speaks each block as Claude writes it. */
     fun call(on: Boolean) = frame("call", "on" to on)
+    /** In a call he started talking over Claude (`on`), or it was nothing (no words came): the hub mutes the old turn. */
+    fun barge(session: String?, on: Boolean) = frame("barge", "session" to session, "on" to on)
     fun switchTo(session: String) = frame("switch", "session" to session)
     fun jump() = frame("jump")
     fun back() = frame("back")

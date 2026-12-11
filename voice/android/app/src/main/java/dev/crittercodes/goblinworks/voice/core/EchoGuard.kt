@@ -7,6 +7,8 @@ package dev.crittercodes.goblinworks.voice.core
  * only when its last few words hold at least two real words (not "um", "mm") that are not in what Claude is saying
  * now or said just before, allowing for the recognizer mishearing Claude's words a little ("test" for "tests").
  * Only the last few words are looked at: one partial result can hold Claude's echo and then his own words.
+ * A stop phrase ("stop", "wait", "hold on" …, core/StopWords.kt) ending the words interrupts on its own, unless its
+ * words are Claude's own (call round 2, 2026-12-11).
  */
 object EchoGuard {
     /** Sounds the recognizer writes down that are not words he means. */
@@ -24,8 +26,10 @@ object EchoGuard {
     /** `heard`: the recognizer's words so far. `speaking`: what Claude is saying now, and what it said just before. */
     fun isBargeIn(heard: String, speaking: List<String>): Boolean {
         val said = words(heard).filter(::real)
-        if (said.size < NEED) return false
         val claude = speaking.flatMap(::words).toSet()
+        // A stop phrase ending what he said interrupts on its own (round 2), unless it is Claude's own words heard back.
+        StopWords.endingIn(said)?.let { p -> if (p.any { !echo(it, claude) }) return true }
+        if (said.size < NEED) return false
         val tail = said.takeLast(TAIL)
         return tail.count { !echo(it, claude) } >= NEED
     }

@@ -332,6 +332,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
       stops it and his words are the next turn, with the rest of that answer dropped (it is in the chat) and other
       lines held; the recognizer listens while Claude talks, with a level detector as the fallback where it can't;
       on by default (Settings → Interrupt by talking), only over the held call link; no "Queued for …" in a call.
+      Round 2 (2026-12-11, after a critic's list; Claude's choices): "stop", "wait", "hold on", "hang on", "shut up"
+      and "enough" interrupt on their own, and said alone only stop Claude (never sent); he can talk while Claude
+      works silently between blocks (the recognizer listens the whole live turn in a call, never the level
+      detector); no chime or wait before a block that continues a turn, nor over the held call link.
 57. **Keep building the voice piece around the clock** (2026-12-11). The owner, by voice: *"I want to keep working
     tirelessly around the clock, generating new ideas, finding problems, etc. Don't stop for me. Just keep building.
     Run some … agents. Keep looking through those other two repositories [VisionClaude and VisionClaw] to see things

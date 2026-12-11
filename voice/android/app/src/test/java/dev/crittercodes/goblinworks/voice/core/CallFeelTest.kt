@@ -75,7 +75,7 @@ class CallFeelTest {
         m.on(Input.Incoming("Here is a long answer.", more = true))
         m.on(Input.Incoming("And more of it.", more = true))
         m.on(Input.Incoming("demo has an answer.", Cue.OTHER_SESSION))
-        assertEquals(listOf(Action.StopSpeaking, Action.TakeOverListening), m.on(Input.BargeIn))
+        assertEquals(listOf(Action.StopSpeaking, Action.Barge(true), Action.TakeOverListening), m.on(Input.BargeIn))
         assertEquals(State.LISTENING, m.state)
         // the rest of this answer is dropped (it is in the chat); another session's line is held, not lost
         assertEquals(0, m.waitingToSpeak)
@@ -84,21 +84,19 @@ class CallFeelTest {
             m.on(Input.Heard("wait, use the other branch")))
     }
 
-    @Test fun `talking over Claude does nothing outside a call, or when Claude is not talking`() {
+    @Test fun `talking over Claude does nothing outside a call`() {
         val m = TurnMachine().also { it.on(Input.Connection(true)) }
         m.on(Input.Incoming("An answer."))
         assertEquals(emptyList<Action>(), m.on(Input.BargeIn))
         assertEquals(State.SPEAKING, m.state)
-        val c = working()
-        assertEquals(emptyList<Action>(), c.on(Input.BargeIn))
-        assertEquals(State.IDLE, c.state)
+        // (in a call, while Claude works silently, words are a barge too: CallRound2Test)
     }
 
     @Test fun `after an interruption nothing heard listens again, as any call turn does`() {
         val m = working()
         m.on(Input.Incoming("Talking.", more = true))
         m.on(Input.BargeIn)
-        assertEquals(listOf(Action.StopListening, Action.StartListening), m.on(Input.NotHeard("Didn't catch that")))
+        assertEquals(listOf(Action.Barge(false), Action.StopListening, Action.StartListening), m.on(Input.NotHeard("Didn't catch that")))
         assertTrue(m.conversation)
     }
 

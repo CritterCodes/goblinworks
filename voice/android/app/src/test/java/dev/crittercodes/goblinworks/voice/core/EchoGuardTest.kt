@@ -16,7 +16,7 @@ class EchoGuardTest {
     }
 
     @Test fun `one word, or only fillers, is not enough`() {
-        assertFalse(EchoGuard.isBargeIn("stop", speaking))
+        assertFalse(EchoGuard.isBargeIn("yes", speaking))   // (a stop phrase alone does interrupt: CallRound2Test)
         assertFalse(EchoGuard.isBargeIn("um uh", speaking))
         assertFalse(EchoGuard.isBargeIn("hmm okay", speaking))
         assertFalse(EchoGuard.isBargeIn("", speaking))

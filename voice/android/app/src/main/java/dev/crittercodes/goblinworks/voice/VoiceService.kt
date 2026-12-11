@@ -85,9 +85,21 @@ class VoiceService : Service() {
 
     val isConnected: Boolean get() = ::connection.isInitialized && connection.isUp
 
+    /** A new default network (Wi-Fi to mobile data) leaves the socket dead though it looks open: a new one (round 2). */
+    private val defaultNetwork = dev.crittercodes.goblinworks.voice.core.DefaultNetwork()
     private val network = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(n: Network) { main.post { connection.kick() } }
+        override fun onAvailable(n: Network) {
+            main.post { if (defaultNetwork.available(n.networkHandle)) connection.reconnect("the network changed") else connection.kick() }
+        }
+        override fun onLost(n: Network) { main.post { defaultNetwork.lost(n.networkHandle) } }
     }
+    /** The chime and its wait: a turn's first words only, never over the held link (core/Liveness.kt). */
+    private val chimeRule = dev.crittercodes.goblinworks.voice.core.ChimeRule()
+    /** The held call link lost: opened again once, then the per-turn link for that call (core/Liveness.kt). */
+    private val linkKeeper = dev.crittercodes.goblinworks.voice.core.LinkKeeper()
+    private val holdAgain = Runnable { if (machine.conversation && !callLink.held && !linkKeeper.perTurn && glassesConnected()) holdLink() }
+    /** What Claude is saying now (and spokeBefore, just before): its echo is not him. */
+    private var spokeNow: String? = null
 
     // The glasses going away mid-answer must not move Claude's voice to the phone's speaker.
     private val noisy = object : BroadcastReceiver() {
@@ -152,7 +164,7 @@ class VoiceService : Service() {
             Notifications.SERVICE_ID, Notifications.service(this, Notifications.ServiceView("Connecting…")),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
-        callLink = CallLink(this)
+        callLink = CallLink(this, onLost = { if (machine.conversation) linkTrouble("lost") })
         mic = Mic(this,
             graceMs = { settings.graceMs },
             onHeard = { feed(Input.Heard(it)) },
@@ -357,6 +369,8 @@ class VoiceService : Service() {
             // He talked over Claude: the mic that heard him goes on as this turn's (his first words kept).
             Action.TakeOverListening -> mic.takeOver(patient = machine.patientListening)
             Action.StopListening -> mic.close()
+            // He started talking over Claude: the hub stops speaking the old turn at once (or, off, it was nothing).
+            is Action.Barge -> connection.send(Protocol.barge(AppState.active.value, a.on))
             Action.CancelListening -> mic.cancel()
             is Action.Send -> {
                 // "continue" / "repeat that": the phone answers these itself.
@@ -365,6 +379,7 @@ class VoiceService : Service() {
                     if (c == dev.crittercodes.goblinworks.voice.core.Playback.Command.RESUME) resumePlayback() else repeatPlayback()
                     continue
                 }
+                chimeRule.turnEnded()
                 val id = "p-" + UUID.randomUUID().toString().take(8)
                 if (!connection.send(Protocol.say(id, a.text))) perform(listOf(Action.Problem("Not sent: offline")))
             }
@@ -394,7 +409,8 @@ class VoiceService : Service() {
                 AppState.conversation.value = a.on
                 connection.send(Protocol.call(a.on))
                 phoneMicThisCall = false
-                if (a.on) { mic.newCall(); if (settings.holdCallLink && glassesConnected()) callLink.hold() }
+                linkKeeper.newCall(); main.removeCallbacks(holdAgain)
+                if (a.on) { mic.newCall(); if (settings.holdCallLink && glassesConnected()) holdLink() }
                 else {
                     main.removeCallbacks(tick); callLink.release()
                     // A video call that started during ours was not quiet's to see while the link was ours: look again.
@@ -413,8 +429,7 @@ class VoiceService : Service() {
             }
             Action.HeldTick -> if (settings.heldTicks && canHear()) tones.tick(callLink.held)
         }
-        // Claude stopped talking (done, a tap, his own words): stop listening over it.
-        if (machine.state != TurnMachine.State.SPEAKING) mic.stopWatch()
+        rewatch()
         if (machine.state != TurnMachine.State.SPEAKING && !speaker.isSpeaking) buttons.speaking(false)
         AppState.held.intValue = machine.heldCount
         AppState.listening.value = machine.state == TurnMachine.State.LISTENING
@@ -430,17 +445,40 @@ class VoiceService : Service() {
         if (machine.idleInCall) main.postDelayed(callIdle, if (machine.awaiting > 0) CALL_IDLE_AWAITING_MS else CALL_IDLE_MS)
     }
 
+    /**
+     * In a call over the held link, listen for him over Claude (Settings → Interrupt by talking): while it talks and,
+     * round 2, while its turn goes on between blocks (core/TurnMachine.kt listensOver). Between blocks only with the
+     * recognizer: the level detector can't tell his words from a noise or the working ticks. Otherwise the mic rests.
+     */
+    private fun rewatch() {
+        val between = machine.state != TurnMachine.State.SPEAKING
+        if (callLink.held && settings.bargeIn && machine.listensOver(activeWorking()) && !mic.isOpen && !(between && mic.levelOnly))
+            mic.watch(listOfNotNull(spokeBefore, spokeNow))
+        else mic.stopWatch()
+    }
+
+    /** Open the held call link for the call; if it won't open, or is lost later: once more, then the per-turn link. */
+    private fun holdLink() { if (!callLink.hold()) linkTrouble("would not open") }
+
+    private fun linkTrouble(what: String) {
+        when (linkKeeper.lost()) {
+            dev.crittercodes.goblinworks.voice.core.LinkKeeper.Step.RETRY -> { main.removeCallbacks(holdAgain); main.postDelayed(holdAgain, 1_000) }
+            dev.crittercodes.goblinworks.voice.core.LinkKeeper.Step.FALL_BACK -> status("The glasses' call link $what · opening it each turn for this call")
+        }
+        rewatch()
+    }
+
     private fun speak(a: Action.Speak) {
-        // In a call over the held link, listen while Claude talks: he can talk over it (Settings → Interrupt by talking).
-        if (machine.conversation && callLink.held && settings.bargeIn && !machine.quiet) mic.watch(listOfNotNull(spokeBefore, a.text))
-        spokeBefore = a.text
+        spokeBefore = spokeNow; spokeNow = a.text
+        rewatch()
+        val plain = chimeRule.plain(a.cue, a.more, callLink.held)
         if (a.cue == Cue.ANSWER) {
             // An answer is tracked sentence by sentence (pause keeps the place); a resume continues the same one.
             val (pb, offset) = resuming?.takeIf { it.first.remaining() == a.text || it.first.text == a.text } ?: (dev.crittercodes.goblinworks.voice.core.Playback(a.text) to 0)
             resuming = null
             AppState.playing.value = pb; AppState.playState.value = "speaking"; AppState.playingAt.intValue = offset
-            speaker.speak(a.text, a.cue) { i -> pb.at = offset + i; AppState.playingAt.intValue = pb.at }
-        } else speaker.speak(a.text, a.cue)
+            speaker.speak(a.text, a.cue, sentence = { i -> pb.at = offset + i; AppState.playingAt.intValue = pb.at }, plain = plain)
+        } else speaker.speak(a.text, a.cue, plain = plain)
     }
 
     private fun say(text: String, cue: Cue, seq: Long = 0, replay: Boolean = false, more: Boolean = false) = feed(Input.Incoming(text, cue, seq, replay, more))
@@ -451,14 +489,15 @@ class VoiceService : Service() {
         when (f) {
             is Protocol.Frame.Msg -> onMessage(f.message)
             // The active session's turn ended: in a call, if all of it was heard as Claude wrote it, the mic opens.
-            is Protocol.Frame.Status -> if (!f.thinking) feed(Input.TurnOver)
+            is Protocol.Frame.Status -> if (!f.thinking) { chimeRule.turnEnded(); feed(Input.TurnOver) }
             is Protocol.Frame.Log -> {
                 // A new log: its numbers start again, so forget the old ones (they'd hide every new answer).
                 val before = settings.marks
                 settings.marks = dev.crittercodes.goblinworks.voice.core.Seen.onLog(before, f.id)
                 if (before.log != null && before.log != f.id) { AppState.bySeq.clear(); AppState.answers.clear(); AppState.tick.intValue++ }
             }
-            is Protocol.Frame.Ready -> { catchingUp = false; openPendingSession(); Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
+            // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
+            is Protocol.Frame.Ready -> { catchingUp = false; if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
             is Protocol.Frame.Error -> {
                 AppState.error.value = f.error; AppState.projectBusy.value = false
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
@@ -477,6 +516,7 @@ class VoiceService : Service() {
                 if (f.active != null && f.active == AppState.starting.value) AppState.starting.value = null
                 AppState.active.value = f.active
                 AppState.lastAnswered.value = f.lastAnswered
+                rewatch()   // the session started or stopped working: listen over it, or rest
             }
             is Protocol.Frame.Announce -> {
                 if (canHear()) say(f.said, Cue.HUB)

@@ -15,6 +15,9 @@ package dev.crittercodes.goblinworks.voice.core
  * A call that feels like a conversation (2026-12-11): the hub speaks each block as Claude writes it (`more`: mid-turn,
  * the mic waits for the turn's end, TurnOver), and in a call he can talk over Claude (BargeIn): it stops at once and
  * his words are the next turn. Outside a call, taps work as before.
+ * Round 2 (2026-12-11): a barge tells the hub at once (Barge) and the old turn's answers are dropped until his words
+ * are sent; he can also talk while Claude works silently between blocks; a lone stop phrase only stops Claude; a
+ * blip of the link to the hub keeps the turn ("ready" says whether it ended meanwhile).
  */
 class TurnMachine {
     enum class State { IDLE, LISTENING, SPEAKING }
@@ -53,6 +56,8 @@ class TurnMachine {
         data object HubGone : Input
         /** Recording has stopped and the stop chime plays: the result follows, a tap now must not discard it. */
         data class MicStopping(val heard: Boolean) : Input
+        /** The hub's "ready" after a (re)connect, with the active session's state: idle is the turn's end. */
+        data class Ready(val thinking: Boolean) : Input
     }
 
     sealed interface Action {
@@ -77,6 +82,11 @@ class TurnMachine {
         data class QuietChanged(val on: Boolean) : Action
         /** An answer was held (quiet, or after a tap stopped the voice): one soft tick (if the setting allows). */
         data object HeldTick : Action
+        /**
+         * Tell the hub at once: he started talking over Claude (`on`), so what it goes on writing for the old message is
+         * not spoken; or (`on` false) it was nothing, no words came.
+         */
+        data class Barge(val on: Boolean) : Action
     }
 
     companion object {
@@ -111,6 +121,16 @@ class TurnMachine {
     private var emptyTurns = 0
     /** The deaf-link notice was said in this call. */
     private var deafSaid = false
+    /**
+     * He talked over Claude (round 2): Claude's answers to the old message are dropped, from the barge until his new
+     * words are sent (or, after a lone stop phrase, until that turn ends). The hub mutes them too ({type:"barge"}).
+     */
+    private var barged = false
+    /**
+     * A barge while Claude worked silently (not while it talked): what it changed, put back if no words came (a voice
+     * nearby, a noise), so the call goes back to waiting for Claude instead of turning to him.
+     */
+    private var idleUndo: Triple<Boolean, Int, Int>? = null
     var quiet = false
         private set
     /** Quiet came from a phone call (it ends with the call); false once he turns it on himself. */
@@ -124,6 +144,14 @@ class TurnMachine {
 
     /** In a call, his message is with the session and it is working: a soft tick now and then, so the air isn't dead. */
     fun shouldTick(working: Boolean): Boolean = conversation && state == State.IDLE && awaiting > 0 && working
+
+    /**
+     * In a call, listen for him talking over Claude (round 2): while Claude speaks, and while its turn goes on between
+     * blocks (the session works, or a live turn has not ended), so he can talk whenever Claude is busy. Only in a call
+     * (the battery); the service adds: only over the held call link, and with Settings → Interrupt by talking on.
+     */
+    fun listensOver(working: Boolean): Boolean =
+        conversation && !quiet && (state == State.SPEAKING || (state == State.IDLE && (working || liveTurn)))
 
     /** In a call, neither listening nor speaking: the idle clock runs (2 minutes with nothing awaited, longer if awaited). */
     val idleInCall: Boolean get() = conversation && state == State.IDLE
@@ -142,13 +170,18 @@ class TurnMachine {
         is Input.MicStopping -> { if (state == State.LISTENING) { closing = input.heard; closingEmpty = !input.heard }; emptyList() }
         is Input.Heard -> if (state == State.LISTENING) {
             state = State.IDLE
-            closing = false; closingEmpty = false
+            closing = false; closingEmpty = false; idleUndo = null
             val text = input.text.trim()
-            if (conversation && CallWords.endsCall(text)) endConversation(listOf(Action.StopListening))
+            // A lone "stop" / "wait" after talking over Claude: it only stopped Claude, as a tap does; nothing is sent.
+            // The rest of that turn stays unspoken (`barged` stays); its end gives him the mic (TurnOver).
+            if (barged && StopWords.only(text)) { held.addAll(waiting); waiting.clear(); listOf(Action.StopListening) }
+            else if (barged && text.isEmpty()) { barged = false; listOf(Action.Barge(false), Action.StopListening, Action.Problem("Didn't catch that")) + drain() }
+            else if (conversation && CallWords.endsCall(text)) { barged = false; endConversation(listOf(Action.StopListening)) }
             else if (QuietWords.on(text)) listOf(Action.StopListening) + enterQuiet(auto = false)
             else if (quiet && QuietWords.off(text)) listOf(Action.StopListening) + leaveQuiet(auto = false)
             else {
                 emptyTurns = 0
+                barged = false
                 // "continue" / "repeat that" are answered on the phone: nothing to wait for.
                 val sent = if (text.isEmpty()) listOf(Action.Problem("Didn't catch that"))
                            else { if (Playback.command(text) == null) awaiting++; listOf(Action.Send(text)) }
@@ -162,17 +195,20 @@ class TurnMachine {
         Input.GlassesGone -> glassesGone()
         is Input.Quiet -> if (input.on) enterQuiet(input.auto) else leaveQuiet(input.auto)
         // The hub stayed down: end the call (its held link must not stay open for nothing).
-        Input.HubGone -> if (!connected && conversation) {
+        // (and, round 2, what was awaited: a blip kept it, this is no blip)
+        Input.HubGone -> if (connected) emptyList() else if (!conversation) { awaiting = 0; liveTurn = false; barged = false; emptyList() } else {
+            awaiting = 0; liveTurn = false; barged = false
             val close = if (state == State.LISTENING) listOf(Action.StopListening) else emptyList()
             if (state == State.SPEAKING) close + endCallQuietly() else endConversation(close)
-        } else emptyList()
+        }
         Input.CallIdle -> if (idleInCall) endConversation(emptyList()) else emptyList()
         Input.LinkDeaf -> if (conversation && state == State.LISTENING && !deafSaid) {
             deafSaid = true; emptyTurns = 0; listenAfter = true
             state = State.SPEAKING; lastCue = Cue.HUB
             listOf(Action.StopListening, Action.Speak(DEAF_LINK, Cue.HUB))
         } else emptyList()
-        is Input.Incoming -> {
+        // Claude's answer to the message he talked over: dropped (it is in the chat), never queued behind his words.
+        is Input.Incoming -> if (barged && input.cue == Cue.ANSWER && !input.replay) emptyList() else {
             if (input.cue == Cue.ANSWER && !input.replay) {
                 if (input.more) liveTurn = true else { liveTurn = false; if (awaiting > 0) awaiting-- }
             }
@@ -203,7 +239,12 @@ class TurnMachine {
                 else -> emptyList()
             }
         } else emptyList()
-        Input.TurnOver -> if (liveTurn) {
+        is Input.Ready -> if (!input.thinking) on(Input.TurnOver) else emptyList()
+        // The turn he stopped with a lone stop phrase has ended: his turn (as after any answer in a call).
+        Input.TurnOver -> if (barged && state != State.LISTENING) {
+            barged = false; liveTurn = false
+            if (conversation && state == State.IDLE && waiting.isEmpty() && held.isEmpty()) startListening() else emptyList()
+        } else if (liveTurn) {
             // The turn ended with all of it heard as Claude wrote it: that was the answer.
             liveTurn = false
             if (awaiting > 0) awaiting--
@@ -218,12 +259,22 @@ class TurnMachine {
             // The rest of what Claude was saying is dropped (it is in the chat); another session's line, or the hub's, is held.
             waiting.removeAll { it.cue == Cue.ANSWER }
             held.addAll(waiting); waiting.clear()
-            listOf(Action.StopSpeaking, Action.TakeOverListening)
+            barged = true; idleUndo = null
+            listOf(Action.StopSpeaking, Action.Barge(true), Action.TakeOverListening)
+        } else if (state == State.IDLE && conversation) {
+            // Round 2: he talked while Claude worked silently between blocks: the same as talking over it.
+            state = State.LISTENING
+            idleUndo = Triple(liveTurn, awaiting, emptyTurns)
+            closing = false; closingEmpty = false; emptyTurns = 0
+            if (liveTurn || awaiting > 0) { liveTurn = false; if (awaiting > 0) awaiting-- }
+            barged = true
+            listOf(Action.Barge(true), Action.TakeOverListening)
         } else emptyList()
-            is Input.Connection -> {
+        is Input.Connection -> {
             val was = connected
             connected = input.up
-            if (!input.up) { awaiting = 0; liveTurn = false }
+            // A blip keeps the turn (round 2): what is awaited and a live turn stay; only the hub gone for good (HubGone)
+            // clears them, and "ready" after the reconnect says whether the turn ended meanwhile.
             when {
                 input.up && !was && wasUp -> listOf(Action.LinkBack)
                 input.up -> { wasUp = true; emptyList() }
@@ -241,7 +292,7 @@ class TurnMachine {
                 else { listenAfter = true; listOf(Action.ConversationChanged(true)) }
             }
             else -> {
-                conversation = false; listenAfter = false; closing = false; closingEmpty = false
+                conversation = false; listenAfter = false; barged = false; closing = false; closingEmpty = false
                 val close = if (state == State.LISTENING) { state = State.IDLE; listOf(Action.StopListening) } else emptyList()
                 // What waited for the mic to close (e.g. "Conversation ended.") is said now.
                 close + Action.ConversationChanged(false) + (if (state == State.IDLE) drain() else emptyList())
@@ -284,16 +335,26 @@ class TurnMachine {
     /** In conversation, the mic's long window passed with nothing said: listen again, or end the call after two. */
     private fun silence(): List<Action> {
         if (state != State.LISTENING) return emptyList()
+        // A barge that heard no words was not him (a cough, a noise): the hub may speak the turn again.
+        val unbarge = if (barged) { barged = false; listOf(Action.Barge(false)) } else emptyList()
+        idleUndo?.let { (live, wait, empty) ->
+            idleUndo = null
+            if (unbarge.isNotEmpty()) {
+                liveTurn = live; awaiting = wait; emptyTurns = empty
+                state = State.IDLE; closing = false; closingEmpty = false
+                return unbarge + Action.StopListening + drain()
+            }
+        }
         // Something came while the mic waited: say it, rather than leave it behind the mic.
-        if (waiting.isNotEmpty()) { state = State.IDLE; closing = false; closingEmpty = false; return listOf(Action.StopListening) + drain() }
+        if (waiting.isNotEmpty()) { state = State.IDLE; closing = false; closingEmpty = false; return unbarge + Action.StopListening + drain() }
         emptyTurns++
-        if (emptyTurns >= 2) return endConversation(listOf(Action.StopListening))
-        return listOf(Action.StopListening) + startListening()
+        if (emptyTurns >= 2) return unbarge + endConversation(listOf(Action.StopListening))
+        return unbarge + Action.StopListening + startListening()
     }
 
     /** End the call without saying so (something is being said already). */
     private fun endCallQuietly(): List<Action> {
-        conversation = false; listenAfter = false; closing = false; closingEmpty = false
+        conversation = false; listenAfter = false; barged = false; closing = false; closingEmpty = false
         return listOf(Action.ConversationChanged(false))
     }
 
@@ -304,7 +365,7 @@ class TurnMachine {
         if (state == State.LISTENING) { state = State.IDLE; closing = false; out += Action.StopListening }
         out += hold()
         held.addAll(waiting); waiting.clear()
-        if (conversation) { conversation = false; listenAfter = false; out += Action.ConversationChanged(false) }
+        if (conversation) { conversation = false; listenAfter = false; barged = false; out += Action.ConversationChanged(false) }
         out += Action.QuietChanged(true)
         return out
     }
@@ -324,12 +385,12 @@ class TurnMachine {
         val out = mutableListOf<Action>()
         if (state == State.LISTENING) { state = State.IDLE; closing = false; out += Action.StopListening }
         out += hold()
-        if (conversation) { conversation = false; listenAfter = false; out += Action.ConversationChanged(false) }
+        if (conversation) { conversation = false; listenAfter = false; barged = false; out += Action.ConversationChanged(false) }
         return out
     }
 
     private fun endConversation(before: List<Action>): List<Action> {
-        conversation = false; listenAfter = false; closing = false; closingEmpty = false
+        conversation = false; listenAfter = false; barged = false; closing = false; closingEmpty = false
         state = State.SPEAKING
         lastCue = Cue.HUB
         return before + Action.ConversationChanged(false) + Action.Speak("Conversation ended.", Cue.HUB)
