@@ -303,3 +303,19 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     guard) is parked on its pushed `work/2026-12-10-*` branches and pull request 1, unmerged; and (Claude's way of
     doing it, not his ruling) each voice fix gets one fresh review, a second only when the first finds a real bug,
     with tests first only for bugs.
+56. **Claude decides the open voice questions by its best judgment; the owner changes what he doesn't like by using it**
+    (2026-12-11). The owner, by voice, asked five questions: *"Just answer all these questions for me. I don't really
+    have time to be answering this right now. Just go with your best judgment and maybe leave the questions there or
+    document them later if we want to make changes. If I bring up 'I don't like how it works,' then we can go off of
+    that."* Claude's choices under that ruling (each is Claude's, open to change when he says so):
+    - **Quiet mode:** turned on and off by a Quiet button (notification and app), by voice ("quiet" / "I'm back"), and
+      automatically during any phone or video call that isn't ours; no glasses tap pattern (taps are taken). Held
+      answers tick once each; leaving quiet says how many wait, and a tap plays them.
+    - **Call mode:** one call link held for the whole call, answers played over it (phone-call audio quality), ended
+      by voice ("hang up", "that's all", "goodbye", "bye"), the notification's End call, or two empty turns.
+    - **Permission prompts:** said and shown ("demo needs your OK") with Approve / Deny buttons in the app; never
+      approved by voice, where a misheard word could approve.
+    - **Tapping a notification** opens Goblinworks on that session; an "Open in Claude" action stays beside it.
+    - **Chat history in the storage layer** (files by default, the database when one is set): one list keyed by
+      stable ids, full scroll-back, search later; built after the id fixes. Tool activity shows as one folded line
+      per turn.
