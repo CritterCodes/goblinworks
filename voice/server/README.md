@@ -287,9 +287,11 @@ A second end-to-end test drive (what the code does, `src/hub.mjs`, `src/outbox.m
   words (DECISIONS 56: never approved by voice). A turn the hub finds on (Claude Code says busy) keeps its prompt.
 - **The barge mute covers `reply` and the Stop hook's answer.** While he talks over Claude, or until his new words
   show in the transcript, a reply or the old turn's last answer is stored and shown marked `said: true`, not spoken.
-  Its words count as spoken, so their transcript row is not said later either.
+  Its words count as spoken, so their transcript row is not said later either. Only while a call is on: a call that
+  ends mid-barge does not silence the rest of the turn.
 - **In a call, words to another busy session** (a notification's reply) do not wait for his words in that session's
-  transcript: only the followed, active session is read. Its Stop hook ends its turn as usual.
+  transcript: only the followed, active session is read (and only when its transcript can be followed). Its Stop
+  hook ends its turn as usual.
 - **Per phone:** "Queued for demo.", "needs your OK first", "isn't running" and "Call started/ended" go only to the
   phone that spoke, not to another phone's call.
 - **Tests** wait for the frame or condition they need (`test/support.mjs`: `until`, `sync`), not fixed sleeps, and

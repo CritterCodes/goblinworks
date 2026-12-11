@@ -108,7 +108,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   const prompts = new Map()
   const frontOf = name => prompts.get(name)?.[0]
   // Sessions whose pane is being looked at before the words kept for them go (a bridge just up): nothing is sent meanwhile.
-  const looking = new Set()
+  // (a count: a bridge reconnecting mid-look starts a second look, and the first ending must not end the hold; review)
+  const looking = new Map()
   /** Words for the session wait: a prompt is open, or its pane is being looked at for one. */
   const holding = name => !!frontOf(name) || looking.has(name)
 
@@ -130,7 +131,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (ok.length) prompts.set(name, ok)
   }
   savePrompts.store = savedPrompts
-  if (prompts.size) { savePrompts(); log(`prompts kept from before the restart: ${[...prompts.keys()].join(', ')}`) }
+  // written again at once: entries for sessions removed meanwhile go now, not with the next prompt (review)
+  savePrompts()
+  if (prompts.size) log(`prompts kept from before the restart: ${[...prompts.keys()].join(', ')}`)
 
   /** The front prompt is new: shown, and said once. */
   function showFront(name) {
@@ -369,7 +372,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    */
   function quiet(name) {
     const h = hushed.get(name)
-    if (!h || !(h.muted || h.waitFor)) return false
+    // Only while a call is on: a call ended mid-barge (no "barge off" sent) must not silence the rest of the turn (review).
+    if (!inCall.size || !h || !(h.muted || h.waitFor)) return false
     if (!spokenBy.has(name)) spokenBy.set(name, new SpokenBlocks())
     return true
   }
@@ -514,7 +518,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       else if (busy && !call) announce(`Queued for ${name}.`, { kind: 'queued', session: name }, ws)
       // Mid-turn in a call: he talked over Claude. Catch up first, then wait for his words in the transcript. Only the
       // followed (active) session: another's transcript is not read, so nothing would ever end the wait (round 4).
-      if (call && busy && name === registry.active) { if (follows.has(name)) readFollowed(name); hushed.set(name, { ...hushed.get(name), waitFor: msgId }) }
+      // (and only when it is followed: with no transcript to read, nothing would ever end the wait; review)
+      if (call && busy && name === registry.active && follows.has(name)) { readFollowed(name); hushed.set(name, { ...hushed.get(name), waitFor: msgId }) }
       // Not behind a prompt: a new turn would clear the prompt and send his words into it (review, 2026-12-11).
       if (!frontOf(name)) setState(name, 'thinking')
       if (call && name === registry.active) follow(name)
@@ -807,8 +812,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // Words kept for it (a hub restart, the bridge away) and no prompt on record: the pane is looked at first, so a
     // dialog open in it holds them, never takes them as keys (round 4, 2026-12-11; DECISIONS 56).
     if (control.pane && outbox.has(name) && !frontOf(name)) {
-      looking.add(name)
-      lookAtPane(name).catch(() => {}).finally(() => { looking.delete(name); if (bridges.get(name) === ws) sendKept(ws, name, withReceipts) })
+      looking.set(name, (looking.get(name) ?? 0) + 1)
+      lookAtPane(name).catch(() => {}).finally(() => {
+        const n = looking.get(name) - 1
+        if (n > 0) looking.set(name, n); else looking.delete(name)
+        if (bridges.get(name) === ws) sendKept(ws, name, withReceipts)
+      })
     } else sendKept(ws, name, withReceipts)
   }
 

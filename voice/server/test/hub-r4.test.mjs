@@ -217,3 +217,57 @@ test('5: "Queued" and "Call ended" go to the phone that spoke, not to another ph
   await pause(30)
   assert.deepEqual(announced(p, m0).map(f => f.said), [], 'the phone in the call hears neither')
 })
+
+// ---- review of round 4 ----
+
+test('review: a call ended mid-barge (no "barge off" sent) does not silence the turn\'s answer', async () => {
+  const { hub, p } = await inCall()
+  p.send(JSON.stringify({ type: 'barge', on: true }))
+  p.send(JSON.stringify({ type: 'call', on: false })); await sync(p)
+  hub.notice({ speak: 'All done.', from: 'claude', session: 'demo' })
+  const m = await p.next(f => f.type === 'message' && f.from === 'claude' && f.speak === 'All done.')
+  assert.equal(m.said, undefined)
+})
+
+test('review: in a call with no transcript to follow, his words over a busy turn do not hold its answers back', async () => {
+  const { base, hub } = await setup({ transcriptOf: () => null })
+  const b = await bridge(base, 'demo')
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'call', on: true }))
+  say(p, 'g-1', 'run the tests'); await b.next(f => f.type === 'deliver' && f.id === 'g-1')
+  await until(() => hub.stateOf('demo') === 'thinking', 'thinking')
+  say(p, 'g-2', 'and the lint'); await b.next(f => f.type === 'deliver' && f.id === 'g-2')
+  hub.notice({ speak: 'Tests pass.', from: 'claude', session: 'demo' })
+  const m = await p.next(f => f.type === 'message' && f.speak === 'Tests pass.')
+  assert.equal(m.said, undefined)
+  assert.equal(hub.stateOf('demo'), 'idle', 'nothing waits for words it cannot see')
+})
+
+test('review: a bridge reconnecting while the pane is looked at keeps the words held until the last look is done', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hubr4-'))
+  const outbox = new Outbox({ file: join(dir, 'outbox.json') })
+  outbox.add('demo', { id: 'r-7', text: 'go on' })
+  const looks = []
+  const control = { pane: () => new Promise(r => looks.push(r)), keys: async () => true }
+  const { base, hub } = await setup({ dir, outbox: new Outbox({ file: join(dir, 'outbox.json') }), control })
+  const b1 = await bridge(base, 'demo')
+  await until(() => looks.length === 1, 'the first look')
+  const b2 = await bridge(base, 'demo')                                  // replaces b1 mid-look
+  await until(() => looks.length === 2, 'the second look')
+  looks[0](fixture('idle-prompt'))                                       // the first look ends: no dialog then
+  await pause(20)                                                        // (its answer handled)
+  hub.checkStuck(); await pause(30)                                      // the resend tick would send what isn't held
+  assert.deepEqual(b2.delivered, [], 'held while the second look is still out')
+  looks[1](fixture('pane-bash'))                                         // a dialog now: held behind it
+  await pause(30)
+  assert.deepEqual(b2.delivered, [])
+  assert.deepEqual(b1.delivered, [])
+})
+
+test('review: saved prompts of a session removed while the hub was down are dropped from disk at start', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hubr4-'))
+  const file = join(dir, 'prompts.json')
+  writeFileSync(file, JSON.stringify({ gone: [{ id: 'a-1', kind: 'approval', tool: 'Bash', detail: 'x', match: 'x' }] }))
+  await setup({ dir, savedPrompts: new SavedPrompts({ file }) })
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {})
+})
