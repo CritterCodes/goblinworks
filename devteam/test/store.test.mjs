@@ -417,6 +417,227 @@ for (const [kind, openKind] of storageKinds(TOP)) {
     assert.deepEqual(await importRequests({ storage, project: 'demo', file }), { imported: 0 })
     assert.equal(await s.importNote(), null)
   })
+
+  // ---- S1e, ready-list rows (ported onto the storage when the branches were combined, 2026-12-10) ----
+  const row = (id, hex = '0123456789ab', o = {}) => ({ words: `Job ${id}`, byName: `the ready list (${id})`, key: `ready:${id}:${hex}`, openKey: `ready:${id}`, ...o })
+
+  test(`${kind}: S1e: a ready-list row is filed once — its key once ever, its row one open request at a time — and kept for a second hub`, async (t) => {
+    const { s, storage } = await open(t)
+    const a = await s.file(row('R5'))
+    assert.equal(a.key, 'ready:R5:0123456789ab'); assert.equal(a.openKey, 'ready:R5')
+    await code(s.file(row('R5')), 'conflict')
+    await code(s.file(row('R5', 'ffffffffffff')), 'conflict') // still open
+    await assert.rejects(s.file(row('R5')), /request 1/)
+    assert.equal((await s.list()).length, 1)
+    await s.withdraw(1, { by: 'The owner' })
+    await code(s.file(row('R5')), 'conflict') // that key, never again
+    assert.equal((await s.file(row('R5', 'ffffffffffff'))).n, 2) // the row changed: filed afresh
+    const plain = await s.file({ words: 'a person\'s', byName: 'Sam' })
+    assert.equal(plain.key, null); assert.equal(plain.openKey, null)
+    await code(s.file({ words: 'x', byName: 'y', key: 'bad key with spaces' }), 'invalid')
+    const again = new RequestStore({ storage, project: 'demo' }) // another hub on the same storage
+    await code(again.file(row('R5', 'ffffffffffff')), 'conflict')
+    assert.equal((await again.byKey('ready:R5:0123456789ab')).state, 'withdrawn')
+    assert.equal(await again.byKey('ready:R5:000000000000'), null)
+    // another project's row of the same name is its own
+    assert.equal((await new RequestStore({ storage, project: 'other' }).file(row('R5'))).n, 1)
+  })
+
+  test(`${kind}: S1e on the storage: two hubs filing one row at once — one files, the other is a conflict; the same for an edited row`, async (t) => {
+    const { s, storage } = await open(t)
+    const hubs = [s, new RequestStore({ storage, project: 'demo' }), new RequestStore({ storage, project: 'demo' })]
+    for (let i = 0; i < 8; i++) {
+      const out = await Promise.allSettled(hubs.map((h, j) => h.file(row(`R${i}`, `${j}`.repeat(12)))))
+      assert.equal(out.filter((o) => o.status === 'fulfilled').length, 1, `round ${i}`)
+      for (const o of out.filter((x) => x.status === 'rejected')) assert.ok(o.reason instanceof RequestError && o.reason.code === 'conflict', String(o.reason))
+    }
+    // the same words at once: one
+    const same = await Promise.allSettled(hubs.map((h) => h.file(row('R9'))))
+    assert.equal(same.filter((o) => o.status === 'fulfilled').length, 1)
+    // an edited row replaced by two hubs at once: one replacement, the old one withdrawn once
+    const old = (await s.list()).find((r) => r.openKey === 'ready:R9')
+    const rep = await Promise.allSettled(hubs.map((h, j) => h.fileReplacing(old.n, row('R9', `e${j}`.repeat(6)), 'edited', { expectKey: old.key })))
+    assert.equal(rep.filter((o) => o.status === 'fulfilled').length, 1, JSON.stringify(rep.map((o) => o.reason?.message)))
+    const open9 = (await s.list()).filter((r) => r.openKey === 'ready:R9' && r.state !== 'withdrawn')
+    assert.equal(open9.length, 1)
+    assert.equal((await s.get(old.n)).updates.filter((u) => u.state === 'withdrawn').length, 1)
+  })
+
+  test(`${kind}: S1e on the storage: a filing cut off midway holds its row only for the grace; a late write after a takeover is withdrawn`, async (t) => {
+    const c = clock(); const { s, storage } = await open(t, { clock: c })
+    // a hub reserved R1's row and died before writing its request
+    const { createHash } = await import('node:crypto')
+    const rid = (kind, key) => `${kind}:${createHash('sha256').update(`demo\n${key}`).digest('hex').slice(0, 40)}`
+    await storage.collection('reqopen').insert({ id: rid('reqopen', 'ready:R1'), project: 'demo', key: 'ready:R1', request: 'req_00000000dead', at: c.now().toISOString(), stored: false })
+    await code(s.file(row('R1')), 'conflict')
+    assert.deepEqual(await s.list(), []) // nothing half-filed: its key reservation given back
+    c.hours(0.1) // past the grace
+    const r = await s.file(row('R1'))
+    assert.equal(r.state, 'filed')
+    assert.equal((await storage.collection('reqopen').get(rid('reqopen', 'ready:R1'))).request, r.id)
+    assert.equal((await storage.collection('reqopen').get(rid('reqopen', 'ready:R1'))).stored, true)
+    assert.equal((await storage.collection('reqkey').get(rid('reqkey', 'ready:R1:0123456789ab'))).stored, true)
+    // a slow hub's write lands after another hub took its row over (its grace ran out meanwhile): its copy is withdrawn
+    const other = await s.file({ words: 'the other hub\'s', byName: 'x' })
+    const reqs = storage.collection('requests'), insert = reqs.insert.bind(reqs)
+    reqs.insert = async (doc) => {
+      reqs.insert = insert
+      const open2 = storage.collection('reqopen'), d = await open2.get(rid('reqopen', 'ready:R2'))
+      const { v, ...body } = d
+      await open2.update(d.id, v, { ...body, request: other.id, stored: true })
+      return insert(doc)
+    }
+    await assert.rejects(s.file(row('R2')), (e) => e instanceof RequestError && e.code === 'conflict' && /Another hub/.test(e.message))
+    const late = await s.byKey('ready:R2:0123456789ab')
+    assert.equal(late.state, 'withdrawn'); assert.match(late.updates.at(-1).words, /same time/)
+  })
+
+  test(`${kind}: S1e on the storage: a replacement whose new request cannot be written puts the old one back as it was`, async (t) => {
+    const { s, storage } = await open(t)
+    const old = await s.file(row('R3'))
+    await s.claim(old.n, { machine: 'bench' })
+    // the counter fails once the withdrawal is written: the new request is never written
+    const next = storage.next.bind(storage)
+    let cut = true
+    storage.next = async (name) => { if (cut) { cut = false; throw new StorageError('down', 'gone') } return next(name) }
+    await code(s.fileReplacing(old.n, row('R3', 'ffffffffffff'), 'edited', { working: true }), 'broken')
+    storage.next = next
+    const back = await s.get(old.n)
+    assert.equal(back.state, 'working'); assert.equal(back.claim.machine, 'bench'); assert.equal(back.updates.at(-1).state, 'working')
+    // the row and the new words are free again: the replacement goes through on the next try
+    const n = await s.fileReplacing(old.n, row('R3', 'ffffffffffff'), 'edited', { working: true })
+    assert.equal(n.openKey, 'ready:R3'); assert.equal((await s.get(old.n)).state, 'withdrawn')
+    // a replacement checks the words it was decided on: one that moved meanwhile is never withdrawn
+    await code(s.fileReplacing(n.n, row('R3', 'eeeeeeeeeeee'), 'edited', { expectKey: 'ready:R3:000000000000' }), 'conflict')
+    assert.equal((await s.get(n.n)).state, 'filed')
+    // and the caller's own check, inside the compare-and-set
+    await assert.rejects(s.fileReplacing(n.n, row('R3', 'eeeeeeeeeeee'), 'edited', { check: () => { throw new Error('not yours') } }), /not yours/)
+    assert.equal((await s.get(n.n)).state, 'filed')
+    assert.equal(await s.byKey('ready:R3:eeeeeeeeeeee'), null)
+    assert.equal((await s.file(row('R4'))).state, 'filed') // nothing else held
+  })
+
+  test(`${kind}: S1e review 1: a row on an open question is filed already stopped for the owner — no runner can claim it; sent back once it closes`, async (t) => {
+    const { s } = await open(t)
+    const r = await s.file(row('R3', undefined, { waiting: 'Row R3 names Q5, open in the register.', waitsOn: ['Q5'] }))
+    assert.equal(r.state, 'blocked'); assert.equal(r.stop.for, 'owner'); assert.equal(r.stop.why, 'waiting')
+    assert.match(r.updates.at(-1).words, /names Q5/)
+    await code(s.claim(1, { machine: 'bench' }), 'conflict')
+    await code(s.refile(1, { words: 'again' }), 'conflict') // the owner's: not the runner's to move
+    assert.equal((await s.refile(1, { words: 'Q5 is closed', questionClosed: true })).state, 'filed')
+    const q = await s.file({ words: 'other', byName: 'Sam' })
+    await s.claim(q.n, { machine: 'bench' }); await s.report(q.n, { state: 'blocked', words: 'Which colour?', stop: { for: 'owner' } })
+    await code(s.refile(q.n, { words: 'x', questionClosed: true }), 'conflict') // a session's own question is never moved by that door
+    await code(s.file({ words: 'x', byName: 'y', waiting: 42 }), 'invalid')
+  })
+
+  test(`${kind}: S1e review 2: the mark a closed question sends back is the hub's own (waitsOn) — a report's stop can never pass for it`, async (t) => {
+    const { s, storage } = await open(t)
+    const r = await s.file(row('R3', undefined, { waiting: 'Row R3 names Q5.', waitsOn: ['Q5'] }))
+    assert.deepEqual(r.waitsOn, ['Q5'])
+    await code(s.file({ words: 'x', byName: 'y', waiting: 'w', waitsOn: ['not a question'] }), 'invalid')
+    await code(s.file({ words: 'x', byName: 'y', waitsOn: ['Q1'] }), 'invalid') // the mark goes with a stop
+    const t4 = await s.file(row('R4'))
+    await s.claim(t4.n, { machine: 'bench' })
+    await s.report(t4.n, { state: 'blocked', words: 'Which colour? I wait.', stop: { for: 'owner', why: 'waiting' }, waitsOn: ['Q9'] })
+    assert.equal((await s.get(t4.n)).waitsOn ?? null, null) // a report cannot set it
+    await code(s.refile(t4.n, { words: 'x', questionClosed: true }), 'conflict')
+    assert.equal((await s.refile(r.n, { words: 'Q5 closed', questionClosed: true })).waitsOn, null) // refiled, the mark is cleared
+    const u = await s.file(row('R6'))
+    await s.claim(u.n, { machine: 'bench' })
+    const w = await s.waitOn(u.n, { waitsOn: ['Q2'], words: 'Row R6 names Q2.' })
+    assert.equal(w.state, 'blocked'); assert.deepEqual(w.waitsOn, ['Q2']); assert.equal(w.claim, null); assert.deepEqual([w.stop.for, w.stop.why], ['owner', 'waiting'])
+    assert.deepEqual((await new RequestStore({ storage, project: 'demo' }).get(u.n)).waitsOn, ['Q2']) // stored
+  })
+
+  test(`${kind}: S1e review 2: an edited row's new words are filed and the old request withdrawn together — or neither`, async (t) => {
+    const { s } = await open(t)
+    const old = await s.file(row('R3'))
+    await code(s.fileReplacing(old.n, row('R3', 'ffffffffffff', { words: '   ' }), 'edited'), 'invalid')
+    assert.equal((await s.get(old.n)).state, 'filed') // not withdrawn
+    await code(s.fileReplacing(old.n, row('R3', undefined, { words: 'x', byName: 'y' }), 'edited'), 'conflict') // those words were filed
+    assert.equal((await s.get(old.n)).state, 'filed')
+    const n = await s.fileReplacing(old.n, row('R3', 'ffffffffffff', { words: 'Job R3, edited' }), 'Its row R3 was edited on main.')
+    assert.equal(n.n, 2); assert.equal((await s.get(old.n)).state, 'withdrawn'); assert.match((await s.get(old.n)).updates.at(-1).words, /edited on main/)
+  })
+
+  test(`${kind}: S1e review 3 (pA): the hub's mark lives only on its own waiting stop — any other move drops it, so a session's question is never sent back`, async (t) => {
+    const c = clock(); const { s } = await open(t, { clock: c })
+    const r = await s.file(row('R3', undefined, { waiting: 'Row R3 names Q5.', waitsOn: ['Q5'] }))
+    await s.report(r.n, { state: 'blocked', words: 'try again later', stop: { for: 'runner', why: 'later' } })
+    assert.equal((await s.get(r.n)).waitsOn, null)
+    c.hours(0.2); await s.tidy()
+    assert.equal((await s.get(r.n)).state, 'filed'); assert.equal((await s.get(r.n)).waitsOn, null)
+    await s.claim(r.n, { machine: 'm1' })
+    await s.report(r.n, { state: 'blocked', words: 'Which colour should it be? I need the owner.', stop: { for: 'owner', why: 'asked' } })
+    await code(s.refile(r.n, { words: 'Q5 closed on main', questionClosed: true }), 'conflict')
+    const r2 = await s.file(row('R4', undefined, { waiting: 'Row R4 names Q6.', waitsOn: ['Q6'] }))
+    await s.report(r2.n, { state: 'working', words: 'owner nudged it' })
+    assert.equal((await s.get(r2.n)).waitsOn, null)
+    const r3 = await s.file(row('R5', undefined, { waiting: 'Row R5 names Q6.', waitsOn: ['Q6'] }))
+    assert.deepEqual((await s.waitOn(r3.n, { waitsOn: ['Q7'], words: 'Row R5 names Q7.' })).waitsOn, ['Q7'])
+    await code(s.waitOn(r.n, { waitsOn: ['Q7'], words: 'x' }), 'conflict') // a session's own stop is not the hub's to re-mark
+  })
+
+  test(`${kind}: S1e review 4: a request that reaches ready ends its run of "later" stops`, async (t) => {
+    const c = clock(); const { s } = await open(t, { clock: c })
+    const r = await s.file({ words: 'Job', byName: 'x' })
+    await s.claim(r.n, { machine: 'm' }); await s.report(r.n, { state: 'blocked', words: 'later', stop: { for: 'runner', why: 'later' }, onlyFrom: ['working'] })
+    assert.ok((await s.get(r.n)).stop.since)
+    c.hours(0.2); await s.refile(r.n, { words: 'again' }); await s.claim(r.n, { machine: 'm' })
+    await s.report(r.n, { state: 'ready', words: 'done', commit: 'a'.repeat(40) })
+    assert.equal((await s.get(r.n)).stop?.since, undefined)
+  })
+
+  test(`${kind}: S1e review 5: a request whose session has started is marked so; an edit on main is noted on it once, never withdrawn`, async (t) => {
+    const { s } = await open(t)
+    const r = await s.file(row('R3'))
+    await code(s.started(r.n), 'conflict') // only a claimed one starts
+    await s.claim(r.n, { machine: 'm' })
+    assert.ok((await s.started(r.n)).startedAt)
+    await s.report(r.n, { state: 'blocked', words: 'Which colour?', stop: { for: 'owner', why: 'asked' } })
+    const noted = await s.noteEdited(r.n, { key: 'ready:R3:ffffffffffff', words: 'Its row R3 was edited on main since this session ran.' })
+    assert.equal(noted.state, 'blocked'); assert.equal(noted.editedOnMain, 'ready:R3:ffffffffffff'); assert.deepEqual(noted.stop.why, 'asked')
+    assert.match(noted.updates.at(-1).words, /edited on main/)
+    await code(s.noteEdited(r.n, { key: 'ready:R3:ffffffffffff', words: 'again' }), 'conflict') // once for those words
+    await code(s.fileReplacing(r.n, row('R3', 'ffffffffffff', { words: 'new', byName: 'x' }), 'edited'), 'conflict') // a session ran: never replaced
+    assert.equal(await s.byKey('ready:R3:ffffffffffff'), null) // and nothing of it reserved
+    await s.report(r.n, { state: 'working', words: 'the owner answered' })
+    assert.ok((await s.get(r.n)).startedAt) // kept: its branch may be out there
+    // review 7: cleared only from the mark the caller began with
+    assert.equal(await s.clearEdited(r.n, { words: 'back', mark: 'ready:R3:000000000000' }), null)
+    assert.equal((await s.get(r.n)).editedOnMain, 'ready:R3:ffffffffffff')
+    assert.equal((await s.clearEdited(r.n, { words: 'back', mark: 'ready:R3:ffffffffffff' })).editedOnMain, null)
+    await code(s.clearEdited(r.n, { words: 'back' }), 'conflict') // no mark on record
+  })
+
+  test(`${kind}: S1e on the storage: a stored request with a bad row field is broken; the import keeps the fields and reserves the rows`, async (t) => {
+    const { s, storage } = await open(t)
+    const r = await s.file(row('R1'))
+    const c = storage.collection('requests'); const { v, ...body } = await c.get(r.id)
+    await c.update(r.id, v, { ...body, waitsOn: ['not a question'] })
+    await code(s.get(r.id), 'broken')
+    // import: a file from an S1e hub of before, with its rows
+    const other = new RequestStore({ storage, project: 'imp' })
+    const file = oldFile([
+      { ...oldRequest(1, 'withdrawn'), key: 'ready:R2:0123456789ab', openKey: 'ready:R2', waitsOn: null, startedAt: null, editedOnMain: null },
+      { ...oldRequest(2, 'blocked'), key: 'ready:R2:ffffffffffff', openKey: 'ready:R2', stop: { for: 'owner', why: 'waiting', words: 'w', at: '2026-12-09T10:00:00.000Z' }, waitsOn: ['Q5'], startedAt: '2026-12-09T10:00:00.000Z', editedOnMain: 'ready:R2:eeeeeeeeeeee' },
+    ])
+    assert.deepEqual(await importRequests({ storage, project: 'imp', file }), { imported: 2 })
+    const two = await other.get(2)
+    assert.deepEqual([two.key, two.openKey, two.waitsOn, two.startedAt, two.editedOnMain], ['ready:R2:ffffffffffff', 'ready:R2', ['Q5'], '2026-12-09T10:00:00.000Z', 'ready:R2:eeeeeeeeeeee'])
+    await code(other.file(row('R2', '0123456789ab')), 'conflict') // its words, filed once ever
+    await code(other.file(row('R2', 'dddddddddddd')), 'conflict') // its row, held by request 2
+    // a file whose row another request holds in the storage is left for a person
+    const held = oldFile([{ ...oldRequest(1, 'filed', 'req_0000000000aa'), key: 'ready:R7:0123456789ab', openKey: 'ready:R7' }])
+    for (let i = 0; i < 3; i++) await storage.next('requests:held') // its own request numbered past the file's
+    const mine = await new RequestStore({ storage, project: 'held' }).file(row('R7', 'ffffffffffff'))
+    assert.equal(mine.n, 4)
+    const out = await importRequests({ storage, project: 'held', file: held })
+    assert.match(out.skipped ?? '', /ready-list row .* request 4/)
+    assert.ok(existsSync(held))
+    assert.equal(await new RequestStore({ storage, project: 'held' }).byKey('ready:R7:0123456789ab'), null) // its key given back
+  })
 }
 
 test('files: requests are kept across a reopen of the folder', async () => {

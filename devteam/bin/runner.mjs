@@ -15,15 +15,18 @@ import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
-import { runnerSettings, worktreeFor, startSession } from '../src/launch.mjs'
-import { runnerStalled } from '../src/runnerRules.mjs'
+import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn } from '../src/launch.mjs'
+import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
 import { prBodyFile } from '../src/session.mjs'
+import { readReady } from '../src/readyList.mjs'
+import { fetchOrigin } from '../src/board.mjs'
+import { stopTree, startOf } from '../src/procTree.mjs'
 
 const say = (m) => process.stderr.write(`[goblinworks runner] ${m}\n`)
 const quit = (m) => { say(m); process.exit(2) }
 const env = process.env
 const hubUrl = env.GOBLIN_RUNNER_HUB, token = env.GOBLIN_RUNNER_TOKEN
-if (!hubUrl || !/^https?:\/\/[^/@]+/.test(hubUrl)) quit('GOBLIN_RUNNER_HUB: the hub\'s http(s) address, with no user or password in it.')
+if (!hubAddressOk(hubUrl)) quit('GOBLIN_RUNNER_HUB: the hub\'s http(s) address — scheme, host and port only, no user or password in it.')
 if (!token || !/^gw_[0-9a-f]{12}_[\w-]{32}$/.test(token)) quit('GOBLIN_RUNNER_TOKEN: this machine\'s runner token (devteam/bin/hub.mjs token issue … --runner <machine>).')
 const projects = String(env.GOBLIN_RUNNER_PROJECTS ?? '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => {
   const m = /^([a-z0-9][a-z0-9-]{0,47})=(.+)$/.exec(s)
@@ -54,16 +57,24 @@ const hub = {
   list: async (p) => ok(await call('GET', `${P(p)}/requests`)).requests,
   claim: (p, n) => call('POST', `${P(p)}/requests/${n}/claim`, {}),
   report: (p, id, body) => call('POST', `${P(p)}/requests/${id}/report`, body),
+  // a ready-list row, named by its id: the hub reads its words from main (api.mjs fileRow)
+  fileRow: (p, row) => call('POST', `${P(p)}/requests`, { row }),
+  rowCheck: (p, n) => call('POST', `${P(p)}/requests/${n}/row-check`, {}),
   tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused })),
 }
 
 // ── this machine ──
 const run = (cwd, cmd, args, timeout = 60_000) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] }); return r.status === 0 ? r.stdout.trim() : null }
-const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 const TICKS = 100
+/**
+ * origin fetched at most every five minutes, in the background (a timeout, never blocking the loop): the runner's
+ * settings and the ready list are read from origin's main. Unreachable: said once, and the last-fetched main is used.
+ */
+const FETCH_EVERY = 5 * 60_000
+const fetchSoon = (dir) => { fetchOrigin(dir, { every: FETCH_EVERY, log: say }).catch((e) => say(`${dir}: fetching origin: ${e.message}`)) }
 const bootMs = (() => { try { return Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))[1]) * 1000 } catch { return null } })()
 
-/** The build sessions running in this runner's worktrees: per worktree, its process group's leader (the session). */
+/** Per worktree, whether any process works in it (a worktree in use is never cleared). Sessions themselves are the runner's records. */
 function liveSessions(root) {
   const out = new Map()
   let pids = []
@@ -92,10 +103,9 @@ function folders(root) {
     let names = []; try { names = readdirSync(join(root, p.name)).filter((x) => /^request-\d+$/.test(x)) } catch { continue }
     for (const name of names) {
       const dir = join(root, p.name, name)
-      const clean = run(dir, 'git', ['status', '--porcelain']) === ''
-      const unpushed = run(dir, 'git', ['rev-list', '--count', 'HEAD', '--not', '--remotes'])
+      const settled = unsavedIn(dir, { pushed: true }) === '' // git-ignored files count too (review 1), but not what is made again
       const bytes = Number((run(dir, 'du', ['-sb', '.'], 120_000) ?? '0').split(/\s/)[0]) || 0
-      out.push({ name: `${p.name}/${name}`, project: p.name, dir, running: live.some((s) => s.project === p.name && `request-${s.n}` === name), settled: clean && unpushed === '0', bytes, at: statSync(dir).mtimeMs })
+      out.push({ name: `${p.name}/${name}`, project: p.name, dir, running: live.some((s) => s.project === p.name && `request-${s.n}` === name), settled, bytes, at: statSync(dir).mtimeMs })
     }
   }
   return out
@@ -112,20 +122,27 @@ const sys = {
   folders,
   removeFolder: (project, f) => {
     const repo = projects.find((p) => p.name === project).dir
-    if (run(f.dir, 'git', ['status', '--porcelain']) !== '' || run(f.dir, 'git', ['rev-list', '--count', 'HEAD', '--not', '--remotes']) !== '0') return // looked again: never unsaved work
+    if (unsavedIn(f.dir, { pushed: true }) !== '' || liveSessions(root).some((s) => s.project === project && `${project}/request-${s.n}` === f.name)) return // looked again: never unsaved work, never one in use
     execFileSync('git', ['worktree', 'remove', '--force', f.dir], { cwd: repo, timeout: 120_000, stdio: 'ignore' })
     say(`cleared ${f.name} for disk`)
   },
-  runnerSettings, worktreeFor,
+  trees: (root) => projects.flatMap((p) => { try { return readdirSync(join(root, p.name)).map((x) => /^request-(\d+)$/.exec(x)).filter(Boolean).map((m) => ({ project: p.name, n: Number(m[1]) })) } catch { return [] } }),
+  runnerSettings: (dir) => { fetchSoon(dir); return runnerSettings(dir) }, // from origin's main: fetched now and then
+  worktreeFor,
+  identity: (dir, settings) => gitIdentity(dir, settings),
+  procStart: startOf,
+  logAt: (file) => { try { return file ? statSync(file).mtimeMs : 0 } catch { return 0 } },
+  readyList: async (dir) => readReady(dir, { fetchEvery: FETCH_EVERY, log: say }), // the fetch shared with fetchSoon's
   startSession: (o) => { mkdirSync(dirname(o.log), { recursive: true }); mkdirSync(join(stateDir, 'bodies'), { recursive: true }); return startSession(o) },
-  liveSessions, alive,
-  stop: (pid) => { try { process.kill(-pid, 'SIGTERM') } catch { /* gone */ } setTimeout(() => { try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ } }, 15_000).unref() },
+  // the session and every process under it, each process group, each only while still the same process (src/procTree.mjs)
+  stop: (pid, start) => { stopTree(pid, start).then((r) => { if (!r.stopped) say(`process ${pid} was already gone (or is another process now): nothing stopped`) }, (e) => say(`stopping ${pid}: ${e.message}`)) },
   sessionDeps: (project, job, log) => {
     const repo = projects.find((p) => p.name === project).dir
     return {
       tail: async () => tail(log ?? latestLog(project, job.n)),
       pushedSha: async () => (run(repo, 'git', ['ls-remote', 'origin', `refs/heads/${job.branch}`]) ?? '').split(/\s/)[0] || null,
       pullCount: async () => { const out = run(repo, 'gh', ['pr', 'list', '--head', job.branch, '--state', 'all', '--json', 'number']); try { return out === null ? null : JSON.parse(out).length } catch { return null } },
+      newestPull: async () => { const out = run(repo, 'gh', ['pr', 'list', '--head', job.branch, '--state', 'all', '--limit', '1', '--json', 'number,state']); try { const [p] = JSON.parse(out); return p && Number.isSafeInteger(p.number) ? { number: p.number, state: String(p.state).toUpperCase() } : null } catch { return null } },
       savedBody: async () => { try { return readFileSync(join(stateDir, 'bodies', project, prBodyFile(job.n)), 'utf8') } catch { return null } },
       openPull: async ({ branch, base, title, body }) => {
         const url = execFileSync('gh', ['pr', 'create', '--head', branch, '--base', base, '--title', title, '--body', body], { cwd: repo, encoding: 'utf8', timeout: 60_000 }).trim().split('\n').at(-1)

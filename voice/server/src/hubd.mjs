@@ -205,7 +205,7 @@ async function requestsApi() {
       const project = files.readProjects(f.projects).find(x => x.name === p)
       if (!project?.dir) return null
       if (!answers.has(p)) answers.set(p, new AnswerStore({ storage, project: p }))
-      return { read: () => readBoard(project.dir, { fresh: 2000 }), answers: answers.get(p) }
+      return { read: (o) => readBoard(project.dir, { fresh: 2000, ...o }), answers: answers.get(p) } // o: { waitFetchMs } (a row check)
     },
     log,
   })

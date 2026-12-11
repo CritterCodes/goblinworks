@@ -125,6 +125,30 @@ test('a stop not for the owner, untouched a week, is set aside — never left on
   assert.deepEqual(plan.map((a) => [a.n, a.do]), [[10, 'setAside'], [11, 'setAside']])
 })
 
+test('S1e review 2: a stop for "later" (the ready list could not be read) is tried again after ten minutes, never counted, set aside after a week', () => {
+  const plan = stopsToTidy([
+    blocked(20, stop({ why: 'later' }), { updatedAt: ago(0.1) }),     // six minutes: not yet
+    blocked(21, stop({ why: 'later' }), { updatedAt: ago(0.25) }),    // fifteen: again
+    blocked(22, { ...stop({ why: 'later' }), retried: 9 }, { updatedAt: ago(1) }), // never counted toward setting aside
+    blocked(23, stop({ why: 'later' }), { updatedAt: ago(24 * 8) }),
+  ], { requests: [], pulls: [] }, now)
+  assert.deepEqual(plan.map((a) => [a.n, a.do]), [[21, 'refile'], [22, 'refile'], [23, 'setAside']])
+  assert.equal(stopWhen(stop({ why: 'later' }), { for: 'runner', why: 'later' }, 'again', now.toISOString()).retried, 0)
+})
+
+test('S1e review 3: "set aside after a week" counts from the first "later" stop of a run of them, not the last', () => {
+  const t8 = ago(24 * 8).toISOString()
+  const first = stopWhen(null, { for: 'runner', why: 'later' }, 'x', t8)
+  assert.equal(first.since, t8)
+  const again = stopWhen(first, { for: 'runner', why: 'later' }, 'x', new Date(Date.parse(t8) + 12 * 60_000).toISOString())
+  assert.equal(again.since, t8) // the stop before was "later": the same run
+  const late = stopWhen({ ...first, at: ago(48).toISOString() }, { for: 'runner', why: 'later' }, 'x', ago(1).toISOString())
+  assert.equal(late.since, t8) // review 4: however long between tries, still the same run
+  assert.equal(stopWhen(null, { for: 'runner', why: 'other' }, 'x', t8).since, undefined)
+  const plan = stopsToTidy([blocked(30, { ...stop({ why: 'later' }), since: t8, at: ago(0.3) }, { updatedAt: ago(0.3) })], { requests: [], pulls: [] }, now)
+  assert.deepEqual(plan.map((a) => [a.n, a.do]), [[30, 'setAside']])
+})
+
 test('each stop has its badge; the owner\'s says it needs him', () => {
   assert.match(stopBadge(blocked(1, stop({ for: 'owner', why: 'asked' }))), /needs your answer/)
   assert.equal(stopBadge(blocked(1, stop({ for: 'waiting', why: 'waiting', onRequest: 5 }))), 'Waiting on request 5')
@@ -235,4 +259,29 @@ test('review 2 nits: no undefined in the status, unknown pulls keep it open, an 
   assert.equal(closesWithoutPull({ id: 'r', n: 1, state: 'ready', updatedAt: ago(5), updates: [] }, {}, now), null)
   assert.equal(leftPullPlan({ id: '', pushed: 'a', pulls: 0, body: 'Request: ' }).do, 'cannot')
   assert.equal(leftPullPlan({ pushed: 'a', pulls: 0, body: 'Request: ' }).do, 'cannot')
+})
+
+test('S1e review 4 (pF): a run of "later" stops is a run by what happened, not by the clock — set aside a week after the first', () => {
+  const H = 3_600_000, t0 = Date.parse('2026-12-01T00:00:00Z')
+  let s = null, t = t0, aside = null
+  for (let i = 0; i < 400 && aside === null; i++) { // each try 70 minutes after the last (another request's session ran between): still one run
+    s = stopWhen(s, { for: 'runner', why: 'later' }, 'x', new Date(t).toISOString())
+    const plan = stopsToTidy([{ id: 'x', n: 1, state: 'blocked', stop: s, updatedAt: s.at, updates: [] }], { requests: [], pulls: [] }, new Date(t + 15 * 60_000))
+    if (plan[0]?.do === 'setAside') aside = (t - t0) / (24 * H)
+    t += 70 * 60_000
+  }
+  assert.ok(aside !== null && aside >= 6.9 && aside <= 7.1, `set aside after ${aside} days`)
+  const back = stopWhen(stopWhen(null, { for: 'runner', why: 'later' }, 'x', new Date(t0).toISOString()), { for: 'runner', why: 'later' }, 'x', new Date(t0 - 24 * H).toISOString())
+  assert.equal(back.since, new Date(t0).toISOString()) // the clock stepped back: the run's start stays
+  const other = stopWhen({ ...back, why: 'other' }, { for: 'runner', why: 'later' }, 'x', new Date(t0 + H).toISOString())
+  assert.equal(other.since, new Date(t0 + H).toISOString()) // after a different stop: a new run
+  const noSince = stopWhen({ for: 'runner', why: 'later', at: new Date(t0).toISOString() }, { for: 'runner', why: 'later' }, 'x', new Date(t0 + H).toISOString())
+  assert.equal(noSince.since, new Date(t0 + H).toISOString()) // a "later" whose run ended (it reached ready): a new run
+})
+
+test('S1e review 6: a request whose row was edited on main after its session ran says so in its status — where the owner reads before shipping', () => {
+  const r = req({ state: 'ready', commit: 'abc1234def', editedOnMain: 'ready:R5:ffffffffffff', openKey: 'ready:R5' })
+  assert.match(statusText([r]), /its row was edited on main since its session ran/)
+  assert.match(requestText(r), /Its row was edited on main since its session ran: what is built is the old words\./)
+  assert.doesNotMatch(statusText([req({ state: 'ready' })]), /edited on main/)
 })

@@ -19,9 +19,18 @@
 // Before S1f a project's requests were one JSON file in the hub's state folder; `importRequests` copies such a file in
 // once (the hub calls it when it opens a project) and renames it requests.json.imported.
 //
+// Ready-list rows (S1e; carried onto the storage when the branches were combined, 2026-12-10): a request may be filed
+// under a `key` (a row's words: filed once ever) and an `openKey` (the row: one request at a time that is not shipped or
+// withdrawn). Both rules hold across hubs sharing one storage through reservation documents (devteam/README.md, "Ready-list
+// rows on the storage"): `reqkey` (one per key) and `reqopen` (one per row), each naming its request, inserted or taken
+// over by compare-and-set before the request is written, never deleted. A reservation naming a request that is missing
+// is a filing cut off midway: free once RESERVE_GRACE_MS have passed. Once the request is written its reservations are
+// marked `stored` (one more compare-and-set each), so a hub that took one over meanwhile is seen: the later copy is
+// withdrawn and the caller told it is a conflict.
+//
 // Limits: a request keeps its last MAX_UPDATES updates; finished requests stay (archiving them is for later).
 import { existsSync, renameSync, rmSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, createHash } from 'node:crypto'
 import { readState } from '../../harness/src/state.mjs'
 import { lockHolder } from './fileLock.mjs'
 import { mutate, StorageError, setNote, getNote } from './storage/index.mjs'
@@ -39,6 +48,10 @@ const MAX_NAME = 100
 const COMMIT = /^[0-9a-f]{7,64}$/i
 const MACHINE = /^[A-Za-z0-9][\w.-]{0,63}$/
 const REQ_ID = /^req_[0-9a-f]{12}$/
+const KEY = /^[\w.:-]{1,128}$/
+const QUESTION = /^Q[1-9]\d{0,8}$/
+/** How long a reservation naming a request not (yet) written holds: the filing hub may still be writing it. */
+export const RESERVE_GRACE_MS = 5 * 60_000
 
 const text = (v, max, what) => {
   if (typeof v !== 'string') fail('invalid', `${what}: words expected.`)
@@ -50,6 +63,8 @@ const iso = (d) => new Date(d).toISOString()
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
 const isState = (s) => typeof s === 'string' && STATES.includes(s)
 const word = (s) => (isState(s) ? STATE_WORD[s] : 'in a state this version does not know')
+/** The hub's question mark: a list of question ids (Q5), at least one. */
+const questionsIn = (v) => (Array.isArray(v) && v.length && v.length <= 50 && v.every((q) => typeof q === 'string' && QUESTION.test(q)) ? [...new Set(v)] : fail('invalid', 'waitsOn: the open questions it waits on (Q5, …).'))
 
 /** Why a stored request is not one this version reads — null when it is. */
 function entryProblem(r) {
@@ -64,6 +79,10 @@ function entryProblem(r) {
   if (r.stop !== null && (typeof r.stop !== 'object' || !stopGivenFrom(r.stop))) return 'bad stop'
   if (r.claim !== undefined && r.claim !== null && (typeof r.claim !== 'object' || !Number.isSafeInteger(r.claim.k) || r.claim.k < 1 || typeof r.claim.machine !== 'string')) return 'bad claim'
   if (r.claims !== undefined && (!Number.isSafeInteger(r.claims) || r.claims < 0)) return 'bad claims'
+  for (const k of ['key', 'openKey']) if (r[k] !== undefined && r[k] !== null && (typeof r[k] !== 'string' || !KEY.test(r[k]))) return `bad ${k}`
+  if (r.waitsOn !== undefined && r.waitsOn !== null && (!Array.isArray(r.waitsOn) || !r.waitsOn.length || !r.waitsOn.every((q) => typeof q === 'string' && QUESTION.test(q)))) return 'bad waitsOn'
+  if (r.startedAt !== undefined && r.startedAt !== null && (typeof r.startedAt !== 'string' || !Number.isFinite(Date.parse(r.startedAt)))) return 'bad startedAt'
+  if (r.editedOnMain !== undefined && r.editedOnMain !== null && (typeof r.editedOnMain !== 'string' || !KEY.test(r.editedOnMain))) return 'bad editedOnMain'
   return null
 }
 
@@ -76,7 +95,9 @@ async function guard(fn) {
 }
 // thrown inside a compare-and-set to leave the request as it is (a rule that no longer holds for a sweep: skipped)
 const SKIP = Symbol('skip')
-const INDEXES = [[['project', 1], ['state', 1], ['n', 1]], [['project', 1], ['n', 1]]]
+const INDEXES = [[['project', 1], ['state', 1], ['n', 1]], [['project', 1], ['n', 1]], [['project', 1], ['key', 1]]]
+const closed = (r) => r.state === 'shipped' || r.state === 'withdrawn'
+const filedAlready = (x) => fail('conflict', `It is filed already: request ${x.n} (${word(x.state)}).`)
 const strip = (r) => { const { v, project, ...rest } = r; return rest }
 
 export class RequestStore {
@@ -136,6 +157,8 @@ export class RequestStore {
     r.updates.push({ at, state, words })
     if (r.updates.length > MAX_UPDATES) r.updates.splice(0, r.updates.length - MAX_UPDATES)
     Object.assign(r, extra, { state, updatedAt: at }) // a stop is kept when it moves on: the same stop again is counted
+    r.waitsOn = extra.waitsOn ?? null // the hub's mark lives only on its own waiting stop: any other move drops it
+    if ((state === 'ready' || state === 'shipped') && r.stop && 'since' in r.stop) { r.stop = { ...r.stop }; delete r.stop.since } // a run of "later" stops ends
     if (state === 'filed' || state === 'withdrawn' || state === 'shipped') r.claim = null // the claim is over: its session's token with it
   }
 
@@ -160,22 +183,169 @@ export class RequestStore {
     return (await this.#inStates(['filed', 'shipping'], { sort: [['n', 1]] })).map(strip)
   }
 
-  /** Files a request: `words` what to build, `byName` who asked, `via` how it came (voice, phone, a runner…). */
-  async file({ words, byName, via = null }) {
+  /** The request filed under `key` (S1e: a ready-list row's words), in any state, or null. */
+  async byKey(key) {
+    if (typeof key !== 'string' || !KEY.test(key)) fail('invalid', 'key: letters, digits and . _ : - (up to 128).')
+    const { c } = await this.#parts()
+    const found = await guard(() => c.find({ where: { project: this.project, key }, limit: 2 }))
+    if (found.length > 1) fail('broken', `Two stored requests of ${this.project} are filed under ${key}; look at them.`)
+    return found.length ? strip(this.#checked(found[0])) : null
+  }
+
+  /**
+   * Files a request: `words` what to build, `byName` who asked, `via` how it came (voice, phone, a runner…). `key`: filed
+   * once ever under it; `openKey`: one request at a time that is not shipped or withdrawn (S1e: a ready-list row, so two
+   * runners never file one row twice — conflict names the request that has it). Both hold across hubs through the
+   * reservations (see the header). `waiting` and `waitsOn` (the hub's, S1e): filed already stopped for the owner, with
+   * those words, on those open questions — no runner can claim it until the hub sends it back once main has them closed.
+   * `waitsOn` is the hub's mark: no report sets or clears it.
+   */
+  async file(args) {
+    return this.#add(this.#checkNew(args))
+  }
+
+  /**
+   * An edited ready-list row (S1e review 2): the new words filed and the old request (`ref`, filed or stopped) withdrawn,
+   * saying `why` — both or neither, the new words checked before anything moves. `working`: the hub's row check may
+   * replace one just claimed, whose session has not started (its claim ends with it). `expectKey`: the words the caller
+   * saw the old request hold before its awaits; `check`: the caller's own rule (whose claim it is). Both are checked again
+   * with the rest inside the withdrawal's compare-and-set, so a request that moved meanwhile is never withdrawn. On the
+   * storage: the new key reserved, the row's reservation taken over from the old request, the old one withdrawn, then
+   * the new one written; if it cannot be written, the old one is put back as it was, and the reservations with it.
+   */
+  async fileReplacing(ref, args, why, { working = false, expectKey = undefined, check = null } = {}) {
+    const a = this.#checkNew(args)
+    const said = text(why, MAX_UPDATE_WORDS, 'Why it is withdrawn')
+    if (check !== null && typeof check !== 'function') fail('invalid', 'check: a function of the request.')
+    const rule = (old) => {
+      if (old.state !== 'filed' && old.state !== 'blocked' && !(working && old.state === 'working')) fail('conflict', `Request ${old.n} is ${word(old.state)}: the edit waits for it.`)
+      if (old.startedAt) fail('conflict', `Request ${old.n}'s session has run: it is never replaced (its branch was built on the old words).`)
+      if (a.openKey !== null && old.openKey !== a.openKey) fail('conflict', `Request ${old.n} does not hold that row.`)
+      if (expectKey !== undefined && (old.key ?? null) !== expectKey) fail('conflict', `Request ${old.n}'s words changed meanwhile; the edit waits for the next look.`)
+    }
+    const first = await this.get(ref)
+    rule(first) // said before anything is reserved; checked again inside the withdrawal
+    return this.#add(a, { replacing: { id: first.id, rule, why: said, check } })
+  }
+
+  #checkNew({ words, byName, via = null, key = null, openKey = null, waiting = null, waitsOn = null } = {}) {
     const by = text(byName, MAX_NAME, 'Who asked')
     const said = text(words, MAX_WORDS, 'What to build')
     const how = via === null || via === undefined || via === '' ? null : text(via, MAX_NAME, 'How it came')
+    for (const [k, v] of [['key', key], ['openKey', openKey]]) if (v !== null && (typeof v !== 'string' || !KEY.test(v))) fail('invalid', `${k}: letters, digits and . _ : - (up to 128).`)
+    const wait = waiting === null || waiting === undefined ? null : text(waiting, MAX_UPDATE_WORDS, 'What it waits on')
+    const marks = waitsOn === null || waitsOn === undefined ? null : questionsIn(waitsOn)
+    if (marks && !wait) fail('invalid', 'waitsOn goes with the words of its stop (waiting).')
+    return { by, said, how, key, openKey, wait, marks }
+  }
+
+  /**
+   * Writes a new request: its reservations first (its key, its row), then — when it replaces an old request — the old one
+   * withdrawn (its rule and the caller's check inside that compare-and-set), then its number and the request itself,
+   * then its reservations marked stored. A failure before the request is written undoes what was done (the old request
+   * put back, the reservations given back), by compare-and-set: what another hub moved meanwhile is left as it is.
+   */
+  async #add({ by, said, how, key, openKey, wait, marks }, { replacing = null } = {}) {
     const { storage, c } = await this.#parts()
     const id = `req_${randomBytes(6).toString('hex')}`
-    let n = null
-    for (let i = 0; i < 50 && n === null; i++) {
-      const k = await guard(() => storage.next(`requests:${this.project}`))
-      if (await holdNumber(storage, this.project, k, id)) n = k // else held already: the next one
+    const now = () => this.now().getTime()
+    const held = []
+    let withdrawn = null
+    let r
+    try {
+      if (key !== null) held.push(await reserve(storage, this.project, 'reqkey', key, id, { free: () => false, now }))
+      if (openKey !== null) held.push(await reserve(storage, this.project, 'reqopen', openKey, id, { free: (h) => closed(h) || h.id === replacing?.id, now }))
+      if (replacing) {
+        let before = null
+        const out = await guard(() => mutate(c, replacing.id, async (o) => {
+          this.#checked(o)
+          replacing.rule(o)
+          if (replacing.check) await replacing.check(strip(structuredClone(o)))
+          before = structuredClone(o)
+          this.#move(o, 'withdrawn', replacing.why, { withdrawnBy: by })
+          return o
+        }))
+        if (!out) fail('missing', 'There is no such request.')
+        withdrawn = { id: replacing.id, v: out.v, before }
+      }
+      let n = null
+      for (let i = 0; i < 50 && n === null; i++) {
+        const k = await guard(() => storage.next(`requests:${this.project}`))
+        if (await holdNumber(storage, this.project, k, id)) n = k // else held already: the next one
+      }
+      if (n === null) fail('broken', `No free number for a request of ${this.project}; look at its request_numbers.`)
+      const at = iso(this.now())
+      r = { id, project: this.project, n, byName: by, words: said, via: how, key, openKey, waitsOn: null, startedAt: null, editedOnMain: null, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
+      if (wait) { r.stop = stopWhen(null, { for: 'owner', why: 'waiting' }, wait, at); r.state = 'blocked'; r.updates.push({ at, state: 'blocked', words: wait }); r.waitsOn = marks }
+      r = await guard(() => c.insert(r))
+    } catch (e) {
+      if (withdrawn) await putBack(c, withdrawn).catch(() => {})
+      for (const h of held.reverse()) await release(storage, h).catch(() => {})
+      throw e
     }
-    if (n === null) fail('broken', `No free number for a request of ${this.project}; look at its request_numbers.`)
-    const at = iso(this.now())
-    const r = { id, project: this.project, n, byName: by, words: said, via: how, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
-    return strip(await guard(() => c.insert(r)))
+    // its reservations marked stored: one another hub took over meanwhile (this filing outlived the grace) wins
+    for (const h of held) {
+      if (await confirm(storage, h)) continue
+      await guard(() => mutate(c, id, async (x) => { this.#move(x, 'withdrawn', 'Another hub filed the same row at the same time; this copy is withdrawn.', { withdrawnBy: null }); return x }))
+      fail('conflict', 'Another hub filed it at the same time; its request stands.')
+    }
+    return strip(r)
+  }
+
+  /**
+   * S1e review 5: the hub marks that a request's session is starting (its row check said go). Kept for good: a session
+   * that ran may have pushed a branch or opened a pull request, so its request is never replaced by an edited row.
+   */
+  async started(ref, { check = null } = {}) {
+    return this.#change(ref, (r) => {
+      if (r.state !== 'working') fail('conflict', `It is ${word(r.state)}: only a claimed one starts.`)
+      if (!r.startedAt) r.startedAt = iso(this.now())
+    }, check)
+  }
+
+  /**
+   * S1e reviews 5–6: a ready row edited on main after its request's session ran — the request is left as it is, in any
+   * open state, with a note for the owner, once for each set of new words (`key`). Its state, stop and time are not changed.
+   */
+  async noteEdited(ref, { key, words, check = null } = {}) {
+    if (typeof key !== 'string' || !KEY.test(key)) fail('invalid', 'key: the edited row\'s key.')
+    const said = text(words, MAX_UPDATE_WORDS, 'The note')
+    return this.#change(ref, (r) => {
+      if (r.editedOnMain === key) fail('conflict', `Request ${r.n} has been told of that edit already.`)
+      r.updates.push({ at: iso(this.now()), state: r.state, words: said })
+      if (r.updates.length > MAX_UPDATES) r.updates.splice(0, r.updates.length - MAX_UPDATES)
+      r.editedOnMain = key
+    }, check)
+  }
+
+  /**
+   * S1e review 7: the row is back to the words its request was built on — the edit's mark cleared, saying so. `mark`: the
+   * mark the caller began with (the row check); one changed meanwhile came from a newer read and is kept (null returned).
+   */
+  async clearEdited(ref, { words, mark = undefined, check = null } = {}) {
+    const said = text(words, MAX_UPDATE_WORDS, 'The note')
+    return this.#change(ref, (r) => {
+      if (mark !== undefined && (r.editedOnMain ?? null) !== mark) throw SKIP
+      if (!r.editedOnMain) fail('conflict', `Request ${r.n} has no edit on record.`)
+      r.updates.push({ at: iso(this.now()), state: r.state, words: said })
+      if (r.updates.length > MAX_UPDATES) r.updates.splice(0, r.updates.length - MAX_UPDATES)
+      r.editedOnMain = null
+    }, check)
+  }
+
+  /**
+   * The hub stops a ready-list row's request on open questions it found on main (S1e review 2: before its session starts):
+   * filed or working → blocked for the owner, with the hub's mark; the claim is over, so its session's token with it.
+   * Also one it stopped so already, when the row's open questions change on main (S1e review 3): the mark kept up to date.
+   */
+  async waitOn(ref, { waitsOn, words, check = null } = {}) {
+    const marks = questionsIn(waitsOn)
+    const said = text(words, MAX_UPDATE_WORDS, 'What it waits on')
+    return this.#change(ref, (r) => {
+      const marked = r.state === 'blocked' && Array.isArray(r.waitsOn) && r.waitsOn.length > 0 // its questions changed on main: the mark kept up to date
+      if (r.state !== 'filed' && r.state !== 'working' && !marked) fail('conflict', `It is ${word(r.state)}: only one not yet built, or one the hub stopped on a question, is stopped on a question.`)
+      this.#move(r, 'blocked', said, { stop: stopWhen(r.stop, { for: 'owner', why: 'waiting' }, said, iso(this.now())), waitsOn: marks, claim: null })
+    }, check)
   }
 
   /** Why an old requests file of this project was left unimported (shown with the list), or null. */
@@ -266,12 +436,15 @@ export class RequestStore {
    * A stopped or ready request built again fresh (a stuck pull request, a session ended by usage): back to filed with why.
    * Only from blocked — and then only the runner's own stop — or ready; the owner's question and a wait are never moved.
    */
-  async refile(ref, { words, check = null } = {}) {
+  async refile(ref, { words, questionClosed = false, check = null } = {}) {
     const said = text(words, MAX_UPDATE_WORDS, 'Why it is built again')
     return this.#change(ref, (r) => {
       if (r.state !== 'blocked' && r.state !== 'ready') fail('conflict', `It is ${word(r.state)}: only a stuck or ready one is built again.`)
-      if (r.state === 'blocked' && stopFor(r) !== 'runner') fail('conflict', 'It is stopped for an answer or another job, not by the runner: it is left as it is.')
-      this.#move(r, 'filed', said)
+      // questionClosed (the hub, having read main): stopped with the hub's own mark (waitsOn), never a report's look-alike
+      // stop — checked here, inside the compare-and-set, on the request as it is when written
+      const rowWait = questionClosed === true && r.state === 'blocked' && Array.isArray(r.waitsOn) && r.waitsOn.length > 0
+      if (r.state === 'blocked' && !rowWait && stopFor(r) !== 'runner') fail('conflict', 'It is stopped for an answer or another job, not by the runner: it is left as it is.')
+      this.#move(r, 'filed', said, { waitsOn: null })
     }, check)
   }
 
@@ -318,6 +491,73 @@ async function holdNumber(storage, project, n, id) {
     if (!(e instanceof RequestError && e.code === 'conflict')) throw e
   }
   return (await guard(() => c.get(`reqn:${project}:${n}`)))?.request === id
+}
+
+// The reservations of ready-list rows (see the header): `reqkey` (a row's words, filed once ever) and `reqopen` (a row,
+// one open request at a time). The id is a hash of the project and the key, so any key fits; the key itself is kept
+// beside it for a person looking.
+const reservationId = (kind, project, key) => `${kind}:${createHash('sha256').update(`${project}\n${key}`).digest('hex').slice(0, 40)}`
+
+/**
+ * Reserves `key` of `kind` for the request `id`: inserted, or taken over by compare-and-set when its holder is free —
+ * `free(holder)` for a request that is there; a request that is missing is free only when its reservation was marked
+ * stored or is older than the grace (a filing cut off midway). Otherwise a conflict naming the holder. Returns what
+ * `release` and `confirm` need.
+ */
+async function reserve(storage, project, kind, key, id, { free, now = Date.now }) {
+  const c = storage.collection(kind)
+  const rid = reservationId(kind, project, key)
+  for (let i = 0; i < 20; i++) {
+    const d = await guard(() => c.get(rid))
+    const at = new Date(now()).toISOString()
+    if (!d) {
+      try { const out = await guard(() => c.insert({ id: rid, project, key, request: id, at, stored: false })); return { kind, rid, id, v: out.v, prev: null } } catch (e) {
+        if (e instanceof RequestError && e.code === 'conflict') continue // another hub inserted it first: read again
+        throw e
+      }
+    }
+    if (d.request === id) return { kind, rid, id, v: d.v, prev: null, mine: true } // already this request's (an import run again)
+    if (d.request) {
+      const h = await guard(() => storage.collection('requests').get(d.request))
+      const holder = h && h.project === project ? h : null
+      if (holder) { if (!free(holder)) filedAlready(holder) } else if (!d.stored && now() - Date.parse(d.at) < RESERVE_GRACE_MS) fail('conflict', 'Another hub is filing it just now; try again in a few minutes.')
+    }
+    const { v, ...body } = d
+    const out = await guard(() => c.update(rid, v, { ...body, request: id, at, stored: false }))
+    if (out) return { kind, rid, id, v: out.v, prev: { request: d.request ?? null, at: d.at, stored: d.stored === true } }
+  }
+  fail('broken', `Too many hubs at once on a ${kind} reservation of ${project}; try again.`)
+}
+
+/** Gives a reservation back as it was before `reserve` (a filing that did not happen), if nothing moved it since. */
+async function release(storage, h) {
+  if (h.mine) return
+  const c = storage.collection(h.kind)
+  const d = await c.get(h.rid)
+  if (!d || d.v !== h.v || d.request !== h.id) return
+  const { v, ...body } = d
+  await c.update(h.rid, v, { ...body, ...(h.prev ?? { request: null, stored: false }) })
+}
+
+/** Marks a reservation stored for its request: false when another request took it over meanwhile. */
+async function confirm(storage, h) {
+  const c = storage.collection(h.kind)
+  for (let i = 0; i < 20; i++) {
+    const d = await guard(() => c.get(h.rid))
+    if (!d || d.request !== h.id) return false
+    if (d.stored) return true
+    const { v, ...body } = d
+    if (await guard(() => c.update(h.rid, v, { ...body, stored: true }))) return true
+  }
+  fail('broken', `Too many hubs at once on a ${h.kind} reservation; try again.`)
+}
+
+/** A request withdrawn by a replacement put back as it was (its new one could not be written), if nothing moved it since. */
+async function putBack(c, { id, v, before }) {
+  const d = await c.get(id)
+  if (!d || d.v !== v || !before) return
+  const { v: _v, ...rest } = before
+  await c.update(id, v, rest)
 }
 
 /** Keeps, or clears, the note that an old file was left unimported (the owner sees it with the requests). */
@@ -370,11 +610,25 @@ export async function importRequests({ storage, project, file }) {
   const stored = await guard(() => c.find({ where: { project } }))
   const foreign = stored.filter((d) => !ids.has(d.id) && !(Number.isSafeInteger(d.n) && d.n > top))
   if (foreign.length) return skip(`the storage already holds ${foreign.length} other request(s) numbered up to ${top}`)
+  // a ready-list row's reservations (S1e), before its request, as a filing makes them: its words (key) for every request,
+  // its row (openKey) for an open one. One another request holds already leaves the file for a person to look at.
+  const reserved = []
+  try {
+    for (const r of v.requests) {
+      if (r.key) reserved.push(await reserve(s, project, 'reqkey', r.key, r.id, { free: () => false }))
+      if (r.openKey && !closed(r)) reserved.push(await reserve(s, project, 'reqopen', r.openKey, r.id, { free: closed }))
+    }
+  } catch (e) {
+    if (!(e instanceof RequestError && e.code === 'conflict')) throw e
+    for (const h of reserved.reverse()) await release(s, h).catch(() => {})
+    return skip(`a ready-list row of the file is held in the storage by another request (${e.message})`)
+  }
   let imported = 0
   for (const r of v.requests) {
     const { project: _p, v: _v, ...body } = r
     try { await guard(() => c.insert({ ...body, project })); imported++ } catch (e) { if (!(e instanceof RequestError && e.code === 'conflict')) throw e } // copied by an earlier run
   }
+  for (const h of reserved) await confirm(s, h)
   await noteImport(s, `requests:${project}`, null)
   try { renameSync(file, `${file}.imported`) } catch (e) { if (e.code !== 'ENOENT') throw e } // another importer renamed it first
   if (holder && (holder === process.pid || !alive(holder))) rmSync(lock, { force: true })

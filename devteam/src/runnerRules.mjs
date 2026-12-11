@@ -97,6 +97,12 @@ export function usageWait(now, line, zone) {
 /** The one usage guard: no session of any kind starts before `pausedUntil` (ms). */
 export const sessionMayStart = (now, pausedUntil) => now >= (Number.isFinite(pausedUntil) ? pausedUntil : 0)
 
+/** The hub's address: http(s), a host, no user or password, no path, query or fragment (review 1: the check was unanchored). */
+export function hubAddressOk(v) {
+  let u; try { u = new URL(String(v ?? '')) } catch { return false }
+  return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname && !u.username && !u.password && (u.pathname === '/' || u.pathname === '') && !u.search && !u.hash && !/[@\s]/.test(String(v))
+}
+
 /** Minutes without its loop coming round (or a long step's beat) before the runner treats itself as hung and exits. */
 export const STALL_MIN = 45
 export const runnerStalled = (loopAt, now, beatAt = 0) => now - Math.max(loopAt, beatAt) > STALL_MIN * 60_000
@@ -133,20 +139,34 @@ export function sessionsOnRestart(working, live, worktrees, watched = new Set(),
   return { adopt, stop, ended }
 }
 
-/** A working request with no session and no pull request, silent this long, is handed back between restarts. */
+/** A working request with no session, silent this long, is an orphan: the runner reads it as a session that ended. */
 export const ORPHAN_HOURS = 2
 /**
- * The working requests a runner hands back between restarts (a lost report of a session's end left one working until the
- * next restart): picked up by this machine, not watched, no session for it here, no pull request open (`openPull` false —
- * unknown is left alone), and not heard from (`since`, ISO) in `hours`.
+ * The working requests a runner takes up between restarts as sessions that ended (a failure after a claim, or a lost
+ * report of a session's end, left one working with nobody watching — review 1, 2026-12-10): picked up by this machine,
+ * not watched, no session for it here, and not heard from (`since`, ISO) in `hours`. Whether it has a pull request is
+ * afterSession's to read (an open one makes it ready), so none is skipped for ever.
  */
 export function workingOrphans(working, o) {
   const limit = (o.hours ?? ORPHAN_HOURS) * 3_600_000
   return working.filter((w) => {
-    if (w.host !== o.host || (o.watched ?? new Set()).has(w.id) || (o.live ?? []).includes(w.n) || w.openPull !== false || !w.since) return false
+    if (w.host !== o.host || (o.watched ?? new Set()).has(w.id) || (o.live ?? []).includes(w.n) || !w.since) return false
     const at = Date.parse(w.since)
     return Number.isFinite(at) && o.now.getTime() - at >= limit
   })
+}
+
+/** Minutes a running session may go without a report or a line in its log before the runner reads it as hung. */
+export const SILENT_MIN = 120
+/**
+ * Why a running session is ended as hung — null while it is not (review 1, 2026-12-10: a hung session was never ended
+ * and held the machine). Past ADOPT_MAX_MIN from its start, or SILENT_MIN with no report (`lastWordAt`) and no new line in
+ * its log (`logAt`), counted from its start at the least. Times in ms; one not known is NaN or 0.
+ */
+export function sessionOverdue({ startedAt, lastWordAt, logAt }, now) {
+  if (now - startedAt > ADOPT_MAX_MIN * 60_000) return `it ran past ${ADOPT_MAX_MIN / 60 === 8 ? 'eight' : ADOPT_MAX_MIN / 60} hours`
+  const heard = Math.max(startedAt, Number.isFinite(lastWordAt) ? lastWordAt : 0, Number.isFinite(logAt) ? logAt : 0)
+  return now - heard > SILENT_MIN * 60_000 ? 'it said nothing and wrote nothing to its log for two hours' : null
 }
 
 /** The least free disk the runner keeps, in bytes (DECISIONS 43: 20 GB). */

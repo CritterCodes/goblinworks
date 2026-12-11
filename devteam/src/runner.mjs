@@ -1,26 +1,45 @@
-// The runner on one machine (job 2i, with 2h's adoption): every pass it tidies each project's stops, clears disk when
-// short, and — when no session of its own is running, usage is not paused and there is room — claims the oldest filed
-// request of its projects and starts a build session for it (launch.mjs); when the session ends, afterSession.mjs. On
-// start it adopts the sessions still running from before it (runnerRules.mjs `sessionsOnRestart`).
+// The runner on one machine (job 2i, with 2h's adoption; S1e): every pass it finishes what a failed report left, tidies
+// each project's stops, ends hung sessions, takes up orphans, clears disk when short, and — when no session of its own is
+// running, usage is not paused and there is room — claims the oldest filed request of its projects, else files and
+// claims the next row of a project's ready list (readyList.mjs), and starts a build session for it (launch.mjs); when
+// the session ends, afterSession.mjs.
 //
 // One session at a time per machine unless `maxSessions` says more. Kept across restarts, in <stateDir>/runner-state.json:
-// the usage pause (a restart never forgets it, or every session started at once dies on the limit again).
+// - the usage pause (a restart never forgets it, or every session started at once dies on the limit again);
+// - the sessions it started — pid, the process's start time, when, its log — so a restarted runner adopts exactly those
+//   (review 1, 2026-12-10: a scan of the processes in a worktree adopted a session's tool command instead of the
+//   session, and a second session started beside it);
+// - the ends it could not yet tell the hub (review 1: a failed report left a request working with nobody watching) —
+//   tried again every pass.
 // Everything outside — the hub, git, the disk, processes — comes in `hub` and `sys`; bin/runner.mjs gives the real ones.
+//
+// Ready-list rows (S1e): the runner names a row to the hub, which reads the row from main itself, files its words with
+// its keys (a set of words once, one open request per row) and answers; the runner then claims it like any request (the
+// claim's compare-and-set), so two runners on two machines never take the same row. A row naming an open question is
+// filed by the hub already stopped for the owner; once main has the question closed, any runner names the row again and
+// the hub sends it back. The session marks the row in its own pull request. Before a ready-row session starts, the
+// runner reads the row on main again: one that now names an open question, or is no longer ready, is not built.
 import { join } from 'node:path'
 import { readState, writeState } from '../../harness/src/state.mjs'
 import { branchOf, pickedUpOn } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
-import { sessionMayStart, diskPlan, sessionsOnRestart } from './runnerRules.mjs'
+import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES } from './runnerRules.mjs'
 import { afterSession } from './afterSession.mjs'
+
+const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
+/** A hub answer that told it: 200, or 409 (it had moved on — the answer wanted), or 404 (it is gone). Else a throw: kept and tried again. */
+const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !== 404) throw new Error(`the hub answered ${r?.status}${r?.error ? ` (${r.error})` : ''}`); return r }
 
 /**
  * `o`: { machine, projects: [{ name, dir }], stateDir, hubUrl, reportCommand, maxSessions = 1, env = process.env,
  *        hub, sys, now = () => new Date(), log }
  * hub (as this machine's runner): queue(p), list(p), claim(p, n) → { status, request?, sessionToken? },
- *   report(p, id, body) → { status }, tidy(p, { usagePaused })
+ *   report(p, id, body) → { status }, tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
  * sys: freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
- *   runnerSettings(dir), worktreeFor(o), startSession(o) → child, liveSessions(root) → [{ project, n, pid, ageMin }],
- *   alive(pid), stop(pid), sessionDeps(project, job, log) → afterSession's deps less hub, pause and now
+ *   trees(root) → [{ project, n }], runnerSettings(dir), identity(dir, settings) → { name, email } | { problem },
+ *   worktreeFor(o), startSession(o) → child, procStart(pid) → its start (text) or null when gone, logAt(file) → ms,
+ *   stop(pid, start) — the session and every process under it, each only while it is still the same process, readyList(dir) → { file, commit, rows } | { problem }, sessionDeps(project, job, log) → afterSession's
+ *   deps less hub, pause and now
  */
 export function createRunner(o) {
   const { machine, projects, stateDir, hub, sys, log = () => {} } = o
@@ -28,75 +47,212 @@ export function createRunner(o) {
   const max = o.maxSessions ?? 1
   const memFile = join(stateDir, 'runner-state.json')
   const root = join(stateDir, 'worktrees')
-  const live = new Map() // request id → { project, n, pid }
+  const live = new Map() // request id → { project, n, pid, start, at, log, job, stopping? }
+  const taken = new Set() // ready-row keys the hub already has (409): not asked again while this runner lives
+  const said = new Set()  // problems said once
   let lastDiskWords = 0
 
   const mem = (() => {
     const r = readState(memFile)
-    const v = r.state === 'ok' ? r.value : null
-    return { pausedUntil: Number.isFinite(v?.pausedUntil) ? v.pausedUntil : 0 } // unreadable: nothing remembered, never a pause for ever
+    const v = r.state === 'ok' && r.value && typeof r.value === 'object' ? r.value : {}
+    const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {})
+    // unreadable: nothing remembered, never a pause for ever
+    return { pausedUntil: Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0, sessions: obj(v.sessions), finishing: obj(v.finishing) }
   })()
-  const pause = (until) => { mem.pausedUntil = Math.max(mem.pausedUntil, until.getTime()); writeState(memFile, mem) }
+  const save = () => { try { writeState(memFile, mem) } catch (e) { log(`could not keep the runner's state: ${e.message}`) } }
+  const pause = (until) => { mem.pausedUntil = Math.max(mem.pausedUntil, until.getTime()); save() }
+  const sayOnce = (k, m) => { if (!said.has(k)) { said.add(k); log(m) } }
 
-  async function finish(project, job, code, logFile) {
-    live.delete(job.id)
+  /** Tells the hub how a session ended; kept and tried again every pass until it is told. */
+  async function settle(id) {
+    const f = mem.finishing[id]
+    if (!f) return
     try {
-      const r = await afterSession(job, code, {
-        ...sys.sessionDeps(project, job, logFile),
-        hub: { report: (id, body) => hub.report(project, id, body) },
+      const r = await afterSession(f.job, f.code, {
+        ...sys.sessionDeps(f.project, f.job, f.log),
+        hub: { report: async (rid, body) => told(await hub.report(f.project, rid, body)) },
         pause: async (until) => pause(until),
         now,
-      })
-      log(`request ${job.n} in ${project}: session ended — ${r.did}`)
-    } catch (e) { log(`request ${job.n} in ${project}: after its session, ${e.message}`) }
+      }, f.words ? { said: f.words } : { stopped: f.stopped ?? null })
+      delete mem.finishing[id]; save()
+      log(`request ${f.job.n} in ${f.project}: session ended — ${r.did}`)
+    } catch (e) {
+      f.tries = (f.tries ?? 0) + 1
+      if (f.tries >= FINISH_TRIES) { delete mem.finishing[id]; log(`request ${f.job.n} in ${f.project}: the hub was not told how its session ended (${e.message}); given up — the orphan check takes it up`) }
+      else log(`request ${f.job.n} in ${f.project}: after its session, ${e.message} — tried again next pass`)
+      save()
+    }
   }
 
-  /** Watches a session this runner did not start (adopted): its end is read as any other's, with no exit code. */
-  function watch(project, job, pid) {
-    live.set(job.id, { project, n: job.n, pid })
-    const t = setInterval(() => { if (!sys.alive(pid)) { clearInterval(t); finish(project, job, null, null) } }, 30_000)
+  async function finish(project, job, code, logFile, extra = {}) {
+    const s = live.get(job.id)
+    live.delete(job.id); delete mem.sessions[job.id]
+    mem.finishing[job.id] = { project, job, code, log: logFile, stopped: extra.stopped ?? s?.stopping ?? null, words: extra.words ?? null }
+    save()
+    await settle(job.id)
+  }
+
+  /** Watches a session this runner did not start (adopted): gone when its pid is no longer the process recorded. */
+  function watch(project, job, rec) {
+    live.set(job.id, { ...rec, project, n: job.n, job })
+    const t = setInterval(() => {
+      if (sys.procStart(rec.pid) !== rec.start) { clearInterval(t); finish(project, job, null, rec.log) }
+    }, 30_000)
     t.unref?.()
   }
 
+  /** Starts request `r`'s session. Anything failing after the claim hands the request back — never left working. */
   async function launch(project, r, sessionToken) {
     const p = projects.find((x) => x.name === project)
-    const block = (words, stop) => hub.report(project, r.id, { state: 'blocked', words, stop, onlyFrom: ['working'] })
-    const got = sys.runnerSettings(p.dir)
-    if (got.problem) { await block(`The runner cannot build it: ${got.problem}`, { for: 'owner', why: 'other' }); return false }
-    const today = now()
-    const job = { id: r.id, n: r.n, branch: branchOf(r.n, today), base: got.settings.base, words: r.words }
-    let wt
-    try { wt = sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project) }) } catch (e) {
-      await block(`The runner could not make its worktree: ${e.message}`, { for: 'runner', why: 'other' }); return false
+    const block = async (words, stop) => told(await hub.report(project, r.id, { state: 'blocked', words, stop, onlyFrom: ['working'] }))
+    try {
+      const got = sys.runnerSettings(p.dir)
+      if (got.problem) { await block(`The runner cannot build it: ${got.problem}`, { for: 'owner', why: 'other' }); return false }
+      const who = sys.identity(p.dir, got.settings)
+      if (who.problem) { await block(`The runner cannot build it: ${who.problem}`, { for: 'owner', why: 'other' }); return false }
+      let ready = null
+      if (typeof r.openKey === 'string' && r.openKey.startsWith('ready:')) { // a ready-list row: the hub checks it on its own main first
+        const id = r.openKey.slice(6)
+        let c
+        try { c = await hub.rowCheck(project, r.n) } catch (e) { c = { status: 0, error: e.message } }
+        if (c.status === 200 && c.go === false) { log(`${project}: request ${r.n} (row ${id}) is not built — the hub found it ${c.did === 'waiting' ? 'waiting on an open question' : c.did === 'replaced' ? 'edited on main, and filed the new words' : 'no longer a ready row'} on main`); return false }
+        if (c.status === 409) { log(`${project}: request ${r.n} moved before its session started`); return false }
+        if (c.status !== 200 || c.go !== true) { // main not read, or the hub not reached: tried again later, never counted against it
+          await block(`The hub could not check row ${id} on main (${c.error ?? `answered ${c.status}`}); it is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false
+        }
+        ready = { row: id, file: c.file }
+        if (c.request) r = { ...r, editedOnMain: c.request.editedOnMain ?? null } // the mark as the check left it: an edit it found is told, one it cleared is not (S1e final check 2)
+      }
+      const today = now()
+      const job = { id: r.id, n: r.n, branch: branchOf(r.n, today), base: got.settings.base, words: r.words }
+      let wt
+      try { wt = sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project) }) } catch (e) {
+        await block(`The runner could not make its worktree: ${e.message}`, { for: 'runner', why: 'other' }); return false
+      }
+      const logFile = join(stateDir, 'logs', project, `request-${r.n}-${today.toISOString().replace(/[:.]/g, '-')}.log`)
+      const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today, ready, identity: { name: who.name, email: who.email } })
+      const env = sessionEnv(o.env ?? process.env, { requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity: { name: who.name, email: who.email } })
+      const child = sys.startSession({ cwd: wt.dir, prompt, settings: got.settings, env, log: logFile })
+      let ended = false
+      const end = (code) => { if (!ended) { ended = true; finish(project, job, code, logFile) } }
+      child.on('error', (e) => { log(`request ${r.n} in ${project}: claude did not start: ${e.message}`); if (!child.pid) end(1) })
+      child.on('close', (code) => end(code ?? 1))
+      if (child.pid) {
+        const rec = { project, n: r.n, pid: child.pid, start: sys.procStart(child.pid), at: today.getTime(), log: logFile, job }
+        live.set(r.id, rec)
+        mem.sessions[r.id] = rec; save()
+      }
+      log(`request ${r.n} in ${project}: build session started in ${wt.dir} as ${who.name} <${who.email}>; log ${logFile}`)
+      return true
+    } catch (e) {
+      log(`request ${r.n} in ${project}: could not start its session: ${e.message}`)
+      try { await block(`The runner could not start its build session (${e.message}). It tries once more.`, { for: 'runner', why: 'ended' }) } catch (e2) {
+        log(`request ${r.n} in ${project}: the hub was not told (${e2.message}); the orphan check takes it up`)
+      }
+      return false
     }
-    const logFile = join(stateDir, 'logs', project, `request-${r.n}-${today.toISOString().replace(/[:.]/g, '-')}.log`)
-    const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today })
-    const env = sessionEnv(o.env ?? process.env, { requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken })
-    const child = sys.startSession({ cwd: wt.dir, prompt, settings: got.settings, env, log: logFile })
-    live.set(r.id, { project, n: r.n, pid: child.pid })
-    child.on('error', (e) => log(`request ${r.n} in ${project}: claude did not start: ${e.message}`))
-    child.on('close', (code) => finish(project, job, code ?? 1, logFile))
-    log(`request ${r.n} in ${project}: build session started in ${wt.dir}; log ${logFile}`)
-    return true
+  }
+
+  /** Ends the sessions that hung: past eight hours, or silent two (runnerRules.mjs `sessionOverdue`). */
+  function endHung(lists, t) {
+    for (const [id, s] of live) {
+      if (s.stopping || !s.pid) continue
+      const req = (lists.get(s.project) ?? []).find((x) => x.id === id)
+      const why = sessionOverdue({ startedAt: s.at, lastWordAt: Date.parse(req?.updatedAt), logAt: sys.logAt(s.log) }, t)
+      if (!why) continue
+      s.stopping = why
+      log(`request ${s.n} in ${s.project}: ${why} — the runner stops its session`)
+      sys.stop(s.pid, s.start)
+    }
+  }
+
+  /** Working requests this machine holds with no session, silent two hours: read as sessions that ended. */
+  async function takeUpOrphans(lists) {
+    for (const p of projects) {
+      const list = lists.get(p.name)
+      if (!list) continue
+      const working = list.filter((r) => r.state === 'working').map((r) => ({ ...r, host: r.claim?.machine ?? pickedUpOn(r.updates), since: r.updatedAt }))
+      const watched = new Set([...live.keys(), ...Object.keys(mem.finishing)])
+      for (const w of workingOrphans(working, { host: machine, live: [...live.values()].filter((s) => s.project === p.name).map((s) => s.n), watched, now: now() })) {
+        const base = sys.runnerSettings(p.dir).settings?.base ?? 'main'
+        const job = { id: w.id, n: w.n, branch: branchOf(w.n, new Date(w.claim?.at ?? w.updatedAt)), base, words: w.words }
+        const rec = mem.sessions[w.id]
+        if (rec && rec.start && sys.procStart(rec.pid) === rec.start) { watch(p.name, rec.job ?? job, rec); log(`request ${w.n} in ${p.name}: its session still runs — watched again`); continue }
+        log(`request ${w.n} in ${p.name}: working with no session here and silent two hours — taken up`)
+        mem.finishing[w.id] = { project: p.name, job, code: null, log: null, words: 'Its build session was gone and nothing was heard from it for two hours.' }
+        save()
+        await settle(w.id)
+      }
+    }
+  }
+
+  /** The next ready-list row of project `p` that nobody has filed: named to the hub (which files it from main), claimed, started. */
+  const askedBack = new Map() // project:row → when a row edited back was last named to the hub; Infinity once the hub cleared its mark
+  async function fromReady(p, list) {
+    let got
+    try { got = await sys.readyList(p.dir) } catch (e) { got = { problem: e.message } }
+    if (got.problem) { sayOnce(`${p.name}:${got.problem}`, `${p.name}: its ready list is not read — ${got.problem}`); return null }
+    const open = new Map(list.filter((r) => r.openKey && r.state !== 'shipped' && r.state !== 'withdrawn').map((r) => [r.openKey, r]))
+    for (const row of got.rows) {
+      const held = open.get(row.openKey)
+      if (held) {
+        // only two reasons to name a held row again — the hub checks both on main: its question closed, or its words edited while it waits
+        // the hub's own mark (waitsOn), never a stop's for/why — a session can report those (S1e review 2); the row's words
+        // the request was filed with, or the edited ones it was told of (S1e review 6)
+        const known = held.key === row.key || held.editedOnMain === row.key
+        const marks = Array.isArray(held.waitsOn) ? held.waitsOn : []
+        const questionClosed = known && held.state === 'blocked' && marks.length > 0 && !row.needs.length
+        const edited = !known && (held.state === 'blocked' || held.state === 'filed' || !!held.startedAt)
+        const rewait = known && held.state === 'blocked' && marks.length > 0 && row.needs.length > 0 && !(marks.length === row.needs.length && marks.every((q) => row.needs.includes(q)))
+        // edited back to its built words: the hub clears the mark (S1e review 7). Asked at most every 5 minutes while the hub
+        // does not (its main may be behind this runner's), and not again once it did (S1e final check 2)
+        const backKey = `${p.name}:${row.id}`
+        if (!held.editedOnMain) askedBack.delete(backKey) // no mark: a later one is asked about afresh
+        const unedited = held.key === row.key && !!held.editedOnMain && !(now().getTime() - (askedBack.get(backKey) ?? -Infinity) < 5 * 60_000)
+        if (!questionClosed && !edited && !rewait && !unedited) continue
+        if (unedited) { askedBack.set(backKey, now().getTime()); if (askedBack.size > 1000) askedBack.delete(askedBack.keys().next().value) }
+      } else if (taken.has(row.key)) continue
+      const f = await hub.fileRow(p.name, row.id)
+      if (held && f.status === 200 && f.did === 'unedited') askedBack.set(`${p.name}:${row.id}`, Infinity)
+      if (f.status === 409) { if (!held) taken.add(row.key); continue } // filed already, by this runner or another
+      if (f.status === 200) { log(`${p.name}: ready-list row ${row.id} (request ${f.request?.n}) — ${f.did === 'unedited' ? 'back to the words it was built on: the edit\'s mark cleared' : f.did === 'noted' ? 'edited on main after its session ran: left as it is, the owner told' : f.did === 'rewaited' ? `now waits on ${(f.request?.waitsOn ?? []).join(', ') || 'an open question'} (the hub's)` : 'its question is closed: back to be built'}`); continue }
+      if (f.status !== 201) { log(`${p.name}: naming ready-list row ${row.id} answered ${f.status}${f.error ? ` (${f.error})` : ''}`); return null }
+      log(`${p.name}: ready-list row ${row.id} filed as request ${f.request.n}${f.replaced ? ` (replacing ${f.replaced}, its words edited)` : ''}`)
+      if (f.request.state !== 'filed') { log(`${p.name}: ready-list row ${row.id} (request ${f.request.n}) waits on ${(f.request.waitsOn ?? []).join(', ') || 'an open question'} (the hub's)`); continue }
+      const c = await hub.claim(p.name, f.request.n)
+      if (c.status === 409) continue // another runner took it
+      if (c.status !== 200) { log(`${p.name}: claiming request ${f.request.n} answered ${c.status}`); return null }
+      if (await launch(p.name, c.request, c.sessionToken)) return { did: 'started', project: p.name, n: f.request.n, row: row.id }
+    }
+    return null
   }
 
   /** One pass of the loop. Returns what it did, for the log and the tests. */
   async function pass() {
     const t = now().getTime()
+    for (const id of Object.keys(mem.finishing)) await settle(id)
     const usagePaused = !sessionMayStart(t, mem.pausedUntil)
+    const lists = new Map()
     for (const p of projects) {
       try { await hub.tidy(p.name, { usagePaused }) } catch (e) { log(`${p.name}: tidy failed: ${e.message}`) }
+      try { lists.set(p.name, await hub.list(p.name)) } catch (e) { log(`${p.name}: the hub did not answer: ${e.message}`) }
     }
+    endHung(lists, t)
+    await takeUpOrphans(lists)
     if (live.size >= max) return { did: 'busy' }
     if (usagePaused) return { did: 'usage', until: new Date(mem.pausedUntil) }
-    const plan = diskPlan(sys.freeBytes(root), sys.folders(root))
-    for (const name of plan.remove) {
-      const f = sys.folders(root).find((x) => x.name === name)
-      try { if (f) sys.removeFolder(f.project, f) } catch (e) { log(`could not clear ${name}: ${e.message}`) }
-    }
-    if (!plan.start) {
-      if (t - lastDiskWords > 3_600_000) { log(plan.words); lastDiskWords = t }
-      return { did: 'disk', words: plan.words }
+    const free = sys.freeBytes(root)
+    if (free < DISK_MIN_BYTES) { // the worktrees are looked at only when disk is short (review 1: every pass, du and git on each)
+      const folders = sys.folders(root)
+      const plan = diskPlan(free, folders)
+      for (const name of plan.remove) {
+        const f = folders.find((x) => x.name === name)
+        try { if (f) sys.removeFolder(f.project, f) } catch (e) { log(`could not clear ${name}: ${e.message}`) }
+      }
+      if (!plan.start) {
+        if (t - lastDiskWords > 3_600_000) { log(plan.words); lastDiskWords = t }
+        return { did: 'disk', words: plan.words }
+      }
     }
     for (const p of projects) {
       let queue
@@ -108,29 +264,44 @@ export function createRunner(o) {
         if (await launch(p.name, c.request, c.sessionToken)) return { did: 'started', project: p.name, n: r.n }
       }
     }
+    for (const p of projects) {
+      if (!sys.runnerSettings(p.dir).settings?.readyList || !lists.has(p.name)) continue
+      try { const r = await fromReady(p, lists.get(p.name)); if (r) return r } catch (e) { log(`${p.name}: the ready list: ${e.message}`) }
+    }
     return { did: 'idle' }
   }
 
-  /** At start: the sessions still running from before this runner, adopted, stopped or handed back. */
+  /** At start: the sessions it recorded that still run, adopted or stopped; requests whose session is gone, taken up. */
   async function adopt() {
-    const found = sys.liveSessions(root)
-    const folders = sys.folders(root)
+    const t = now().getTime()
+    const found = []
+    for (const [id, rec] of Object.entries(mem.sessions)) {
+      if (live.has(id)) continue
+      if (rec && Number.isSafeInteger(rec.pid) && rec.start && sys.procStart(rec.pid) === rec.start) found.push({ ...rec, id, ageMin: (t - rec.at) / 60_000 })
+      else delete mem.sessions[id] // gone, or the pid is another process's now
+    }
+    save()
+    const trees = sys.trees(root)
     const done = { adopted: [], stopped: [], ended: [] }
     for (const p of projects) {
       let list
       try { list = await hub.list(p.name) } catch (e) { log(`${p.name}: the hub did not answer at start: ${e.message}`); continue }
       const working = list.filter((r) => r.state === 'working').map((r) => ({ ...r, host: r.claim?.machine ?? pickedUpOn(r.updates) }))
       const here = found.filter((s) => s.project === p.name)
-      const trees = folders.filter((f) => f.project === p.name).map((f) => Number(/^request-(\d+)$/.exec(f.name)?.[1])).filter(Number.isSafeInteger)
-      const plan = sessionsOnRestart(working, here, trees, new Set(live.keys()), machine)
-      for (const a of plan.adopt) { watch(p.name, { id: a.id, n: a.n, branch: branchOf(a.n, new Date(a.claim?.at ?? a.updatedAt)), base: sys.runnerSettings(p.dir).settings?.base ?? 'main', words: a.words }, a.pid); done.adopted.push(a.n) }
+      const plan = sessionsOnRestart(working, here, trees.filter((x) => x.project === p.name).map((x) => x.n), new Set([...live.keys(), ...Object.keys(mem.finishing)]), machine)
+      const base = sys.runnerSettings(p.dir).settings?.base ?? 'main'
+      const jobOf = (a) => ({ id: a.id, n: a.n, branch: branchOf(a.n, new Date(a.claim?.at ?? a.updatedAt)), base, words: a.words })
+      for (const a of plan.adopt) { const rec = here.find((s) => s.pid === a.pid); watch(p.name, rec.job ?? jobOf(a), rec); done.adopted.push(a.n) }
       for (const s of plan.stop) {
-        sys.stop(s.pid)
-        if (s.id && !s.again) await hub.report(p.name, s.id, { state: 'blocked', words: 'Its build session ran past eight hours from before the runner restarted; the runner stopped it. It goes back to be built.', stop: { for: 'runner', why: 'ended' }, onlyFrom: ['working'] })
+        const rec = here.find((x) => x.pid === s.pid)
+        sys.stop(s.pid, rec?.start ?? null)
+        if (rec) { delete mem.sessions[rec.id]; save() }
+        if (s.id && !s.again) { mem.finishing[s.id] = { project: p.name, job: rec?.job ?? jobOf(s), code: null, log: rec?.log ?? null, stopped: 'it ran past eight hours from before the runner restarted' }; await settle(s.id) }
         done.stopped.push(s.n)
       }
       for (const e of plan.ended) {
-        await hub.report(p.name, e.id, { state: 'blocked', words: 'Its build session was gone when the runner restarted. The runner tries it once more.', stop: { for: 'runner', why: 'ended' }, onlyFrom: ['working'] })
+        mem.finishing[e.id] = { project: p.name, job: jobOf(e), code: null, log: null, words: 'Its build session was gone when the runner restarted.' }
+        await settle(e.id)
         done.ended.push(e.n)
       }
     }

@@ -1,4 +1,4 @@
-// Job 2i (and 2h's adoption): the runner's passes, with a stand-in hub, disk and processes.
+// Job 2i (and 2h's adoption; S1e): the runner's passes, with a stand-in hub, disk and processes.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -10,34 +10,53 @@ import { createRunner } from '../src/runner.mjs'
 const TOP = mkdtempSync(join(tmpdir(), 'gw-runner-'))
 after(() => rmSync(TOP, { recursive: true, force: true }))
 const G = 1024 ** 3
+const NOW = '2026-12-10T18:00:00Z'
 let k = 0
-const req = (n, o = {}) => ({ id: `req_${String(n).padStart(12, '0')}`, n, state: 'filed', words: `Build thing ${n}`, byName: 'Sam', updates: [], ...o })
+const req = (n, o = {}) => ({ id: `req_${String(n).padStart(12, '0')}`, n, state: 'filed', words: `Build thing ${n}`, byName: 'Sam', updates: [], updatedAt: NOW, ...o })
+const tick = () => new Promise((r) => setTimeout(r, 20))
+const SETTINGS = { settings: { permissionMode: 'acceptEdits', model: null, base: 'main', identity: null, readyList: false } }
 
 function world(o = {}) {
   const calls = [], children = []
   const queues = { demo: o.queue ?? [req(1), req(2)] }
+  let nextN = 50
   const hub = {
     tidy: async (p, x) => { calls.push(['tidy', p, x.usagePaused]) },
     queue: async (p) => queues[p] ?? [],
     list: async (p) => o.list ?? [],
-    claim: async (p, n) => { calls.push(['claim', p, n]); const s = (o.claims ?? {})[n] ?? 200; return s === 200 ? { status: 200, request: { ...req(n), state: 'working' }, sessionToken: `gws_tok_${n}` } : { status: s } },
-    report: async (p, id, body) => { calls.push(['report', p, id, body]); return { status: 200 } },
+    claim: async (p, n) => { calls.push(['claim', p, n]); const s = (o.claims ?? {})[n] ?? 200; return s === 200 ? { status: 200, request: { ...(o.filedReq?.[n] ?? req(n)), state: 'working' }, sessionToken: `gws_tok_${n}` } : { status: s } },
+    report: async (p, id, body) => { calls.push(['report', p, id, body]); if (o.reportFails?.()) throw new Error('hub down'); return { status: o.reportStatus?.() ?? 200 } },
+    // the hub reads the row from main itself (api.mjs fileRow): the stand-in answers per row id
+    fileRow: async (p, id) => {
+      calls.push(['fileRow', p, id])
+      const a = (o.rowAnswers ?? {})[id]
+      if (a && a.status !== 201) return a
+      const n = nextN++; o.filedReq = { ...(o.filedReq ?? {}), [n]: req(n, { words: `Ready-list job ${id} (docs/READY.md on main at abcdef012345): x`, openKey: `ready:${id}`, key: `ready:${id}:0123456789ab`, state: a?.state ?? 'filed' }) }
+      return { status: 201, request: o.filedReq[n] }
+    },
+    // S1e review 2: the hub checks a ready row on its own fetched main before the session starts
+    rowCheck: async (p, n) => { calls.push(['rowCheck', p, n]); const a = (o.rowChecks ?? {})[n]; if (a instanceof Error) throw a; return a ?? { status: 200, go: true, file: o.ready?.file ?? 'docs/READY.md' } },
   }
   const sys = {
     freeBytes: () => o.free ?? 100 * G,
-    folders: () => o.folders ?? [],
+    folders: () => { calls.push(['folders']); return o.folders ?? [] },
     removeFolder: (p, f) => calls.push(['remove', f.name]),
-    runnerSettings: () => o.settings ?? { settings: { permissionMode: 'acceptEdits', model: null, base: 'main' } },
+    trees: () => o.trees ?? [],
+    runnerSettings: () => o.settings ?? SETTINGS,
+    identity: () => o.identity ?? { name: 'Pat Example', email: 'pat@example.com' },
     worktreeFor: (x) => { if (o.wtFails) throw new Error('git said no'); calls.push(['worktree', x.n, x.branch]); return { dir: join(TOP, `wt${x.n}`) } },
-    startSession: (x) => { const c = new EventEmitter(); c.pid = 1000 + children.length; c.args = x; children.push(c); return c },
-    liveSessions: () => o.live ?? [],
-    alive: () => false,
-    stop: (pid) => calls.push(['stop', pid]),
-    sessionDeps: () => ({ tail: async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, savedBody: async () => null, openPull: async () => ({}) }),
+    startSession: (x) => { if (o.startFails) throw new Error('no log folder'); const c = new EventEmitter(); c.pid = 1000 + children.length; c.args = x; children.push(c); return c },
+    procStart: (pid) => (o.procs ?? {})[pid] ?? (pid >= 1000 && pid < 1100 && !(o.dead ?? []).includes(pid) ? `t${pid}` : null),
+    logAt: () => o.logAt ?? 0,
+    stop: (pid, start) => calls.push(['stop', pid, start]),
+    readyList: async () => o.ready ?? { problem: 'none' },
+    sessionDeps: () => ({ tail: async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async () => ({}) }),
   }
-  const stateDir = mkdtempSync(join(TOP, `s${k++}-`))
-  const runner = createRunner({ machine: 'bench', projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret' }, now: () => o.now ?? new Date('2026-12-10T18:00:00Z'), maxSessions: o.max })
-  return { runner, calls, children, stateDir }
+  const stateDir = o.stateDir ?? mkdtempSync(join(TOP, `s${k++}-`))
+  if (o.mem) writeFileSync(join(stateDir, 'runner-state.json'), JSON.stringify(o.mem))
+  const clock = { t: Date.parse(o.now ?? NOW) }
+  const runner = createRunner({ machine: 'bench', projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max })
+  return { runner, calls, children, stateDir, clock, o, reports: () => calls.filter((x) => x[0] === 'report') }
 }
 
 test('a pass claims the oldest filed request and starts its session, with only its own token and words', async () => {
@@ -46,13 +65,25 @@ test('a pass claims the oldest filed request and starts its session, with only i
   const c = w.children[0].args
   assert.equal(c.env.GOBLIN_HUB_TOKEN, 'gws_tok_1'); assert.equal(c.env.GOBLIN_HUB_URL, 'http://hub:8790/projects/demo')
   assert.equal(c.env.GOBLIN_RUNNER_TOKEN, undefined) // the runner's own token never reaches a session
-  assert.match(c.prompt, /> Build thing 1/); assert.deepEqual(c.settings, { permissionMode: 'acceptEdits', model: null, base: 'main' })
+  assert.match(c.prompt, /> Build thing 1/); assert.equal(c.settings.permissionMode, 'acceptEdits')
   assert.deepEqual(w.calls.find((x) => x[0] === 'worktree'), ['worktree', 1, 'work/2026-12-10-request-1'])
   assert.deepEqual(await w.runner.pass(), { did: 'busy' }) // one at a time
   w.children[0].emit('close', 0)
-  await new Promise((r) => setTimeout(r, 20))
-  assert.ok(w.calls.some((x) => x[0] === 'report' && x[3].stop?.why === 'ended')) // ended without a word: handed back
+  await tick()
+  assert.ok(w.reports().some((x) => x[3].stop?.why === 'ended')) // ended without a word: handed back
   assert.equal(w.runner.live.size, 0)
+})
+
+test('DECISIONS 52: the session commits as the project\'s identity, never the runner\'s; none at all stops it for its user', async () => {
+  const w = world()
+  await w.runner.pass()
+  const c = w.children[0].args
+  assert.equal(c.env.GIT_AUTHOR_EMAIL, 'pat@example.com'); assert.equal(c.env.GIT_COMMITTER_NAME, 'Pat Example')
+  assert.match(c.prompt, /Commits here are made as Pat Example <pat@example\.com>/)
+  const none = world({ identity: { problem: 'There is no git identity for its commits' } })
+  assert.deepEqual(await none.runner.pass(), { did: 'idle' })
+  const r = none.reports()[0][3]
+  assert.equal(r.stop.for, 'owner'); assert.match(r.words, /no git identity/); assert.equal(none.children.length, 0)
 })
 
 test('a claim another runner won is passed over; a project with no settings is stopped for its user', async () => {
@@ -60,41 +91,245 @@ test('a claim another runner won is passed over; a project with no settings is s
   assert.equal((await w.runner.pass()).n, 2)
   const s = world({ settings: { problem: 'runner.json is missing' } })
   assert.deepEqual(await s.runner.pass(), { did: 'idle' })
-  const r = s.calls.find((x) => x[0] === 'report')
+  const r = s.reports()[0]
   assert.equal(r[3].stop.for, 'owner'); assert.match(r[3].words, /runner.json is missing/)
   const g = world({ wtFails: true })
   await g.runner.pass()
-  assert.match(g.calls.find((x) => x[0] === 'report')[3].words, /could not make its worktree: git said no/)
+  assert.match(g.reports()[0][3].words, /could not make its worktree: git said no/)
 })
 
 test('usage out: the pause is kept across a restart, and nothing starts until it ends', async () => {
   const w = world({ tail: "You've hit your 5-hour limit · resets 3pm (America/Chicago)" })
   await w.runner.pass()
   w.children[0].emit('close', 1)
-  await new Promise((r) => setTimeout(r, 20))
+  await tick()
   assert.equal(JSON.parse(readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')).pausedUntil, Date.parse('2026-12-10T21:01:00Z'))
-  const again = createRunner({ ...{ machine: 'bench', projects: [{ name: 'demo', dir: '/x' }], stateDir: w.stateDir, hubUrl: 'http://h', reportCommand: 'r' }, hub: { tidy: async (p, x) => w.calls.push(['tidy2', x.usagePaused]) }, sys: {}, now: () => new Date('2026-12-10T19:00:00Z') })
-  assert.equal((await again.pass()).did, 'usage')
-  assert.deepEqual(w.calls.at(-1), ['tidy2', true]) // stops for usage are not refiled while it lasts
+  const again = world({ stateDir: w.stateDir, now: '2026-12-10T19:00:00Z' })
+  assert.equal((await again.runner.pass()).did, 'usage')
+  assert.deepEqual(again.calls.find((x) => x[0] === 'tidy'), ['tidy', 'demo', true]) // stops for usage are not refiled while it lasts
   writeFileSync(join(w.stateDir, 'runner-state.json'), '{broken')
-  const fresh = createRunner({ machine: 'bench', projects: [], stateDir: w.stateDir, hubUrl: 'http://h', reportCommand: 'r', hub: {}, sys: { freeBytes: () => 100 * G, folders: () => [] } })
+  const fresh = createRunner({ machine: 'bench', projects: [], stateDir: w.stateDir, hubUrl: 'http://h', reportCommand: 'r', hub: {}, sys: {} })
   assert.equal(fresh.mem.pausedUntil, 0) // unreadable: no pause for ever
 })
 
-test('disk short: finished worktrees cleared; still short, nothing starts', async () => {
+test('disk short: finished worktrees cleared; still short, nothing starts; with room, the worktrees are not looked at', async () => {
   const folders = [{ name: 'request-9', project: 'demo', running: false, settled: true, bytes: 3 * G, at: 1 }]
   const w = world({ free: 18 * G, folders })
   assert.equal((await w.runner.pass()).did, 'started'); assert.ok(w.calls.some((x) => x[0] === 'remove' && x[1] === 'request-9'))
+  assert.equal(w.calls.filter((x) => x[0] === 'folders').length, 1) // looked at once, not again to remove
   const s = world({ free: 5 * G, folders })
   assert.equal((await s.runner.pass()).did, 'disk'); assert.equal(s.children.length, 0)
+  const roomy = world({ free: 100 * G, folders }) // review 1: du and git on every worktree, every pass
+  await roomy.runner.pass()
+  assert.equal(roomy.calls.filter((x) => x[0] === 'folders').length, 0)
 })
 
-test('at a restart: a young session adopted, an old one stopped and handed back, a gone one handed back', async () => {
+const rec = (n, pid, at, o = {}) => ({ project: 'demo', n, pid, start: `t${pid}`, at: Date.parse(at), log: null, job: { id: req(n).id, n, branch: `work/2026-12-10-request-${n}`, base: 'main', words: `Build thing ${n}` }, ...o })
+
+test('at a restart: the sessions it recorded — a young one adopted, an old one stopped and handed back, a gone one handed back', async () => {
   const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } }), req(2, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T01:00:00Z' } }), req(3, { state: 'working', claim: { machine: 'bench', k: 1 } }), req(4, { state: 'working', claim: { machine: 'laptop', k: 1 } })]
-  const live = [{ project: 'demo', n: 1, pid: 11, ageMin: 60 }, { project: 'demo', n: 2, pid: 12, ageMin: 17 * 60 }]
-  const w = world({ list, live, folders: [1, 2, 3].map((n) => ({ name: `request-${n}`, project: 'demo' })) })
+  const mem = { sessions: { [req(1).id]: rec(1, 1011, '2026-12-10T17:00:00Z'), [req(2).id]: rec(2, 1012, '2026-12-10T01:00:00Z'), [req(3).id]: rec(3, 1013, '2026-12-10T17:00:00Z') } }
+  const w = world({ list, mem, dead: [1013], trees: [1, 2, 3].map((n) => ({ project: 'demo', n })) })
   assert.deepEqual(await w.runner.adopt(), { adopted: [1], stopped: [2], ended: [3] })
-  assert.ok(w.calls.some((x) => x[0] === 'stop' && x[1] === 12))
-  assert.deepEqual(w.calls.filter((x) => x[0] === 'report').map((x) => x[2]), [req(2).id, req(3).id]) // 4 is the laptop's
+  assert.ok(w.calls.some((x) => x[0] === 'stop' && x[1] === 1012))
+  assert.deepEqual(w.reports().map((x) => x[2]), [req(2).id, req(3).id]) // 4 is the laptop's
+  assert.match(w.reports()[0][3].words, /ran past eight hours/); assert.match(w.reports()[1][3].words, /gone when the runner restarted/)
   assert.equal((await w.runner.pass()).did, 'busy') // the adopted one counts
+})
+
+test('review 1: only the session it recorded is adopted — never a tool command, never a pid now another process\'s', async () => {
+  const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } })]
+  // the recorded pid now belongs to another process (its start differs): not adopted; the request is handed back
+  const reused = world({ list, mem: { sessions: { [req(1).id]: rec(1, 1011, '2026-12-10T17:00:00Z') } }, procs: { 1011: 'tOTHER' }, trees: [{ project: 'demo', n: 1 }] })
+  assert.deepEqual(await reused.runner.adopt(), { adopted: [], stopped: [], ended: [1] })
+  // a tool command running in the worktree is not a session: only records count, so nothing is adopted and none stopped
+  const tool = world({ list, procs: { 1050: 't1050' }, trees: [{ project: 'demo', n: 1 }] })
+  assert.deepEqual(await tool.runner.adopt(), { adopted: [], stopped: [], ended: [1] })
+  assert.equal(tool.calls.filter((x) => x[0] === 'stop').length, 0)
+  // what it starts is recorded, with the process's start, for the next runner
+  const w = world()
+  await w.runner.pass()
+  const kept = JSON.parse(readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')).sessions[req(1).id]
+  assert.equal(kept.pid, 1000); assert.equal(kept.start, 't1000')
+})
+
+test('review 1: a failure after the claim hands the request back; an end the hub was not told is told on a later pass', async () => {
+  const s = world({ startFails: true })
+  assert.equal((await s.runner.pass()).did, 'idle')
+  const r = s.reports()[0][3]
+  assert.deepEqual(r.stop, { for: 'runner', why: 'ended' }); assert.match(r.words, /could not start its build session \(no log folder\)/)
+  let down = true
+  const w = world({ reportFails: () => down })
+  await w.runner.pass()
+  w.children[0].emit('close', 0)
+  await tick()
+  assert.ok(w.runner.mem.finishing[req(1).id]) // kept, not lost
+  assert.ok(JSON.parse(readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')).finishing[req(1).id])
+  down = false
+  await w.runner.pass()
+  assert.equal(Object.keys(w.runner.mem.finishing).length, 0)
+  assert.match(w.reports().at(-1)[3].words, /without saying it was done or stuck/)
+})
+
+test('review 1: a working request of this machine with no session, silent two hours, is taken up while the runner runs', async () => {
+  const list = [req(7, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T14:00:00Z' }, updatedAt: '2026-12-10T15:00:00Z' }), req(8, { state: 'working', claim: { machine: 'bench', k: 1 }, updatedAt: '2026-12-10T17:30:00Z' }), req(9, { state: 'working', claim: { machine: 'laptop', k: 1 }, updatedAt: '2026-12-10T10:00:00Z' })]
+  const w = world({ list, queue: [] })
+  await w.runner.pass()
+  assert.deepEqual(w.reports().map((x) => x[2]), [req(7).id])
+  assert.match(w.reports()[0][3].words, /gone and nothing was heard from it for two hours/)
+  // one whose recorded session still runs is watched again, not handed back
+  const alive = world({ list, queue: [], mem: { sessions: { [req(7).id]: rec(7, 1017, '2026-12-10T14:00:00Z') } } })
+  assert.equal((await alive.runner.pass()).did, 'busy'); assert.equal(alive.reports().length, 0)
+})
+
+test('review 1: a hung session is stopped — past eight hours, or silent two — and handed back saying so', async () => {
+  const w = world()
+  await w.runner.pass()
+  w.clock.t += 9 * 3_600_000
+  w.o.logAt = w.clock.t; w.o.list = [req(1, { state: 'working', updatedAt: new Date(w.clock.t).toISOString() })]
+  assert.equal((await w.runner.pass()).did, 'busy')
+  assert.ok(w.calls.some((x) => x[0] === 'stop' && x[1] === 1000))
+  assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 1)
+  await w.runner.pass(); assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 1) // once
+  w.children[0].emit('close', null)
+  await tick()
+  assert.match(w.reports().at(-1)[3].words, /The runner stopped its build session: it ran past eight hours/)
+  const quiet = world()
+  await quiet.runner.pass()
+  quiet.clock.t += 2.5 * 3_600_000
+  await quiet.runner.pass()
+  assert.ok(quiet.calls.some((x) => x[0] === 'stop'))
+})
+
+const READY_ON = { settings: { ...SETTINGS.settings, readyList: true } }
+const row = (id, needs = [], key = `ready:${id}:0123456789ab`) => ({ id, job: `**Job ${id}**`, goal: 'g', decided: 'DECISIONS 46', key, openKey: `ready:${id}`, needs })
+const READY = { file: 'plan/JOBS.md', commit: 'abcdef0123456789', rows: [row('R6'), row('R3', ['Q5'])] }
+
+test('S1e: with no filed request, the next ready row is named to the hub, claimed and built — its session told to mark the row', async () => {
+  const w = world({ queue: [], settings: READY_ON, ready: READY })
+  const r = await w.runner.pass()
+  assert.deepEqual(r, { did: 'started', project: 'demo', n: 50, row: 'R6' })
+  assert.deepEqual(w.calls.find((x) => x[0] === 'fileRow'), ['fileRow', 'demo', 'R6']) // only the row's id: its words are the hub's to read
+  // the ready list's path is the project's (from main), never read from the request's words
+  assert.match(w.children[0].args.prompt, /row R6 of the project's ready list \(plan\/JOBS\.md\)/)
+  const off = world({ queue: [], ready: READY })
+  assert.deepEqual(await off.runner.pass(), { did: 'idle' }); assert.equal(off.calls.filter((x) => x[0] === 'fileRow').length, 0)
+  const both = world({ settings: READY_ON, ready: READY })
+  assert.equal((await both.runner.pass()).n, 1); assert.equal(both.calls.filter((x) => x[0] === 'fileRow').length, 0)
+})
+
+test('S1e: a row the hub has (409) is not asked again; one it filed stopped on a question is left; a row the hub holds is not named again', async () => {
+  const w = world({ queue: [], settings: READY_ON, ready: READY, rowAnswers: { R6: { status: 409 }, R3: { status: 201, state: 'blocked' } } })
+  assert.deepEqual(await w.runner.pass(), { did: 'idle' })
+  assert.equal(w.calls.filter((x) => x[0] === 'claim').length, 0); assert.equal(w.children.length, 0)
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'fileRow' && x[2] === 'R6').length, 1) // remembered
+  const held = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R6')] }, list: [req(5, { state: 'working', openKey: 'ready:R6', key: 'ready:R6:0123456789ab' })] })
+  await held.runner.pass(); assert.equal(held.calls.filter((x) => x[0] === 'fileRow').length, 0)
+})
+
+test('S1e review 1: a row stopped on a question that main has closed, or edited while it waits, is named again — by any runner', async () => {
+  const blocked = (o = {}) => req(5, { state: 'blocked', openKey: 'ready:R3', key: 'ready:R3:0123456789ab', stop: { for: 'owner', why: 'waiting' }, waitsOn: ['Q5'], claim: null, ...o })
+  const closed = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [blocked()], rowAnswers: { R3: { status: 200, did: 'refiled' } } })
+  await closed.runner.pass(); assert.deepEqual(closed.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+  const still = world({ queue: [], settings: READY_ON, ready: READY, list: [blocked()] })
+  await still.runner.pass(); assert.equal(still.calls.filter((x) => x[0] === 'fileRow' && x[2] === 'R3').length, 0) // Q5 still open
+  const edited = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', [], 'ready:R3:ffffffffffff')] }, list: [blocked()] })
+  await edited.runner.pass(); assert.deepEqual(edited.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+  const asked = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [blocked({ stop: { for: 'owner', why: 'asked' }, waitsOn: null })] })
+  await asked.runner.pass(); assert.equal(asked.calls.filter((x) => x[0] === 'fileRow').length, 0) // a session's own question is the owner's
+  // review 2: the same for/why from a session's report, without the hub's mark, is the owner's too
+  const lookalike = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [blocked({ waitsOn: null })] })
+  await lookalike.runner.pass(); assert.equal(lookalike.calls.filter((x) => x[0] === 'fileRow').length, 0)
+  // review 3: its questions changed on main (Q5 closed, Q6 opened) — named again so the hub's mark follows; the same: not
+  const moved = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', ['Q6'])] }, list: [blocked()], rowAnswers: { R3: { status: 200, did: 'rewaited' } } })
+  await moved.runner.pass(); assert.deepEqual(moved.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+  const same = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', ['Q5'])] }, list: [blocked()] })
+  await same.runner.pass(); assert.equal(same.calls.filter((x) => x[0] === 'fileRow').length, 0)
+})
+
+test('S1e review 2: before a ready row is built the hub checks it on its own main — the runner\'s own copy never strands it', async () => {
+  const filed = req(7, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', words: 'Ready-list job R3 (x on main at abc): y' })
+  // the hub moved it (a question, an edit, gone): no worktree, and nothing for the runner to stop — the hub said it
+  for (const did of ['waiting', 'replaced', 'gone']) {
+    const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: false, did } } })
+    await w.runner.pass()
+    assert.deepEqual(w.calls.find((x) => x[0] === 'rowCheck'), ['rowCheck', 'demo', 7])
+    assert.equal(w.calls.some((x) => x[0] === 'worktree' && x[1] === 7), false); assert.equal(w.reports().length, 0)
+  }
+  // main not readable, or the hub not reached: stopped for later (tidy tries it again) — never counted toward setting it aside
+  for (const a of [{ status: 503, error: 'git could not fetch origin' }, new Error('hub down')]) {
+    const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: a } })
+    await w.runner.pass()
+    assert.equal(w.calls.some((x) => x[0] === 'worktree' && x[1] === 7), false)
+    assert.deepEqual(w.reports()[0][3].stop, { for: 'runner', why: 'later' })
+  }
+  // go: the ready list's path is the hub's
+  const go = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'x.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: true, file: 'plan/JOBS.md' } } })
+  await go.runner.pass(); assert.match(go.children[0].args.prompt, /row R3 of the project's ready list \(plan\/JOBS\.md\)/)
+})
+
+test('review 1 nits: a non-200 answer to a stop report is retried like a throw; a stop names the process\'s start', async () => {
+  let status = 503
+  const w = world({ reportStatus: () => status })
+  await w.runner.pass()
+  w.children[0].emit('close', 0)
+  await tick()
+  assert.ok(w.runner.mem.finishing[req(1).id]) // not told: kept
+  status = 200
+  await w.runner.pass()
+  assert.equal(Object.keys(w.runner.mem.finishing).length, 0)
+  const h = world()
+  await h.runner.pass()
+  h.clock.t += 9 * 3_600_000
+  await h.runner.pass()
+  assert.deepEqual(h.calls.find((x) => x[0] === 'stop'), ['stop', 1000, 't1000']) // the stop checks it is still that process
+})
+
+test('S1e review 6: the runner names a noted row again when the hub\'s question rules apply, and a started request\'s row edited in any open state', async () => {
+  const started = (o = {}) => req(5, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', startedAt: '2026-12-10T10:00:00.000Z', claim: null, ...o })
+  // noted for the edited words, stopped on Q5 by the hub; Q5 now closed on main
+  const closed = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', [], 'ready:R3:ffffffffffff')] }, list: [started({ state: 'blocked', waitsOn: ['Q5'], editedOnMain: 'ready:R3:ffffffffffff', stop: { for: 'owner', why: 'waiting' } })], rowAnswers: { R3: { status: 200, did: 'refiled' } } })
+  await closed.runner.pass(); assert.deepEqual(closed.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+  // ready, its row edited, not yet noted
+  const ready = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', [], 'ready:R3:ffffffffffff')] }, list: [started({ state: 'ready' })], rowAnswers: { R3: { status: 200, did: 'noted' } } })
+  await ready.runner.pass(); assert.deepEqual(ready.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+  // noted already, nothing new: not named
+  const noted = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', [], 'ready:R3:ffffffffffff')] }, list: [started({ state: 'ready', editedOnMain: 'ready:R3:ffffffffffff' })] })
+  await noted.runner.pass(); assert.equal(noted.calls.filter((x) => x[0] === 'fileRow').length, 0)
+})
+
+test('S1e review 7: a row edited back to the words its request was built on is named, so the hub clears the mark', async () => {
+  const held = req(5, { state: 'ready', openKey: 'ready:R3', key: 'ready:R3:0123456789ab', startedAt: '2026-12-10T10:00:00.000Z', editedOnMain: 'ready:R3:ffffffffffff' })
+  const w = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [held], rowAnswers: { R3: { status: 200, did: 'unedited' } } })
+  await w.runner.pass(); assert.deepEqual(w.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+})
+
+test('S1e final check (pH7): the row check found the edit — the session is told, from the request as the hub now has it', async () => {
+  const filed = req(7, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', words: 'Ready-list job R3 (x on main at abc): y', startedAt: '2026-12-10T10:00:00.000Z' })
+  const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: true, noted: true, file: 'docs/READY.md', request: { ...filed, state: 'working', editedOnMain: 'ready:R3:ffffffffffff' } } } })
+  await w.runner.pass()
+  assert.match(w.children[0].args.prompt, /Row R3 was edited on main since an earlier session/)
+})
+
+test('S1e final check 2 (pR): a row edited back is named again, at most every 5 minutes, until the hub clears the mark', async () => {
+  const held = req(5, { state: 'ready', openKey: 'ready:R3', key: 'ready:R3:0123456789ab', startedAt: '2026-12-10T10:00:00.000Z', editedOnMain: 'ready:R3:ffffffffffff' })
+  const o = { queue: [], settings: READY_ON, ready: { ...READY, commit: 'c1', rows: [row('R3')] }, list: [held], rowAnswers: { R3: { status: 409 } } }
+  const w = world(o)
+  const named = () => w.calls.filter((x) => x[0] === 'fileRow').length
+  await w.runner.pass(); await w.runner.pass()
+  assert.equal(named(), 1) // the hub's main not caught up: not asked every pass
+  w.clock.t += 4 * 60_000; await w.runner.pass(); assert.equal(named(), 1)
+  w.clock.t += 60_000; await w.runner.pass(); assert.equal(named(), 2) // the same copy of main, asked again after 5 minutes
+  o.rowAnswers = { R3: { status: 200, did: 'unedited', request: { ...held, editedOnMain: null } } }
+  w.clock.t += 5 * 60_000; await w.runner.pass(); assert.equal(named(), 3)
+  w.clock.t += 10 * 60_000; await w.runner.pass(); assert.equal(named(), 3) // cleared: not asked again for that mark
+})
+
+test('S1e final check 2: the row check cleared the mark — the session is not told of an edit', async () => {
+  const filed = req(7, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', words: 'Ready-list job R3 (x on main at abc): y', startedAt: '2026-12-10T10:00:00.000Z', editedOnMain: 'ready:R3:ffffffffffff' })
+  const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: true, file: 'docs/READY.md', request: { ...filed, state: 'working', editedOnMain: null } } } })
+  await w.runner.pass()
+  assert.equal(w.children.length, 1)
+  assert.doesNotMatch(w.children[0].args.prompt, /edited on main/)
 })

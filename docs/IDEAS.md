@@ -24,3 +24,7 @@ The owner, 2026-12-09, in a Claude Code session: *"I kind of see it all as one e
    the owner. The hub keeps an answer by question id only, so a question edited on main while he writes is answered in its
    new wording without his seeing it at Save. Either record the board's commit with each answer, or show the question's
    body in the read-back. Whether the gap is acceptable at all is the owner's call.
+7. **Flag pull requests that change what sessions do.** Claude's proposal (2026-12-10, from review 2 of S1e): a pull
+   request that touches a project's ready list or `.goblinworks/runner.json` changes what future build sessions are
+   told and how freely they run (main is the trust boundary: devteam/README.md). The review screen could mark such pull
+   requests so the owner reads those lines before he ships. Later; not a decided job.

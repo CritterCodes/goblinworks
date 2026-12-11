@@ -21,6 +21,8 @@ export const prBodyFile = (n) => `pr-body-request-${n}.md`
 // A branch git takes, and one no option can be read from (a subset of git check-ref-format's rules).
 const BRANCH = /^(?![-/.])(?!.*(?:\.\.|\/\/|@\{|\/\.|\.lock(?:\/|$)))[A-Za-z0-9._/-]{1,100}(?<![/.])$/
 const SAFE_PATH = /^\/[A-Za-z0-9._/-]{0,300}$/ // a path written into a shell command without quoting
+const ROW = /^[A-Za-z0-9][\w.-]{0,31}$/ // a ready-list row's id (R5)
+const DOC_PATH = /^[A-Za-z0-9._-][A-Za-z0-9._/-]{0,199}$/ // a path in the project
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'` // a shell word, quoted
 const oneLine = (v, max) => String(v ?? '').replace(/[\s\u2028\u2029]+/g, ' ').replace(/[“”"]/g, '').trim().slice(0, max) || 'someone'
 /** The asker's words as a quoted block: every line marked, so nothing in them reads as the runner's own paragraph. */
@@ -50,6 +52,11 @@ export function buildPrompt(r, o) {
   if (!(today instanceof Date) || !Number.isFinite(today.getTime())) throw new Error('buildPrompt: today, a date')
   if (o.check !== undefined && o.check !== null && (typeof o.check !== 'string' || /[\n\r]/.test(o.check))) throw new Error('buildPrompt: the check command, one line')
   if (o.extra !== undefined && o.extra !== null && (typeof o.extra !== 'string' || o.extra.length > 8_000)) throw new Error('buildPrompt: extra, words up to 8000 characters')
+  const ready = o.ready ?? null
+  const edited = typeof r.editedOnMain === 'string' && r.editedOnMain !== '' // S1e review 7: its row changed on main since an earlier session
+  if (ready !== null && (typeof ready.row !== 'string' || !ROW.test(ready.row) || typeof ready.file !== 'string' || !DOC_PATH.test(ready.file) || ready.file.split('/').includes('..'))) throw new Error('buildPrompt: ready, { row, file } — a row id and the ready list\'s path in the project')
+  const who = o.identity ?? null
+  if (who !== null && (typeof who.name !== 'string' || typeof who.email !== 'string' || /[\n\r<>]/.test(who.name + who.email))) throw new Error('buildPrompt: identity, { name, email } on one line')
   const branch = branchOf(r.n, today)
   const body = `${o.bodyDir.replace(/\/+$/, '')}/${prBodyFile(r.n)}`
   const report = (state, words, commit = false) => `${o.report.trim()} ${r.id} ${state} ${sq(words)}${commit ? ' <commit sha>' : ''}`
@@ -62,6 +69,8 @@ export function buildPrompt(r, o) {
     WAIT_RULE,
     'Other sessions may be working on this machine: never stop or kill a process you did not start.',
     `This is your own worktree on its own branch, ${branch}, made from origin/${base} by the runner: stay on it. When the change is committed and checked, push the branch (\`git push -u origin ${branch}\`) and open a pull request with \`gh pr create --base ${base} --body-file ${body}\`. Write that body first, to that file — outside your worktree, so the runner can open the pull request from it if you cannot: what the change does and why, how it was checked, anything the owner must look at before it merges, and the line "Request: ${r.id}". Never push to ${base} and never merge: the merge queue does.`,
+    ...(ready ? [`This request is row ${ready.row} of the project's ready list (${ready.file}), filed by the runner from main.${edited ? ` Row ${ready.row} was edited on main since an earlier session of this request: this request builds the old words (above), not the row as main has it now. So in this same pull request, move that row to the state the list uses for in progress, not built — whatever you finish — and say so in the pull request (that it builds the row's earlier words, and the row on main has changed since). Change no other row.` : ` In this same pull request, move that row off ready, using the states the list itself uses (read the list and the rows around it, and follow any instructions the list gives): one that says it is built, with today's date (${today.toISOString().slice(0, 10)}) and a short note of what was built if the list keeps notes, when the job is done; one that says it is in progress if you stop before it is done. Change no other row.`} If the job needs an open question answered (one in the project's open-questions register), report blocked with the question — never answer it yourself.`] : []),
+    ...(who ? [`Commits here are made as ${who.name.trim()} <${who.email.trim()}>: the identity this project is set up with, which its deploys accept. The runner set it in your environment; leave it as it is.`] : []),
     `Report as you go: ${report('working', 'Picked up — what you will do first')} now, then a word at each step. When the pull request is open: ${report('ready', 'What it does, in a sentence — and the pull request', true)}. When you need an answer: ${report('blocked', 'the question, in plain words')}. When it can only be built after another job lands, not on an answer: the same, with --waiting-on=<request number> or --waiting-on='#<pull>' at the end — it goes back to be built when that one merges. The words are one shell word in single quotes: write an apostrophe inside them as '\\''.`,
     ...(extra ? [extra] : []),
   ].join('\n\n')
@@ -81,6 +90,7 @@ export function sessionEnv(env, o = {}) {
     if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|NAMESPACE|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/.test(k)) continue // the worktree's git, not the runner's
     if (k === 'GH_REPO' || k === 'GH_HOST') continue // gh would aim at another repository
     if (k === 'CLAUDECODE' || k === 'CLAUDE_CODE_ENTRYPOINT') continue // the session is a session of its own, not one nested in the runner's
+    if (/^(GIT_AUTHOR_|GIT_COMMITTER_)(NAME|EMAIL|DATE)$|^EMAIL$/.test(k)) continue // who commits is the project's (DECISIONS 52), never the runner's environment
     if (o.ghToken && /^(GITHUB_TOKEN|GH_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN)$/.test(k)) continue
     out[k] = v
   }
@@ -88,5 +98,9 @@ export function sessionEnv(env, o = {}) {
   if (o.requestId) out.GOBLIN_REQUEST_ID = o.requestId
   if (o.hubUrl) out.GOBLIN_HUB_URL = o.hubUrl
   if (o.hubToken) out.GOBLIN_HUB_TOKEN = o.hubToken
+  if (o.identity) { // launch.mjs `gitIdentity`: the project's setting, else its own git config
+    out.GIT_AUTHOR_NAME = out.GIT_COMMITTER_NAME = o.identity.name
+    out.GIT_AUTHOR_EMAIL = out.GIT_COMMITTER_EMAIL = o.identity.email
+  }
   return out
 }
