@@ -39,7 +39,9 @@ object AppState {
     val boardView = mutableStateOf<dev.crittercodes.goblinworks.voice.core.Board.View?>(null)
     val boardProblem = mutableStateOf<dev.crittercodes.goblinworks.voice.core.BoardClient.Problem?>(null)
     val boardLoading = mutableStateOf(false)
-    /** Saves on their way or come back, by "project/Q<n>": they outlive the activity being made again (S1d review 2). */
+    /** The question page on screen ("hub|project/Q<n>"): a save's outcome that comes while he is elsewhere is said aloud in the message line. */
+    val questionOnScreen = mutableStateOf<String?>(null)
+    /** Saves on their way or judged, by "hub|project/Q<n>": they outlive the activity being made again (S1d reviews 2–3). */
     val saves = mutableStateMapOf<String, dev.crittercodes.goblinworks.voice.core.SaveGuard.Pending>()
     /** For work that must outlive the activity (a save): the process's own main-thread scope. */
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)

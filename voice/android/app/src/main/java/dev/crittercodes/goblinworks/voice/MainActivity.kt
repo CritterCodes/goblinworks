@@ -149,6 +149,7 @@ import androidx.compose.ui.unit.sp
 import dev.crittercodes.goblinworks.voice.core.Board
 import dev.crittercodes.goblinworks.voice.core.BoardClient
 import dev.crittercodes.goblinworks.voice.core.Pairing
+import dev.crittercodes.goblinworks.voice.core.SaveGuard
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
 import java.time.Duration
@@ -1313,41 +1314,48 @@ class MainActivity : ComponentActivity() {
         // the draft outlives the activity being made again (rememberSaveable, with the page kept in onSaveInstanceState)
         var stance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("answer") }
         var words by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
-        // what was sent and is not settled yet: kept even if the process dies mid-save, so the page looks before a resend
+        // what was sent and is not settled yet (and the answers there before it): kept even if the process dies
+        // mid-save, so the page judges it on return before any resend
         var sentStance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf<String?>(null) }
         var sentWords by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf<String?>(null) }
+        var sentBefore by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
         var problem by remember(project, id) { mutableStateOf<String?>(null) }
         var confirm by remember(project, id) { mutableStateOf(false) }
-        var checking by remember(project, id) { mutableStateOf(false) }
         var takeBack by remember(project, id) { mutableStateOf<Board.Answer?>(null) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
-        val key = "$project/$id"
+        val key = saveKey(project, id)
         val pending = AppState.saves[key]
-        val saving = pending != null || sentWords != null || checking
-        // The guard (core/SaveGuard.kt): a save's outcome is applied here, once, whether it came back while this page
-        // was on screen, while the activity was being made again, or never (the process died: look on the board).
-        LaunchedEffect(key, pending?.result, sentWords) {
-            val sent = sentStance?.let { st -> sentWords?.let { st to it } }
-            when (val n = dev.crittercodes.goblinworks.voice.core.SaveGuard.next(pending, sent)) {
-                dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Idle, dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Waiting -> return@LaunchedEffect
-                is dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Saved -> {
-                    words = Board.afterSave(words, n.words); problem = null
-                    AppState.error.value = "Saved. It waits to be recorded in the docs."; loadBoard(only = project)
+        val saving = pending != null || sentWords != null
+        // this question is on screen: an outcome that comes while he is elsewhere is said in the message line instead
+        androidx.compose.runtime.DisposableEffect(key) {
+            AppState.questionOnScreen.value = key
+            onDispose { if (AppState.questionOnScreen.value == key) AppState.questionOnScreen.value = null }
+        }
+        // The guard (core/SaveGuard.kt): a save's outcome is applied here, once — whether it came while this page was on
+        // screen, while the activity was being made again or he was elsewhere, or never (the process died: judged now).
+        LaunchedEffect(key, pending?.outcome, sentWords) {
+            val sent = sentStance?.let { st -> sentWords?.let { SaveGuard.Sent(st, it, sentBefore.split(' ').filter { x -> x.isNotBlank() }.toSet()) } }
+            when (val n = SaveGuard.next(pending, sent)) {
+                SaveGuard.Next.Idle, SaveGuard.Next.Waiting -> return@LaunchedEffect
+                is SaveGuard.Next.Check -> {
+                    // the app was gone mid-save: judge it as a lost reply (the board read now, looked at) — never resent
+                    if (!startSave(key, project, id, n.sent, send = false)) { problem = SaveGuard.UNSURE; sentStance = null; sentWords = null }
+                    return@LaunchedEffect
                 }
-                is dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Failed -> problem = n.message
-                is dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Check -> {
-                    // the reply was lost, not (perhaps) the answer: look on the board before inviting a second send
-                    checking = true
-                    try {
-                        refreshBoard(only = project)
-                        if (Board.savedAlready(AppState.boardView.value.takeIf { AppState.boardProject.value == project }, id, n.stance, n.words)) {
-                            words = Board.afterSave(words, n.words); problem = null
-                            AppState.error.value = "It was saved: it is in the list, waiting to be recorded."
-                        } else problem = "It may have been saved \u2014 check the list before sending again."
-                    } finally { checking = false }
+                is SaveGuard.Next.Apply -> {
+                    val sentAs = pending!!
+                    when (val o = n.outcome) {
+                        is SaveGuard.Outcome.Saved -> {
+                            words = Board.afterSave(words, sentAs.words); problem = null
+                            if (!sentAs.told) AppState.error.value = o.message
+                            loadBoard(only = project)
+                        }
+                        // not saved, or unsure: said, and his words come back if the draft was lost meanwhile
+                        else -> { problem = o.message; if (words.isBlank()) { words = sentAs.words; stance = sentAs.stance } }
+                    }
                 }
             }
-            sentStance = null; sentWords = null; AppState.saves.remove(key)
+            sentStance = null; sentWords = null; sentBefore = ""; AppState.saves.remove(key)
         }
         // come back to after the app was made again: the board read for this project first
         LaunchedEffect(project) { if (view == null) { AppState.boardProject.value = project; loadBoard(only = project) } }
@@ -1356,14 +1364,18 @@ class MainActivity : ComponentActivity() {
                 style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(20.dp))
             return
         }
+        // the question gone from the board: no dialog left open for it
+        LaunchedEffect(q == null) { if (q == null) { confirm = false; takeBack = null } }
         if (q == null) {
             EmptyPage("$id is not on the board now", "It may have been closed: its answer is in the project's docs.")
             // the board changed under a draft: his words are kept, here to copy
-            if (words.isNotBlank()) Column(Modifier.padding(horizontal = 16.dp)) {
-                KCard("Your unsent draft") {
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text("${Board.stanceLabel(stance)}: \u201C${words.trim()}\u201D", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+            if (words.isNotBlank() || saving || problem != null) Column(Modifier.padding(horizontal = 16.dp)) {
+                KCard(if (saving) "Your answer is being saved" else "Your unsent draft") {
+                    if (words.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text("${Board.stanceLabel(stance)}: “${words.trim()}”", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
                     }
+                    if (saving) Text("Saving… its outcome shows here and in the message line.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                    problem?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 6.dp)) }
                     Text("This question is no longer on the board, so it can't be answered here.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
                 }
             }
@@ -1428,17 +1440,13 @@ class MainActivity : ComponentActivity() {
             // all of his words, however long: the read-back scrolls
             text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(Board.readBack(q, stance, words)) } },
             confirmButton = { TextButton(onClick = save@{
-                if (saving) return@save
+                if (saving || AppState.saves[key] != null) return@save
                 confirm = false
-                val c = boardClient() ?: run { problem = "Not paired with a hub."; return@save }
-                val st = stance; val said = words.trim()
-                // marked sent before it goes; the save itself outlives this activity (AppState.scope), its reply kept in AppState
-                sentStance = st; sentWords = said
-                AppState.saves[key] = dev.crittercodes.goblinworks.voice.core.SaveGuard.Pending(st, said, null)
-                AppState.scope.launch {
-                    val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { c.answer(project, id, st, said) }
-                    AppState.saves[key] = dev.crittercodes.goblinworks.voice.core.SaveGuard.Pending(st, said, r)
-                }
+                // marked sent (with the answers there before it) before it goes; the save and its judging outlive this
+                // activity (AppState.scope), the outcome kept in AppState
+                val sent = SaveGuard.Sent(stance, words.trim(), Board.answerIds(view, id))
+                sentStance = sent.stance; sentWords = sent.words; sentBefore = sent.before.joinToString(" ")
+                if (!startSave(key, project, id, sent, send = true)) { sentStance = null; sentWords = null; sentBefore = ""; problem = "Not paired with a hub." }
             }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Change it") } },
         )
@@ -1462,6 +1470,31 @@ class MainActivity : ComponentActivity() {
                 dismissButton = { TextButton(onClick = { takeBack = null }) { Text("Keep it") } },
             )
         }
+    }
+
+    /** A save's key: the hub, the project and the question (a save on one hub is never judged on another). */
+    private fun saveKey(project: String, id: String) = "${settings.server?.httpBase ?: ""}|$project/$id"
+
+    /**
+     * Sends a save ([send]) or, for one whose app was gone mid-save, only judges it — in the process's scope, so it
+     * outlives the activity — and keeps the outcome in AppState for the page; said in the message line when he is not on
+     * that question. False when not paired.
+     */
+    private fun startSave(key: String, project: String, id: String, sent: SaveGuard.Sent, send: Boolean): Boolean {
+        val c = boardClient() ?: return false
+        AppState.saves[key] = SaveGuard.Pending(sent.stance, sent.words, sent.before, null)
+        AppState.scope.launch {
+            val o = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val r = if (send) c.answer(project, id, sent.stance, sent.words)
+                        else BoardClient.Reply.Failed(BoardClient.Problem(BoardClient.Kind.MAYBE_SAVED, "The app was closed while saving."))
+                // a lost reply is judged on the board read now, straight from the hub (never one in memory)
+                SaveGuard.judge(r, { c.board(project) }, id, sent.stance, sent.words, sent.before)
+            }
+            val elsewhere = AppState.questionOnScreen.value != key
+            if (elsewhere) AppState.error.value = "$id: ${o.message}"
+            AppState.saves[key] = SaveGuard.Pending(sent.stance, sent.words, sent.before, o, told = elsewhere)
+        }
+        return true
     }
 
     /** An answer: its stance, the words as said, who and when, where it stands; "Take back" while it is his and not recorded. */

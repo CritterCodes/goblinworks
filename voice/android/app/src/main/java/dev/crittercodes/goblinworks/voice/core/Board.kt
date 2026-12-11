@@ -123,11 +123,15 @@ object Board {
     }
 
     /**
-     * A save whose reply was lost: is it on the board now, as his own answer to [question], not yet recorded, with this
-     * stance and these words? (Recorded ones are older answers, never this save.)
+     * A save whose reply was lost: is it on the board now — his own answer to [question] with this stance and these words,
+     * recorded since or not — and not one of the answers that were there before the send ([before], their ids)?
      */
-    fun savedAlready(view: View?, question: String, stance: String, words: String): Boolean =
-        view?.questions?.firstOrNull { it.id == question }?.answers?.any { it.yours && !it.recorded && it.stance == stance && it.words == words.trim() } == true
+    fun savedAlready(view: View?, question: String, stance: String, words: String, before: Set<String>): Boolean =
+        view?.questions?.firstOrNull { it.id == question }?.answers?.any { it.yours && it.id !in before && it.stance == stance && it.words == words.trim() } == true
+
+    /** The ids of the answers to [question] on the board: taken just before a send, so a lost reply is judged against them. */
+    fun answerIds(view: View?, question: String): Set<String> =
+        view?.questions?.firstOrNull { it.id == question }?.answers?.map { it.id }?.toSet() ?: emptySet()
 
     /** The draft after a save: only the words that were sent are cleared; anything added after them stays. */
     fun afterSave(current: String, sent: String): String =

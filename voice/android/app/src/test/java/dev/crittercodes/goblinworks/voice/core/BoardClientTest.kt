@@ -103,6 +103,15 @@ class BoardClientTest {
         assertEquals(BoardClient.Kind.HUB_FAILED, p.kind)
     }
 
+    // ---- review 3 (2026-12-10) ----
+    @Test fun `review 3 - a save answered 2xx with a body the app cannot read may have been saved`() {
+        hub.enqueue(MockResponse().setResponseCode(201).setBody("""{"saved":{"id":"ans_aaaaaaaaaaaa"}}"""))
+        assertEquals(BoardClient.Kind.MAYBE_SAVED, failed(client().answer("demo", "Q1", "answer", "MIT")).kind)
+        hub.enqueue(MockResponse().setResponseCode(200).setBody("not json"))
+        assertEquals(BoardClient.Kind.HUB_FAILED, failed(client().board("demo")).kind)   // a read saved nothing
+        assertEquals(2, hub.requestCount)   // and nothing was sent again
+    }
+
     @Test fun `an answer that is not the board's is a problem, not an empty board`() {
         hub.enqueue(MockResponse().setBody("<html>a proxy page</html>"))
         assertEquals(BoardClient.Kind.HUB_FAILED, failed(client().board("demo")).kind)

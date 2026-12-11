@@ -37,7 +37,7 @@ by a records session) are marked; an answer taken back after it was written in i
 reach, its store not serving (503) and a refused key (401) are said plainly, with Try again or Settings.
 
 A save outlives the screen being rebuilt (dark mode, split screen, folding), and if its reply is lost — or the hub answers with a failure, or the app was closed mid-save — the page reads the board again rather than inviting a second send: an answer found there is
-said to be saved; otherwise it says it may have been saved, to check the list first. The tab is there only while the
+said to be saved; otherwise it says it may have been saved, to check the list first. An outcome that comes while you are elsewhere in the app is said in the message line, and a failed save's words come back on the question. (After the phone stopped the app mid-save, the page judges the save on return — that path is not covered by a test yet.) The tab is there only while the
 hub keeps a board (the dev team piece is optional); it appears once one does. A project shows here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
 uses the pairing key (the owner's), and the hub's `GET /projects` (added for this page).
 

@@ -89,11 +89,24 @@ class BoardTest {
     // ---- review 1 (2026-12-10) ----
     @Test fun `review 1 - a save whose reply was lost is found in the list as his own unrecorded answer, or not`() {
         val v = Board.parseView(board)!!
-        assertTrue(Board.savedAlready(v, "Q2", "agree", "  Yes, those "))
-        assertFalse(Board.savedAlready(v, "Q2", "disagree", "Yes, those"))   // another stance
-        assertFalse(Board.savedAlready(v, "Q3", "answer", "Yes"))             // recorded: an older one, not this save
-        assertFalse(Board.savedAlready(v, "Q4", "answer", "Yes, those"))
-        assertFalse(Board.savedAlready(null, "Q2", "agree", "Yes, those"))
+        assertTrue(Board.savedAlready(v, "Q2", "agree", "  Yes, those ", before = emptySet()))
+        assertFalse(Board.savedAlready(v, "Q2", "disagree", "Yes, those", before = emptySet()))   // another stance
+        assertFalse(Board.savedAlready(v, "Q4", "answer", "Yes, those", before = emptySet()))
+        assertFalse(Board.savedAlready(null, "Q2", "agree", "Yes, those", before = emptySet()))
+    }
+
+    // ---- review 3 (2026-12-10) ----
+    @Test fun `review 3 - an answer recorded since the send counts as this send landing`() {
+        val v = Board.parseView(board)!!
+        assertTrue(Board.savedAlready(v, "Q3", "answer", "Yes", before = emptySet()))
+    }
+
+    @Test fun `review 3 - an identical answer of his that was there before the send is not this send`() {
+        val v = Board.parseView(board)!!
+        assertFalse(Board.savedAlready(v, "Q2", "agree", "Yes, those", before = setOf("ans_aaaaaaaaaaaa")))
+        assertFalse(Board.savedAlready(v, "Q3", "answer", "Yes", before = setOf("ans_bbbbbbbbbbbb")))
+        assertEquals(setOf("ans_aaaaaaaaaaaa"), Board.answerIds(v, "Q2"))
+        assertEquals(emptySet<String>(), Board.answerIds(null, "Q2"))
     }
 
     @Test fun `review 1 - after a save only the words that were sent are cleared`() {

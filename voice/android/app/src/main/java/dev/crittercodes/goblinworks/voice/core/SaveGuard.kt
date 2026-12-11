@@ -1,39 +1,58 @@
 package dev.crittercodes.goblinworks.voice.core
 
 /**
- * The Questions page's guard against a second send (S1d review 2). A save runs in a scope that outlives the activity,
- * its result kept in AppState as a [Pending]; the page also keeps what it sent (stance and words) in saved state until
- * the outcome is applied. When the page comes (back) to a question, [next] says what to do — never "send again" while
- * the first may have landed.
+ * The Questions page's guard against a second send (S1d reviews 2–3). A save — sending it and judging its reply — runs
+ * in a scope that outlives the activity, its [Outcome] kept in AppState as a [Pending]; the page also keeps what it sent
+ * ([Sent]) in saved state until the outcome is applied, so even a process that died mid-save is judged on return. When
+ * the page comes (back) to a question, [next] says what to do — never "send again" while the first may have landed.
  */
 object SaveGuard {
-    /** A save sent for one question: its stance and words, and its reply once it came (null while on its way). */
-    data class Pending(val stance: String, val words: String, val result: BoardClient.Reply<Board.Answer>?)
+    /** What was sent for one question, and the ids of the answers to it on the board just before. */
+    data class Sent(val stance: String, val words: String, val before: Set<String>)
+
+    /** A save under way (outcome null) or judged. `told`: its outcome was already said while he was elsewhere. */
+    data class Pending(val stance: String, val words: String, val before: Set<String>, val outcome: Outcome?, val told: Boolean = false)
+
+    sealed interface Outcome {
+        val message: String
+        /** It is on the hub: clear the words that were sent. */
+        data class Saved(override val message: String) : Outcome
+        /** Refused, or never sent: say why; the draft stays. */
+        data class NotSaved(override val message: String) : Outcome
+        /** It may have landed and could not be found: say so before he sends again; the draft stays. */
+        data class Unsure(override val message: String) : Outcome
+    }
 
     sealed interface Next {
-        /** Nothing was sent: the page is free. */
         data object Idle : Next
-        /** On its way: the page stays locked. */
         data object Waiting : Next
-        /** Saved: clear those words and say so. */
-        data class Saved(val stance: String, val words: String) : Next
-        /** Not saved (refused, or never sent): say why; the draft stays. */
-        data class Failed(val message: String) : Next
-        /** It may have landed (the reply lost, or the app gone mid-save): read the board and look before anything else. */
-        data class Check(val stance: String, val words: String) : Next
+        data class Apply(val outcome: Outcome) : Next
+        /** The app was gone mid-save: judge it as a lost reply (read the board, look). */
+        data class Check(val sent: Sent) : Next
     }
 
-    /** `sent`: the stance and words the page's saved state says were sent and not yet settled. */
-    fun next(pending: Pending?, sent: Pair<String, String>?): Next {
-        if (pending != null) {
-            val r = pending.result ?: return Next.Waiting
-            return when {
-                r is BoardClient.Reply.Ok -> Next.Saved(pending.stance, pending.words)
-                r is BoardClient.Reply.Failed && r.problem.kind == BoardClient.Kind.MAYBE_SAVED -> Next.Check(pending.stance, pending.words)
-                r is BoardClient.Reply.Failed -> Next.Failed(r.problem.message)
-                else -> Next.Check(pending.stance, pending.words)
+    const val SAVED = "Saved. It waits to be recorded in the docs."
+    const val FOUND = "It was saved: it is in the list."
+    const val UNSURE = "It may have been saved — check the list before sending again."
+
+    fun next(pending: Pending?, sent: Sent?): Next = when {
+        pending != null -> pending.outcome?.let { Next.Apply(it) } ?: Next.Waiting
+        sent != null -> Next.Check(sent)
+        else -> Next.Idle
+    }
+
+    /**
+     * A save's reply judged. A lost one (MAYBE_SAVED) is looked up on a board read now ([board], blocking: a fresh read,
+     * never the one in memory) against the answers there before the send ([before]).
+     */
+    fun judge(reply: BoardClient.Reply<Board.Answer>, board: () -> BoardClient.Reply<Board.View>, question: String, stance: String, words: String, before: Set<String>): Outcome =
+        when {
+            reply is BoardClient.Reply.Ok -> Outcome.Saved(SAVED)
+            reply is BoardClient.Reply.Failed && reply.problem.kind != BoardClient.Kind.MAYBE_SAVED -> Outcome.NotSaved(reply.problem.message)
+            else -> {
+                val now = try { board() } catch (_: Exception) { null }
+                if (now is BoardClient.Reply.Ok && Board.savedAlready(now.value, question, stance, words, before)) Outcome.Saved(FOUND)
+                else Outcome.Unsure(UNSURE)
             }
         }
-        return if (sent != null) Next.Check(sent.first, sent.second) else Next.Idle
-    }
 }
