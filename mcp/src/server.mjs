@@ -4,24 +4,27 @@
 // Sign-in today: the caller's hub token as a bearer token (Authorization: Bearer <token>), the same tokens the hub
 // issues (`node devteam/bin/hub.mjs token issue …`). A token is checked with the hub (GET /projects) before any tool
 // runs, and a good check is kept for a few seconds (SIGNED_IN_MS), so a withdrawn token stops within them. No token, a
-// bad or a withdrawn one: 401. A token checked good in the last day is known (known.mjs: kept on disk, as salted hashes,
-// across restarts and between processes sharing the file) and asked about straight away. A token not known waits for
-// one of a few slots: `unknownMax` checking with the hub at once, `unknownQueue` waiting, and at most
-// `unknownPerAddress` of those from one client address (the socket's; a forwarded one only from a proxy named in
-// GOBLIN_MCP_TRUST_PROXY); past them, 429.
+// bad or a withdrawn one: 401. A token checked good in the last day is known (known.mjs: kept on disk as an HMAC under
+// this install's secret, across restarts and between processes sharing the file) and asked about straight away. A token
+// not known waits for one of a few slots: `unknownMax` checking with the hub at once, `unknownQueue` waiting, and at
+// most `unknownPerAddress` of those from one caller (addressKey: an IPv4 address, or an IPv6 /64; the socket's, or a
+// forwarded one only from a proxy named in GOBLIN_MCP_TRUST_PROXY); past them, 429. Connections are capped too: in all
+// (`maxConnections`) and per caller (`maxConnectionsPerAddress`), with deadlines checked every second.
 //
-// What a flood of junk tokens can still do: keep a token this MCP has never seen good (or not for a day) waiting, or
-// refused with 429, while it lasts — from the flood's own address always, and from everywhere when the flood comes from
-// many addresses at once, or through a proxy that is not named in GOBLIN_MCP_TRUST_PROXY (then every caller shares its
-// address). It cannot keep known tokens out or flood the hub. A public deployment should rate-limit at its proxy or
-// tunnel too (mcp/README.md). OAuth, which the Claude app's custom connectors need, is the next job (READY R8).
+// What a flood can still do. Junk tokens: keep a token this MCP has never seen good (or not for a day) waiting, or
+// refused with 429, while they last — from the flood's own address always, and from everywhere when they come from many
+// addresses at once, or through a proxy not named in GOBLIN_MCP_TRUST_PROXY (then every caller shares its address).
+// Connections: from many addresses at once (or through one proxy, which is not capped per address), fill the cap on
+// connections, and then nobody gets in, known tokens included, until the deadlines cut them. Neither floods the hub. A
+// public deployment should rate-limit at its proxy or tunnel too (mcp/README.md). OAuth, which the Claude app's custom
+// connectors need, is the next job (READY R8).
 //
 // The hub's own trouble (5xx, unreachable) is logged here and never shown to callers: its messages can name its files.
 // Host and Origin are checked first (DNS rebinding): this machine's names on the port it listens on, the address and
 // port the call came in on (an IP can't be rebound: a proxy may name it), and the public address (GOBLIN_MCP_PUBLIC_URL).
 import { createServer } from 'node:http'
 import { isIP, isIPv4, isIPv6 } from 'node:net'
-import { KnownTokens, tokenKey } from './known.mjs'
+import { KnownTokens } from './known.mjs'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { buildServer } from './tools.mjs'
 import { hubClient, hubTrouble } from './hub.mjs'
@@ -52,27 +55,80 @@ export function unspecified(addr) {
   return false
 }
 
-const plainIp = (a) => (typeof a === 'string' && a.startsWith('::ffff:') && isIPv4(a.slice(7)) ? a.slice(7) : a ?? '')
-
-/**
- * The caller's address: the socket's, or — when the socket is a proxy named in `trusted` (GOBLIN_MCP_TRUST_PROXY) — the
- * last address in X-Forwarded-For that is not itself a trusted proxy (the hop the proxy saw; the ones before it are the
- * caller's to make up).
- */
-export function clientAddress(req, trusted = []) {
-  const peer = plainIp(req.socket?.remoteAddress)
-  if (!trusted.includes(peer)) return peer
-  const hops = String(req.headers?.['x-forwarded-for'] ?? '').split(',').map((x) => plainIp(x.trim())).filter((x) => isIP(x))
-  while (hops.length && trusted.includes(hops.at(-1))) hops.pop()
-  return hops.at(-1) ?? peer
+/** An IP address in one spelling (IPv4-mapped IPv6 as IPv4, IPv6 lowercased and shortened), or null when it is not a
+ *  bare IP address (a name, a port, brackets, "unknown"). */
+export function canonicalIp(a) {
+  if (typeof a !== 'string') return null
+  a = a.trim()
+  if (isIPv4(a)) return a
+  if (!isIPv6(a)) return null
+  let h; try { h = new URL(`http://[${a}]`).hostname.slice(1, -1) } catch { return null }
+  const m = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h)
+  if (m) { const hi = parseInt(m[1], 16), lo = parseInt(m[2], 16); return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}` }
+  return h
 }
 
-/** The HTTP server for a handler, with deadlines and a cap on connections (slow or piled-up callers cost little). */
-export function createMcpHttpServer(handle, { requestTimeoutMs = 30_000, headersTimeoutMs = 10_000, maxConnections = 256, log = () => {} } = {}) {
-  const server = createServer({ requestTimeout: requestTimeoutMs, headersTimeout: headersTimeoutMs }, (req, res) => {
+/** Who a caller counts as for the limits: an IPv4 address, or an IPv6 address's /64 (one home or one server's block). */
+export function addressKey(a) {
+  const ip = canonicalIp(a) ?? String(a ?? '')
+  if (!isIPv6(ip)) return ip
+  const [head, tail = null] = ip.split('::')
+  const hs = head ? head.split(':') : [], ts = tail ? tail.split(':') : []
+  const groups = tail === null ? hs : [...hs, ...Array(8 - hs.length - ts.length).fill('0'), ...ts]
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`
+}
+
+/** GOBLIN_MCP_TRUST_PROXY's addresses, in one spelling; a value that could never match a caller is refused. */
+export function trustedProxies(list = []) {
+  return list.map((x) => {
+    const ip = canonicalIp(String(x))
+    if (!ip || unspecified(ip)) throw new Error(`GOBLIN_MCP_TRUST_PROXY: the proxies' IP addresses, comma-separated, each a bare address (not ${String(x).trim() || 'empty'}).`)
+    return ip
+  })
+}
+
+/**
+ * The caller's address: the socket's, or — when the socket is a proxy named in `trusted` (trustedProxies) — the one
+ * X-Forwarded-For names, walked back from its end: trusted proxies are passed over, and the first other entry is the
+ * caller, if it is a bare IP address. An entry that is not (a port, a name, "unknown") ends the walk at the socket's
+ * address: nothing before it can be told apart from what the caller made up.
+ */
+export function clientAddress(req, trusted = []) {
+  const peer = canonicalIp(req.socket?.remoteAddress) ?? String(req.socket?.remoteAddress ?? '')
+  if (!trusted.includes(peer)) return peer
+  const hops = String(req.headers?.['x-forwarded-for'] ?? '').split(',')
+  for (let i = hops.length - 1; i >= 0; i--) {
+    if (!hops[i].trim()) continue
+    const ip = canonicalIp(hops[i])
+    if (ip === null) return peer
+    if (!trusted.includes(ip)) return ip
+  }
+  return peer
+}
+
+/**
+ * The HTTP server for a handler, with deadlines (checked every second) and caps on connections: in all, and per caller
+ * (addressKey of the socket's address; a trusted proxy's connections count only in the total).
+ */
+export function createMcpHttpServer(handle, { requestTimeoutMs = 30_000, headersTimeoutMs = 10_000, maxConnections = 256, maxConnectionsPerAddress = 32, trustProxy = [], log = () => {} } = {}) {
+  const trusted = trustedProxies(trustProxy)
+  const server = createServer({ requestTimeout: requestTimeoutMs, headersTimeout: headersTimeoutMs, connectionsCheckingInterval: 1_000 }, (req, res) => {
     handle(req, res).catch((e) => { log(`mcp: ${e.stack ?? e}`); if (!res.headersSent) { res.writeHead(500); res.end() } })
   })
   server.requestTimeout = requestTimeoutMs; server.headersTimeout = headersTimeoutMs; server.maxConnections = maxConnections
+  const open = new Map()
+  server.on('connection', (socket) => {
+    // a socket that sends nothing at all is not one Node's deadlines see: it has the headers deadline to start
+    const silent = setTimeout(() => socket.destroy(), headersTimeoutMs)
+    silent.unref?.()
+    socket.once('data', () => clearTimeout(silent)); socket.once('close', () => clearTimeout(silent))
+    const ip = canonicalIp(socket.remoteAddress)
+    if (ip === null || trusted.includes(ip)) return
+    const key = addressKey(ip), n = (open.get(key) ?? 0) + 1
+    if (n > maxConnectionsPerAddress) { socket.destroy(); return }
+    open.set(key, n)
+    socket.once('close', () => { const m = (open.get(key) ?? 1) - 1; if (m > 0) open.set(key, m); else open.delete(key) })
+  })
   return server
 }
 
@@ -84,10 +140,11 @@ export function createMcpHttpServer(handle, { requestTimeoutMs = 30_000, headers
  * memory). `now`: the clock (tests). Returns (req, res) => Promise, with `flush()` to write the known tokens now.
  */
 export function createMcpHandler({ hub = null, hubUrl, path = '/mcp', publicUrl = null, unknownMax = 4, unknownQueue = 64, unknownPerAddress = 8, trustProxy = [], knownFile = null, now = Date.now, log = () => {} }) {
+  trustProxy = trustedProxies(trustProxy)
   hub ??= hubClient({ url: hubUrl })
   let pub = null
   if (publicUrl) { try { pub = new URL(publicUrl) } catch { throw new Error(`GOBLIN_MCP_PUBLIC_URL is not a URL: ${publicUrl}`) } }
-  const signedIn = new Map()   // tokenKey(token) → { until, me }: checked good in the last few seconds
+  const signedIn = new Map()   // known.keyOf(token) → { until, me }: checked good in the last few seconds
   const known = new KnownTokens({ file: knownFile, now, log })
 
   // the slots for checking tokens not known: taken at once (before any wait), handed straight to the next in line;
@@ -140,12 +197,12 @@ export function createMcpHandler({ hub = null, hubUrl, path = '/mcp', publicUrl 
     if (/^\$\{\w*\}$/.test(token)) return rpcError(res, 401, `The token sent was the words ${token}: that variable was not set when the app started. Set it, then start the app again.`, { 'www-authenticate': 'Bearer realm="goblinworks", error="invalid_token"' })
     if (!TOKEN.test(token)) return refused()
 
-    const key = tokenKey(token)
+    const key = known.keyOf(token)
     let me = signedIn.get(key)
     if (!me || me.until <= now()) {
       signedIn.delete(key)
       const isKnown = known.has(key)
-      const addr = clientAddress(req, trustProxy)
+      const addr = addressKey(clientAddress(req, trustProxy))
       if (!isKnown) {
         const wait = slot(addr)
         if (!wait) return rpcError(res, 429, 'Too many sign-ins being checked just now; try again in a moment.', { 'retry-after': '2' })

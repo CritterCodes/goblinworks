@@ -1,29 +1,63 @@
-// The tokens this MCP has checked good with the hub in the last day (review 3 of S1c): known tokens skip the wait for
-// a slot, so a flood of junk never keeps them out. Kept as hashes only — never a token, and not the hash the hub's
-// token book keeps either — in a private file, so a restart or a second MCP process on the same file knows them too.
-// The hub is still asked about each one every few seconds: being known only skips the queue, never the check.
+// The tokens this MCP has checked good with the hub in the last day (reviews 3 and 4 of S1c): known tokens skip the
+// wait for a slot, so a flood of junk tokens never keeps them out. The hub is still asked about each one every few
+// seconds: being known only skips the queue, never the check.
 //
-// The file is written a second after a change (merged with what is on disk, so two processes keep each other's), and
-// read again when another process has changed it. A broken file is said in the log and read as empty.
-import { createHash, randomBytes } from 'node:crypto'
+// Kept in a private file (known.json) so a restart, or another MCP process on the same file, knows them too. A token is
+// kept as an HMAC-SHA256 under this install's own secret (`key`, beside it, made on first run, 0600): never the token,
+// and nothing that can be checked against a guessed token without that secret. Removals are kept too (for a day), so
+// one process cannot put back a token another found withdrawn. The file is written a second after a change, merged with
+// what is on disk, and read again when another process has changed it. A broken known.json is said in the log and read
+// as empty; a broken key, or a folder or file others may write (the key: read), stops the MCP at start.
+import { createHmac, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 
 export const KNOWN_MS = 24 * 3600_000
 const KNOWN_MAX = 10_000
+const KEY = /^[0-9a-f]{64}$/
 
-/** The key a token is known by: its hash, salted for this use. */
-export const tokenKey = (token) => createHash('sha256').update(`goblinworks-mcp known\n${token}`).digest('hex')
+class UnsafeState extends Error {}
+
+/** Refuses a path others may write (`mask` 0o022), or for the key also read (0o077), or that is another user's. */
+function checkPrivate(path, what, mask = 0o022) {
+  let st
+  try { st = statSync(path) } catch (e) { if (e.code === 'ENOENT') return false; throw e }
+  if ((st.mode & mask) !== 0) throw new UnsafeState(`${what} ${path} can be ${mask === 0o022 ? 'written' : 'read or written'} by others (mode ${(st.mode & 0o777).toString(8)}): make it private (chmod ${st.isDirectory() ? '700' : '600'}) and start again.`)
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new UnsafeState(`${what} ${path} belongs to another user: the MCP keeps its state in a folder of its own.`)
+  return true
+}
+
+/** This install's secret: read from `file`, or made there on first run (private, never overwritten). */
+function installKey(file) {
+  if (checkPrivate(file, 'The key file', 0o077)) {
+    const k = readFileSync(file, 'utf8').trim()
+    if (!KEY.test(k)) throw new UnsafeState(`The key file ${file} is not a key (64 hex characters): remove it to make a new one (the tokens it knew must sign in again).`)
+    return Buffer.from(k, 'hex')
+  }
+  const k = randomBytes(32).toString('hex')
+  try { writeFileSync(file, `${k}\n`, { mode: 0o600, flag: 'wx' }) } catch (e) { if (e.code === 'EEXIST') return installKey(file); throw e }
+  return Buffer.from(k, 'hex')
+}
 
 export class KnownTokens {
-  /** `file`: where they are kept (null: in memory only); `now`: the clock; `log`. */
+  /** `file`: known.json (its folder holds the key too; null: memory only, with a key for this process); `now`; `log`. */
   constructor({ file = null, now = Date.now, log = () => {}, writeDelayMs = 1000 } = {}) {
     this.file = file; this.now = now; this.log = log; this.writeDelayMs = writeDelayMs
     this.at = new Map()       // key → when last checked good, oldest first
-    this.gone = new Map()     // key → when it was refused (so a merge does not bring it back)
+    this.gone = new Map()     // key → when it was refused (kept on disk too, so a merge does not bring it back)
     this.stamp = null; this.timer = null
+    if (file) {
+      const dir = dirname(file)
+      mkdirSync(dir, { recursive: true, mode: 0o700 })   // made private; a folder that is there is checked
+      checkPrivate(dir, 'The state folder')
+      checkPrivate(file, 'The known-tokens file')
+      this.secret = installKey(join(dir, 'key'))
+    } else this.secret = randomBytes(32)
     this.#reload()
   }
+
+  /** The key a token is known by: an HMAC under this install's secret. */
+  keyOf(token) { return createHmac('sha256', this.secret).update(token).digest('hex') }
 
   #stampOf() { try { const s = statSync(this.file); return `${s.mtimeMs}:${s.size}:${s.ino}` } catch { return null } }
 
@@ -31,18 +65,19 @@ export class KnownTokens {
     let v
     try { v = JSON.parse(readFileSync(this.file, 'utf8')) } catch (e) {
       if (e.code !== 'ENOENT') this.log(`known tokens: ${this.file} could not be read (${e.message}); starting without it`)
-      return new Map()
+      return { known: new Map(), gone: new Map() }
     }
-    if (!v || v.version !== 1 || typeof v.known !== 'object' || v.known === null) { this.log(`known tokens: ${this.file} is not a file this version reads; starting without it`); return new Map() }
-    const old = this.now() - KNOWN_MS
-    return new Map(Object.entries(v.known).filter(([k, at]) => /^[0-9a-f]{64}$/.test(k) && Number.isFinite(at) && at > old))
+    if (!v || v.version !== 1 || typeof v.known !== 'object' || v.known === null) { this.log(`known tokens: ${this.file} is not a file this version reads; starting without it`); return { known: new Map(), gone: new Map() } }
+    const t = this.now(), old = t - KNOWN_MS
+    // a time after now (a clock set wrong, an edited file) counts from now: never for longer than a day
+    const entries = (o) => Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, at]) => KEY.test(k) && Number.isFinite(at) && at > old).map(([k, at]) => [k, Math.min(at, t)])
+    return { known: new Map(entries(v.known)), gone: new Map(entries(v.gone)) }
   }
 
-  #merge(disk) {
-    for (const [k, at] of disk) {
-      if ((this.gone.get(k) ?? -Infinity) >= at) continue
-      if ((this.at.get(k) ?? -Infinity) < at) { this.at.delete(k); this.at.set(k, at) }
-    }
+  #merge({ known, gone }) {
+    for (const [k, at] of gone) if ((this.gone.get(k) ?? -Infinity) < at) this.gone.set(k, at)
+    for (const [k, at] of known) if ((this.at.get(k) ?? -Infinity) < at) { this.at.delete(k); this.at.set(k, at) }
+    for (const [k, at] of this.gone) if ((this.at.get(k) ?? Infinity) <= at) this.at.delete(k)
     this.#trim()
   }
 
@@ -50,6 +85,7 @@ export class KnownTokens {
     const old = this.now() - KNOWN_MS
     for (const [k, at] of this.at) { if (this.at.size <= KNOWN_MAX && at > old) break; this.at.delete(k) }
     for (const [k, at] of this.gone) if (at <= old) this.gone.delete(k)
+    if (this.gone.size > KNOWN_MAX) for (const k of [...this.gone.keys()].slice(0, this.gone.size - KNOWN_MAX)) this.gone.delete(k)
   }
 
   #reload() {
@@ -63,12 +99,12 @@ export class KnownTokens {
   /** Whether the token with this key was checked good in the last day (here, or by another process on the file). */
   has(key) {
     const fresh = () => { const at = this.at.get(key); return at !== undefined && this.now() - at < KNOWN_MS }
-    if (fresh()) return true
-    this.#reload()
-    return fresh()
+    if (!fresh()) { this.#reload(); if (!fresh()) return false }
+    return true
   }
 
   add(key) { this.gone.delete(key); this.at.delete(key); this.at.set(key, this.now()); this.#trim(); this.#later() }
+  // only a key that was known is recorded as removed: junk tokens leave nothing behind
   delete(key) { if (this.at.delete(key)) { this.gone.set(key, this.now()); this.#later() } }
 
   #later() {
@@ -83,10 +119,9 @@ export class KnownTokens {
     if (this.timer) { clearTimeout(this.timer); this.timer = null }
     try {
       this.#merge(this.#read())
-      mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })   // made private; a folder that is there is left as it is
       const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
       try {
-        writeFileSync(tmp, JSON.stringify({ version: 1, known: Object.fromEntries(this.at) }), { mode: 0o600, flag: 'wx' })
+        writeFileSync(tmp, JSON.stringify({ version: 1, known: Object.fromEntries(this.at), gone: Object.fromEntries(this.gone) }), { mode: 0o600, flag: 'wx' })
         renameSync(tmp, this.file)
       } finally { rmSync(tmp, { force: true }) }
       this.stamp = this.#stampOf()

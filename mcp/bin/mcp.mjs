@@ -2,7 +2,6 @@
 // The Goblinworks MCP server: node mcp/bin/mcp.mjs. Settings from the environment, filled from the repository's
 // git-ignored .env (GOBLIN_MCP_ENV names another file). See mcp/README.md.
 import { homedir } from 'node:os'
-import { isIP } from 'node:net'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,8 +35,7 @@ const num = (name, dflt, min, max) => {
 // where known tokens are kept (hashes only): GOBLIN_MCP_STATE_DIR, else ~/.local/state/goblinworks-mcp
 const stateDir = (env.GOBLIN_MCP_STATE_DIR || join(env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'goblinworks-mcp')).replace(/^~(?=\/|$)/, homedir())
 const trustProxy = (env.GOBLIN_MCP_TRUST_PROXY || '').split(',').map((x) => x.trim()).filter(Boolean)
-for (const a of trustProxy) if (!isIP(a)) fail(`GOBLIN_MCP_TRUST_PROXY: the proxies' IP addresses, comma-separated (not ${a}).`)
-const timeouts = { requestTimeoutMs: num('GOBLIN_MCP_REQUEST_TIMEOUT_MS', 30_000, 1_000, 600_000), headersTimeoutMs: num('GOBLIN_MCP_HEADERS_TIMEOUT_MS', 10_000, 1_000, 600_000), maxConnections: num('GOBLIN_MCP_MAX_CONNECTIONS', 256, 1, 100_000) }
+const timeouts = { requestTimeoutMs: num('GOBLIN_MCP_REQUEST_TIMEOUT_MS', 30_000, 1_000, 600_000), headersTimeoutMs: num('GOBLIN_MCP_HEADERS_TIMEOUT_MS', 10_000, 1_000, 600_000), maxConnections: num('GOBLIN_MCP_MAX_CONNECTIONS', 256, 1, 100_000), maxConnectionsPerAddress: num('GOBLIN_MCP_MAX_CONNECTIONS_PER_ADDRESS', 32, 1, 100_000) }
 
 const everywhere = (a) => `Refusing to listen on every address (${a}): put the MCP behind a reverse proxy or a tunnel on this machine, and listen on 127.0.0.1.`
 if (host === '*' || unspecified(host.replace(/^\[(.*)\]$/, '$1'))) { console.error(everywhere(host)); process.exit(2) }
@@ -45,7 +43,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) { console.error('GOBLIN
 
 let handle
 try { handle = createMcpHandler({ hubUrl, publicUrl: env.GOBLIN_MCP_PUBLIC_URL || null, trustProxy, knownFile: join(stateDir, 'known.json'), log }) } catch (e) { fail(e.message) }
-const server = createMcpHttpServer(handle, { ...timeouts, log })
+const server = createMcpHttpServer(handle, { ...timeouts, trustProxy, log })
 server.on('error', (e) => {
   console.error(e.code === 'EADDRINUSE' ? `Port ${port} on ${host} is in use: stop what holds it, or set GOBLIN_MCP_PORT.`
     : e.code === 'EADDRNOTAVAIL' || e.code === 'ENOTFOUND' ? `This machine has no address ${host}: set GOBLIN_MCP_HOST.` : `Cannot listen on ${host}:${port}: ${e.message}`)

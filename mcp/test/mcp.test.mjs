@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -16,7 +16,9 @@ import { RequestStore } from '../../devteam/src/store.mjs'
 import { AnswerStore } from '../../devteam/src/answers.mjs'
 import { readBoard } from '../../devteam/src/board.mjs'
 import { openStorage } from '../../devteam/src/storage/index.mjs'
-import { createMcpHandler, createMcpHttpServer, viaOf, unspecified, clientAddress } from '../src/server.mjs'
+import { createMcpHandler, createMcpHttpServer, viaOf, unspecified, clientAddress, addressKey } from '../src/server.mjs'
+import { KnownTokens } from '../src/known.mjs'
+import { createHash } from 'node:crypto'
 import { hubClient, HubError } from '../src/hub.mjs'
 import { INSTRUCTIONS } from '../src/tools.mjs'
 
@@ -475,4 +477,97 @@ test('review 3: the HTTP server has a request deadline, a headers deadline and a
   assert.equal(s.requestTimeout, 30_000); assert.equal(s.headersTimeout, 10_000); assert.equal(s.maxConnections, 256)
   const o = createMcpHttpServer(() => {}, { requestTimeoutMs: 5_000, headersTimeoutMs: 2_000, maxConnections: 10 })
   assert.equal(o.requestTimeout, 5_000); assert.equal(o.headersTimeout, 2_000); assert.equal(o.maxConnections, 10)
+})
+
+// ── review 4 ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test('review 4: X-Forwarded-For is walked back unfiltered; an entry that is not a bare IP ends the walk at the socket\'s address', () => {
+  const req = (xff) => ({ socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-forwarded-for': xff } })
+  const T = ['127.0.0.1']
+  assert.equal(clientAddress(req('6.6.6.6, 203.0.113.9:5555'), T), '127.0.0.1')   // never the made-up 6.6.6.6
+  assert.equal(clientAddress(req('unknown'), T), '127.0.0.1')
+  assert.equal(clientAddress(req('6.6.6.6, unknown'), T), '127.0.0.1')
+  assert.equal(clientAddress(req('[2001:db8::1]:443'), T), '127.0.0.1')
+  assert.equal(clientAddress(req('6.6.6.6, 198.51.100.1, 127.0.0.1'), T), '198.51.100.1')
+  assert.equal(clientAddress(req('2001:DB8::1'), T), '2001:db8::1')
+})
+
+test('review 4: GOBLIN_MCP_TRUST_PROXY is normalised, and a value that can never match is refused', () => {
+  assert.throws(() => createMcpHandler({ hubUrl: 'http://127.0.0.1:9', trustProxy: ['proxy'] }), /TRUST_PROXY/)
+  assert.throws(() => createMcpHandler({ hubUrl: 'http://127.0.0.1:9', trustProxy: ['127.0.0.1:8080'] }), /TRUST_PROXY/)
+  assert.throws(() => createMcpHandler({ hubUrl: 'http://127.0.0.1:9', trustProxy: ['0.0.0.0'] }), /TRUST_PROXY/)
+  createMcpHandler({ hubUrl: 'http://127.0.0.1:9', trustProxy: ['::FFFF:127.0.0.1', ' ::1 '] })
+})
+
+test('review 4: IPv6 callers are counted by their /64', () => {
+  assert.equal(addressKey('2001:db8:1:2:3:4:5:6'), addressKey('2001:db8:1:2::9'))
+  assert.notEqual(addressKey('2001:db8:1:2::1'), addressKey('2001:db8:1:3::1'))
+  assert.equal(addressKey('192.0.2.7'), '192.0.2.7')
+  assert.equal(addressKey('::1'), addressKey('::2'))
+})
+
+test('review 4: known.json keys are an HMAC under a secret made on first run, in its own private file', async (t) => {
+  const dir = mkdtempSync(join(TOP, 'hmac-'))
+  const f = await fakeMcp(t, () => ME, { knownFile: join(dir, 'known.json'), now: Date.now })
+  assert.equal((await f.send('good-token-hmac')).status, 200); f.handle.flush()
+  const key = join(dir, 'key')
+  assert.ok(existsSync(key)); assert.equal(statSync(key).mode & 0o077, 0)
+  const text = readFileSync(join(dir, 'known.json'), 'utf8')
+  assert.equal(text.includes(createHash('sha256').update('good-token-hmac').digest('hex')), false)
+  assert.equal(text.includes(createHash('sha256').update('goblinworks-mcp known\ngood-token-hmac').digest('hex')), false)
+  const a = new KnownTokens({ file: join(dir, 'known.json') })
+  const other = new KnownTokens({ file: join(mkdtempSync(join(TOP, 'hmac2-')), 'known.json') })
+  assert.ok(a.has(a.keyOf('good-token-hmac')))
+  assert.notEqual(a.keyOf('good-token-hmac'), other.keyOf('good-token-hmac'))   // another install, another key
+})
+
+test('review 4: a state folder, key or known file others may write (or read, for the key) is refused at start', () => {
+  const mk = () => { const d = mkdtempSync(join(TOP, 'perm-')); new KnownTokens({ file: join(d, 'known.json') }).flush(); return d }
+  let d = mk(); chmodSync(d, 0o777)
+  assert.throws(() => new KnownTokens({ file: join(d, 'known.json') }), /others/)
+  d = mk(); chmodSync(join(d, 'key'), 0o644)
+  assert.throws(() => new KnownTokens({ file: join(d, 'known.json') }), /others/)
+  d = mk(); writeFileSync(join(d, 'known.json'), '{"version":1,"known":{}}'); chmodSync(join(d, 'known.json'), 0o666)
+  assert.throws(() => new KnownTokens({ file: join(d, 'known.json') }), /others/)
+  d = mk(); writeFileSync(join(d, 'key'), 'not a key\n', { mode: 0o600 })
+  assert.throws(() => new KnownTokens({ file: join(d, 'known.json') }), /key/)
+})
+
+test('review 4: a key removed by one copy stays removed when another copy writes; entries dated after now are clamped', () => {
+  const d = mkdtempSync(join(TOP, 'gone-')), file = join(d, 'known.json')
+  const A = new KnownTokens({ file }), B = new KnownTokens({ file })
+  const k = A.keyOf('good-token-gone')
+  A.add(k); A.flush()
+  assert.ok(B.has(k))
+  B.delete(k); B.flush()
+  A.add(A.keyOf('good-token-other')); A.flush()   // A still holds k, from before B removed it
+  assert.equal(new KnownTokens({ file }).has(k), false)
+  assert.equal(A.has(k), false)
+  // an entry from the future counts from now, never for longer than a day
+  let now = Date.now()
+  const C = new KnownTokens({ file, now: () => now })
+  const fk = C.keyOf('good-token-future')
+  const v = JSON.parse(readFileSync(file, 'utf8')); v.known[fk] = now + 1e12; writeFileSync(file, JSON.stringify(v), { mode: 0o600 })
+  const D = new KnownTokens({ file, now: () => now })
+  assert.ok(D.has(fk))
+  now += 25 * 3600_000
+  assert.equal(D.has(fk), false)
+})
+
+test('review 4: one address holds at most a few connections; another still gets in; silent sockets are cut within seconds', async (t) => {
+  const s = createMcpHttpServer(async (req, res) => { res.writeHead(200); res.end('ok') }, { maxConnectionsPerAddress: 2, headersTimeoutMs: 1_000, requestTimeoutMs: 1_000 })
+  await new Promise((r) => s.listen(0, '127.0.0.1', r))
+  t.after(() => { s.close(); s.closeAllConnections() })
+  const port = s.address().port
+  const sock = (from) => { const c = netConnect({ port, host: '127.0.0.1', localAddress: from }); c.on('error', () => {}); c.gone = new Promise((r) => c.on('close', () => r(Date.now()))); return c }
+  const held = [sock('127.0.0.2'), sock('127.0.0.2')]
+  await new Promise((r) => setTimeout(r, 100))
+  const third = sock('127.0.0.2')
+  const cut = await Promise.race([third.gone.then(() => true), new Promise((r) => setTimeout(() => r(false), 500))])
+  assert.equal(cut, true, 'a third connection from one address is closed')
+  const ok = await new Promise((res) => { const q = request({ host: '127.0.0.1', port, path: '/', localAddress: '127.0.0.3', agent: false }, (r) => { r.resume(); res(r.statusCode) }); q.on('error', (e) => res(e.code)); q.end() })
+  assert.equal(ok, 200)
+  const t0 = Date.now()
+  const closedAt = await Promise.race([Promise.all(held.map((c) => c.gone)), new Promise((r) => setTimeout(() => r(null), 5_000))])
+  assert.ok(closedAt && Math.max(...closedAt) - t0 < 4_000, 'silent sockets closed within a few seconds')
 })
