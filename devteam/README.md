@@ -54,7 +54,9 @@ the folder at a time, so stop the hub to issue or withdraw a token (or use a dat
 first time it opens them (`bin/hub.mjs` does too, for the tokens), keeping every id, number and token, and renames each
 file to `….imported`. A requests file is copied only while no other request holds one of its numbers. Tokens are copied
 one by one, each live one the way a token is issued, so a name another live token holds is never given twice: that
-token is left out. When anything is left out, the file stays, the hub says so in its log, and a note is kept until an
+token is left out. Two hubs importing the same file at once, or hubs whose clocks disagree, never withdraw a token its
+user holds: an imported token's name never times out once the token is in. A token the file says live but the storage
+has withdrawn stays withdrawn, and is said. When anything is left out, the file stays, the hub says so in its log, and a note is kept until an
 import succeeds: the owner's request list carries it (`note`), and `bin/hub.mjs token list` says which tokens came in
 and which did not.
 
