@@ -59,7 +59,8 @@ export async function chatAdapterFromEnv(env, dir, log = () => {}) {
     const client = new MongoClient(uri, /serverSelectionTimeoutMS=/.test(uri) ? {} : { serverSelectionTimeoutMS: 8000 })
     await client.connect()
     log('chat history: in the database')
-    return mongoAdapter(client.db())
+    // closed when the hub stops, after its last writes (ChatLog.close)
+    return { ...mongoAdapter(client.db()), close: () => client.close() }
   } catch (e) {
     log(`chat history: the database can't be used (${hide(e.message)}); kept on files instead`)
     return filesAdapter(dir)

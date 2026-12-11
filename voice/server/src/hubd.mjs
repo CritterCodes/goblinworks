@@ -24,7 +24,8 @@ import { UsageMonitor, usageCommand } from './usage.mjs'
 import { homedir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const LAUNCHER = resolve(HERE, '../bin/voice-session.sh')
+// GOBLIN_VOICE_LAUNCHER: another launcher (the tests' stand-in, which starts nothing)
+const LAUNCHER = process.env.GOBLIN_VOICE_LAUNCHER || resolve(HERE, '../bin/voice-session.sh')
 const log = msg => process.stderr.write(`[goblin-voice hub] ${msg}\n`)
 
 loadEnvFile()
@@ -299,7 +300,18 @@ const checkLinks = linkChecker({
   log,
 })
 setInterval(() => checkLinks().catch(e => log(`remote control check failed: ${e.message}`)), 60_000)
-// The message store writes at most once a second: what waits is written on the way out (round 3, 2026-12-11).
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { try { store.flush() } finally { process.exit(0) } })
+// Stopping (systemd's SIGTERM, Ctrl-C): what waits is written first, at most ~3 s (2026-12-11; systemd waits 90 s
+// by default, see systemd/goblinworks-voice.service). The message store writes at most once a second (round 3); the
+// chat list's writes run in the background (a note posted just before a restart was lost). A second signal: out now.
+let stopping = false
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => {
+  if (stopping) process.exit(0)
+  stopping = true
+  usage.stop()
+  try { store.flush() } catch (e) { log(`messages: ${e.message}`) }
+  try { if (!await chat.close({ capMs: 3000 })) log('stopping: some chat writes were not finished in 3 s') }
+  catch (e) { log(`stopping: ${e.message}`) }
+  process.exit(0)
+})
 process.on('exit', () => { try { store.flush() } catch {} })
 log(`ready: ${registry.sessions.length} session(s), active ${registry.active}`)

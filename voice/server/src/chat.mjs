@@ -356,6 +356,30 @@ export class ChatLog {
     return hits.slice(0, limit)
   }
 
+  /**
+   * The hub stopping (2026-12-11): every session's work still on its way (a note's write, a transcript read) is
+   * finished, and items a failed write left are tried once more; then the adapter is closed. At most `capMs`: a
+   * database that hangs must not hold the stop. Whether everything was written.
+   */
+  async close({ capMs = 3000 } = {}) {
+    let timer
+    const cap = new Promise(r => { timer = setTimeout(() => r(false), capMs) })
+    const drain = (async () => {
+      for (const [session, s] of this.open) if (s.dirty?.size && !s.busy) this.run(session, x => this.commit(session, x, [])).catch(() => {})
+      // work queued while waiting (a follow tick) is waited for too
+      for (let i = 0; i < 20; i++) {
+        const busy = [...this.open.values()].filter(s => s.busy).map(s => s.chain)
+        if (!busy.length) break
+        await Promise.allSettled(busy)
+      }
+      return ![...this.open.values()].some(s => s.busy || s.dirty?.size)
+    })()
+    const done = await Promise.race([drain, cap])
+    clearTimeout(timer)
+    try { await Promise.race([this.adapter.close?.(), new Promise(r => setTimeout(r, 500).unref?.())]) } catch {}
+    return done
+  }
+
   /** A removed session: its list is put aside (kept, under another name), so a new session of that name starts clean. */
   archive(session) {
     return this.run(session, async s => {

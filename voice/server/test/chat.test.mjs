@@ -277,6 +277,26 @@ test('where the transcript was read to is saved only after its items are written
   assert.deepEqual((await again.page('demo')).items.map(i => i.text), ['One.', 'Two.', 'Three.'])
 })
 
+test('close: a write still on its way is finished before the hub stops; a stuck one gives up at the cap (2026-12-11)', async () => {
+  const kept = memoryAdapter()
+  let release
+  const gate = new Promise(r => { release = r })
+  const slow = { ...kept, async put(session, item) { await gate; return kept.put(session, item) } }
+  const chat = new ChatLog({ adapter: slow })
+  chat.add('demo', { id: 'n-1', role: 'note', text: 'Note 0.' })   // not awaited, as the hub does
+  setTimeout(release, 50)
+  assert.equal(await chat.close(), true)
+  assert.deepEqual((await kept.load('demo')).items.map(i => i.text), ['Note 0.'])
+
+  let closed = false
+  const stuck = new ChatLog({ adapter: { ...memoryAdapter(), put: () => new Promise(() => {}), close: async () => { closed = true } } })
+  stuck.add('demo', { id: 'n-2', role: 'note', text: 'never written' })
+  const t0 = Date.now()
+  assert.equal(await stuck.close({ capMs: 100 }), false)
+  assert.ok(Date.now() - t0 < 1000)
+  assert.equal(closed, true)
+})
+
 test('settings: files unless a database is set; a database that cannot be used falls back to files', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'chatenv-'))
   assert.equal((await chatAdapterFromEnv({}, dir)).kind, 'files')
