@@ -39,6 +39,23 @@ Give the hub a database user that can reach only its own database. Every change 
 hubs can share one database. Another database (Postgres, MySQL/MariaDB) is a new adapter that passes the same contract
 test ([test/storage.test.mjs](test/storage.test.mjs)). Adapters are welcome.
 
+What is kept there: the build requests (collection `requests`, one document per request, numbered per project), the
+answers (`answers`) and the tokens (`tokens`, only a hash of each, with `token_names` keeping names unique among the live
+ones). Two hubs claiming the same request at once get one claim and one conflict; two issuing the same token name at once
+get one token and one "already taken". A token issued or withdrawn on one hub, or with `bin/hub.mjs`, counts on every hub
+at once. `bin/hub.mjs` opens the same storage as the hub, from the same `.env`. With plain files only one process holds
+the folder at a time, so stop the hub to issue or withdraw a token (or use a database).
+
+**Moving from the files of before (2026-12-10):** earlier versions kept each project's requests in
+`devteam/projects/<name>/requests.json` and the tokens in `devteam/tokens.json`. The hub copies them into the storage the
+first time it opens them (`bin/hub.mjs` does too, for the tokens), keeping every id, number and token, and renames each
+file to `….imported`. It copies a file only while the storage holds nothing else for it; otherwise it leaves the file and
+says so in its log.
+
+**The hub's secret stays a file** (`devteam/secret`, private to the hub's machine). It signs the build sessions' tokens,
+and a secret is not put in a database that other machines reach. Hubs that share a database need the same secret file:
+copy it to each, or a session token made by one hub is refused by the others.
+
 ## The questions board's routes
 
 | Route | What | Who |
@@ -53,5 +70,5 @@ test ([test/storage.test.mjs](test/storage.test.mjs)). Adapters are welcome.
 
 ```sh
 cd devteam && node --test test/*.test.mjs
-GOBLIN_MONGO_TEST_URI=mongodb://… node --test test/storage.test.mjs   # the storage contract on a real database too
+GOBLIN_MONGO_TEST_URI=mongodb://… node --test test/*.test.mjs   # the storage contract, requests and tokens on a test database too
 ```

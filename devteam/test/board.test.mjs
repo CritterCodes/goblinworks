@@ -193,13 +193,13 @@ const OWNER = 'o'.repeat(20) + 'wner-token-for-tests-0123456789'
 async function hub({ read } = {}) {
   const dir = mkdtempSync(join(TOP, 'h-'))
   const repo = project()
-  const book = new TokenBook({ file: join(dir, 'tokens.json') })
   const storage = await openStorage({ kind: 'memory' })
+  const book = new TokenBook({ storage })
   const stores = new Map()
   const answers = new AnswerStore({ storage, project: 'demo' })
   const handle = createRequestsApi({
     book, secret: hubSecret(join(dir, 'secret')), owner: { token: OWNER, name: 'The owner' },
-    storeFor: (p) => p === 'demo' ? (stores.get(p) ?? stores.set(p, new RequestStore({ file: join(dir, p, 'requests.json') })).get(p)) : null,
+    storeFor: (p) => p === 'demo' ? (stores.get(p) ?? stores.set(p, new RequestStore({ storage, project: p })).get(p)) : null,
     boardFor: (p) => p === 'demo' ? { read: read ?? (() => readBoard(repo)), answers } : null,
   })
   const server = createServer(async (req, res) => { if (!(await handle(req, res, new URL(req.url, 'http://x')))) { res.writeHead(418); res.end() } })
@@ -209,13 +209,13 @@ async function hub({ read } = {}) {
     const r = await fetch(`${base}${path}`, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
     return { status: r.status, body: await r.json().catch(() => null) }
   }
-  return { book, repo, call, close: () => { server.close(); for (const s of stores.values()) s.close() } }
+  return { book, repo, call, close: () => { server.close(); storage.close() } }
 }
 
 test('API: the board with each question\'s answers; one question; who may read', async (t) => {
   const h = await hub(); t.after(h.close)
-  const filer = h.book.issue({ name: 'Sam', role: 'filer' }).token
-  const runner = h.book.issue({ name: 'r', role: 'runner', machine: 'bench' }).token
+  const filer = (await h.book.issue({ name: 'Sam', role: 'filer' })).token
+  const runner = (await h.book.issue({ name: 'r', role: 'runner', machine: 'bench' })).token
   const b = await h.call('GET', '/projects/demo/questions', OWNER)
   assert.equal(b.status, 200)
   assert.deepEqual(b.body.questions.map((q) => [q.id, q.state, q.answers.length]), [['Q1', 'open', 0], ['Q2', 'open', 0], ['Q3', 'parked', 0]])
@@ -232,7 +232,7 @@ test('API: the board with each question\'s answers; one question; who may read',
 test('review 1: who may ask is checked before main is read', async (t) => {
   let reads = 0
   const h = await hub({ read: () => { reads++; return readBoard(project()) } }); t.after(h.close)
-  const filer = h.book.issue({ name: 'Sam', role: 'filer' }).token
+  const filer = (await h.book.issue({ name: 'Sam', role: 'filer' })).token
   assert.equal((await h.call('GET', '/projects/demo/answers', filer)).status, 403)
   assert.equal((await h.call('POST', '/projects/demo/questions/Q1/answers', filer, { words: 'x' })).status, 403)
   assert.equal(reads, 0)
@@ -240,8 +240,8 @@ test('review 1: who may ask is checked before main is read', async (t) => {
 
 test('API: answering is the owner\'s (until teammates are decided); a closed or unknown question is refused', async (t) => {
   const h = await hub(); t.after(h.close)
-  const filer = h.book.issue({ name: 'Sam', role: 'filer' }).token
-  const runner = h.book.issue({ name: 'r', role: 'runner', machine: 'bench' }).token
+  const filer = (await h.book.issue({ name: 'Sam', role: 'filer' })).token
+  const runner = (await h.book.issue({ name: 'r', role: 'runner', machine: 'bench' })).token
   const a = await h.call('POST', '/projects/demo/questions/Q1/answers', OWNER, { stance: 'answer', words: 'MIT', via: 'phone' })
   assert.equal(a.status, 201); assert.equal(a.body.answer.byName, 'The owner'); assert.equal(a.body.answer.via, 'phone')
   assert.equal((await h.call('POST', '/projects/demo/questions/Q1/answers', filer, { stance: 'answer', words: 'Apache' })).status, 403)
@@ -256,8 +256,8 @@ test('API: answering is the owner\'s (until teammates are decided); a closed or 
 
 test('API: take back before it is recorded; unrecorded answers for the records session; recorded once on main', async (t) => {
   const h = await hub(); t.after(h.close)
-  const runner = h.book.issue({ name: 'r', role: 'runner', machine: 'bench' }).token
-  const filer = h.book.issue({ name: 'Sam', role: 'filer' }).token
+  const runner = (await h.book.issue({ name: 'r', role: 'runner', machine: 'bench' })).token
+  const filer = (await h.book.issue({ name: 'Sam', role: 'filer' })).token
   const a = (await h.call('POST', '/projects/demo/questions/Q1/answers', OWNER, { stance: 'answer', words: 'MIT' })).body.answer
   const b = (await h.call('POST', '/projects/demo/questions/Q2/answers', OWNER, { stance: 'answer', words: 'Split it' })).body.answer
   const un = await h.call('GET', '/projects/demo/answers?unrecorded=1', runner)

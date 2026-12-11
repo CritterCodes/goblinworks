@@ -6,16 +6,33 @@
 // - session: one build session — reports on its own request only, and only while the claim that made it lasts. Not
 //   stored: made from the hub's secret when the runner claims, naming the claim's count and the runner's token, so it
 //   ends when the request is filed again, withdrawn or shipped, or that runner's token is withdrawn.
-// The book keeps only a hash of each token (the token is shown once, when issued); a withdrawn token stays listed, refused.
+//
+// The book (S1f, DECISIONS 47–48) is kept in the hub's storage, so every hub sharing it — and the command line — sees an
+// issue or a withdrawal at once: collection `tokens`, one document per token, keyed by the token's id. Only a hash of each
+// token is kept (the token is shown once, when issued); a withdrawn token stays listed, refused.
+//
+// Names are unique among the live tokens, whichever hub issues them, with no lock: before a token is stored its name is
+// reserved — a document in `token_names` keyed by the lower-cased name, naming the token. Inserting a key that exists
+// fails at once in every database, so of two hubs issuing the same name at once one wins and the other is told the name
+// is taken. Withdrawing a token removes its reservation (a compare-and-set on the reservation's version, and only when
+// it still names that token). A reservation left behind — its token withdrawn but the removal cut off, or its token
+// never stored (a hub stopped between the two inserts, seen when it is a minute old) — is taken away by the next issue
+// of that name.
+//
+// Before S1f the book was a JSON file; `importTokens` copies it in once (the hub and the command line call it) and
+// renames it tokens.json.imported.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { statSync, mkdirSync, readFileSync, writeFileSync, chmodSync, openSync, closeSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { readState, writeState } from '../../harness/src/state.mjs'
+import { readState } from '../../harness/src/state.mjs'
+import { mutate } from './storage/index.mjs'
 
 export const ROLES = ['filer', 'runner']
 const NAME = /^[A-Za-z0-9][\w .-]{0,47}$/
 const MACHINE = /^[A-Za-z0-9][\w.-]{0,63}$/
 const PROJECT = /^[a-z0-9][a-z0-9-]{0,47}$/
+const TOKEN_ID = /^[0-9a-f]{12}$/
+const STALE_MS = 60_000
 const sha = (s) => createHash('sha256').update(s).digest()
 const same = (a, b) => a.length === b.length && timingSafeEqual(a, b)
 
@@ -23,109 +40,162 @@ export class TokenError extends Error { constructor(message) { super(message); t
 const fail = (m) => { throw new TokenError(m) }
 
 export const validProject = (p) => typeof p === 'string' && PROJECT.test(p)
+// a name's reservation key: its lower-cased letters as hex (a name may hold spaces, which an id may not)
+const nameKey = (name) => `name_${Buffer.from(String(name).toLowerCase(), 'utf8').toString('hex')}`
+const shown = (t) => { const { v, n, hash, ...rest } = t; return { ...rest, hash: undefined } }
 
-/** The issued tokens, in `file` (made private). Read again whenever the file changes, so an issue or a withdrawal by the
- *  command line takes effect in a running hub. */
+/** The issued tokens, in the hub's storage. */
 export class TokenBook {
-  constructor({ file, now = () => new Date() }) {
-    this.file = file
+  /** `storage`: an open storage (storage/index.mjs), or a function giving one (opened when first needed); `now`: the clock. */
+  constructor({ storage, now = () => new Date() }) {
+    this.open = typeof storage === 'function' ? storage : () => storage
     this.now = now
-    this.seen = null
-    this.tokens = []
   }
 
-  #load() {
-    let stamp = null
-    try { const s = statSync(this.file); stamp = `${s.mtimeMs}:${s.size}:${s.ino}` } catch { /* none yet */ }
-    if (stamp === this.seen) return
-    const read = readState(this.file)
-    if (read.state === 'broken') throw Object.assign(new Error(`${this.file} is broken (${read.why}): no token is accepted until a person fixes it`), { code: 'broken' })
-    const v = read.state === 'ok' ? read.value : { version: 1, tokens: [] }
-    if (!v || v.version !== 1 || !Array.isArray(v.tokens)) throw Object.assign(new Error(`${this.file} is not a token book this version reads`), { code: 'broken' })
-    this.tokens = v.tokens
-    this.seen = stamp
-  }
+  async #parts() { const s = await this.open(); return { s, tokens: s.collection('tokens'), names: s.collection('token_names') } }
 
-  // the command line's changes, one at a time: two at once would each rewrite the file from what it read
-  #change(fn) {
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
-    const lock = `${this.file}.lock`
-    for (let i = 0; ; i++) {
-      try { const fd = openSync(lock, 'wx', 0o600); try { writeFileSync(fd, String(process.pid)) } finally { closeSync(fd) } break } catch (e) {
-        if (e.code !== 'EEXIST') throw e
-        // a lock whose holder has died is taken away; a live holder keeps it however long it takes (two commands that
-        // find the same dead lock at once can both go ahead — the command line, rare; the hub only reads)
-        let pid = null; try { pid = Number.parseInt(readFileSync(lock, 'utf8'), 10) || null } catch { continue }
-        let alive = false; if (pid) try { process.kill(pid, 0); alive = true } catch (x) { alive = x.code === 'EPERM' }
-        if (pid && !alive) { rmSync(lock, { force: true }); continue }
-        let age = 0; try { age = Date.now() - statSync(lock).mtimeMs } catch { continue } // gone meanwhile: try again
-        if (!pid && age > 10_000) { rmSync(lock, { force: true }); continue } // empty: a kill mid-write
-        if (i > 200) throw new Error(`${lock} is held; another change is under way (remove it if none is)`)
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)
-      }
+  /** Reserves `name` for the token `id`, taking away a reservation left behind; throws when a live token has the name. */
+  async #reserve(names, tokens, name, id) {
+    const key = nameKey(name)
+    for (let i = 0; i < 20; i++) {
+      try { await names.insert({ id: key, token: id, at: this.now().toISOString() }); return key } catch (e) { if (e.code !== 'duplicate') throw e }
+      const r = await names.get(key)
+      if (!r) continue // removed meanwhile: try again
+      const t = await tokens.get(r.token)
+      const stale = t ? !!t.revokedAt : this.now().getTime() - Date.parse(r.at) > STALE_MS
+      if (!stale) fail(`There is already a token called ${name}; withdraw it first.`)
+      await names.remove(key, r.v) // false: another hub moved it meanwhile — look again
     }
-    try { this.seen = null; this.#load(); return fn() } finally { rmSync(lock, { force: true }) }
+    fail(`Too many issues of ${name} at once; try again.`)
   }
 
-  #save() {
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
-    try { statSync(this.file) } catch { writeFileSync(this.file, '', { mode: 0o600 }) } // private before it holds anything
-    writeState(this.file, { version: 1, tokens: this.tokens }, 2)
-    chmodSync(this.file, 0o600)
-    this.seen = null
+  async #unreserve(names, name, id) {
+    const key = nameKey(name)
+    const r = await names.get(key)
+    if (r && r.token === id) await names.remove(key, r.v)
   }
 
   /** Issues a token; returns it (shown once) and its entry. `projects`: the project names it may act on, or ['*']. */
-  issue(o) { return this.#change(() => this.#issue(o)) }
-  #issue({ name, role, machine = null, projects = ['*'] }) {
+  async issue({ name, role, machine = null, projects = ['*'] }) {
     if (typeof name !== 'string' || !NAME.test(name)) fail('A name: up to 48 letters, digits, spaces, dots, dashes or underscores.')
     if (!ROLES.includes(role)) fail(`A role: ${ROLES.join(' or ')}.`)
     if (role === 'runner' && (typeof machine !== 'string' || !MACHINE.test(machine))) fail('A runner token names its machine (its host name).')
     if (role !== 'runner' && machine !== null) fail('Only a runner token names a machine.')
     if (!Array.isArray(projects) || !projects.length || !projects.every((p) => p === '*' || validProject(p))) fail('Projects: names, or *.')
-    if (this.tokens.some((t) => !t.revokedAt && t.name.toLowerCase() === name.toLowerCase())) fail(`There is already a token called ${name}; withdraw it first.`)
+    const { s, tokens, names } = await this.#parts()
     const id = randomBytes(6).toString('hex')
     const secret = randomBytes(24).toString('base64url')
     const token = `gw_${id}_${secret}`
-    const entry = { id, name, role, machine, projects: [...new Set(projects)], hash: sha(token).toString('hex'), createdAt: this.now().toISOString(), revokedAt: null }
-    this.tokens.push(entry)
-    this.#save()
-    return { token, entry: { ...entry, hash: undefined } }
+    await this.#reserve(names, tokens, name, id)
+    try {
+      const n = await s.next('tokens') // the order they were issued in
+      const entry = { id, n, name, role, machine, projects: [...new Set(projects)], hash: sha(token).toString('hex'), createdAt: this.now().toISOString(), revokedAt: null }
+      await tokens.insert(entry)
+      return { token, entry: shown(entry) }
+    } catch (e) { await this.#unreserve(names, name, id).catch(() => {}); throw e }
   }
 
-  /** Withdraws a token by its name or id; returns its entry. */
-  revoke(ref) { return this.#change(() => this.#revoke(ref)) }
-  #revoke(ref) {
-    const t = this.tokens.find((x) => !x.revokedAt && (x.id === ref || x.name.toLowerCase() === String(ref).toLowerCase()))
-    if (!t) fail(`No live token is called ${ref}.`)
-    t.revokedAt = this.now().toISOString()
-    this.#save()
-    return { ...t, hash: undefined }
+  /** Withdraws a live token by its name or id; returns its entry. */
+  async revoke(ref) {
+    const { tokens, names } = await this.#parts()
+    let t = TOKEN_ID.test(String(ref)) ? await tokens.get(String(ref)) : null
+    if (!t || t.revokedAt) {
+      const r = typeof ref === 'string' && NAME.test(ref) ? await names.get(nameKey(ref)) : null
+      t = r ? await tokens.get(r.token) : null
+      if (t && t.name.toLowerCase() !== ref.toLowerCase()) t = null
+    }
+    if (!t || t.revokedAt) fail(`No live token is called ${ref}.`)
+    const out = await mutate(tokens, t.id, (x) => {
+      if (x.revokedAt) fail(`No live token is called ${ref}.`) // another withdrawal got there first
+      return { ...x, revokedAt: this.now().toISOString() }
+    })
+    if (!out) fail(`No live token is called ${ref}.`)
+    await this.#unreserve(names, out.name, out.id)
+    return shown(out)
   }
 
-  list() {
-    this.#load()
-    return this.tokens.map((t) => ({ ...t, hash: undefined }))
+  /** Every token issued, in the order issued; withdrawn ones say when. */
+  async list() {
+    const { tokens } = await this.#parts()
+    return (await tokens.find({ sort: [['n', 1], ['createdAt', 1]] })).map(shown)
   }
 
   /** Whether the token with this id is issued and not withdrawn. */
-  live(id) {
-    this.#load()
-    return this.tokens.some((t) => t.id === id && !t.revokedAt)
+  async live(id) {
+    if (typeof id !== 'string' || !TOKEN_ID.test(id)) return false
+    const { tokens } = await this.#parts()
+    const t = await tokens.get(id)
+    return !!t && !t.revokedAt
   }
 
   /** The live entry a presented token is, or null. */
-  check(token) {
+  async check(token) {
     if (typeof token !== 'string') return null
     const m = /^gw_([0-9a-f]{12})_[A-Za-z0-9_-]{32}$/.exec(token)
     if (!m) return null
-    this.#load()
-    const t = this.tokens.find((x) => x.id === m[1])
-    if (!t || t.revokedAt || typeof t.hash !== 'string' || !same(Buffer.from(t.hash, 'hex'), sha(token))) return null
-    return { ...t, hash: undefined }
+    const { tokens } = await this.#parts()
+    const t = await tokens.get(m[1])
+    if (!t || t.revokedAt || typeof t.hash !== 'string' || !/^[0-9a-f]{64}$/.test(t.hash) || !same(Buffer.from(t.hash, 'hex'), sha(token))) return null
+    if (!Array.isArray(t.projects) || !ROLES.includes(t.role)) return null
+    return shown(t)
   }
 }
 
+/** Why an entry of the old token file is not one to import — null when it is. */
+function oldEntryProblem(t) {
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return 'not a token'
+  if (typeof t.id !== 'string' || !TOKEN_ID.test(t.id)) return 'no id'
+  if (typeof t.name !== 'string' || !NAME.test(t.name)) return 'no name'
+  if (!ROLES.includes(t.role)) return 'no role'
+  if (t.machine !== null && typeof t.machine !== 'string') return 'bad machine'
+  if (!Array.isArray(t.projects) || !t.projects.every((p) => p === '*' || validProject(p))) return 'bad projects'
+  if (typeof t.hash !== 'string' || !/^[0-9a-f]{64}$/.test(t.hash)) return 'no hash'
+  if (typeof t.createdAt !== 'string' || (t.revokedAt !== null && typeof t.revokedAt !== 'string')) return 'bad dates'
+  return null
+}
+
+/**
+ * The one-time import of the token file from before S1f (`file`: { version: 1, tokens }) into the storage. It runs when
+ * the file is there and every token the storage holds came from it (none, or those an import cut off midway already
+ * copied — safe to run again); then the file is renamed `<file>.imported`. Ids, hashes and dates are kept; the live
+ * tokens' names are reserved. Returns { imported }, { skipped: why } (the file is left), or null when there is no file.
+ * A file it cannot read whole and right throws (code broken), never read in part.
+ */
+export async function importTokens({ storage, file }) {
+  if (!existsSync(file)) return null
+  const read = readState(file)
+  const bad = (why) => { throw Object.assign(new Error(`${file} is not a token book this version imports (${why}); look at it`), { code: 'broken' }) }
+  if (read.state === 'missing') return null
+  if (read.state === 'broken') bad(read.why)
+  const v = read.value
+  if (!v || v.version !== 1 || !Array.isArray(v.tokens)) bad('its top')
+  const ids = new Set(), live = new Set()
+  for (const [i, t] of v.tokens.entries()) {
+    const why = oldEntryProblem(t)
+    if (why) bad(`entry ${i}: ${why}`)
+    if (ids.has(t.id)) bad(`entry ${i}: a second token ${t.id}`)
+    ids.add(t.id)
+    if (!t.revokedAt) { if (live.has(t.name.toLowerCase())) bad(`entry ${i}: a second live token called ${t.name}`); live.add(t.name.toLowerCase()) }
+  }
+  const s = typeof storage === 'function' ? await storage() : storage
+  const tokens = s.collection('tokens'), names = s.collection('token_names')
+  const foreign = (await tokens.find({})).filter((d) => !ids.has(d.id))
+  if (foreign.length) return { skipped: `the storage already holds ${foreign.length} other token(s); ${file} is left as it is for a person to look at` }
+  let imported = 0
+  for (const t of v.tokens) {
+    if (!(await tokens.get(t.id))) {
+      const n = await s.next('tokens')
+      try { await tokens.insert({ id: t.id, n, name: t.name, role: t.role, machine: t.machine, projects: [...t.projects], hash: t.hash, createdAt: t.createdAt, revokedAt: t.revokedAt }); imported++ } catch (e) { if (e.code !== 'duplicate') throw e }
+    }
+    if (!t.revokedAt) try { await names.insert({ id: nameKey(t.name), token: t.id, at: t.createdAt }) } catch (e) { if (e.code !== 'duplicate') throw e }
+  }
+  try { renameSync(file, `${file}.imported`) } catch (e) { if (e.code !== 'ENOENT') throw e } // another importer renamed it first
+  return { imported }
+}
+
+// The hub's secret for session tokens stays a private file on each hub's machine, never in the shared storage: a secret
+// is not put in a database that other machines and people reach (and whoever reads it could make any session's token).
+// Hubs that share a storage need the same secret file copied to each, so a session token one made works on the others.
 /** The hub's secret for session tokens, in `file` (made once, private). */
 export function hubSecret(file) {
   try {

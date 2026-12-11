@@ -150,3 +150,34 @@ test('review 4: a storage that cannot even open says so as a StorageError', asyn
   await assert.rejects(openStorage({ kind: 'files', dir: join(file, 'store') }), (e) => e instanceof StorageError && e.code === 'broken')
   await assert.rejects(openStorage({ kind: 'mongo', uri: 'not-a-mongo-address' }), (e) => e instanceof StorageError && e.code === 'down')
 })
+
+// The files adapter's lock (fileLock.mjs): its takeover tests, from the request store's file before S1f.
+test('fileLock: two processes taking over a dead holder\'s lock at once: one takes it, the other is refused', async () => {
+  const { spawn, spawnSync } = await import('node:child_process')
+  const dir = mkdtempSync(join(TOP, 'lock-')), lock = join(dir, '.lock')
+  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)']).pid
+  const url = new URL('../src/fileLock.mjs', import.meta.url).href
+  const script = `import { takeLock, releaseLock } from ${JSON.stringify(url)}; try { takeLock(${JSON.stringify(lock)}, ${JSON.stringify(dir)}); console.log('opened'); setTimeout(() => releaseLock(${JSON.stringify(lock)}), 800) } catch (e) { console.log(e.code) }`
+  for (let round = 0; round < 25; round++) {
+    writeFileSync(lock, String(dead))
+    const kids = Array.from({ length: 6 }, () => spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] }))
+    const outs = await Promise.all(kids.map((k) => new Promise((res) => { let o = ''; k.stdout.on('data', (d) => { o += d }); k.on('close', () => res(o.trim())) })))
+    assert.equal(outs.filter((o) => o === 'opened').length, 1, `round ${round}: ${outs.join(',')}`)
+    assert.ok(outs.every((o) => o === 'opened' || o === 'locked'), outs.join(','))
+  }
+})
+
+test('fileLock: a takeover whose maker died leaves a marker; the next takeover claims the next number and clears them all', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const { readdirSync } = await import('node:fs')
+  const { takeLock, releaseLock } = await import('../src/fileLock.mjs')
+  const dir = mkdtempSync(join(TOP, 'lock-')), lock = join(dir, '.lock')
+  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)']).pid
+  writeFileSync(lock, String(dead))
+  const ino = statSync(lock).ino
+  writeFileSync(`${lock}.takeover.${ino}.0`, String(dead))
+  takeLock(lock, dir)
+  assert.equal(readFileSync(lock, 'utf8'), String(process.pid))
+  assert.deepEqual(readdirSync(dir).filter((f) => f.includes('takeover')), [])
+  releaseLock(lock)
+})
