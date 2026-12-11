@@ -16,8 +16,9 @@ Each piece works alone. Take only the voice piece, only the harness, or all of i
 | **Voice** | Tap your glasses (or any Bluetooth headset), say something, and a live Claude Code session answers in your ears, with the full answer on your phone. It runs several sessions at once, and Claude can speak first. | A Linux or macOS machine with Node 20+, Claude Code, tmux and Tailscale; an Android phone | [voice/server](voice/server/README.md) · [voice/android](voice/android/README.md) |
 | **Harness** | The rules a session works under, as Claude Code hooks: no pushing to main, no merging its own pull requests, one heavy job at a time, and a summary of where it stands when each session starts. It includes the **docs kit**: documents that say what kind they are, a numbered register of open questions, and a list of jobs ready to build, all checked automatically. | Node 20+, git, Claude Code | [harness](harness/README.md) |
 | **Dev team** | A hub that takes build requests and serves a **questions board**: your projects' open questions, which you answer from your phone or an AI app, and which a session then writes into the docs. Runners on any of your machines build what is ready. | Node 20+; a database is optional (MongoDB today; plain files work too) | [devteam](devteam/README.md) |
+| **MCP** | One MCP server for every project on the hub, for AI apps and agents: go through the open questions one at a time and save your answers in your own words, file "build this", and ask how builds stand. Sign-in with the hub's tokens today; OAuth for the Claude app's custom connectors is next. | Node 20+, a running hub; for apps, an HTTPS address (your own reverse proxy, or a free tunnel) | [mcp](mcp/README.md) |
 
-How the pieces fit together: the voice piece is how you talk to the sessions; the harness is how every session behaves;
+How the pieces fit together: the voice piece is how you talk to the sessions; the MCP is how an AI app talks to the hub; the harness is how every session behaves;
 the dev team decides which session builds what, and keeps the questions only you can answer in one place.
 
 ## Quick start (voice)

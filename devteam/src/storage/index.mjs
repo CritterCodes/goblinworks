@@ -2,7 +2,9 @@
 // a project picks its database and the dev team's code never imports a driver. The contract (test/storage.test.mjs runs
 // it on every adapter):
 //
-//   storage.collection(name)            a collection of JSON documents, each with a string `id` and a version `v`
+//   storage.collection(name, { indexes }) a collection of JSON documents, each with a string `id` and a version `v`;
+//                                       indexes: [[[field, 1|-1], …], …] the finds it will do, a hint a database may keep
+//                                       (the in-process adapters leave it)
 //     .get(id)                          the document, or null
 //     .insert(doc)                      v = 1; StorageError 'duplicate' when the id is taken
 //     .update(id, v, doc)               replaces it only if it is still at version v (compare-and-set): the new document
@@ -98,6 +100,27 @@ export async function mutate(collection, id, change, { tries = 50 } = {}) {
 }
 
 /**
+ * Keeps (or, with null, clears) a short note for the owner in the `imports` collection under `key` — why an old file was
+ * left unimported — by insert or compare-and-set.
+ */
+export async function setNote(storage, key, note) {
+  const c = storage.collection('imports')
+  for (let i = 0; i < 20; i++) {
+    const d = await c.get(key)
+    if (!d) {
+      if (note === null) return
+      try { await c.insert({ id: key, note }); return } catch (e) { if (e.code !== 'duplicate') throw e; continue }
+    }
+    if (d.note === note) return
+    const { v, ...body } = d
+    if (await c.update(key, v, { ...body, note })) return
+  }
+  fail('down', `Too many writers at once on ${key}; try again.`)
+}
+/** The note kept under `key`, or null. */
+export async function getNote(storage, key) { return (await storage.collection('imports').get(key))?.note ?? null }
+
+/**
  * Opens storage from settings: { kind: 'memory' } | { kind: 'files', dir } | { kind: 'mongo', uri, prefix? }.
  * An adapter for another database is a module with the same open() — see memory.mjs for the smallest one.
  */
@@ -109,8 +132,13 @@ export async function openStorage(settings = {}) {
   fail('invalid', `A storage kind: memory, files or mongo (not ${JSON.stringify(kind)}).`)
 }
 
-/** The storage settings from the environment: GOBLIN_STORE=mongo with GOBLIN_MONGO_URI, or files in `filesDir`. */
-export function storageFromEnv(env, filesDir) {
+/**
+ * The storage settings from the environment: GOBLIN_STORE=mongo with GOBLIN_MONGO_URI, or files in `filesDir`. The memory
+ * storage is refused unless `allowMemory` (tests): a hub or command line on it would import the old files into a store
+ * that is gone when it exits.
+ */
+export function storageFromEnv(env, filesDir, { allowMemory = false } = {}) {
   const kind = env.GOBLIN_STORE || (env.GOBLIN_MONGO_URI ? 'mongo' : 'files')
+  if (kind === 'memory' && !allowMemory) fail('invalid', 'GOBLIN_STORE=memory is for tests only: it keeps nothing once the process ends. Use files or mongo.')
   return kind === 'mongo' ? { kind, uri: env.GOBLIN_MONGO_URI } : kind === 'files' ? { kind, dir: filesDir } : { kind }
 }

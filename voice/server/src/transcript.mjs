@@ -7,7 +7,8 @@ const blocks = row => {
   return typeof c === 'string' ? [{ type: 'text', text: c }] : Array.isArray(c) ? c : []
 }
 
-function startsTurn(row) {
+export function startsTurn(row) {
+  if (queuedVoice(row) || queuedTyped(row)) return true   // a message that came while Claude worked: answered from here on
   if (row?.type !== 'user') return false
   if (row.isMeta && row.origin?.kind !== 'channel') return false
   const b = blocks(row)
@@ -23,8 +24,7 @@ export function turnToSpeak(rows, lastText = '') {
   for (let i = rows.length - 1; i >= 0; i--) if (startsTurn(rows[i])) { start = i; break }
   if (start < 0) return null
   const turn = rows.slice(start + 1)
-  const replied = turn.some(r => r.type === 'assistant' && blocks(r).some(b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')))
-  if (replied) return null
+  if (repliedLast(turn)) return null
   if (lastText && lastText.trim()) return { text: lastText.trim() }
   for (let i = turn.length - 1; i >= 0; i--) {
     if (turn[i].type !== 'assistant') continue
@@ -33,6 +33,31 @@ export function turnToSpeak(rows, lastText = '') {
     if (blocks(turn[i]).some(b => b.type === 'tool_use')) return null
   }
   return null
+}
+
+const isReply = b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
+/** The words of a voice message queued while Claude was working (an attachment row, not a user row), or null. */
+export function queuedVoice(row) {
+  const a = row?.type === 'attachment' ? row.attachment : null
+  return a?.type === 'queued_command' && typeof a.prompt === 'string' && a.prompt.startsWith('<channel ') ? a.prompt : null
+}
+
+/** A message typed while Claude was working (a queued command from a person): its blocks, or null. */
+export function queuedTyped(row) {
+  const a = row?.type === 'attachment' ? row.attachment : null
+  if (a?.type !== 'queued_command' || queuedVoice(row)) return null
+  const kind = typeof a.origin === 'object' ? a.origin?.kind : null
+  if (kind && kind !== 'human') return null
+  return typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : Array.isArray(a.prompt) ? a.prompt : null
+}
+
+/**
+ * Whether a turn was answered with the voice reply. Then the final text is the same answer written for the terminal:
+ * neither spoken again nor shown twice. Long work that finishes later is told with a reply of its own (the server's
+ * instructions say so), and a wake-up (a task notification) starts a new turn.
+ */
+export function repliedLast(turn) {
+  return turn.some(r => r.type === 'assistant' && blocks(r).some(isReply))
 }
 
 export function parseJsonl(text) {

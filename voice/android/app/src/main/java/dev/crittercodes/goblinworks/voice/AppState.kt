@@ -33,6 +33,24 @@ object AppState {
     val picked = mutableStateListOf<android.net.Uri>()
     val conversations = mutableStateListOf<Protocol.Conversation>()
 
+    /** The questions board (S1d): the hub's projects, the one shown, its board, and why it can't be shown. */
+    val boardProjects = mutableStateListOf<dev.crittercodes.goblinworks.voice.core.Board.Project>()
+    val boardProject = mutableStateOf<String?>(null)
+    val boardView = mutableStateOf<dev.crittercodes.goblinworks.voice.core.Board.View?>(null)
+    val boardProblem = mutableStateOf<dev.crittercodes.goblinworks.voice.core.BoardClient.Problem?>(null)
+    val boardLoading = mutableStateOf(false)
+    /** The question page on screen ("hub|project/Q<n>"): a save's outcome that comes while he is elsewhere is said aloud in the message line. */
+    val questionOnScreen = mutableStateOf<String?>(null)
+    /** Saves on their way or judged, by "hub|project/Q<n>": they outlive the activity being made again (S1d reviews 2–3). */
+    val saves = mutableStateMapOf<String, dev.crittercodes.goblinworks.voice.core.SaveGuard.Pending>()
+    /**
+     * Questions ("hub|project/Q<n>") whose last save may have landed and was not found, with what was sent: the next
+     * read-back says so, until his answer shows in the list.
+     */
+    val unsure = mutableStateMapOf<String, dev.crittercodes.goblinworks.voice.core.SaveGuard.Sent>()
+    /** For work that must outlive the activity (a save): the process's own main-thread scope. */
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+
     /** "system", "light" or "dark": read by the theme, changed from the sidebar's footer. */
     val themeMode = mutableStateOf("system")
 

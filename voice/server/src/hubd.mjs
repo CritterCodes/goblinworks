@@ -13,6 +13,7 @@ import { gitRoot, addWorktree, removeWorktree, worktreeNote } from './worktree.m
 import { makeProject, importRepo, sessionNameFor } from './newproject.mjs'
 import { projectInfo } from './projectinfo.mjs'
 import { createHub } from './hub.mjs'
+import { startPiece } from './piece.mjs'
 import { startHttp } from './http.mjs'
 import { listProjects, listConversations } from './projects.mjs'
 import { historyFrom, readTail, transcriptPath } from './history.mjs'
@@ -147,7 +148,8 @@ const hub = createHub({
 })
 
 // The dev team's request API, when that piece is here (DECISIONS 40): its own tokens (devteam/bin/hub.mjs), the owner's
-// being this hub's. Each project's requests file is opened on first use and held (one hub per project).
+// being this hub's. Requests, answers and tokens are kept in the hub's storage (S1f), shared safely by any number of hubs;
+// the files from before it (each project's requests.json, tokens.json) are imported once, when first opened.
 async function requestsApi() {
   let api, tokens, files
   try {
@@ -155,28 +157,48 @@ async function requestsApi() {
     tokens = await import('../../../devteam/src/tokens.mjs')
     files = await import('../../../devteam/src/hubFiles.mjs')
   } catch (e) { if (e.code === 'ERR_MODULE_NOT_FOUND') return null; throw e }
-  const { RequestStore } = await import('../../../devteam/src/store.mjs')
+  const { RequestStore, importRequests } = await import('../../../devteam/src/store.mjs')
   const { AnswerStore } = await import('../../../devteam/src/answers.mjs')
   const { readBoard } = await import('../../../devteam/src/board.mjs')
   const { openStorage, storageFromEnv } = await import('../../../devteam/src/storage/index.mjs')
   const f = files.hubFiles()
+  const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting turns the request API off (said), voice stays
   // the hub's storage (DECISIONS 47-48): GOBLIN_STORE / GOBLIN_MONGO_URI in its .env, else files beside the hub's own.
   // Opened when first needed, and again after a failure: a database that is down leaves the rest of the hub working.
   let opening = null
   const storage = () => (opening ??= openStorage(storageFromEnv(process.env, join(f.dir, 'store')))
     .catch(e => { opening = null; log(`storage: ${e.message}`); throw e }))
+  // the old token file, imported before the book is first read (again after a failure: tried at the next call)
+  let tokensIn = null
+  const bookStorage = () => (tokensIn ??= storage()
+    .then(async s => {
+      const r = await tokens.importTokens({ storage: s, file: f.tokens, importHoldMs })
+      if (r?.imported !== undefined) log(`moved ${r.imported} token(s) from ${f.tokens} into the storage`)
+      if (r?.skipped) log(`tokens: ${r.skipped}`)
+      return s
+    })
+    .catch(e => { tokensIn = null; throw e }))
+  // each project's store, its old requests file imported first (once; again after a failure)
   const open = new Map(), answers = new Map()
+  const storeOf = p => {
+    if (!open.has(p)) {
+      open.set(p, (async () => {
+        const r = await importRequests({ storage, project: p, file: f.requests(p) })
+        if (r?.imported !== undefined) log(`moved ${r.imported} request(s) of ${p} from ${f.requests(p)} into the storage`)
+        if (r?.skipped) log(`requests of ${p}: ${r.skipped}`)
+        return new RequestStore({ storage, project: p })
+      })().catch(e => { open.delete(p); throw e }))
+    }
+    return open.get(p)
+  }
   return api.createRequestsApi({
-    book: new tokens.TokenBook({ file: f.tokens }),
+    book: new tokens.TokenBook({ storage: bookStorage }),
     secret: tokens.hubSecret(f.secret),
+    // GET /projects (the MCP's list_projects, S1c; the app's Questions page, S1d): which projects there are, and which
+    // keep a board here (added with a folder; the folder itself is never sent)
+    listProjects: () => files.readProjects(f.projects),
     owner: { token: config.token, name: process.env.GOBLIN_OWNER_NAME || 'The owner' },
-    storeFor: p => {
-      if (!open.has(p)) {
-        if (!files.readProjects(f.projects).some(x => x.name === p)) return null
-        open.set(p, new RequestStore({ file: f.requests(p) }))
-      }
-      return open.get(p)
-    },
+    storeFor: p => (files.readProjects(f.projects).some(x => x.name === p) ? storeOf(p) : null),
     // the questions board (S1b): a project added with its folder on this machine; its register read from that
     // folder's main, its answers kept beside its requests
     boardFor: p => {
@@ -192,7 +214,7 @@ async function requestsApi() {
 await startHttp({
   hub, store, token: config.token, hosts: config.hosts, port: config.port, appDir: config.appDir, uploadsDir, log,
   // the dev team's piece failing to start leaves the voice hub running without it, said in the log
-  requestsApi: await requestsApi().catch(e => { log(`request API off: ${e.message}`); return null }),
+  requestsApi: await startPiece(requestsApi, log),
   sessions: () => ({ active: registry.active, sessions: registry.sessions }),
 })
 // Keep every session running: start them now, and every minute start any that stopped ("start" is a no-op for a

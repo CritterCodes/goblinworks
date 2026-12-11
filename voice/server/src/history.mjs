@@ -4,10 +4,15 @@ import { statSync, openSync, readSync, closeSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECTS_DIR } from './projects.mjs'
 import { splitAttachments } from './uploads.mjs'
+import { startsTurn, repliedLast, queuedVoice, queuedTyped } from './transcript.mjs'
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 
 function ownerText(r) {
+  const queued = queuedVoice(r)
+  if (queued) { const m = queued.match(/^<channel [^>]*>\s*([\s\S]*?)\s*<\/channel>$/); return m ? { ...splitAttachments(m[1].trim()), via: 'voice' } : null }
+  const typedQueued = queuedTyped(r)
+  if (typedQueued) r = { type: 'user', message: { content: typedQueued } }
   if (r.type !== 'user') return null
   const c = r.message?.content
   if (Array.isArray(c) && c.every(b => b.type === 'tool_result')) return null
@@ -31,8 +36,28 @@ function ownerText(r) {
  */
 export function historyFrom(rows, limit = 60, imageUrl = () => null) {
   const items = []
-  let claude = null
-  const flush = () => { if (claude && claude.text.trim()) items.push(claude); claude = null }
+  let run = []        // Claude's rows since the turn began (an owner message, or a wake-up: a task notification)
+  // A turn answered with the voice reply shows each reply as its own item (each the text the hub sent, so the phone
+  // matches them), and not its text, which is the same answer written for the terminal (repliedLast, as the Stop hook).
+  // Without a reply: the text, with the last of it its own item, the words the Stop hook sent, so the phone matches it.
+  const flush = () => {
+    const texts = [], replies = []
+    let ts = null, lastText = null
+    for (const r of run) for (const b of r.message?.content || []) {
+      const reply = b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
+      const t = (b.type === 'text' ? b.text : reply ? b.input?.text?.trim() || b.input?.speak || '' : '')?.trim()
+      if (!t) continue
+      if (reply) replies.push({ role: 'claude', text: t, ts: r.timestamp })
+      else { texts.push(t); lastText = { role: 'claude', text: t, ts: r.timestamp } }
+      ts = r.timestamp || ts
+    }
+    if (repliedLast(run)) items.push(...replies)
+    else if (texts.length) {
+      if (texts.length > 1) items.push({ role: 'claude', text: texts.slice(0, -1).join('\n\n'), ts: run[0]?.timestamp ?? ts })
+      items.push(lastText)
+    }
+    run = []
+  }
   for (const r of rows) {
     const owner = ownerText(r)
     if (owner) {
@@ -45,16 +70,8 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
       }
       continue
     }
-    if (r.type !== 'assistant') continue
-    for (const b of r.message?.content || []) {
-      let t = ''
-      if (b.type === 'text') t = b.text
-      else if (b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')) t = b.input?.text || b.input?.speak || ''
-      if (!t?.trim()) continue
-      claude ??= { role: 'claude', text: '', ts: r.timestamp }
-      claude.text += (claude.text ? '\n\n' : '') + t.trim()
-      claude.ts = r.timestamp || claude.ts
-    }
+    if (startsTurn(r)) { flush(); continue }   // a wake-up: a new turn, nobody's words to show
+    if (r.type === 'assistant') run.push(r)
   }
   flush()
   return items.slice(-limit)
