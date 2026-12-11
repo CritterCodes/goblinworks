@@ -1,0 +1,255 @@
+// The chat history in the storage layer (DECISIONS 56, 2026-12-11): one list per session keyed by stable ids, followed
+// from the transcript, with the hub's own writes merged by id; one folded tool line per turn; pages and search.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chatItemsFrom, toolSummary, ChatLog } from '../src/chat.mjs'
+import { filesAdapter, memoryAdapter } from '../src/chat-files.mjs'
+import { mongoAdapter, chatAdapterFromEnv } from '../src/chat-mongo.mjs'
+
+const T = n => `2026-12-11T10:${String(n).padStart(2, '0')}:00.000Z`
+const user = (uuid, text, n) => ({ type: 'user', uuid, timestamp: T(n), message: { content: text } })
+const voice = (id, text, n, uuid = `row-${id}`) => user(uuid, `<channel source="goblin-voice" message_id="${id}">${text}</channel>`, n)
+const said = (uuid, text, n) => ({ type: 'assistant', uuid, timestamp: T(n), message: { content: [{ type: 'text', text }] } })
+const tool = (uuid, id, name, input, n) => ({ type: 'assistant', uuid, timestamp: T(n), message: { content: [{ type: 'tool_use', id, name, input }] } })
+const result = (uuid, n) => ({ type: 'user', uuid, timestamp: T(n), message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }] } })
+const reply = (uuid, id, text, n) => tool(uuid, id, 'mcp__goblin-voice__reply', { speak: text, text }, n)
+const jsonl = rows => rows.map(r => JSON.stringify(r) + '\n').join('')
+const shown = items => items.map(i => [i.role, i.text])
+
+test('a turn: his words, each text block, the reply, and one folded tool line that grows', () => {
+  const turn = { tools: null }
+  const items = chatItemsFrom([
+    voice('p-1', 'fix the build', 0),
+    said('a1', 'Looking.', 1),
+    tool('a2', 'tu-1', 'Bash', { command: 'npm test', description: 'Run the tests' }, 2), result('r1', 2),
+    tool('a3', 'tu-2', 'Edit', { file_path: '/x/src/a.mjs' }, 3), result('r2', 3),
+    tool('a4', 'tu-3', 'Bash', { command: 'npm test' }, 4), result('r3', 4),
+    { type: 'assistant', uuid: 's1', isSidechain: true, timestamp: T(4), message: { content: [{ type: 'text', text: 'an agent' }] } },
+    reply('a5', 'tu-4', 'Fixed; all pass.', 5),
+    said('a6', 'Done.', 6),
+  ], turn)
+  const last = new Map(items.map(i => [i.id, i]))
+  assert.deepEqual([...last.values()].map(i => [i.id, i.role]),
+    [['p-1', 'you'], ['a1', 'claude'], ['tools-tu-1', 'tools'], ['tu-4', 'claude'], ['a6', 'claude']])
+  const line = last.get('tools-tu-1')
+  assert.equal(line.text, 'ran 2 commands, edited 1 file')
+  assert.deepEqual(line.tools.map(t => t.detail), ['Run the tests', 'x/src/a.mjs', 'npm test'])
+  assert.equal(line.ts, T(2))
+  assert.equal(last.get('p-1').via, 'voice')
+  // A new turn starts a new line.
+  const next = chatItemsFrom([user('u2', 'and lint', 7), tool('a7', 'tu-9', 'Read', { file_path: '/x/b' }, 8)], turn)
+  assert.equal(next.at(-1).id, 'tools-tu-9')
+})
+
+test('the summary counts by kind, files once each', () => {
+  assert.equal(toolSummary([{ name: 'Read', detail: 'a' }, { name: 'Read', detail: 'a' }, { name: 'Grep' }, { name: 'mcp__x__y' }, { name: 'TodoWrite' }]),
+    'read 1 file, searched 1 time, used 2 other tools')
+})
+
+function setup({ adapter = memoryAdapter(), rows = [], backfillBytes } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'chat-'))
+  const file = join(dir, 'demo.jsonl')
+  writeFileSync(file, jsonl(rows))
+  const changes = []
+  const files = { demo: file }
+  const chat = new ChatLog({ adapter, transcriptOf: s => files[s] ?? null, sessions: () => Object.keys(files), onChange: (s, items) => changes.push([s, items.map(i => i.id)]),
+    ...(backfillBytes ? { backfillBytes } : {}) })
+  return { chat, file, dir, changes, files }
+}
+
+test('first sight reads the end of the transcript in; then only what was added, a half-written line waiting', async () => {
+  const { chat, file } = setup({ rows: [voice('p-1', 'hi', 0), said('a1', 'Hello.', 1)] })
+  assert.deepEqual(shown((await chat.page('demo')).items), [['you', 'hi'], ['claude', 'Hello.']])
+  appendFileSync(file, jsonl([voice('p-2', 'status', 2)]) + '{"type":"assistant","uuid":"a2"')
+  await chat.follow('demo')
+  assert.deepEqual(shown((await chat.page('demo')).items).at(-1), ['you', 'status'])
+  appendFileSync(file, ',"timestamp":"' + T(3) + '","message":{"content":[{"type":"text","text":"All green."}]}}\n')
+  await chat.follow('demo')
+  assert.deepEqual(shown((await chat.page('demo')).items), [['you', 'hi'], ['claude', 'Hello.'], ['you', 'status'], ['claude', 'All green.']])
+})
+
+test('the backfill reads only the tail; its first, cut line is dropped', async () => {
+  const rows = Array.from({ length: 50 }, (_, i) => said(`a${i}`, `answer number ${i}`, i))
+  const { chat } = setup({ rows, backfillBytes: 1500 })
+  const items = (await chat.page('demo', { limit: 500 })).items
+  assert.ok(items.length > 3 && items.length < 50)
+  assert.equal(items.at(-1).text, 'answer number 49')
+  assert.ok(items.every(i => i.text.startsWith('answer number')))
+})
+
+test('his words through the hub show at once, and the transcript\'s copy lands on the same item', async () => {
+  const { chat, file, changes } = setup()
+  await chat.add('demo', { id: 'p-9', role: 'you', text: 'deploy it', via: 'voice', ts: T(0) })
+  assert.deepEqual(changes.at(-1), ['demo', ['p-9']])
+  appendFileSync(file, jsonl([voice('p-9', 'deploy it', 0), said('a1', 'Deploying.', 1)]))
+  await chat.follow('demo')
+  const items = (await chat.page('demo')).items
+  assert.deepEqual(shown(items), [['you', 'deploy it'], ['claude', 'Deploying.']])
+  assert.equal(items[0].key, 'p-9'); assert.equal(items[0].id, 'p-9')
+  assert.equal(items[1].key, 'a1'); assert.deepEqual(items[1].ids, ['a1'])
+})
+
+test('a reply is one item: the hub\'s copy by its tool-use id, the transcript\'s by the same id', async () => {
+  const { chat, file } = setup({ rows: [voice('p-1', 'go', 0)] })
+  await chat.add('demo', { id: 'tu-7', role: 'claude', text: 'On it.', ts: T(1) })
+  appendFileSync(file, jsonl([reply('a1', 'tu-7', 'On it.', 1)]))
+  await chat.follow('demo')
+  assert.deepEqual(shown((await chat.page('demo')).items), [['you', 'go'], ['claude', 'On it.']])
+})
+
+test('a hub copy under an id the transcript never uses is matched by its words (the bridge made the id)', async () => {
+  const { chat, file } = setup({ rows: [voice('p-1', 'go', 0)] })
+  await chat.add('demo', { id: 'bridge-1', role: 'claude', text: 'The build is green and all tests pass.', ts: T(1) })
+  appendFileSync(file, jsonl([reply('a1', 'tu-1', 'The build is green and all tests pass.', 1)]))
+  await chat.follow('demo')
+  const items = (await chat.page('demo')).items
+  assert.equal(items.length, 2)
+  assert.deepEqual(items[1].ids, ['bridge-1', 'tu-1'])
+})
+
+test('the Stop hook naming an earlier row: the final words still show once, under their own row', async () => {
+  const { chat, file } = setup({ rows: [voice('p-1', 'go', 0)] })
+  // The hook ran before the final row was written: it names the earlier row a1, with the final words.
+  await chat.add('demo', { id: 'a1', role: 'claude', text: 'All done, pushed.', ts: T(2) })
+  appendFileSync(file, jsonl([said('a1', 'Working on it.', 1), said('a2', 'All done, pushed.', 2)]))
+  await chat.follow('demo')
+  assert.deepEqual(shown((await chat.page('demo')).items), [['you', 'go'], ['claude', 'Working on it.'], ['claude', 'All done, pushed.']])
+  // And once the transcript has it, a late hub copy changes nothing.
+  await chat.add('demo', { id: 'a2', role: 'claude', text: 'All done, pushed.' })
+  await chat.add('demo', { id: 'n-5', role: 'claude', text: 'All done, pushed.' })
+  assert.equal((await chat.page('demo')).items.length, 3)
+})
+
+test('pages: the latest, before an item, from a search hit on; and an old app\'s page before a time', async () => {
+  const rows = Array.from({ length: 10 }, (_, i) => said(`a${i}`, `answer ${i}`, i))
+  const { chat } = setup({ rows })
+  const latest = await chat.page('demo', { limit: 4 })
+  assert.deepEqual(latest.items.map(i => i.text), ['answer 6', 'answer 7', 'answer 8', 'answer 9'])
+  assert.equal(latest.more, true); assert.equal(latest.store, true)
+  const older = await chat.page('demo', { beforeSeq: latest.items[0].seq, limit: 4 })
+  assert.deepEqual(older.items.map(i => i.text), ['answer 2', 'answer 3', 'answer 4', 'answer 5'])
+  const from = await chat.page('demo', { beforeSeq: latest.items[0].seq, fromSeq: 2 })
+  assert.deepEqual(from.items.map(i => i.text), ['answer 1', 'answer 2', 'answer 3', 'answer 4', 'answer 5'])
+  const all = await chat.page('demo', { beforeSeq: 3, limit: 10 })
+  assert.equal(all.more, false)
+  assert.deepEqual((await chat.page('demo', { before: T(2), limit: 10 })).items.map(i => i.text), ['answer 0', 'answer 1'])
+})
+
+test('paging by item number: items sharing a time, or with none, are never lost at a page edge; no 16 MB cap', async () => {
+  const rows = []
+  for (let i = 0; i < 30; i++) rows.push({ type: 'assistant', uuid: `a${i}`, ...(i % 7 === 3 ? {} : { timestamp: T(i < 10 ? 5 : i) }),
+    message: { content: [{ type: 'text', text: `answer ${i}` }] } })
+  const { chat } = setup({ rows })
+  const got = []
+  let page = await chat.page('demo', { limit: 4 })
+  got.unshift(...page.items)
+  while (page.more) { page = await chat.page('demo', { beforeSeq: page.items[0].seq, limit: 4 }); got.unshift(...page.items) }
+  assert.deepEqual(got.map(i => i.text), rows.map(r => r.message.content[0].text))
+  assert.equal(new ChatLog({ adapter: memoryAdapter() }).backfillBytes, Infinity)
+})
+
+test('search finds every word, in any session, newest first; tool lines by their tools', async () => {
+  const { chat, files, dir } = setup({ rows: [voice('p-1', 'Deploy the API', 0), said('a1', 'The API deploy failed.', 1),
+    tool('a2', 'tu-1', 'Bash', { command: 'npm run deploy' }, 2)] })
+  files.other = join(dir, 'other.jsonl')
+  writeFileSync(files.other, jsonl([said('b1', 'Nothing about that here; the api is fine.', 5)]))
+  await chat.follow('other')
+  const hits = await chat.search('api DEPLOY')
+  assert.deepEqual(hits.map(h => [h.session, h.key]), [['demo', 'a1'], ['demo', 'p-1']])
+  assert.deepEqual((await chat.search('npm deploy')).map(h => h.key), ['tools-tu-1'])
+  assert.deepEqual((await chat.search('api', { session: 'other' })).map(h => h.key), ['b1'])
+  assert.deepEqual(await chat.search('  '), [])
+})
+
+test('on files: kept across a restart, the transcript not read in twice, old versions written away', async () => {
+  const store = mkdtempSync(join(tmpdir(), 'chatfiles-'))
+  const rows = [voice('p-1', 'go', 0), ...Array.from({ length: 150 }, (_, i) => tool(`t${i}`, `tu-${i}`, 'Bash', { command: `step ${i}` }, 1))]
+  const { chat, file, files } = setup({ adapter: filesAdapter(store), rows })
+  await chat.follow('demo')
+  for (let i = 0; i < 3; i++) await chat.add('demo', { id: `m-${i}`, role: 'claude', text: `note ${i}`, ts: T(2) })
+  const again = new ChatLog({ adapter: filesAdapter(store), transcriptOf: s => files[s] })
+  appendFileSync(file, jsonl([said('a9', 'Finished.', 3)]))
+  const items = (await again.page('demo', { limit: 100 })).items
+  assert.deepEqual(items.map(i => i.role), ['you', 'tools', 'claude', 'claude', 'claude', 'claude'])
+  assert.equal(items[1].tools.length, 150)
+  assert.equal(items.at(-1).text, 'Finished.')
+  // The tool line was written 150 times; opened again, the file holds each item once.
+  const third = new ChatLog({ adapter: filesAdapter(store), transcriptOf: s => files[s] })
+  await third.page('demo')
+  assert.equal(readFileSync(join(store, 'demo.jsonl'), 'utf8').trim().split('\n').length, 6)
+})
+
+test('a removed session\'s history is put aside: a new one of that name starts clean', async () => {
+  const store = mkdtempSync(join(tmpdir(), 'chatfiles-'))
+  const { chat, files, dir } = setup({ adapter: filesAdapter(store), rows: [said('a1', 'Old.', 0)] })
+  await chat.follow('demo')
+  await chat.archive('demo')
+  files.demo = join(dir, 'new.jsonl'); writeFileSync(files.demo, jsonl([said('n1', 'New.', 9)]))
+  assert.deepEqual(shown((await chat.page('demo')).items), [['claude', 'New.']])
+  assert.ok(readdirSync(store).some(f => f.startsWith('demo.removed-')))
+  assert.deepEqual(await filesAdapter(store).sessions(), ['demo'])
+})
+
+test('another transcript (a fork, a new conversation): only what is newer than the list comes in', async () => {
+  const { chat, files, dir } = setup({ rows: [voice('p-1', 'hi', 0), said('a1', 'Hello.', 1)] })
+  await chat.follow('demo')
+  files.demo = join(dir, 'fork.jsonl')
+  // The fork's copy of the old rows, under new uuids, then its own.
+  writeFileSync(files.demo, jsonl([user('x0', 'hi', 0), said('x1', 'Hello.', 1), voice('p-2', 'next', 2), said('x3', 'Next.', 3)]))
+  assert.deepEqual(shown((await chat.page('demo')).items), [['you', 'hi'], ['claude', 'Hello.'], ['you', 'next'], ['claude', 'Next.']])
+})
+
+test('the tool line keeps growing across reads within a turn', async () => {
+  const { chat, file, changes } = setup({ rows: [voice('p-1', 'go', 0), tool('a1', 'tu-1', 'Bash', { command: 'ls' }, 1)] })
+  await chat.follow('demo')
+  appendFileSync(file, jsonl([tool('a2', 'tu-2', 'Write', { file_path: '/a/b.txt' }, 2)]))
+  await chat.follow('demo')
+  const items = (await chat.page('demo')).items
+  assert.deepEqual(shown(items), [['you', 'go'], ['tools', 'ran 1 command, edited 1 file']])
+  assert.deepEqual(changes.at(-1), ['demo', ['tools-tu-1']])
+})
+
+/** A stand-in for the driver's db: just what the adapter uses. */
+function fakeDb() {
+  const cols = new Map()
+  const col = name => {
+    if (!cols.has(name)) cols.set(name, new Map())
+    const m = cols.get(name)
+    const match = (d, q) => Object.entries(q).every(([k, v]) => d[k] === v)
+    return {
+      createIndex: async () => 'ok',
+      find: q => ({ sort: s => ({ toArray: async () => [...m.values()].filter(d => match(d, q)).sort((a, b) => (a.seq - b.seq) * s.seq).map(d => structuredClone(d)) }) }),
+      findOne: async q => structuredClone([...m.values()].find(d => match(d, q)) ?? null),
+      replaceOne: async (q, doc, o) => { assert.ok(o.upsert); m.set(q._id, { ...structuredClone(doc), _id: q._id }) },
+      distinct: async f => [...new Set([...m.values()].map(d => d[f]))],
+      updateMany: async (q, u) => { for (const d of m.values()) if (match(d, q)) Object.assign(d, u.$set) },
+      deleteOne: async q => { m.delete(q._id) },
+    }
+  }
+  return { collection: col }
+}
+
+test('in the database: the same list, kept across a restart, and put aside on removal', async () => {
+  const db = fakeDb()
+  const { chat, files } = setup({ adapter: mongoAdapter(db), rows: [voice('p-1', 'hi', 0), said('a1', 'Hello.', 1)] })
+  await chat.add('demo', { id: 'tu-2', role: 'claude', text: 'Spoken.', ts: T(2) })
+  const again = new ChatLog({ adapter: mongoAdapter(db), transcriptOf: s => files[s] })
+  assert.deepEqual(shown((await again.page('demo')).items), [['you', 'hi'], ['claude', 'Hello.'], ['claude', 'Spoken.']])
+  assert.deepEqual(await mongoAdapter(db).sessions(), ['demo'])
+  await again.archive('demo')
+  assert.deepEqual(await mongoAdapter(db).sessions(), [])
+})
+
+test('settings: files unless a database is set; a database that cannot be used falls back to files', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chatenv-'))
+  assert.equal((await chatAdapterFromEnv({}, dir)).kind, 'files')
+  assert.equal((await chatAdapterFromEnv({ GOBLIN_STORE: 'files', GOBLIN_MONGO_URI: 'mongodb://x' }, dir)).kind, 'files')
+  const logs = []
+  const a = await chatAdapterFromEnv({ GOBLIN_MONGO_URI: 'mongodb://user:secret@127.0.0.1:1/x?serverSelectionTimeoutMS=200' }, dir, l => logs.push(l))
+  assert.equal(a.kind, 'files')
+  assert.match(logs.join(), /kept on files/)
+  assert.doesNotMatch(logs.join(), /secret/)
+})
