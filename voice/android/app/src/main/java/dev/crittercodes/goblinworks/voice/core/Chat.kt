@@ -59,6 +59,30 @@ object Chat {
         return out
     }
 
+    /** The same item seen twice (two pages that overlap): by his message id, or any of Claude's row/reply ids. */
+    private fun sameItem(a: HistoryItem, b: HistoryItem) =
+        a.role == b.role && ((a.id != null && a.id == b.id) || a.ids.any { it in b.ids })
+
+    /**
+     * "Load earlier": [page] (items before the oldest shown) goes above [history]; an item already there, by its ids, or
+     * not older than the oldest shown, is left out.
+     */
+    fun withEarlier(history: List<HistoryItem>, page: List<HistoryItem>): List<HistoryItem> {
+        val oldest = history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() }
+        val add = page.filter { p -> (oldest == null || (p.ts.isNotEmpty() && p.ts < oldest)) && history.none { sameItem(it, p) } }
+        return add + history
+    }
+
+    /**
+     * The latest page, read again: it replaces what [history] held of that stretch; older items he loaded ("load
+     * earlier") stay above it, less any the new page holds too.
+     */
+    fun withLatest(history: List<HistoryItem>, latest: List<HistoryItem>): List<HistoryItem> {
+        val first = latest.firstOrNull()?.ts?.takeIf { it.isNotEmpty() } ?: return latest
+        val older = history.takeWhile { it.ts.isNotEmpty() && it.ts < first }.filter { h -> latest.none { sameItem(it, h) } }
+        return older + latest
+    }
+
     /** A key per item for the list, from its ids when it has them; a repeat gets a number, so keys never clash. */
     fun keys(items: List<HistoryItem>): List<String> {
         val seen = HashMap<String, Int>()

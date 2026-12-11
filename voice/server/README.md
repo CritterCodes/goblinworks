@@ -93,6 +93,9 @@ WebSocket `/ws`, header `Authorization: Bearer <token>`, JSON text frames — se
 HTTP: `GET /health` (open), `GET /messages?since=N`, `POST /say {text}`, `POST /notify {speak,text}` (token).
 Messages are numbered; a phone sends `hello {since, log}` and gets what it missed. The last 500 are kept in
 `~/.local/state/goblinworks-voice/messages.json`.
+Since 2026-12-11: `say` with `typed: true` is never read as a voice command; `interrupt {session?}` stops a session's
+turn (Escape in its tmux pane); `history {session, before?, limit?}` pages back through the conversation (`more` says
+whether older items remain).
 
 Since 2026-12-11:
 - **The log has an id**, made with the file. The hub sends it first after `hello` (`{type:"log", id}`) and in

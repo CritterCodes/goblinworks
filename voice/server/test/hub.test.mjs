@@ -278,3 +278,71 @@ test('/notify keeps the source id the hook sends; /messages names the log', asyn
   assert.equal(m.log, store.logId)
   await srv.close()
 })
+
+test('typed words reach Claude as they are: "goodbye" or "back" typed in the app is not a voice command', async () => {
+  const { srv, base, registry } = await setup()
+  const delivered = []
+  const k = await bridge(base, 'demo'); k.on('message', d => { const j = JSON.parse(d); if (j.type === 'deliver') delivered.push(j.text) })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'say', id: 't1', text: 'goodbye', typed: true }))
+  await p.next(f => f.type === 'message' && f.from === 'claude' && f.replyTo === 't1')
+  p.send(JSON.stringify({ type: 'say', id: 't2', text: 'switch to goblin', typed: true }))
+  await p.next(f => f.type === 'message' && f.from === 'claude' && f.replyTo === 't2')
+  assert.deepEqual(delivered, ['goodbye', 'switch to goblin'])
+  assert.equal(registry.active, 'demo')
+  assert.ok(!p.frames.some(f => f.type === 'announce'), 'no command ran')
+  p.close(); await srv.close()
+})
+
+test('stop: an interrupt goes to the session\'s control (Escape in its pane) and ends its turn', async () => {
+  const stopped = []
+  const { srv, base, hub } = await setup(['demo', 'goblin'], { interrupt: async name => { stopped.push(name); return true } })
+  const p = await phone(base)
+  hub.setState('goblin', 'thinking')
+  p.send(JSON.stringify({ type: 'interrupt', session: 'goblin' }))
+  await p.next(f => f.type === 'sessions' && f.list.find(s => s.name === 'goblin')?.state === 'idle')
+  hub.setState('demo', 'thinking')
+  p.send(JSON.stringify({ type: 'interrupt' }))   // no session named: the active one
+  await pause(50)
+  assert.deepEqual(stopped, ['goblin', 'demo'])
+  p.send(JSON.stringify({ type: 'interrupt', session: 'nope' }))
+  assert.match((await p.next(f => f.type === 'error')).error, /no session/i)
+  p.close(); await srv.close()
+})
+
+test('stop is ignored for an idle session (two Escapes there open Claude Code\'s rewind menu)', async () => {
+  const stopped = []
+  const { srv, base } = await setup(['demo'], { interrupt: async name => { stopped.push(name); return true } })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'interrupt', session: 'demo' }))
+  await pause(50)
+  assert.deepEqual(stopped, [])
+  p.close(); await srv.close()
+})
+
+test('stop at a permission prompt clears "needs approval"; a key press that fails says so', async () => {
+  let works = true
+  const { srv, base, hub } = await setup(['demo'], { interrupt: async () => works })
+  const p = await phone(base)
+  const act = () => p.frames.filter(f => f.type === 'sessions').at(-1).list[0]
+  hub.setState('demo', 'thinking'); hub.setActivity('demo', 'needs_approval')
+  p.send(JSON.stringify({ type: 'interrupt', session: 'demo' }))
+  await p.next(f => f.type === 'sessions' && f.list[0].state === 'idle' && f.list[0].activity === null)
+  assert.equal(act().activity, null)
+  hub.setState('demo', 'thinking'); works = false
+  p.send(JSON.stringify({ type: 'interrupt', session: 'demo' }))
+  assert.match((await p.next(f => f.type === 'error')).error, /couldn.t stop it/i)
+  assert.equal(hub.state, 'thinking')
+  p.close(); await srv.close()
+})
+
+test('history pages: the phone asks for what came before an item, a page at a time, and hears whether there is more', async () => {
+  const asked = []
+  const { srv, base } = await setup(['demo'], { history: (name, o) => { asked.push([name, o]); return { items: [{ role: 'you', text: 'old', ts: 't0' }], more: true } } })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'history', session: 'demo', before: '2026-12-11T10:00:00Z', limit: 30 }))
+  const h = await p.next(f => f.type === 'history')
+  assert.deepEqual([h.items, h.before, h.more], [[{ role: 'you', text: 'old', ts: 't0' }], '2026-12-11T10:00:00Z', true])
+  assert.deepEqual(asked, [['demo', { before: '2026-12-11T10:00:00Z', limit: 30 }]])
+  p.close(); await srv.close()
+})

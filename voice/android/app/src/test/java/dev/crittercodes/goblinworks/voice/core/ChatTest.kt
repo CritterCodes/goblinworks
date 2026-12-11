@@ -105,4 +105,27 @@ class ChatTest {
         assertEquals("9:05 AM", Chat.timeLabel("2026-12-11T15:05:00Z", zone, Locale.US))
         assertEquals("", Chat.timeLabel("", zone, Locale.US))
     }
+
+    @Test fun `load earlier - an older page goes above, items already shown (by id) not twice`() {
+        val shown = listOf(you("now", "2026-12-11T10:05:00Z", "p-5"), claude("ok", "2026-12-11T10:05:30Z", "u-5"))
+        val page = listOf(you("old", "2026-12-11T10:01:00Z", "p-1"), claude("old answer", "2026-12-11T10:01:30Z", "u-1"),
+            you("now", "2026-12-11T10:05:00Z", "p-5"))
+        assertEquals(listOf("old", "old answer", "now", "ok"), Chat.withEarlier(shown, page).map { it.text })
+    }
+
+    @Test fun `the latest page read again keeps the older pages above it, without repeats`() {
+        val held = listOf(you("old", "2026-12-11T10:01:00Z", "p-1"), claude("old answer", "2026-12-11T10:01:30Z", "u-1"),
+            you("now", "2026-12-11T10:05:00Z", "p-5"))
+        val latest = listOf(claude("old answer", "2026-12-11T10:01:30Z", "u-1"), you("now", "2026-12-11T10:05:00Z", "p-5"),
+            claude("done", "2026-12-11T10:06:00Z", "u-6"))
+        assertEquals(listOf("old", "old answer", "now", "done"), Chat.withLatest(held, latest).map { it.text })
+        assertEquals(latest, Chat.withLatest(emptyList(), latest))
+    }
+
+    @Test fun `the merge with the hub's messages works over loaded pages too`() {
+        val withPage = Chat.withEarlier(listOf(you("now", "2026-12-11T10:05:00Z", "p-5")), listOf(you("old", "2026-12-11T10:01:00Z", "p-1")))
+        // A hub copy of the old message (same id) is not shown twice once its page is loaded.
+        val merged = Chat.merge(withPage, listOf(hub(1, "you", "old", "2026-12-11T10:01:00Z", id = "p-1")), "demo")
+        assertEquals(listOf("old", "now"), merged.map { it.text })
+    }
 }

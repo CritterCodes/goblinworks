@@ -53,7 +53,8 @@ object Protocol {
         data class Announce(val said: String, val switchedTo: String?, val replaySeq: Long?, val conversation: Boolean? = null) : Frame
         data class Projects(val list: List<Project>) : Frame
         data class Conversations(val dir: String, val list: List<Conversation>) : Frame
-        data class History(val session: String, val items: List<HistoryItem>) : Frame
+        /** A page of it: the latest, or (with `before`) the one older than that time; `more`: older items remain. */
+        data class History(val session: String, val items: List<HistoryItem>, val before: String? = null, val more: Boolean = false) : Frame
         /** A project's dashboard facts (DECISIONS 27): its git state; more as the dev team is ported. */
         data class ProjectInfo(val dir: String, val git: Boolean, val branch: String?, val changes: Int, val commits: List<Commit>, val github: String?) : Frame
         /** A project made or brought in (DECISIONS 27); its session is started and active. */
@@ -96,7 +97,7 @@ object Protocol {
                 val role = h.optString("role").takeIf { it in setOf("you", "claude", "note") } ?: return@items null
                 HistoryItem(role, h.optString("text"), h.optString("ts"), h.optString("via") == "voice",
                     h.optJSONArray("images").strings(), h.optInt("pasted", 0), h.str("id"), h.optJSONArray("ids").strings())
-            })
+            }, j.str("before"), j.optBoolean("more", false))
             "project" -> Frame.ProjectInfo(j.optString("dir"), j.optBoolean("git"), j.str("branch"), j.optInt("changes"),
                 j.optJSONArray("commits").items { c -> Commit(c.optString("sha"), c.optString("subject"), c.optString("ts")) }, j.str("github"))
             "projectReady" -> Frame.ProjectReady(j.optString("dir"), j.str("session"), j.str("github"))
@@ -138,7 +139,10 @@ object Protocol {
         JSONObject().put("type", type).apply { for ((k, v) in kv) if (v != null) put(k, v) }.toString()
 
     fun hello(since: Long, log: String? = null) = frame("hello", "since" to since, "log" to log)
-    fun say(id: String, text: String) = frame("say", "id" to id, "text" to text)
+    /** `typed`: written in the app, so the hub never reads it as a voice command ("back" typed is for Claude). */
+    fun say(id: String, text: String, typed: Boolean = false) = frame("say", "id" to id, "text" to text, "typed" to (if (typed) true else null))
+    /** Stop the session's current turn (the hub presses Escape in its pane). */
+    fun interrupt(session: String) = frame("interrupt", "session" to session)
     fun switchTo(session: String) = frame("switch", "session" to session)
     fun jump() = frame("jump")
     fun back() = frame("back")
@@ -149,5 +153,5 @@ object Protocol {
     fun newProject(name: String, github: Boolean) = frame("newProject", "name" to name, "github" to github)
     fun importRepo(url: String) = frame("importRepo", "url" to url)
     fun conversations(dir: String) = frame("conversations", "dir" to dir)
-    fun history(session: String) = frame("history", "session" to session)
+    fun history(session: String, before: String? = null, limit: Int? = null) = frame("history", "session" to session, "before" to before, "limit" to limit)
 }

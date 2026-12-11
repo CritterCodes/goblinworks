@@ -68,6 +68,33 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
   return items.slice(-limit)
 }
 
+/** Transcripts already read, by path: {size, mtimeMs, bytes, all}; a changed file (size or time) is read again. */
+const pages = new Map()
+
+/**
+ * A page of a transcript's conversation: the last `limit` items, or with `before` (an item's ts) the last `limit` older
+ * than it; `more` says whether older ones remain. Reads from the end (`firstBytes`, then 4 times as much), and never more
+ * than `maxBytes`, so the hub is never held up for long: what lies before that is not offered.
+ */
+export function historyPage(file, { before = null, limit = 60, imageUrl = () => null,
+  firstBytes = 2 * 1024 * 1024, maxBytes = 16 * 1024 * 1024, read = readTail } = {}) {
+  if (!file || !existsSync(file)) return { items: [], more: false }
+  const { size, mtimeMs } = statSync(file)
+  let c = pages.get(file)
+  if (c && (c.size !== size || c.mtimeMs !== mtimeMs)) c = null
+  for (let bytes = Math.min(firstBytes, maxBytes); ; bytes = Math.min(bytes * 4, maxBytes)) {
+    if (!c || c.bytes < Math.min(bytes, size)) {
+      c = { size, mtimeMs, bytes: Math.min(bytes, size), all: historyFrom(read(file, bytes), Infinity, imageUrl) }
+      pages.delete(file); pages.set(file, c)
+      if (pages.size > 8) pages.delete(pages.keys().next().value)
+    }
+    const older = before ? c.all.filter(i => i.ts && i.ts < before) : c.all
+    // More than a page: the first item (maybe cut by the read) is not in it, so the page is whole.
+    if (older.length > limit) return { items: older.slice(-limit), more: true }
+    if (c.bytes >= size || c.bytes >= maxBytes) return { items: older, more: false }
+  }
+}
+
 export function transcriptPath(dir, id) {
   return join(PROJECTS_DIR, dir.replace(/[/.]/g, '-'), `${id}.jsonl`)
 }

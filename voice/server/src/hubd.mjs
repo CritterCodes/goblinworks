@@ -15,7 +15,7 @@ import { projectInfo } from './projectinfo.mjs'
 import { createHub } from './hub.mjs'
 import { startHttp } from './http.mjs'
 import { listProjects, listConversations } from './projects.mjs'
-import { historyFrom, readTail, transcriptPath } from './history.mjs'
+import { historyPage, transcriptPath } from './history.mjs'
 import { liveSession, linkChecker } from './rclink.mjs'
 import { homedir } from 'node:os'
 
@@ -81,13 +81,22 @@ const imageUrl = p => {
   return m ? `/upload/${m[1]}/${m[2]}` : null
 }
 
+/** A key pressed in a session's own tmux pane ("=": that exact session, see bin/voice-session.sh); whether it went in. */
+function pressKey(name, key) {
+  const tmux = process.env.GOBLIN_VOICE_TMUX || (existsSync(join(homedir(), '.local', 'bin', 'tmux')) ? join(homedir(), '.local', 'bin', 'tmux') : 'tmux')
+  return new Promise(done => execFile(tmux, ['send-keys', '-t', `=gv-${name}:`, key], { timeout: 5000 }, err => {
+    if (err) log(`${key} into ${name}: ${err.message}`)
+    done(!err)
+  }))
+}
+
 /** The session's real conversation; a session brought in shows its original's until its own copy is written. */
-function history(name) {
+function history(name, { before = null, limit = 60 } = {}) {
   const s = registry.get(name)
   if (!s) return []
   const own = sessionId(s) && transcriptPath(workdirOf(s), sessionId(s))
   const file = own && existsSync(own) ? own : (forkFrom(s) || s.from) ? transcriptPath(s.dir, forkFrom(s) || s.from) : own
-  return file ? historyFrom(readTail(file), 60, imageUrl) : []
+  return historyPage(file, { before, limit, imageUrl })
 }
 
 const hub = createHub({
@@ -143,6 +152,8 @@ const hub = createHub({
       return projectInfo(dir)
     },
     history,
+    // The app's stop button: Escape in the session's own pane ("=": this exact tmux session, see voice-session.sh).
+    interrupt: name => pressKey(name, 'Escape'),
   },
 })
 

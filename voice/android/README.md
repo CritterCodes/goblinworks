@@ -35,6 +35,29 @@ mic link only after a tap, and takes the button back quietly after another app's
 With no glasses (or headphones) connected, a message from Claude waits on the phone as a notification instead of
 playing out loud (Setup → "Speak on the phone…" changes that).
 
+## Using the chat
+
+What changed on 2026-12-11 (branch `work/2026-12-11-ui-fixes`):
+
+- **Offline or starting.** The line above the chat box says *Offline · reconnecting… (tap to retry)* when the phone can't
+  reach the hub (tap it to try at once), and *Starting session…* for a minute and a half after you start a session
+  (after that, or for one you didn't just start, *Session not running*). Offline, Bolin
+  dozes instead of looking busy. *Start session* shows *Starting <name>…* until the new session is there.
+- **Stop.** While Claude works and the box is empty, the send button is a ■: tap it to stop Claude's turn (the hub
+  presses Escape in the session's window, only while it is busy; "Couldn't stop it" if the key didn't go in). A tap
+  within a second of sending is ignored, so a double tap on Send never stops the turn it started. Typed words are sent as they are: typing "goodbye" or "back" goes to
+  Claude, it is never taken for a voice command.
+- **Typed words are kept** if they could not be sent (offline): only a sent message clears the box.
+- **What Claude is doing**: *Running tests…*, *Editing code…*, *Running a command…* while the session says so; the
+  playful words only when nothing specific is known.
+- **Code blocks** (``` or ~~~ fences, any length of three or more) in answers are boxes in a fixed-width font that scroll sideways, lines and indentation as written.
+- **Load earlier**: scroll to the top of the chat and the conversation before it loads above.
+- **Badges**: an answer counts as seen once you go to its session or its chat is on screen, so its dot doesn't come back.
+- **Small things**: Settings has a back arrow (and the back gesture works); *Start listening for taps* comes back after
+  *Stop*; *Check for update* says *Up to date* or *Can't reach the hub* instead of staying on *Checking…*; a refused
+  microphone shows a line to tap that asks again or opens the app's Android settings; the theme switch goes round
+  *follows the phone → light → dark*; *Pick a folder* says *No folders* or *Offline* instead of *Loading…*.
+
 ## Build
 
 ```sh
