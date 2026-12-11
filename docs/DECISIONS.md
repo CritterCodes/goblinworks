@@ -287,3 +287,19 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     the pin stays as a floor, and a remote's rules looser than it need a person). Built after a review found holes in the
     first version: only a plain `git push <remote> <spec>` with no force, the remote's one address asked. Pushing to a
     main that exists, merging, and changing the rules stay as they were.
+55. **The focus moves to the voice piece: the glasses and the chat, day-to-day quality first** (2026-12-11). The owner,
+    by voice, after pausing the work the night before: *"I think I don't need to rebuild right now. I don't need to move
+    [another project] over … This app was primarily created at first just to get you access to my glasses. We're going
+    to shift your focus. You can save all that work, put it on a branch … and we'll come back to it at a certain point.
+    For now we need to focus on making the glasses integration in this app better … general quality-of-life things: any
+    small bugs."* What he named: *"The natural phone call thing is super whack"*; *"there's no do-not-disturb mode"*; a
+    tap to stop Claude talking *"gets them to stop talking but it turns on the mic. Whatever I'm saying to them gets put
+    into the chat log"*; *"I think I'm still getting double messages in the chat log"*; anything that makes the chat
+    better with the database. How: *"Maybe run a critic team, kind of like how we have it set up in [another project],
+    where we have the night shift. Let's do the same thing on this app."* Priorities: *"I'm not worried about security as
+    much as I am worried about day-to-day features, UI, all that stuff. I want to get all that built as fast as
+    possible."* On the review rounds: *"it seems to take a long time. Whatever we can do to speed that up but not
+    sacrifice too much would be great."* So the dev team work (storage, the MCP, the Questions page, the runner, the
+    guard) is parked on its pushed `work/2026-12-10-*` branches and pull request 1, unmerged; and (Claude's way of
+    doing it, not his ruling) each voice fix gets one fresh review, a second only when the first finds a real bug,
+    with tests first only for bugs.
