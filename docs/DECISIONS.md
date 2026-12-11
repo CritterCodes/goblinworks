@@ -397,3 +397,13 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     session's name is the title, in a pill under the buttons; the top is 104 dp instead of 246. His code and model stay
     for later. **When he comes back** (not decided): small and round at the top, about the size of today's picture, with
     better animations (DECISIONS 29–32 hold until then).
+61. **Building paused until next week; one cheap ideas run** (2026-12-11). Asked how fast to spend usage (the account in
+    use near its weekly limit), the owner, by voice: *"Now we're just going to pause for next week but I wouldn't mind
+    you doing another run for ideas and stuff to make the app better. Some cheap stuff that would make the app more
+    useful, surrounding my development: not the glasses but the general app uses, the chat, and the dashboard … the chat
+    might have some quality-of-life stuff that'll make it better on the day-to-day basis."* And: *"I'm also curious to
+    know more about how Muse, Dot, Duet, and Grok bots all work and if we could ever build our own that works on our
+    Claude subscription, something that was a little bit more autonomous … If Bolin was a true assistant … always doing
+    something, making calls, and running the Goblin Works … managing usage … what actually goes into having something
+    like that."* So: no builders until next week (crash fixes excepted, Claude's reading); one research run writes
+    ideas (chat, dashboard, app) and a study of companion assistants to `docs/research/`, proposals only.
