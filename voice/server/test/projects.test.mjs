@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { listProjects, listConversations, titleFrom, hiddenDir } from '../src/projects.mjs'
+import { listProjects, listProjectsAsync, cachedProjects, listConversations, titleFrom, hiddenDir } from '../src/projects.mjs'
 
 const row = o => JSON.stringify(o) + '\n'
 const user = (content, extra = {}) => row({ type: 'user', cwd: '/home/me/demo', message: { role: 'user', content }, ...extra })
@@ -46,4 +46,21 @@ test('projects and conversations: newest first, titled, last prompt shown, empty
   assert.deepEqual(listProjects(root).map(p => [p.dir, p.conversations]), [['/home/me/demo', 2]])
   const convs = listConversations('/home/me/demo', root)
   assert.deepEqual(convs.map(c => [c.id, c.title, c.lastPrompt]), [['bbb', 'Release review', ''], ['aaa', 'fix the signup form', 'and the font size too']])
+})
+
+// Item 4 (2026-12-11): the hub listed every project folder synchronously, on its event loop, for each phone's ask.
+test('projects are listed off the event loop and kept for a while', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'proj-'))
+  const folder = join(root, '-home-me-demo'); mkdirSync(folder)
+  writeFileSync(join(folder, 'aaa.jsonl'), user('fix the signup form'))
+  assert.deepEqual(await listProjectsAsync(root), listProjects(root))
+  let t = 0
+  const projects = cachedProjects({ root, ttlMs: 30_000, now: () => t })
+  const first = await projects()
+  assert.deepEqual(first.map(p => p.dir), ['/home/me/demo'])
+  const other = join(root, '-home-me-other'); mkdirSync(other)
+  writeFileSync(join(other, 'b.jsonl'), row({ type: 'user', cwd: '/home/me/other', message: { content: 'x' } }))
+  assert.equal(await projects(), first)                 // within the time: the same list, not read again
+  t = 31_000
+  assert.deepEqual((await projects()).map(p => p.dir).sort(), ['/home/me/demo', '/home/me/other'])
 })
