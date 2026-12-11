@@ -58,7 +58,7 @@ class Connection(
         open()
     }
 
-    /** His words sent but not yet echoed back: sent again after a reconnect (item 11; the hub keeps an id once). */
+    /** His words and commands not yet acked by the hub: sent again after a reconnect (item 11, review 1). */
     private val unechoed = Unechoed()
 
     fun send(text: String): Boolean = (isUp && socket?.send(text) == true).also { if (it) unechoed.sent(text) }
@@ -76,13 +76,14 @@ class Connection(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val f = Protocol.parse(text) ?: return
+                val f = Protocol.parse(text)
                 main.post {
                     if (gen != generation) return@post
-                    unechoed.received(text)
+                    unechoed.received(text)          // before the parse check: "ack" is not a frame the screen uses
+                    if (f == null) return@post
                     if (f is Protocol.Frame.Ready && !isUp) {
                         isUp = true; backoff.reset(); onUp()
-                        // The catch-up (before "ready") echoed whatever arrived; the rest goes again.
+                        // What the hub never acked goes again, to the session it was spoken to (it runs an id once).
                         for (w in unechoed.toResend()) socket?.send(w)
                     }
                     onFrame(f)

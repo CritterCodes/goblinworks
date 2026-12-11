@@ -109,13 +109,20 @@ From a critic's list after DECISIONS 55 (what the code does, `src/hub.mjs`, `src
 - **Replies** carry a `replyId` made once per `reply` call. While the hub is away, restarting or slow, the bridge
   keeps the reply and sends it when the hub is back; the hub stores and shows a `replyId` once. Claude is told
   "kept … do not send it again" instead of "the owner will not hear this". The bridge reconnects within 4 s.
-- **Phones** are pinged every 20 s and one that does not answer is dropped, so "delivered to N phones" is true. The
-  hub keeps a message id once, so the app sends again its words that were not echoed back after a reconnect.
+- **Phones** are pinged every 20 s and one that does not answer is dropped, so "delivered to N phones" is true.
+  Every `say` is acked by id (`{type:'ack', id}`), spoken commands included; an id the hub already handled is never
+  run, stored or delivered again. The app sends again, after a reconnect, what was not acked (up to 10 minutes old),
+  naming the session it was spoken to.
+- **Retries and limits** (review 1, 2026-12-11): unconfirmed words are sent again every 30 s, three sends in all,
+  then dropped with "Couldn't deliver to demo." (and the watchdog can end "thinking"); words waiting more than an
+  hour are dropped with "Dropped N old messages for demo."; removing a session clears its waiting words. For 5 s
+  after a hub start a missing session is "reconnecting", not "not running". A bridge that reconnects and confirms
+  words it had already put in (`again: true`) starts no "thinking".
 - **The hub's event loop**: the project list is read with `fs/promises` and kept 30 s; a session's worktree (git and
   the harness installer) is made asynchronously; the Remote Control check reads a transcript from its end the first
   time, back only to its last link event (at most 8 MB).
 - **Hooks**: the activity hook (`bin/activity.mjs`) runs as an async hook, so tool calls never wait on it, and posts
-  only when the activity changes (or every 20 s). PreCompact shows and says "demo is compacting"; PostCompact clears
+  only when the activity changes (or every 20 s; forgotten at each turn's end, through a Stop hook). PreCompact shows and says "demo is compacting"; PostCompact clears
   it. Sessions pick up the new hook settings when their Claude restarts (the launcher writes them at each start).
 
 ## Tests
