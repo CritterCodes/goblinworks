@@ -32,11 +32,43 @@ class ConversationTest {
         assertEquals(emptyList<Action>(), m.on(Input.SpeechDone))
     }
 
-    @Test fun `another session's news or the hub's words don't reopen the mic`() {
+    @Test fun `another session's news reopens the mic as normal, the hub's words don't`() {
         val m = online()
         m.on(Input.Conversation(true)); m.on(Input.Heard("x"))
         m.on(Input.Incoming("demo has an answer.", Cue.OTHER_SESSION))
-        assertEquals(emptyList<Action>(), m.on(Input.SpeechDone))
+        assertEquals(listOf(Action.StartListening), m.on(Input.SpeechDone))
+        val n = online()
+        n.on(Input.Conversation(true)); n.on(Input.Heard("switch to demo"))
+        n.on(Input.Incoming("Switched to demo.", Cue.HUB))
+        assertEquals(emptyList<Action>(), n.on(Input.SpeechDone))
+    }
+
+    // Review of 5fcf2bc: the held call link stayed open with the call idle, no limit (the battery drain).
+    @Test fun `the hub dropping ends the call`() {
+        val m = online()
+        m.on(Input.Conversation(true)); m.on(Input.Heard("x"))
+        assertEquals(listOf(Action.LinkLost, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)),
+            m.on(Input.Connection(false)))
+        assertFalse(m.conversation)
+    }
+
+    @Test fun `an idle call ends when its time is up, but never while it listens or speaks`() {
+        val m = online()
+        m.on(Input.Conversation(true))
+        assertFalse(m.idleInCall)
+        assertEquals(emptyList<Action>(), m.on(Input.CallIdle))  // listening
+        m.on(Input.Heard("switch to demo"))
+        m.on(Input.Incoming("Switched to demo.", Cue.HUB)); m.on(Input.SpeechDone)
+        assertTrue(m.idleInCall)
+        assertEquals(listOf(Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.CallIdle))
+        assertFalse(m.idleInCall)
+    }
+
+    @Test fun `continue and repeat in a call are not messages to wait for`() {
+        val m = online()
+        m.on(Input.Conversation(true))
+        assertEquals(listOf(Action.StopListening, Action.Send("repeat that")), m.on(Input.Heard("repeat that")))
+        assertEquals(0, m.awaiting)
     }
 
     // DECISIONS 55: "The natural phone call thing is super whack" — two short silences ended it. DECISIONS 56: each

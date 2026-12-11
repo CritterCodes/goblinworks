@@ -77,7 +77,6 @@ class Mic(
         val t = ++turn
         if (!SpeechRecognizer.isRecognitionAvailable(context)) { onNotHeard("Speech recognition is not available on this phone"); return }
         utterance = Utterance(graceMs(), patient)
-        health = MicHealth()
         startBeeped = false
         openedAt = SystemClock.elapsedRealtime()
         main.postDelayed(limit, MAX_OPEN_MS)
@@ -200,7 +199,11 @@ class Mic(
     /** Over the held call link, and not a sound all turn: the link is deaf (DECISIONS 56's known risk). */
     private fun deaf() = onGlasses && linkHeld() && health.deaf()
 
+    /** A call starts: the deaf-link check looks at the whole call, not one turn. */
+    fun newCall() { health = MicHealth() }
+
     private fun finish(heard: Boolean, report: () -> Unit) {
+        health.endTurn()
         val t = ++turn
         main.removeCallbacks(grace)
         main.removeCallbacks(limit)

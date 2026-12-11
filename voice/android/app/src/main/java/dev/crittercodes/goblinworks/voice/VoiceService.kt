@@ -39,6 +39,10 @@ class VoiceService : Service() {
         const val ACTION_QUIET = "quiet"
         /** Link lost / back tones only for a state that lasts this long (a blip makes no sound). */
         private const val LINK_TONE_AFTER_MS = 3_000L
+        /** A call idle this long (nothing awaited) ends: the held call link must not stay open for nothing. */
+        private const val CALL_IDLE_MS = 2 * 60_000L
+        /** Idle while an answer is awaited: a session may never answer. */
+        private const val CALL_IDLE_AWAITING_MS = 10 * 60_000L
         /** Play one answer (from its notification): extra EXTRA_SEQ. */
         const val ACTION_PLAY = "play"
         const val EXTRA_SEQ = "seq"
@@ -81,8 +85,9 @@ class VoiceService : Service() {
     // The glasses going away mid-answer must not move Claude's voice to the phone's speaker.
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            // While the mic has the glasses' call link, a route change is not the glasses leaving.
-            if (i.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !(mic.isOpen && bluetoothAudio())) feed(Input.GlassesGone)
+            // While the mic has the glasses' call link, or the call holds it, a route change is not the glasses leaving
+            // (a device really removed is caught by `devices`).
+            if (i.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !callLink.held && !(mic.isOpen && bluetoothAudio())) feed(Input.GlassesGone)
         }
     }
     private val devices = object : AudioDeviceCallback() {
@@ -109,18 +114,20 @@ class VoiceService : Service() {
     private val backTone = Runnable { if (canHear() && !machine.quiet) tones.linkBack() }
 
     /**
-     * Quiet by itself during a phone or video call that isn't ours (DECISIONS 56). Our own call link never sets the
-     * phone's mode, but to be safe a "communication" mode while our mic or call link is open is not counted.
+     * Quiet by itself during a phone or video call that isn't ours (DECISIONS 56). This app never sets the phone's
+     * mode (its call link is only a communication device), so any call mode is someone else's.
      */
-    private val modes = AudioManager.OnModeChangedListener { mode ->
-        main.post {
-            val ours = mic.isOpen || callLink.held
-            val busy = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE ||
-                mode == AudioManager.MODE_CALL_SCREENING || (mode == AudioManager.MODE_IN_COMMUNICATION && !ours)
-            if (busy) feed(Input.Quiet(true, auto = true))
-            else if (mode == AudioManager.MODE_NORMAL) feed(Input.Quiet(false, auto = true))
-        }
+    private val modes = AudioManager.OnModeChangedListener { mode -> main.post { onMode(mode) } }
+
+    private fun onMode(mode: Int) {
+        val busy = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE ||
+            mode == AudioManager.MODE_CALL_SCREENING || mode == AudioManager.MODE_IN_COMMUNICATION
+        if (busy) feed(Input.Quiet(true, auto = true))
+        else if (mode == AudioManager.MODE_NORMAL) feed(Input.Quiet(false, auto = true))
     }
+
+    /** The call sat idle for its limit: end it. */
+    private val callIdle = Runnable { feed(Input.CallIdle) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -181,6 +188,7 @@ class VoiceService : Service() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, noisyFilter, RECEIVER_NOT_EXPORTED) else registerReceiver(noisy, noisyFilter)
         getSystemService(AudioManager::class.java).registerAudioDeviceCallback(devices, main)
         getSystemService(AudioManager::class.java).addOnModeChangedListener(mainExecutor, modes)
+        onMode(getSystemService(AudioManager::class.java).mode)
         connection.start()
         AppState.running.value = true
     }
@@ -202,8 +210,11 @@ class VoiceService : Service() {
         runCatching { unregisterReceiver(noisy) }
         runCatching { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devices) }
         runCatching { getSystemService(AudioManager::class.java).removeOnModeChangedListener(modes) }
-        main.removeCallbacks(tick); main.removeCallbacks(lostTone); main.removeCallbacks(backTone)
+        main.removeCallbacks(tick); main.removeCallbacks(lostTone); main.removeCallbacks(backTone); main.removeCallbacks(callIdle)
         callLink.release()
+        AppState.quiet.value = false
+        AppState.held.intValue = 0
+        AppState.conversation.value = false
         connection.stop()
         mic.release()
         speaker.shutdown()
@@ -258,6 +269,14 @@ class VoiceService : Service() {
         val m = AppState.bySeq[seq] ?: return
         feed(Input.StopSpeech)
         say(spoken(m), Cue.ANSWER, m.seq, replay = true)
+    }
+
+    /** A session asked for from a notification before the hub was up (a cold start): open it now. */
+    fun openPendingSession() {
+        val s = AppState.pendingSession.value ?: return
+        if (!isConnected) return
+        AppState.pendingSession.value = null
+        if (s != AppState.active.value) switchTo(s)
     }
 
     /** Quiet mode from the app's button or the notification. */
@@ -315,7 +334,7 @@ class VoiceService : Service() {
                 if (a.cue == Cue.HUB && !canHear()) { val t = speakToken; main.post { if (t == speakToken) feed(Input.SpeechDone) }; continue }
                 buttons.speaking(true)
                 // Right after the per-turn mic link closes the glasses are still switching back: wait, or the start is clipped.
-                val settle = mic.msUntilSettled()
+                val settle = maxOf(mic.msUntilSettled(), callLink.msUntilSettled())
                 if (settle > 0) { val t = speakToken; main.postDelayed({ if (t == speakToken) speak(a) }, settle); continue }
                 speak(a)
             }
@@ -332,8 +351,12 @@ class VoiceService : Service() {
             is Action.ConversationChanged -> {
                 AppState.conversation.value = a.on
                 phoneMicThisCall = false
-                if (a.on) { if (settings.holdCallLink && glassesConnected()) callLink.hold() }
-                else { main.removeCallbacks(tick); callLink.release() }
+                if (a.on) { mic.newCall(); if (settings.holdCallLink && glassesConnected()) callLink.hold() }
+                else {
+                    main.removeCallbacks(tick); callLink.release()
+                    // A video call that started during ours was not quiet's to see while the link was ours: look again.
+                    onMode(getSystemService(AudioManager::class.java).mode)
+                }
                 status(if (a.on) "Conversation on · say \"goodbye\" to end it" else "Connected · tap your glasses to talk")
             }
             Action.LinkLost -> { main.removeCallbacks(backTone); main.postDelayed(lostTone, LINK_TONE_AFTER_MS) }
@@ -352,7 +375,14 @@ class VoiceService : Service() {
         AppState.listening.value = machine.state == TurnMachine.State.LISTENING
         AppState.speaking.value = machine.state == TurnMachine.State.SPEAKING
         AppState.connected.value = machine.connected
+        armCallIdle()
         refreshNotification()
+    }
+
+    /** The idle clock of a call: runs while the call neither listens nor speaks; reset by anything happening. */
+    private fun armCallIdle() {
+        main.removeCallbacks(callIdle)
+        if (machine.idleInCall) main.postDelayed(callIdle, if (machine.awaiting > 0) CALL_IDLE_AWAITING_MS else CALL_IDLE_MS)
     }
 
     private fun speak(a: Action.Speak) {
@@ -373,7 +403,7 @@ class VoiceService : Service() {
         when (f) {
             is Protocol.Frame.Msg -> onMessage(f.message)
             is Protocol.Frame.Status -> {}
-            is Protocol.Frame.Ready -> { catchingUp = false; Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
+            is Protocol.Frame.Ready -> { catchingUp = false; openPendingSession(); Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
             is Protocol.Frame.Error -> { AppState.error.value = f.error; AppState.projectBusy.value = false }
             is Protocol.Frame.ProjectInfo -> AppState.projectInfo[f.dir] = f
             is Protocol.Frame.ProjectReady -> { AppState.projectBusy.value = false; AppState.projectReady.value = f }
@@ -443,7 +473,7 @@ class VoiceService : Service() {
         feed(Input.Conversation(on))
     }
 
-    private fun canHear() = glassesConnected() || settings.speakWithoutGlasses
+    private fun canHear() = bluetoothAudio() || callLink.held || settings.speakWithoutGlasses
 
     private fun age(m: Protocol.Message): Long =
         runCatching { System.currentTimeMillis() - Instant.parse(m.ts).toEpochMilli() }.getOrDefault(Long.MAX_VALUE)

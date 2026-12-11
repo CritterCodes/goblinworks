@@ -61,7 +61,7 @@ class QuietTest {
     @Test fun `quiet and I'm back by voice are caught on the phone, never sent`() {
         val m = online()
         m.on(Input.Tap)
-        assertEquals(listOf(Action.StopListening, Action.QuietChanged(true)), m.on(Input.Heard("Quiet.")))
+        assertEquals(listOf(Action.StopListening, Action.QuietChanged(true)), m.on(Input.Heard("Go quiet.")))
         assertEquals(0, m.awaiting)
         // a tap still talks while quiet; the answer is held
         assertEquals(listOf(Action.StartListening), m.on(Input.Tap))
@@ -70,6 +70,9 @@ class QuietTest {
         assertTrue(QuietWords.on("do not disturb"))
         assertTrue(QuietWords.off("I am back"))
         assertFalse(QuietWords.on("make the header quiet"))
+        // a lone "quiet" may answer Claude's question ("loud or quiet?"): it must say what it means
+        assertFalse(QuietWords.on("quiet"))
+        assertTrue(QuietWords.on("quiet mode"))
     }
 
     @Test fun `a call on the phone turns quiet on and its end turns it off, but not his own quiet`() {
@@ -80,5 +83,13 @@ class QuietTest {
         assertEquals(emptyList<Action>(), m.on(Input.Quiet(true, auto = true)))
         assertEquals(emptyList<Action>(), m.on(Input.Quiet(false, auto = true)))
         assertTrue(m.quiet)
+    }
+
+    // Review of 5fcf2bc: his explicit request beats quiet.
+    @Test fun `a replay he asked for plays even while quiet, without a tick`() {
+        val m = online()
+        m.on(Input.Quiet(true))
+        assertEquals(listOf(Action.Speak("the answer", seq = 7)), m.on(Input.Incoming("the answer", seq = 7, replay = true)))
+        assertEquals(0, m.heldCount)
     }
 }

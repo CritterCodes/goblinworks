@@ -39,6 +39,8 @@ class TurnMachine {
         data class Quiet(val on: Boolean, val auto: Boolean = false) : Input
         /** The held call link sends no sound: go on with the phone's mic for this call. */
         data object LinkDeaf : Input
+        /** The call has sat idle for its time limit: end it (the held call link must not stay open for nothing). */
+        data object CallIdle : Input
         /** Recording has stopped and the stop chime plays: the result follows, a tap now must not discard it. */
         data class MicStopping(val heard: Boolean) : Input
     }
@@ -109,6 +111,9 @@ class TurnMachine {
     /** In a call, his message is with the session and it is working: a soft tick now and then, so the air isn't dead. */
     fun shouldTick(working: Boolean): Boolean = conversation && state == State.IDLE && awaiting > 0 && working
 
+    /** In a call, neither listening nor speaking: the idle clock runs (2 minutes with nothing awaited, longer if awaited). */
+    val idleInCall: Boolean get() = conversation && state == State.IDLE
+
     fun on(input: Input): List<Action> = when (input) {
         Input.Tap -> when (state) {
             State.IDLE -> if (!quiet && playOnTap && held.isNotEmpty()) { playOnTap = false; release(); drain() } else startListening()
@@ -130,7 +135,9 @@ class TurnMachine {
             else if (quiet && QuietWords.off(text)) listOf(Action.StopListening) + leaveQuiet(auto = false)
             else {
                 emptyTurns = 0
-                val sent = if (text.isEmpty()) listOf(Action.Problem("Didn't catch that")) else { awaiting++; listOf(Action.Send(text)) }
+                // "continue" / "repeat that" are answered on the phone: nothing to wait for.
+                val sent = if (text.isEmpty()) listOf(Action.Problem("Didn't catch that"))
+                           else { if (Playback.command(text) == null) awaiting++; listOf(Action.Send(text)) }
                 // His message is out: what was held behind a tap plays now, oldest first.
                 if (sent.first() is Action.Send && !quiet) { playOnTap = false; release() }
                 listOf(Action.StopListening) + sent + drain()
@@ -140,6 +147,7 @@ class TurnMachine {
         Input.MicTimeout -> if (conversation) silence() else endListening("Mic closed after the time limit")
         Input.GlassesGone -> glassesGone()
         is Input.Quiet -> if (input.on) enterQuiet(input.auto) else leaveQuiet(input.auto)
+        Input.CallIdle -> if (idleInCall) endConversation(emptyList()) else emptyList()
         Input.LinkDeaf -> if (conversation && state == State.LISTENING && !deafSaid) {
             deafSaid = true; emptyTurns = 0; listenAfter = true
             state = State.SPEAKING; lastCue = Cue.HUB
@@ -151,6 +159,9 @@ class TurnMachine {
             when {
                 text.isEmpty() -> emptyList()
                 quiet && input.cue == Cue.HUB -> emptyList()
+                // A replay is his own request ("repeat that", Play): it beats quiet.
+                quiet && input.replay && state == State.IDLE -> { state = State.SPEAKING; lastCue = input.cue; listOf(Action.Speak(text, input.cue, input.seq)) }
+                quiet && input.replay -> { waiting.addLast(Action.Speak(text, input.cue, input.seq)); emptyList() }
                 quiet -> { held.addLast(Action.Speak(text, input.cue, input.seq)); listOf(Action.HeldTick) }
                 // Answers held behind a tap stay held: a new one joins them, in order.
                 held.isNotEmpty() && !input.replay && input.cue != Cue.HUB -> { held.addLast(Action.Speak(text, input.cue, input.seq)); listOf(Action.HeldTick) }
@@ -164,7 +175,8 @@ class TurnMachine {
             when {
                 next.isNotEmpty() -> next
                 listenAfter && conversation -> { listenAfter = false; startListening() }
-                conversation && lastCue == Cue.ANSWER -> startListening()
+                // After an answer, this session's or another's, the mic opens again; the hub's own words don't.
+                conversation && lastCue != Cue.HUB -> startListening()
                 else -> emptyList()
             }
         } else emptyList()
@@ -175,6 +187,12 @@ class TurnMachine {
             when {
                 input.up && !was && wasUp -> listOf(Action.LinkBack)
                 input.up -> { wasUp = true; emptyList() }
+                // The hub dropped: a call can't go on (and its held link must not stay open for nothing).
+                was && conversation -> {
+                    val close = if (state == State.LISTENING) listOf(Action.StopListening) else emptyList()
+                    if (state == State.SPEAKING) listOf(Action.LinkLost) + close + endCallQuietly()
+                    else listOf(Action.LinkLost) + endConversation(close)
+                }
                 was -> listOf(Action.LinkLost)
                 else -> emptyList()
             }
@@ -235,6 +253,12 @@ class TurnMachine {
         emptyTurns++
         if (emptyTurns >= 2) return endConversation(listOf(Action.StopListening))
         return listOf(Action.StopListening) + startListening()
+    }
+
+    /** End the call without saying so (something is being said already). */
+    private fun endCallQuietly(): List<Action> {
+        conversation = false; listenAfter = false; closing = false; closingEmpty = false
+        return listOf(Action.ConversationChanged(false))
     }
 
     private fun enterQuiet(auto: Boolean): List<Action> {

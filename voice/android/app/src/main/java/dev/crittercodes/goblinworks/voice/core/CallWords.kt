@@ -18,7 +18,8 @@ object CallWords {
  * Quiet mode by voice (DECISIONS 56): caught on the phone, never sent to the session. Only a short, clear phrase.
  */
 object QuietWords {
-    private val ON = Regex("^(quiet|quiet mode|quiet mode on|quiet on|go quiet|be quiet|quiet please|do not disturb|dont disturb me)$")
+    // A lone "quiet" could answer Claude's own question ("loud or quiet?"): it has to say what it means.
+    private val ON = Regex("^(quiet mode|quiet mode on|go quiet|do not disturb|dont disturb me)$")
     private val OFF = Regex("^(im back|i am back|quiet off|quiet mode off|end quiet|you can talk|you can talk again)$")
 
     fun on(heard: String): Boolean = ON.matches(CallWords.norm(heard))

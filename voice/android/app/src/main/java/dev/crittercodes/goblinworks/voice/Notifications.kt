@@ -15,6 +15,9 @@ object Notifications {
     private const val QUIET_CHANNEL = "messages-quiet"
     /** On the intent that opens the app: the session to show. */
     const val EXTRA_SESSION = "session"
+    /** A request code per session, so one session's buttons never overwrite another's (no hash collisions). */
+    private val codes = HashMap<String, Int>()
+    private fun codeOf(session: String?) = synchronized(codes) { codes.getOrPut(session ?: "") { codes.size + 1 } }
 
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -64,7 +67,7 @@ object Notifications {
     fun answer(context: Context, session: String?, speak: String, text: String, rcUrl: String?, seq: Long = 0, quiet: Boolean = false) {
         if (!Settings(context).notifyAnswers) return
         val title = if (session != null) "Claude · $session" else "Goblinworks"
-        val code = (session?.hashCode() ?: 0) and 0xfff
+        val code = codeOf(session)
         val tap = PendingIntent.getActivity(context, 100 + code,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_SESSION, session),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

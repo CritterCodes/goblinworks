@@ -184,7 +184,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         AppState.themeMode.value = settings.themeMode
-        handleLink(intent)
+        // Only a fresh start reads the intent: a rebuild (rotation, theme) has the same, already handled one.
+        if (savedInstanceState == null) handleLink(intent)
         CatchUpWorker.schedule(this)
         setContent {
             val mode = AppState.themeMode.value
@@ -208,10 +209,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleLink(intent: Intent?) {
-        // An answer's notification: open Goblinworks on that session (DECISIONS 56).
+        // An answer's notification: open Goblinworks on that session (DECISIONS 56). Once only: never again from
+        // recents (the old intent comes back), and on a cold start once the service and hub are up.
+        val fromHistory = intent != null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         intent?.getStringExtra(Notifications.EXTRA_SESSION)?.let { s ->
-            if (s != AppState.active.value) VoiceService.instance?.switchTo(s)
-            goTab(Tab.CHAT)
+            intent.removeExtra(Notifications.EXTRA_SESSION)
+            if (!fromHistory) {
+                AppState.pendingSession.value = s
+                VoiceService.instance?.openPendingSession()
+                goTab(Tab.CHAT)
+            }
         }
         val data = intent?.data?.toString() ?: return
         when (val r = Pairing.parseLink(data)) {
