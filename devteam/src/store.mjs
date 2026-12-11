@@ -125,6 +125,7 @@ export class RequestStore {
     r.updates.push({ at, state, words })
     if (r.updates.length > MAX_UPDATES) r.updates.splice(0, r.updates.length - MAX_UPDATES)
     Object.assign(r, extra, { state, updatedAt: at }) // a stop is kept when it moves on: the same stop again is counted
+    r.waitsOn = extra.waitsOn ?? null // the hub's mark lives only on its own waiting stop: any other move drops it
     if (state === 'filed' || state === 'withdrawn' || state === 'shipped') r.claim = null // the claim is over: its session's token with it
   }
 
@@ -211,7 +212,8 @@ export class RequestStore {
     const said = text(words, MAX_UPDATE_WORDS, 'What it waits on')
     return this.#transact(() => {
       const r = this.#find(ref)
-      if (r.state !== 'filed' && r.state !== 'working') fail('conflict', `It is ${word(r.state)}: only one not yet built is stopped on a question.`)
+      const marked = r.state === 'blocked' && Array.isArray(r.waitsOn) && r.waitsOn.length > 0 // its questions changed on main: the mark kept up to date
+      if (r.state !== 'filed' && r.state !== 'working' && !marked) fail('conflict', `It is ${word(r.state)}: only one not yet built, or one the hub stopped on a question, is stopped on a question.`)
       this.#move(r, 'blocked', said, { stop: stopWhen(r.stop, { for: 'owner', why: 'waiting' }, said, iso(this.now())), waitsOn: marks, claim: null })
       return r
     })

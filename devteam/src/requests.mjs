@@ -67,7 +67,10 @@ export function stopWhen(prev, given, words, now) {
   const f = g?.for ?? (asks(words) ? 'owner' : 'runner')
   const why = g?.why ?? DEFAULT_WHY[f]
   const again = p && p.why === why && (why === 'ended' || why === 'red')
-  return { for: f, why, onRequest: g?.onRequest ?? null, onPull: g?.onPull ?? null, retried: again ? p.retried + 1 : 0, at: now }
+  const out = { for: f, why, onRequest: g?.onRequest ?? null, onPull: g?.onPull ?? null, retried: again ? p.retried + 1 : 0, at: now }
+  // "later": when the run of them began (one within the hour before continues it), so a week of them is a week
+  if (why === 'later') out.since = p?.why === 'later' && time(now) - time(prev.at) < LATER_RUN_MS ? (prev.since ?? prev.at) : now
+  return out
 }
 
 /** Whom a request's stop is for — null when it is not stopped. */
@@ -82,6 +85,7 @@ export function stopFor(r) {
 const WEEK_MS = 7 * 86_400_000
 /** How long a stop for "later" (the runner could not read what it needed — the hub's main, say) waits before it is tried again. */
 export const LATER_MS = 10 * 60_000
+const LATER_RUN_MS = 60 * 60_000
 /**
  * What the runner does with the stops that are not the owner's, each time it looks: a session that ended without a report
  * is tried once more, then set aside; a job waiting on another goes back to be built when that one merges; a red check
@@ -102,7 +106,8 @@ export function stopsToTidy(rs, merged, now, o = {}) {
     if (s?.why === 'usage') { if (!o.usagePaused) act(r, 'refile', 'Usage is back; this goes back to be built.'); continue }
     if (s?.why === 'later') { // never counted toward setting it aside: what failed was a read, not the build
       const age = now.getTime() - time(r.updatedAt)
-      if (age >= WEEK_MS) act(r, 'setAside', 'Set aside: what it needed could not be read for a week. The runner\'s log says why.')
+      const began = time(r.stop?.since ?? r.updatedAt)
+      if (now.getTime() - (Number.isFinite(began) ? began : time(r.updatedAt)) >= WEEK_MS) act(r, 'setAside', 'Set aside: what it needed could not be read for a week. The runner\'s log says why.')
       else if (age >= LATER_MS) act(r, 'refile', 'Tried again: what the runner could not read before may be readable now.')
       continue
     }

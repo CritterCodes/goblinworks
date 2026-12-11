@@ -9,7 +9,7 @@
 // Markdown file, outside code fences and comments): one in code, a log or an example is not a record. A register that
 // cannot be read is said (code missing or broken), never shown as an empty board. Git runs off the event loop, and what
 // one commit says is kept (keyed by the commit), so reading the board again costs one ref lookup.
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { realpathSync } from 'node:fs'
 import { parseRegister, parseClosed, parseDocsSettings, proseOf, globTest, GIT_ENV, DOCS_DEFAULTS, DOCS_SETTINGS } from '../../harness/src/docs.mjs'
@@ -74,10 +74,37 @@ async function blobs(dir, shas) {
 
 const fetched = new Map()    // dir → { at, failing } — the last fetch of origin, and whether it failed
 const fetching = new Map()   // dir → the fetch in flight
-const FETCH_ENV = () => ({ ...GIT_ENV(), GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes' })
-const gitRun = (dir, args, timeout) => new Promise((resolve) => {
-  execFile('git', args, { cwd: dir, timeout, env: FETCH_ENV(), maxBuffer: 1 << 20 }, (e, _out, err) => resolve(e ? String(err || e.message).trim().split('\n')[0] || (e.killed ? 'timed out' : 'failed') : null))
+// S1e review 3: no prompt of any kind, no hooks, no housekeeping in the project's folder
+const FETCH_CONFIG = ['-c', 'core.hooksPath=/dev/null', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
+const fetchEnv = (ssh) => {
+  const env = { ...GIT_ENV(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', SSH_ASKPASS_REQUIRE: 'never', GIT_SSH_COMMAND: ssh }
+  delete env.GIT_ASKPASS; delete env.SSH_ASKPASS
+  return env
+}
+/**
+ * git in `dir` for a fetch: null when it worked, else the first line of what went wrong ("timed out after N s" when it
+ * did). It runs in its own process group, and a timeout stops the whole group — the ssh or http transport with it.
+ */
+const gitRun = (dir, args, timeout, env) => new Promise((resolve) => {
+  let err = '', done = false, timedOut = false
+  const child = spawn('git', [...FETCH_CONFIG, ...args], { cwd: dir, env: env ?? fetchEnv(process.env.GIT_SSH_COMMAND), detached: true, stdio: ['ignore', 'ignore', 'pipe'] })
+  const end = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v) } }
+  const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL') } catch {} }, timeout)
+  child.stderr.on('data', (b) => { if (err.length < 4096) err += b })
+  child.on('error', (e) => end(e.message))
+  child.on('close', (code, signal) => {
+    if (timedOut) { try { process.kill(-child.pid, 'SIGKILL') } catch {} return end(`timed out after ${timeout / 1000} s`) }
+    end(code === 0 ? null : err.trim().split('\n')[0] || `failed (${signal ?? code})`)
+  })
 })
+const gitOut = (dir, args) => new Promise((resolve) => {
+  execFile('git', args, { cwd: dir, timeout: 10_000, env: GIT_ENV(), maxBuffer: 1 << 16 }, (e, out) => resolve(e ? null : String(out).trim() || null))
+})
+/** The ssh command a fetch uses: GIT_SSH_COMMAND, else the project's core.sshCommand (a deploy key), else ssh — made non-interactive. */
+async function sshFor(dir) {
+  const own = process.env.GIT_SSH_COMMAND || (await gitOut(dir, ['config', '--get', 'core.sshCommand'])) || 'ssh'
+  return `${own} -o BatchMode=yes`
+}
 
 /**
  * S1e review 2: fetches `dir`'s origin, at most once per `every` ms, never blocking for more than `timeoutMs`; then
@@ -90,9 +117,10 @@ export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log
   if (last && now() - last.at < every) return { ok: !last.failing, fetched: false, problem: last.failing }
   if (fetching.has(dir)) return fetching.get(dir)
   const p = (async () => {
-    if ((await gitRun(dir, ['remote', 'get-url', 'origin'], 10_000)) !== null) { fetched.set(dir, { at: now(), failing: null }); return { ok: true, fetched: false, problem: null } }
-    let problem = await gitRun(dir, ['fetch', '-q', 'origin'], timeoutMs)
-    if (problem === null) problem = await gitRun(dir, ['remote', 'set-head', 'origin', '-a'], timeoutMs)
+    if ((await gitOut(dir, ['remote', 'get-url', 'origin'])) === null) { fetched.set(dir, { at: now(), failing: null }); return { ok: true, fetched: false, problem: null } }
+    const env = fetchEnv(await sshFor(dir))
+    let problem = await gitRun(dir, ['fetch', '-q', 'origin'], timeoutMs, env)
+    if (problem === null) problem = await gitRun(dir, ['remote', 'set-head', 'origin', '-a'], timeoutMs, env)
     problem = problem && `git could not fetch origin (${problem})`
     const was = last?.failing ?? null
     if (problem && !was) log(`${dir}: ${problem} — the last-fetched main (its runner.json and ready list) is used until it can be reached`)
@@ -111,10 +139,15 @@ const reading = new Map()    // dir → the read in flight, shared by everyone w
 /**
  * The board of the project checked out at `dir`: { ref, commit, settings, questions (open and parked), closed, readyText,
  * recorded (a Set of answer ids whose marker is in the docs on main), problems (the register's own) }. Reads of one
- * folder at once share one read; `fresh`: give a board read this many ms ago again. Origin is fetched first, at most once
- * per `fetchEvery` ms (null: never) — the hub reads main as origin has it, not as a folder nothing fetches left it.
+ * folder at once share one read; `fresh`: give a board read this many ms ago again. Origin is fetched at most once per
+ * `fetchEvery` ms (null: never), in the background (S1e review 3): the read never waits on it, and gives the main
+ * fetched last. `waitFetchMs` (a row check): wait that long, at most 10 s, for the fetch before reading.
  */
-export async function readBoard(dir, { fresh = 0, now = Date.now, fetchEvery = 60_000, log } = {}) {
+export async function readBoard(dir, { fresh = 0, now = Date.now, fetchEvery = 60_000, waitFetchMs = 0, log } = {}) {
+  if (fetchEvery !== null && dir && existsSync(dir)) { // in the background: the main fetched last is read at once
+    const f = fetchOrigin(dir, { every: fetchEvery, ...(log ? { log } : {}) }).catch(() => null)
+    if (waitFetchMs > 0) { let t; await Promise.race([f, new Promise((r) => { t = setTimeout(r, Math.min(waitFetchMs, 10_000)) })]); clearTimeout(t) }
+  }
   const kept = cache.get(dir)
   if (kept && now() - kept.at < fresh) return kept.board      // `fresh` ms: the hub's polling costs no git at all
   if (reading.has(dir)) return reading.get(dir)
@@ -122,7 +155,6 @@ export async function readBoard(dir, { fresh = 0, now = Date.now, fetchEvery = 6
     if (!dir || !existsSync(dir)) fail('missing', `The project's folder (${dir}) is not on this machine.`)
     const top = await git(dir, ['rev-parse', '--show-toplevel'], { no: [128] })
     if (top === null || realpathSync(top.toString('utf8').trim()) !== realpathSync(dir)) fail('missing', `${dir} is not a git repository of its own.`)
-    if (fetchEvery !== null) await fetchOrigin(dir, { every: fetchEvery, ...(log ? { log } : {}) }) // main as origin has it; unreachable: the last fetched
     const { ref, commit } = await mainOf(dir)
     const board = kept?.commit === commit ? kept.board : await boardAt(dir, ref, commit)
     cache.set(dir, { commit, board, at: now() })

@@ -44,9 +44,9 @@ export function readyWords(row, file, commit) {
  * problems }, or { problem } when there is none to read (no main, no register, no ready list) — said, never read as an
  * empty list.
  */
-export async function readReady(dir, { fetchEvery, log } = {}) {
+export async function readReady(dir, { fetchEvery, waitFetchMs = 0, log } = {}) {
   let board
-  try { board = await readBoard(dir, { ...(fetchEvery !== undefined ? { fetchEvery } : {}), ...(log ? { log } : {}) }) } catch (e) { return { problem: e.message } }
+  try { board = await readBoard(dir, { ...(fetchEvery !== undefined ? { fetchEvery } : {}), waitFetchMs, ...(log ? { log } : {}) }) } catch (e) { return { problem: e.message } }
   return readyFromBoard(board)
 }
 

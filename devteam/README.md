@@ -119,13 +119,17 @@ With `"readyList": true`, the runner also builds the rows of the project's ready
 The hub reads that project's ready list and register from main itself (the questions board's read). It takes the row's
 words from there and refuses a row that is not `ready` on main. A runner token cannot choose what a session builds, and
 it cannot file into a project whose main has no such row. Each runner may file 30 rows an hour: only filings count
-(a new row, or an edited row's new words), not a 404, a 409 or a sent-back row. The count is kept in the hub process's
+(a new row, or an edited row's new words, by a filing or by a row check), not a 404, a 409 or a sent-back row. A place
+under the cap is held while main is read, so calls at once cannot pass it. The count is kept in the hub process's
 memory, so it starts again when the hub restarts, and each hub process counts on its own.
 
-**The hub fetches the project itself.** The hub reads the project's folder on its own machine, and before it reads main
-it fetches origin (at most once a minute per project, with a timeout; `set-head -a` after each fetch). So the hub's
-folder needs an origin it can fetch without a prompt (an SSH key or a credential helper for the user the hub runs as).
-When origin cannot be reached, the hub says so once in its log and reads the main it fetched last.
+**The hub fetches the project itself.** The hub reads the project's folder on its own machine and fetches its origin
+in the background: at most once a minute per project, stopped with everything it started after a minute, `set-head -a`
+after each fetch. A read never waits on a fetch; it gives the main fetched last. A row check alone waits for the fetch
+up to 10 seconds. So the hub's folder needs an origin it can fetch without a prompt: an SSH key (the project's own
+`core.sshCommand`, a deploy key say, is used) or a credential helper for the user the hub runs as. Prompts are off
+(ssh `BatchMode`, no askpass), and the fetch runs no hooks and no housekeeping. When origin cannot be reached, the hub
+says so once in its log and reads the main it fetched last.
 
 **Two runners never take the same row.** The hub files the row with two keys: the row's id (`ready:R5`) and a hash of
 its words. It files a row only while no other request for it is open, and each set of words only once. A second runner
@@ -137,15 +141,18 @@ keys hold the row.
 - **A row that names an open question** (any `Q<n>` in the row that is open or parked in the register on main) is
   filed already stopped for the owner, naming the question. No runner can claim it, because a session never answers an
   open question. The hub marks it with the questions it waits on (`waitsOn`, stored with the request). Only the hub sets
-  that mark, when it files the row or checks it; no report can set or clear it. A session that stops itself
+  that mark, when it files the row or checks it, and it lives only on that stop: any other move drops it, so no report
+  can set or keep it. When the row's open questions change on main, a runner names the row and the hub updates the mark. A session that stops itself
   `{for: owner, why: waiting}` is the owner's to answer, and is never sent back by a runner. Once main no longer has
   the questions open, any runner names the row again and the hub sends it back to be built.
 - **Before a ready-row session starts, the hub checks the row** on its own fetched main
   (`POST /projects/<p>/requests/<n>/row-check`, by the runner that holds it). Go; or the hub moves it itself: stopped
   on a question that is now open (with its mark), replaced by new words, or stopped for the owner when the row is no
   longer ready. The runner's own copy of main never decides, so a runner whose fetch is behind never strands a row.
-  When the hub cannot read main, or cannot be reached, the runner stops the request "for later": tidy sends it back
-  after ten minutes, and that never counts toward setting it aside (after a week of it, it is set aside).
+  The hub acts only if, after reading main, the request is still that runner's claim. When the hub cannot read main,
+  or cannot be reached, the runner stops the request "for later": tidy sends it back after ten minutes, and that never
+  counts toward setting it aside. A week after the first of a run of them (each within an hour of the last), it is set
+  aside.
 - **A row edited on main** while its old request waits unbuilt (filed, or stopped) is filed afresh: the hub checks the
   new words can be filed, then withdraws the old request, saying why, and files them, both in one step. One being
   built, or done, is left alone; the edit waits for it.
@@ -181,6 +188,8 @@ whoever combines the branches needs all of it:
 
 - The reservations above for `key` and `openKey`, and `waitsOn` as a stored field of the request (the hub's mark).
 - `byKey(key)`.
+- `#move` drops `waitsOn` unless the move sets it (the mark lives only on the hub's waiting stop); `waitOn` also
+  re-marks a request already stopped with the mark. A "later" stop's `since`.
 - `refile(…, { questionClosed: true })`: allowed only for a blocked request with a non-empty `waitsOn`, and it clears
   the mark.
 - `fileReplacing(old, args, why, { working })`: the new words checked, the old request withdrawn and the new one filed
@@ -190,7 +199,8 @@ whoever combines the branches needs all of it:
   between the check and the write; on storage every write must re-check under its compare-and-set.
 - `entryProblem`: `key`, `openKey` and `waitsOn` checked on load, and `importRequests` must keep (and reserve) them.
 - `list`, `get` and `claim` must return `key`, `openKey` and `waitsOn` (the runner reads them).
-- The runner cap (30 filings an hour) is in memory, per hub process; across hubs it would need storage.
+- The runner cap (30 filings an hour, row-check replacements included, a place held before the await) is in memory,
+  per hub process; across hubs it would need storage.
 - Tests to port: the S1e tests in `test/store.test.mjs` and `test/api.test.mjs` (keys, waiting rows, `waitsOn`,
   edited rows, row-check, the cap), run against the storage-backed store too.
 

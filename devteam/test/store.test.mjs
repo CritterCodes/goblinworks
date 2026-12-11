@@ -384,3 +384,23 @@ test('S1e review 2: an edited row\'s new words are filed and the old request wit
   assert.equal(n.n, 2); assert.equal(s.get(old.n).state, 'withdrawn'); assert.match(s.get(old.n).updates.at(-1).words, /edited on main/)
   s.close()
 })
+
+test('S1e review 3 (pA): the hub\'s mark lives only on its own waiting stop — any other move drops it, so a session\'s question is never sent back', () => {
+  const c = clock(); const { s } = open({ clock: c })
+  const r = s.file({ words: 'Job R3', byName: 'the ready list (R3)', key: 'ready:R3:0123456789ab', openKey: 'ready:R3', waiting: 'Row R3 names Q5.', waitsOn: ['Q5'] })
+  s.report(r.n, { state: 'blocked', words: 'try again later', stop: { for: 'runner', why: 'later' } })
+  assert.equal(s.get(r.n).waitsOn, null)
+  c.hours(0.2); s.tidy()
+  assert.equal(s.get(r.n).state, 'filed'); assert.equal(s.get(r.n).waitsOn, null)
+  s.claim(r.n, { machine: 'm1' })
+  s.report(r.n, { state: 'blocked', words: 'Which colour should it be? I need the owner.', stop: { for: 'owner', why: 'asked' } })
+  code(() => s.refile(r.n, { words: 'Q5 closed on main', questionClosed: true }), 'conflict')
+  const r2 = s.file({ words: 'Job R4', byName: 'the ready list (R4)', key: 'ready:R4:0123456789ab', openKey: 'ready:R4', waiting: 'Row R4 names Q6.', waitsOn: ['Q6'] })
+  s.report(r2.n, { state: 'working', words: 'owner nudged it' })
+  assert.equal(s.get(r2.n).waitsOn, null)
+  // the hub's mark is kept up to date while it waits: Q6 closed, Q7 opened
+  const r3 = s.file({ words: 'Job R5', byName: 'the ready list (R5)', key: 'ready:R5:0123456789ab', openKey: 'ready:R5', waiting: 'Row R5 names Q6.', waitsOn: ['Q6'] })
+  assert.deepEqual(s.waitOn(r3.n, { waitsOn: ['Q7'], words: 'Row R5 names Q7.' }).waitsOn, ['Q7'])
+  code(() => s.waitOn(r.n, { waitsOn: ['Q7'], words: 'x' }), 'conflict') // a session's own stop is not the hub's to re-mark
+  s.close()
+})

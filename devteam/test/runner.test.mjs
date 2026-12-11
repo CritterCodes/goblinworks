@@ -241,6 +241,11 @@ test('S1e review 1: a row stopped on a question that main has closed, or edited 
   // review 2: the same for/why from a session's report, without the hub's mark, is the owner's too
   const lookalike = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [blocked({ waitsOn: null })] })
   await lookalike.runner.pass(); assert.equal(lookalike.calls.filter((x) => x[0] === 'fileRow').length, 0)
+  // review 3: its questions changed on main (Q5 closed, Q6 opened) — named again so the hub's mark follows; the same: not
+  const moved = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', ['Q6'])] }, list: [blocked()], rowAnswers: { R3: { status: 200, did: 'rewaited' } } })
+  await moved.runner.pass(); assert.deepEqual(moved.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+  const same = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', ['Q5'])] }, list: [blocked()] })
+  await same.runner.pass(); assert.equal(same.calls.filter((x) => x[0] === 'fileRow').length, 0)
 })
 
 test('S1e review 2: before a ready row is built the hub checks it on its own main — the runner\'s own copy never strands it', async () => {

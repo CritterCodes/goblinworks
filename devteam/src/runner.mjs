@@ -198,11 +198,13 @@ export function createRunner(o) {
         // the hub's own mark (waitsOn), never a stop's for/why — a session can report those (S1e review 2)
         const questionClosed = held.key === row.key && held.state === 'blocked' && Array.isArray(held.waitsOn) && held.waitsOn.length > 0 && !row.needs.length
         const edited = held.key !== row.key && (held.state === 'blocked' || held.state === 'filed')
-        if (!questionClosed && !edited) continue
+        const marks = Array.isArray(held.waitsOn) ? held.waitsOn : []
+        const rewait = held.key === row.key && held.state === 'blocked' && marks.length > 0 && row.needs.length > 0 && !(marks.length === row.needs.length && marks.every((q) => row.needs.includes(q)))
+        if (!questionClosed && !edited && !rewait) continue
       } else if (taken.has(row.key)) continue
       const f = await hub.fileRow(p.name, row.id)
       if (f.status === 409) { if (!held) taken.add(row.key); continue } // filed already, by this runner or another
-      if (f.status === 200) { log(`${p.name}: ready-list row ${row.id} (request ${f.request?.n}) — its question is closed: back to be built`); continue }
+      if (f.status === 200) { log(`${p.name}: ready-list row ${row.id} (request ${f.request?.n}) — ${f.did === 'rewaited' ? `now waits on ${row.needs.join(', ')}` : 'its question is closed: back to be built'}`); continue }
       if (f.status !== 201) { log(`${p.name}: naming ready-list row ${row.id} answered ${f.status}${f.error ? ` (${f.error})` : ''}`); return null }
       log(`${p.name}: ready-list row ${row.id} filed as request ${f.request.n}${f.replaced ? ` (replacing ${f.replaced}, its words edited)` : ''}`)
       if (f.request.state !== 'filed') { log(`${p.name}: ready-list row ${row.id} (request ${f.request.n}) waits on ${row.needs.join(', ') || 'an open question'}`); continue }

@@ -136,6 +136,19 @@ test('S1e review 2: a stop for "later" (the ready list could not be read) is tri
   assert.equal(stopWhen(stop({ why: 'later' }), { for: 'runner', why: 'later' }, 'again', now.toISOString()).retried, 0)
 })
 
+test('S1e review 3: "set aside after a week" counts from the first "later" stop of a run of them, not the last', () => {
+  const t8 = ago(24 * 8).toISOString()
+  const first = stopWhen(null, { for: 'runner', why: 'later' }, 'x', t8)
+  assert.equal(first.since, t8)
+  const again = stopWhen(first, { for: 'runner', why: 'later' }, 'x', new Date(Date.parse(t8) + 12 * 60_000).toISOString())
+  assert.equal(again.since, t8) // a run: tried every ten minutes
+  const fresh = stopWhen({ ...first, at: ago(48).toISOString() }, { for: 'runner', why: 'later' }, 'x', ago(1).toISOString())
+  assert.equal(fresh.since, ago(1).toISOString()) // an hour and more since the last: a new run
+  assert.equal(stopWhen(null, { for: 'runner', why: 'other' }, 'x', t8).since, undefined)
+  const plan = stopsToTidy([blocked(30, { ...stop({ why: 'later' }), since: t8, at: ago(0.3) }, { updatedAt: ago(0.3) })], { requests: [], pulls: [] }, now)
+  assert.deepEqual(plan.map((a) => [a.n, a.do]), [[30, 'setAside']])
+})
+
 test('each stop has its badge; the owner\'s says it needs him', () => {
   assert.match(stopBadge(blocked(1, stop({ for: 'owner', why: 'asked' }))), /needs your answer/)
   assert.equal(stopBadge(blocked(1, stop({ for: 'waiting', why: 'waiting', onRequest: 5 }))), 'Waiting on request 5')

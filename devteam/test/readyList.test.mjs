@@ -81,17 +81,60 @@ test('S1e review 2: the hub fetches origin itself (at most once a minute) and re
   writeFileSync(join(up, 'docs', 'OPEN-QUESTIONS.md'), '# Open questions\n\n**Kind:** register\n\n## Open\n\n| # | Question | Kind | Status | Defined in |\n|---|---|---|---|---|\n')
   git(up, 'add', '-A'); git(up, 'commit', '-qm', 'docs')
   const d = join(TOP, 'down'); execFileSync('git', ['clone', '-q', up, d], { env: ENV })
-  assert.equal((await readReady(d, { fetchEvery: 0 })).rows[0].id, 'R6')
+  assert.equal((await readReady(d, { fetchEvery: 0, waitFetchMs: 10_000 })).rows[0].id, 'R6')
   writeFileSync(join(up, 'docs', 'READY.md'), READY.replace('R6', 'R60')); git(up, 'commit', '-qam', 'edit')
   // nobody fetched by hand: the read fetched
-  assert.equal((await readReady(d, { fetchEvery: 0 })).rows[0].id, 'R60')
+  assert.equal((await readReady(d, { fetchEvery: 0, waitFetchMs: 10_000 })).rows[0].id, 'R60')
   // a session moves origin/HEAD to a branch of its own: the next fetch puts it back
   git(d, 'branch', 'mine', 'origin/main~1'); git(d, 'update-ref', 'refs/remotes/origin/mine', 'mine'); git(d, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/mine')
-  assert.equal((await readReady(d, { fetchEvery: 0 })).rows[0].id, 'R60')
+  assert.equal((await readReady(d, { fetchEvery: 0, waitFetchMs: 10_000 })).rows[0].id, 'R60')
   // origin out of reach: the last fetched main, and said once
   git(d, 'config', 'remote.origin.url', join(TOP, 'nowhere'))
   const { fetchOrigin } = await import('../src/board.mjs')
   const f = await fetchOrigin(d, { every: 0 })
   assert.equal(f.ok, false); assert.match(f.problem, /fetch/)
-  assert.equal((await readReady(d, { fetchEvery: 0 })).rows[0].id, 'R60')
+  assert.equal((await readReady(d, { fetchEvery: 0, waitFetchMs: 10_000 })).rows[0].id, 'R60')
+})
+
+test('S1e review 3: a fetch keeps the project\'s own ssh command (a deploy key), made non-interactive; stopped whole when it times out, and said so', async () => {
+  const { fetchOrigin } = await import('../src/board.mjs')
+  const saved = process.env.GIT_SSH_COMMAND
+  delete process.env.GIT_SSH_COMMAND
+  const d = join(TOP, 'ssh'); mkdirSync(d)
+  git(d, 'init', '-q', '-b', 'main'); git(d, 'remote', 'add', 'origin', 'ssh://nobody@example.invalid/x.git')
+  const mark = join(TOP, 'ssh-used')
+  git(d, 'config', 'core.sshCommand', `echo "$@" > ${mark}; false #`)
+  const f = await fetchOrigin(d, { every: 0, timeoutMs: 15_000, log: () => {} })
+  assert.equal(f.ok, false)
+  const { readFileSync, existsSync } = await import('node:fs')
+  assert.equal(existsSync(mark), true) // the project's own command ran
+  // a transport that hangs: stopped with everything it started, and the problem says it timed out
+  const tag = `sleep 41.${process.pid}`
+  process.env.GIT_SSH_COMMAND = `${tag} #`
+  const t0 = Date.now()
+  const h = await fetchOrigin(d, { every: 0, timeoutMs: 1500, log: () => {} })
+  assert.ok(Date.now() - t0 < 6000); assert.match(h.problem, /timed out/)
+  await new Promise((r) => setTimeout(r, 300))
+  assert.equal(execFileSync('bash', ['-c', `pgrep -f '^${tag}' || true`], { encoding: 'utf8' }).trim(), '')
+  if (saved === undefined) delete process.env.GIT_SSH_COMMAND; else process.env.GIT_SSH_COMMAND = saved
+  void readFileSync
+})
+
+test('S1e review 3: the board never waits on a slow fetch — the last-fetched main at once, the fetch in the background', async () => {
+  const saved = process.env.GIT_SSH_COMMAND
+  process.env.GIT_SSH_COMMAND = 'sleep 4 #'
+  const d = join(TOP, 'slow'); mkdirSync(join(d, 'docs'), { recursive: true })
+  git(d, 'init', '-q', '-b', 'main')
+  writeFileSync(join(d, 'docs', 'READY.md'), READY)
+  writeFileSync(join(d, 'docs', 'OPEN-QUESTIONS.md'), '# Open questions\n\n**Kind:** register\n\n## Open\n\n| # | Question | Kind | Status | Defined in |\n|---|---|---|---|---|\n')
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'docs')
+  git(d, 'remote', 'add', 'origin', 'ssh://nobody@example.invalid/x.git')
+  git(d, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  let t0 = Date.now()
+  assert.equal((await readReady(d, { fetchEvery: 0 })).rows[0].id, 'R6')
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`)
+  t0 = Date.now() // a row check waits a little for the fetch, never long
+  assert.equal((await readReady(d, { fetchEvery: 0, waitFetchMs: 500 })).rows[0].id, 'R6')
+  assert.ok(Date.now() - t0 < 2500, `took ${Date.now() - t0} ms`)
+  if (saved === undefined) delete process.env.GIT_SSH_COMMAND; else process.env.GIT_SSH_COMMAND = saved
 })

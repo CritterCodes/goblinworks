@@ -88,8 +88,17 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     if (counts.size > 5000) for (const [k, v] of counts) if (!v.length || t - v.at(-1) > FILES.per) counts.delete(k)
     return false
   }
-  /** One more against `key` (a filing that happened). */
-  const counted = (key) => { const xs = counts.get(key) ?? []; xs.push(now()); counts.set(key, xs) }
+  /**
+   * A place under `rule` held for `key` before an await (S1e review 3), so calls in flight together cannot pass the cap:
+   * null when it is full; else a function that gives the place back (the call filed nothing).
+   */
+  const hold = (key, rule) => {
+    if (tooMany(key, rule, { count: false })) return null
+    const t = now(), xs = counts.get(key) ?? []
+    xs.push(t); counts.set(key, xs)
+    return () => { const ys = counts.get(key) ?? [], i = ys.lastIndexOf(t); if (i >= 0) ys.splice(i, 1) }
+  }
+  const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x))
 
   function caller(req, project) {
     const h = req.headers.authorization
@@ -112,12 +121,12 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
   const refOf = (s) => (/^\d{1,9}$/.test(s) ? Number(s) : /^req_[0-9a-f]{12}$/.test(s) ? s : no(400, 'A request: its number or its id.'))
 
   /** The project's main as the hub reads it (board.mjs: origin fetched first, at most once a minute) and its ready list. */
-  async function mainOf(project) {
+  async function mainOf(project, readOptions) {
     let board
     try { board = boardFor(project) } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
     if (!board) no(404, `The hub reads no docs for ${project}: it has no ready list.`)
     let view
-    try { view = await board.read() } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e }
+    try { view = await (readOptions ? board.read(readOptions) : board.read()) } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e }
     return readyFromBoard(view)
   }
   const waitWords = (row) => `Ready-list row ${row.id} names ${row.needs.join(', ')}, open in the questions register; a build session never answers an open question. It is built once ${row.needs.length > 1 ? 'they are' : 'it is'} closed.`
@@ -139,8 +148,12 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     if (body.row === undefined) no(403, 'A runner files only ready-list rows: { row }.')
     if (Object.keys(body).some((k) => k !== 'row')) no(400, 'A runner names only the row: { row }. Its words come from main.')
     if (typeof body.row !== 'string' || !ROW_ID.test(body.row)) no(400, 'row: the ready-list row\'s id (R5).')
-    const cap = `f:${who.key}`
-    if (tooMany(cap, FILES, { count: false })) no(429, 'Thirty rows filed in an hour by this runner; the rest wait an hour.')
+    const giveBack = hold(`f:${who.key}`, FILES) ?? no(429, 'Thirty rows filed in an hour by this runner; the rest wait an hour.')
+    let filed = false // only a filing keeps its place under the cap
+    try { const out = await fileRowHeld(project, store, who, body); filed = out[0] === 201; return out } finally { if (!filed) giveBack() }
+  }
+
+  async function fileRowHeld(project, store, who, body) {
     const ready = await mainOf(project)
     if (ready.problem) no(404, ready.problem)
     const row = ready.rows.find((x) => x.id === body.row) ?? no(404, `${body.row} is not a ready row on main (${ready.file}).`)
@@ -152,17 +165,19 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
         log(`request #${r.n} in ${project}: ready-list row ${row.id}'s questions closed — refiled by the runner on ${who.machine}`)
         return [200, { request: r, did: 'refiled' }]
       }
+      if (held.state === 'blocked' && Array.isArray(held.waitsOn) && row.needs.length && !sameSet(row.needs, held.waitsOn)) {
+        const r = store.waitOn(held.id, { waitsOn: row.needs, words: waitWords(row) }) // its open questions changed on main
+        return [200, { request: r, did: 'rewaited' }]
+      }
       no(409, `It is filed already: request ${held.n}.`)
     }
     if (held) { // the row's words changed on main
       if (held.state !== 'blocked' && held.state !== 'filed') no(409, `Row ${row.id} was edited on main, but request ${held.n} is being built or done; the edit waits for it.`)
       const r = store.fileReplacing(held.id, rowArgs(row, ready, who), editedWhy(row))
-      counted(cap)
       log(`request #${r.n} filed in ${project} from edited ready-list row ${row.id} (replacing #${held.n}) by the runner on ${who.machine}`)
       return [201, { request: r, replaced: held.n }]
     }
     const r = store.file(rowArgs(row, ready, who))
-    counted(cap)
     log(`request #${r.n} filed in ${project} from ready-list row ${row.id} by the runner on ${who.machine}${r.state === 'blocked' ? ', stopped on an open question' : ''}`)
     return [201, { request: r }]
   }
@@ -173,23 +188,31 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
    * list's path); or the hub has moved it: stopped on open questions (its mark), replaced by edited words, or gone from
    * main (stopped for the owner). Main not readable: 503 (the runner stops it for later).
    */
-  async function rowCheck(project, store, ref) {
+  async function rowCheck(project, store, ref, who) {
     const r = store.get(ref)
     if (typeof r.openKey !== 'string' || !r.openKey.startsWith('ready:')) no(400, 'It is not a ready-list row\'s request.')
-    if (r.state !== 'working' && r.state !== 'filed') no(409, `It is ${r.state}.`)
+    // the route lets only the claim's holder in, so it is working; the claim is read again after the wait below
+    if (r.state !== 'working' || r.claim?.machine !== who.machine) no(409, `It is ${r.state}, not held by ${who.machine}.`)
+    const k = r.claim.k
     const id = r.openKey.slice(6)
-    const ready = await mainOf(project)
-    if (ready.problem) no(503, ready.problem)
-    const row = ready.rows.find((x) => x.id === id)
-    const fresh = store.get(ref) // read again after the wait: it may have moved meanwhile
-    if (fresh.state !== 'working' && fresh.state !== 'filed') no(409, `It is ${fresh.state}.`)
-    if (!row) return [200, { go: false, did: 'gone', request: store.report(ref, { state: 'blocked', words: `Row ${id} is no longer a ready row on main (${ready.file}); it is not built.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] }) }]
-    if (row.key !== fresh.key) {
-      const n = store.fileReplacing(fresh.id, rowArgs(row, ready, { machine: fresh.claim?.machine ?? 'hub' }), editedWhy(row), { working: true })
-      return [200, { go: false, did: 'replaced', request: n, replaced: fresh.n }]
-    }
-    if (row.needs.length) return [200, { go: false, did: 'waiting', request: store.waitOn(ref, { waitsOn: row.needs, words: waitWords(row) }) }]
-    return [200, { go: true, file: ready.file, commit: ready.commit }]
+    const giveBack = hold(`f:${who.key}`, FILES) // a replacement is a filing: its place held before the wait
+    let replaced = false
+    try {
+      const ready = await mainOf(project, { waitFetchMs: 10_000 }) // a fetch running now, waited for briefly (the runner's call times out at 30 s)
+      if (ready.problem) no(503, ready.problem)
+      const row = ready.rows.find((x) => x.id === id)
+      const fresh = store.get(ref) // read again after the wait: it may have moved, or another runner may hold it now
+      if (fresh.state !== 'working' || fresh.claim?.machine !== who.machine || fresh.claim?.k !== k) no(409, `It moved while main was read: it is ${fresh.state}${fresh.claim ? `, held by ${fresh.claim.machine}` : ''}.`)
+      if (!row) return [200, { go: false, did: 'gone', request: store.report(ref, { state: 'blocked', words: `Row ${id} is no longer a ready row on main (${ready.file}); it is not built.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] }) }]
+      if (row.key !== fresh.key) {
+        if (!giveBack) no(429, `Row ${id} was edited on main, but this runner has filed thirty rows in the last hour; the new words wait.`)
+        const n = store.fileReplacing(fresh.id, rowArgs(row, ready, who), editedWhy(row), { working: true })
+        replaced = true
+        return [200, { go: false, did: 'replaced', request: n, replaced: fresh.n }]
+      }
+      if (row.needs.length) return [200, { go: false, did: 'waiting', request: store.waitOn(ref, { waitsOn: row.needs, words: waitWords(row) }) }]
+      return [200, { go: true, file: ready.file, commit: ready.commit }]
+    } finally { if (giveBack && !replaced) giveBack() }
   }
 
   async function route(req, res, url, project, rest) {
@@ -275,7 +298,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
         return [200, { request: store.withdraw(ref, { by: who.name, words: body.words ?? null }) }]
       }
       if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); own(); return [200, { request: store.refile(ref, { words: body.words }) }] }
-      if (c === 'row-check') { only(who, ['runner'], 'Checking a row'); own(); const r = store.get(ref); if (!r.claim || r.claim.machine !== who.machine) no(403, 'Only the runner holding it checks it.'); return await rowCheck(project, store, ref) }
+      if (c === 'row-check') { only(who, ['runner'], 'Checking a row'); own(); const r = store.get(ref); if (!r.claim || r.claim.machine !== who.machine) no(403, 'Only the runner holding it checks it.'); return await rowCheck(project, store, ref, who) }
       if (c === 'move-on') { only(who, ['runner'], 'Moving it on'); own(); return [200, { request: store.moveOnWithPull(ref, { pull: body.pull, commit: body.commit }) }] }
     }
     if (a === 'runner' && write && rest.length === 2) {
