@@ -121,7 +121,7 @@ export function createRunner(o) {
           await block(`The hub could not check row ${id} on main (${c.error ?? `answered ${c.status}`}); it is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false
         }
         ready = { row: id, file: c.file }
-        if (typeof c.request?.editedOnMain === 'string') r = { ...r, editedOnMain: c.request.editedOnMain } // an edit the check found: the session is told (S1e final check)
+        if (c.request) r = { ...r, editedOnMain: c.request.editedOnMain ?? null } // the mark as the check left it: an edit it found is told, one it cleared is not (S1e final check 2)
       }
       const today = now()
       const job = { id: r.id, n: r.n, branch: branchOf(r.n, today), base: got.settings.base, words: r.words }
@@ -187,7 +187,7 @@ export function createRunner(o) {
   }
 
   /** The next ready-list row of project `p` that nobody has filed: named to the hub (which files it from main), claimed, started. */
-  const askedBack = new Set() // project:row:commit — a row edited back, named to the hub once for each copy of main
+  const askedBack = new Map() // project:row → when a row edited back was last named to the hub; Infinity once the hub cleared its mark
   async function fromReady(p, list) {
     let got
     try { got = await sys.readyList(p.dir) } catch (e) { got = { problem: e.message } }
@@ -204,14 +204,16 @@ export function createRunner(o) {
         const questionClosed = known && held.state === 'blocked' && marks.length > 0 && !row.needs.length
         const edited = !known && (held.state === 'blocked' || held.state === 'filed' || !!held.startedAt)
         const rewait = known && held.state === 'blocked' && marks.length > 0 && row.needs.length > 0 && !(marks.length === row.needs.length && marks.every((q) => row.needs.includes(q)))
-        // edited back to its built words: the hub clears the mark (S1e review 7) — asked once for each copy of main this
-        // runner has, so a runner whose main differs from the hub's does not ask every pass (S1e final check)
-        const backKey = `${p.name}:${row.id}:${got.commit}`
-        const unedited = held.key === row.key && !!held.editedOnMain && !askedBack.has(backKey)
+        // edited back to its built words: the hub clears the mark (S1e review 7). Asked at most every 5 minutes while the hub
+        // does not (its main may be behind this runner's), and not again once it did (S1e final check 2)
+        const backKey = `${p.name}:${row.id}`
+        if (!held.editedOnMain) askedBack.delete(backKey) // no mark: a later one is asked about afresh
+        const unedited = held.key === row.key && !!held.editedOnMain && !(now().getTime() - (askedBack.get(backKey) ?? -Infinity) < 5 * 60_000)
         if (!questionClosed && !edited && !rewait && !unedited) continue
-        if (unedited && !questionClosed && !rewait) { askedBack.add(backKey); if (askedBack.size > 1000) askedBack.delete(askedBack.values().next().value) }
+        if (unedited) { askedBack.set(backKey, now().getTime()); if (askedBack.size > 1000) askedBack.delete(askedBack.keys().next().value) }
       } else if (taken.has(row.key)) continue
       const f = await hub.fileRow(p.name, row.id)
+      if (held && f.status === 200 && f.did === 'unedited') askedBack.set(`${p.name}:${row.id}`, Infinity)
       if (f.status === 409) { if (!held) taken.add(row.key); continue } // filed already, by this runner or another
       if (f.status === 200) { log(`${p.name}: ready-list row ${row.id} (request ${f.request?.n}) — ${f.did === 'unedited' ? 'back to the words it was built on: the edit\'s mark cleared' : f.did === 'noted' ? 'edited on main after its session ran: left as it is, the owner told' : f.did === 'rewaited' ? `now waits on ${(f.request?.waitsOn ?? []).join(', ') || 'an open question'} (the hub's)` : 'its question is closed: back to be built'}`); continue }
       if (f.status !== 201) { log(`${p.name}: naming ready-list row ${row.id} answered ${f.status}${f.error ? ` (${f.error})` : ''}`); return null }

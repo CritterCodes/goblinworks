@@ -155,11 +155,19 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
   }
 
   async function fileRowHeld(project, store, who, body) {
-    const ready = await mainOf(project)
+    const heldOf = (row) => store.list().find((x) => x.openKey === row.openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
+    let ready = await mainOf(project)
     if (ready.problem) no(404, ready.problem)
-    const row = ready.rows.find((x) => x.id === body.row) ?? no(404, `${body.row} is not a ready row on main (${ready.file}).`)
+    let row = ready.rows.find((x) => x.id === body.row) ?? no(404, `${body.row} is not a ready row on main (${ready.file}).`)
+    let held = heldOf(row)
+    if (held?.editedOnMain) { // a row its request was told is edited: main read afresh (a fetch now) before anything is
+      // decided, so a read behind main neither keeps a mark main no longer bears nor clears one a newer read set (S1e final checks 1–2)
+      ready = await mainOf(project, { waitFetchMs: 10_000 })
+      if (ready.problem) no(404, ready.problem)
+      row = ready.rows.find((x) => x.id === body.row) ?? no(404, `${body.row} is not a ready row on main (${ready.file}).`)
+      held = heldOf(row)
+    }
     // from here to the answer nothing waits: two runners' calls cannot interleave in the store
-    const held = store.list().find((x) => x.openKey === row.openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
     if (held) {
       let noted = null
       if (held.key !== row.key && held.editedOnMain !== row.key) { // the row's words changed on main
@@ -174,13 +182,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
         }
       }
       let unedited = null
-      if (held.key === row.key && held.editedOnMain) { // edited back to the words it was built on (S1e review 7)
-        // only on main read afresh (a fetch now, never a board read before it): a stale read must not clear a mark a
-        // newer read set (S1e final check)
-        const again = await mainOf(project, { waitFetchMs: 10_000 })
-        const onMain = again.problem ? null : again.rows.find((x) => x.id === row.id)
-        const now = store.get(held.id)
-        if (!onMain || onMain.key !== now.key || now.editedOnMain !== held.editedOnMain || now.state === 'shipped' || now.state === 'withdrawn') no(409, `Row ${row.id}: main read again does not have it back to request ${held.n}'s words; nothing changed.`)
+      if (held.key === row.key && held.editedOnMain) { // edited back to the words it was built on, on main read afresh above (S1e review 7)
         unedited = store.clearEdited(held.id, { words: `Its row ${row.id} is back to the words it was built on; the earlier note of an edit no longer holds.` })
         log(`request #${unedited.n} in ${project}: ready-list row ${row.id} back to its built words — the edit's mark cleared`)
       }
@@ -218,6 +220,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     // the route lets only the claim's holder in, so it is working; the claim is read again after the wait below
     if (r.state !== 'working' || r.claim?.machine !== who.machine) no(409, `It is ${r.state}, not held by ${who.machine}.`)
     const k = r.claim.k
+    const markBefore = r.editedOnMain ?? null // a mark set while main is read below came from a newer read: kept
     const id = r.openKey.slice(6)
     const giveBack = hold(`f:${who.key}`, FILES) // a replacement is a filing: its place held before the wait
     let replaced = false
@@ -229,7 +232,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       if (fresh.state !== 'working' || fresh.claim?.machine !== who.machine || fresh.claim?.k !== k) no(409, `It moved while main was read: it is ${fresh.state}${fresh.claim ? `, held by ${fresh.claim.machine}` : ''}.`)
       if (!row) return [200, { go: false, did: 'gone', request: store.report(ref, { state: 'blocked', words: `Row ${id} is no longer a ready row on main (${ready.file}); it is not built.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] }) }]
       let noted = false
-      if (row.key === fresh.key && fresh.editedOnMain) store.clearEdited(ref, { words: `Its row ${id} is back to the words it was built on; the earlier note of an edit no longer holds.` }) // S1e review 7
+      if (row.key === fresh.key && fresh.editedOnMain && fresh.editedOnMain === markBefore) store.clearEdited(ref, { words: `Its row ${id} is back to the words it was built on; the earlier note of an edit no longer holds.` }) // S1e review 7
       if (row.key !== fresh.key && fresh.startedAt) { // a session ran on the old words: it goes on with them; the owner told once
         if (fresh.editedOnMain !== row.key) store.noteEdited(ref, { key: row.key, words: editedNote(row) })
         noted = true

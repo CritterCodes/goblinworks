@@ -312,13 +312,24 @@ test('S1e final check (pH7): the row check found the edit — the session is tol
   assert.match(w.children[0].args.prompt, /Row R3 was edited on main since an earlier session/)
 })
 
-test('S1e final check: a row edited back is named at most once for each copy of main the runner has', async () => {
+test('S1e final check 2 (pR): a row edited back is named again, at most every 5 minutes, until the hub clears the mark', async () => {
   const held = req(5, { state: 'ready', openKey: 'ready:R3', key: 'ready:R3:0123456789ab', startedAt: '2026-12-10T10:00:00.000Z', editedOnMain: 'ready:R3:ffffffffffff' })
   const o = { queue: [], settings: READY_ON, ready: { ...READY, commit: 'c1', rows: [row('R3')] }, list: [held], rowAnswers: { R3: { status: 409 } } }
   const w = world(o)
+  const named = () => w.calls.filter((x) => x[0] === 'fileRow').length
   await w.runner.pass(); await w.runner.pass()
-  assert.equal(w.calls.filter((x) => x[0] === 'fileRow').length, 1)
-  o.ready = { ...o.ready, commit: 'c2' }
+  assert.equal(named(), 1) // the hub's main not caught up: not asked every pass
+  w.clock.t += 4 * 60_000; await w.runner.pass(); assert.equal(named(), 1)
+  w.clock.t += 60_000; await w.runner.pass(); assert.equal(named(), 2) // the same copy of main, asked again after 5 minutes
+  o.rowAnswers = { R3: { status: 200, did: 'unedited', request: { ...held, editedOnMain: null } } }
+  w.clock.t += 5 * 60_000; await w.runner.pass(); assert.equal(named(), 3)
+  w.clock.t += 10 * 60_000; await w.runner.pass(); assert.equal(named(), 3) // cleared: not asked again for that mark
+})
+
+test('S1e final check 2: the row check cleared the mark — the session is not told of an edit', async () => {
+  const filed = req(7, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', words: 'Ready-list job R3 (x on main at abc): y', startedAt: '2026-12-10T10:00:00.000Z', editedOnMain: 'ready:R3:ffffffffffff' })
+  const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: true, file: 'docs/READY.md', request: { ...filed, state: 'working', editedOnMain: null } } } })
   await w.runner.pass()
-  assert.equal(w.calls.filter((x) => x[0] === 'fileRow').length, 2)
+  assert.equal(w.children.length, 1)
+  assert.doesNotMatch(w.children[0].args.prompt, /edited on main/)
 })
