@@ -1,0 +1,90 @@
+// The bridge's link to the hub (src/link.mjs; critic items 2, 4 and 10, 2026-12-11): a delivery receipt for each of the
+// owner's messages, once only; replies kept while the hub is away and sent when it is back, under the same replyId.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { WebSocketServer } from 'ws'
+import { hubLink } from '../src/link.mjs'
+import { Backoff } from '../src/backoff.mjs'
+
+const pause = ms => new Promise(r => setTimeout(r, ms))
+
+/** A fake hub on `port` (0: any): records what the bridge sends; `answer` decides how it answers a reply. */
+async function fakeHub(port = 0, answer = j => ({ type: 'replied', call: j.call, replyId: j.replyId, seq: 7, phones: 1 })) {
+  const wss = new WebSocketServer({ port, host: '127.0.0.1' })
+  await new Promise(r => wss.on('listening', r))
+  const got = [], conns = [], headers = []
+  wss.on('connection', (ws, req) => {
+    conns.push(ws); headers.push(req.headers)
+    ws.on('message', d => { const j = JSON.parse(d); got.push(j); if (j.type === 'reply') { const a = answer(j); if (a) ws.send(JSON.stringify(a)) } })
+  })
+  const connected = async (n = 1) => { while (conns.length < n) await pause(10) }
+  return { wss, got, conns, headers, connected, port: wss.address().port, close: () => new Promise(r => { for (const c of wss.clients) c.terminate(); wss.close(r) }) }
+}
+
+const link = (port, deliver = async () => true) => hubLink({ url: `ws://127.0.0.1:${port}/bridge`, headers: { 'x-goblin-session': 'demo' },
+  deliver, backoff: new Backoff({ initialMs: 20, maxMs: 40 }), replyTimeoutMs: 150 })
+
+test('each message goes into the session once and is confirmed; one sent again is confirmed, not put in again', async () => {
+  const hub = await fakeHub()
+  const put = []
+  const l = link(hub.port, async m => { put.push(m.id); return true })
+  l.connect(); await hub.connected()
+  assert.equal(hub.headers[0]['x-goblin-receipts'], '1')
+  hub.conns[0].send(JSON.stringify({ type: 'deliver', id: 'm1', text: 'hello' }))
+  hub.conns[0].send(JSON.stringify({ type: 'deliver', id: 'm1', text: 'hello' }))
+  await pause(50)
+  assert.deepEqual(put, ['m1'])
+  assert.deepEqual(hub.got.filter(j => j.type === 'delivered').map(j => j.id), ['m1', 'm1'])
+  l.stop(); await hub.close()
+})
+
+test('a message that could not be put in is not confirmed (the hub keeps it)', async () => {
+  const hub = await fakeHub()
+  const l = link(hub.port, async () => false)
+  l.connect(); await hub.connected()
+  hub.conns[0].send(JSON.stringify({ type: 'deliver', id: 'm2', text: 'x' }))
+  await pause(50)
+  assert.deepEqual(hub.got.filter(j => j.type === 'delivered'), [])
+  l.stop(); await hub.close()
+})
+
+test('a reply while the hub is away is kept, said to be kept, and sent when it is back', async () => {
+  const probe = await fakeHub(); const port = probe.port; await probe.close()
+  const l = link(port)
+  l.connect()
+  const r = await l.reply({ speak: 'Build passed.' })
+  assert.equal(r.queued, 'down')
+  const hub = await fakeHub(port)
+  await hub.connected(); await pause(50)
+  const sent = hub.got.filter(j => j.type === 'reply')
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].args.speak, 'Build passed.')
+  assert.ok(sent[0].replyId)
+  hub.conns[0].terminate(); await hub.connected(2); await pause(50)
+  assert.equal(hub.got.filter(j => j.type === 'reply').length, 1)          // confirmed: not sent again
+  l.stop(); await hub.close()
+})
+
+test('a reply the hub was too slow to confirm is sent again after a reconnect, with the same replyId', async () => {
+  let silent = true
+  const hub = await fakeHub(0, j => silent ? null : { type: 'replied', call: j.call, replyId: j.replyId, seq: 9, phones: 0 })
+  const l = link(hub.port)
+  l.connect(); await hub.connected()
+  const r = await l.reply({ speak: 'Deployed.' })
+  assert.equal(r.queued, 'slow')
+  silent = false
+  hub.conns[0].terminate(); await hub.connected(2); await pause(50)
+  const sent = hub.got.filter(j => j.type === 'reply')
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].replyId, sent[1].replyId)
+  const ok = await l.reply({ speak: 'And done.' })
+  assert.deepEqual([ok.seq, ok.phones], [9, 0])
+  l.stop(); await hub.close()
+})
+
+test('the bridge reconnects to a local hub within a few seconds, however long it was away', () => {
+  assert.ok(new Backoff(Backoff.LOCAL_HUB).next() <= 1000)
+  const b = new Backoff(Backoff.LOCAL_HUB)
+  let last = 0; for (let i = 0; i < 20; i++) last = b.next()
+  assert.ok(last >= 3000 && last <= 5000, `tops out at ${last} ms`)
+})

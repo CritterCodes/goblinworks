@@ -14,7 +14,8 @@ import { makeProject, importRepo, sessionNameFor } from './newproject.mjs'
 import { projectInfo } from './projectinfo.mjs'
 import { createHub } from './hub.mjs'
 import { startHttp } from './http.mjs'
-import { listProjects, listConversations } from './projects.mjs'
+import { cachedProjects, listConversations } from './projects.mjs'
+import { Outbox } from './outbox.mjs'
 import { historyFrom, readTail, transcriptPath } from './history.mjs'
 import { liveSession, linkChecker } from './rclink.mjs'
 import { homedir } from 'node:os'
@@ -90,15 +91,22 @@ function history(name) {
   return file ? historyFrom(readTail(file), 60, imageUrl) : []
 }
 
+// The project list, read off the event loop and kept 30 s (item 4, 2026-12-11).
+const projects = cachedProjects()
+
 const hub = createHub({
   store, registry, log, rcUrl,
+  // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
+  outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
+  // Claude Code's own word on whether the session is mid-turn, for the "thinking" watchdog (item 3)
+  liveStatus: name => { const s = registry.get(name); return s ? liveSession(sessionId(s))?.status ?? null : null },
   control: {
     async create({ name, dir, from }) {
       if (!validName(name)) throw new Error('A session name is 1–24 lowercase letters, digits or dashes')
       if (registry.get(name)) throw new Error(`There is already a session called ${name}`)
       // Its own working copy when the project is in git (DECISIONS 25), so sessions never edit the same files.
       const repo = process.env.GOBLIN_VOICE_WORKTREES !== 'false' && dir && existsSync(dir) ? gitRoot(dir) : null
-      const worktree = repo ? addWorktree(repo, name, join(config.stateDir, 'worktrees')) : null
+      const worktree = repo ? await addWorktree(repo, name, join(config.stateDir, 'worktrees')) : null
       let s
       try { s = registry.add({ name, dir, from, worktree: worktree && { ...worktree, repo } }) }
       catch (e) { if (worktree) removeWorktree(repo, worktree); throw e }
@@ -134,11 +142,11 @@ const hub = createHub({
       log(`imported ${p.github} into ${p.dir}`)
       return { ...p, session: sessionNameFor(p.dir.split('/').pop(), registry.names) }
     },
-    projects: () => listProjects(),
+    projects: () => projects(),
     conversations: dir => listConversations(dir),
     // Only folders the hub knows (a session's or a listed project's): never any path the phone names.
     async project(dir) {
-      const known = registry.sessions.some(s => s.dir === dir) || listProjects().some(p => p.dir === dir)
+      const known = registry.sessions.some(s => s.dir === dir) || (await projects()).some(p => p.dir === dir)
       if (!known) throw new Error('That folder is not one of your projects')
       return projectInfo(dir)
     },
@@ -200,6 +208,10 @@ await startHttp({
 const keepRunning = async () => { for (const s of [...registry.sessions]) await launcher('start', s, { quiet: true }) }
 await keepRunning()
 setInterval(keepRunning, 60_000)
+// Phones that stopped answering (off Tailscale, asleep) are dropped every 20 s (item 11); a "thinking" Claude Code
+// says is over is ended (item 3, the watchdog: idle for 15 s).
+setInterval(() => hub.pingPhones(), 20_000)
+setInterval(() => hub.checkStuck(), 5_000)
 
 // Remote Control links: reconnect any an account switch dropped (src/rclink.mjs, incident 2026-12-10).
 const run = (bin, args, timeout = 30000) => new Promise(done => execFile(bin, args, { timeout, encoding: 'utf8' }, (err, out) => done(err ? null : out)))
