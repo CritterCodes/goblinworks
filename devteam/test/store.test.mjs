@@ -415,3 +415,19 @@ test('S1e review 4: a request that reaches ready ends its run of "later" stops',
   assert.equal(s.get(r.n).stop?.since, undefined)
   s.close()
 })
+
+test('S1e review 5: a request whose session has started is marked so; an edit on main is noted on it once, never withdrawn', () => {
+  const { s } = open()
+  const r = s.file({ words: 'Job R3', byName: 'the ready list (R3)', key: 'ready:R3:0123456789ab', openKey: 'ready:R3' })
+  s.claim(r.n, { machine: 'm' })
+  assert.ok(s.started(r.n).startedAt)
+  s.report(r.n, { state: 'blocked', words: 'Which colour?', stop: { for: 'owner', why: 'asked' } })
+  const noted = s.noteEdited(r.n, { key: 'ready:R3:ffffffffffff', words: 'Its row R3 was edited on main since this session ran.' })
+  assert.equal(noted.state, 'blocked'); assert.equal(noted.editedOnMain, 'ready:R3:ffffffffffff'); assert.deepEqual(noted.stop.why, 'asked')
+  assert.match(noted.updates.at(-1).words, /edited on main/)
+  code(() => s.noteEdited(r.n, { key: 'ready:R3:ffffffffffff', words: 'again' }), 'conflict') // once for those words
+  code(() => s.fileReplacing(r.n, { words: 'new', byName: 'x', key: 'ready:R3:ffffffffffff', openKey: 'ready:R3' }, 'edited'), 'conflict') // a session ran: never replaced
+  s.report(r.n, { state: 'working', words: 'the owner answered' })
+  assert.ok(s.get(r.n).startedAt) // kept: its branch may be out there
+  s.close()
+})

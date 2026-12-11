@@ -127,9 +127,12 @@ memory, so it starts again when the hub restarts, and each hub process counts on
 in the background: at most once a minute per project, stopped with everything it started after a minute, `set-head -a`
 after each fetch. A fetch ends when git does, even if something the transport started is still running, and the
 timeout stops git's whole process group. Only a folder that is a git repository of its own is fetched. A read never
-waits on a fetch; it gives the main fetched last. A row check alone waits for the fetch, up to 10 seconds, and then
-reads main afresh: never a board cached or a read begun before that fetch (a fetch that brings something in drops the
-cached board). So the hub's folder needs an origin it can fetch without a prompt: an SSH key (the project's own
+waits on a fetch; it gives the main fetched last, so the hub files a row from a main up to a minute old. A row check
+fetches again when the last fetch is more than two seconds old (or shares one already running), waits for it up to 10
+seconds, and then reads main afresh: never a board cached or a read begun before that fetch (a fetch that brings
+something in drops the cached board). A fetch that finds another fetch of the same folder holding its refs (the
+runner's, on the same machine) is tried once more; if it is still held, nothing is said and the next read tries
+again: that is not origin out of reach. So the hub's folder needs an origin it can fetch without a prompt: an SSH key (the project's own
 `core.sshCommand`, a deploy key say, is used) or a credential helper for the user the hub runs as. Prompts are off
 (ssh `BatchMode`, no askpass), and the fetch runs no hooks and no housekeeping. When origin cannot be reached, the hub
 says so once in its log and reads the main it fetched last.
@@ -138,7 +141,8 @@ says so once in its log and reads the main it fetched last.
 its words. It files a row only while no other request for it is open, and each set of words only once. A second runner
 gets 409 and moves on. Then the claim's compare-and-set decides who builds it, as for any request. The row is marked in
 the docs by the build itself: its session is told to move the row off `ready` in its own pull request
-(`built <date> (in review 1)` with a short note, or `building`). Until that merges, main still says ready, but the hub's
+using the states the list itself uses (a built one with the date, or an in-progress one; the prompt names no
+particular words). Until that merges, main still says ready, but the hub's
 keys hold the row.
 
 - **A row that names an open question** (any `Q<n>` in the row that is open or parked in the register on main) is
@@ -147,7 +151,9 @@ keys hold the row.
   that mark, when it files the row or checks it, and it lives only on that stop: any other move drops it, so no report
   can set or keep it. When the row's open questions change on main, a runner names the row and the hub updates the mark. A session that stops itself
   `{for: owner, why: waiting}` is the owner's to answer, and is never sent back by a runner. Once main no longer has
-  the questions open, any runner names the row again and the hub sends it back to be built.
+  the questions open, any runner names the row again and the hub sends it back to be built. Both have to have caught
+  up: the hub's main (fetched at most a minute ago) and the runner's (fetched every five minutes), so a closed question
+  sends its row back within a few minutes, not at once.
 - **Before a ready-row session starts, the hub checks the row** on its own fetched main
   (`POST /projects/<p>/requests/<n>/row-check`, by the runner that holds it). Go; or the hub moves it itself: stopped
   on a question that is now open (with its mark), replaced by new words, or stopped for the owner when the row is no
@@ -157,14 +163,24 @@ keys hold the row.
   counts toward setting it aside. A run of them goes on as long as each stop follows a "later" stop, however far apart
   the tries are; it ends when the request reaches ready or gets a different stop. A week after the first stop of a run,
   the request is set aside.
-- **A row edited on main** while its old request waits unbuilt (filed, or stopped) is filed afresh: the hub checks the
-  new words can be filed, then withdraws the old request, saying why, and files them, both in one step. One being
-  built, or done, is left alone; the edit waits for it.
+- **A row edited on main** while its old request waits unbuilt (filed, or stopped before any session started) is filed
+  afresh: the hub checks the new words can be filed, then withdraws the old request, saying why, and files them, both
+  in one step. The hub knows a session started from its row check (it marks the request `startedAt`, for good). A
+  request whose session has run, even once, is never withdrawn by an edit: its branch or pull request may be out
+  there. It is left as it is, and the owner is told on it, once for each new set of words: "its row was edited on main
+  since this session ran; the open branch or pull request was built on the old words". If it is built again, it is
+  built on the old words. One being built now, or done, is left alone; the edit waits for it.
 - A row whose request was withdrawn or set aside is not filed again with the same words. To build it again, edit them.
 - A row someone builds by hand should be marked `building` first, or a runner may take it.
 
 That a row naming any open question waits on it, and that the ready list is opt-in, are Claude's design for job S1e
 (2026-12-10), not the owner's rulings.
+
+**Open points.**
+
+- An edited row whose request's session has already run is left as it is, with a note (above). That is a safe default
+  (Claude, S1e review 5, 2026-12-10), not a decision: the owner may want another rule, such as building the new words
+  on the same branch, or withdrawing the old request and closing its pull request.
 
 **The trust model: main is the boundary.** Whoever can change the project's main decides what its sessions do. A ready
 row's words go into a build session's prompt word for word, and `runner.json` sets the session's permission mode
@@ -209,6 +225,8 @@ whoever combines the branches needs all of it:
 - `list`, `get` and `claim` must return `key`, `openKey` and `waitsOn` (the runner reads them).
 - The runner cap (30 filings an hour, row-check replacements included, a place held before the await) is in memory,
   per hub process; across hubs it would need storage.
+- `startedAt` and `editedOnMain` (stored fields), `started()` and `noteEdited()`; `fileReplacing` refuses a request whose
+  session has run.
 - Tests to port: the S1e tests in `test/store.test.mjs` and `test/api.test.mjs` (keys, waiting rows, `waitsOn`,
   edited rows, row-check, the cap), run against the storage-backed store too.
 

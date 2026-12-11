@@ -102,6 +102,7 @@ const gitRun = (dir, args, timeout, env) => new Promise((resolve) => {
     child.on('close', () => end(typeof v === 'function' ? v() : v))
   })
 })
+const LOCKED = /cannot lock ref|unable to update local ref|Unable to create '[^']*\.lock'|\.lock': File exists/i
 const said = (err, or) => err.trim().split('\n')[0] || or
 const gitOut = (dir, args) => new Promise((resolve) => {
   execFile('git', args, { cwd: dir, timeout: 10_000, env: GIT_ENV(), maxBuffer: 1 << 16 }, (e, out) => resolve(e ? null : String(out).trim() || null))
@@ -129,8 +130,13 @@ export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log
     if (!own) return { ok: false, fetched: false, problem: `${dir} is not a git repository of its own: not fetched` }
     if ((await gitOut(dir, ['remote', 'get-url', 'origin'])) === null) { fetched.set(dir, { at: now(), failing: null }); return { ok: true, fetched: false, problem: null } }
     const env = fetchEnv(await sshFor(dir))
-    let problem = await gitRun(dir, ['fetch', '-q', 'origin'], timeoutMs, env)
-    if (problem === null) problem = await gitRun(dir, ['remote', 'set-head', 'origin', '-a'], timeoutMs, env)
+    const attempt = async () => { const x = await gitRun(dir, ['fetch', '-q', 'origin'], timeoutMs, env); return x ?? gitRun(dir, ['remote', 'set-head', 'origin', '-a'], timeoutMs, env) }
+    let problem = await attempt()
+    if (problem && LOCKED.test(problem)) { await new Promise((r) => setTimeout(r, 500)); problem = await attempt() } // another fetch of this folder (the runner's, say): once more
+    if (problem && LOCKED.test(problem)) { // busy, not out of reach: nothing said, and tried again at the next read
+      if (last) fetched.set(dir, { at: 0, failing: last.failing }); else fetched.delete(dir)
+      return { ok: false, fetched: false, busy: true, problem: `git could not fetch origin: another fetch holds its refs (${problem})` }
+    }
     problem = problem && `git could not fetch origin (${problem})`
     const was = last?.failing ?? null
     if (problem && !was) log(`${dir}: ${problem} — the last-fetched main (its runner.json and ready list) is used until it can be reached`)
@@ -146,6 +152,7 @@ export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log
 const isFile = (e) => e && e.type === 'blob' && (e.mode === '100644' || e.mode === '100755')
 const cache = new Map()      // dir → { commit, board, at }
 const reading = new Map()    // dir → the read in flight, shared by everyone who asks meanwhile
+const ROW_CHECK_FETCH_MS = 2_000
 const gens = new Map()       // dir → how many fetches have brought something in: a read begun before one is not cached
 
 /**
@@ -157,7 +164,8 @@ const gens = new Map()       // dir → how many fetches have brought something 
  */
 export async function readBoard(dir, { fresh = 0, now = Date.now, fetchEvery = 60_000, waitFetchMs = 0, log } = {}) {
   if (fetchEvery !== null && dir && existsSync(dir)) { // in the background: the main fetched last is read at once
-    const f = fetchOrigin(dir, { every: fetchEvery, ...(log ? { log } : {}) }).catch(() => null)
+    // a row check (waitFetchMs) fetches again when the last fetch is over two seconds old, sharing one already running
+    const f = fetchOrigin(dir, { every: waitFetchMs > 0 ? Math.min(fetchEvery, ROW_CHECK_FETCH_MS) : fetchEvery, ...(log ? { log } : {}) }).catch(() => null)
     if (waitFetchMs > 0) { let t; await Promise.race([f, new Promise((r) => { t = setTimeout(r, Math.min(waitFetchMs, 10_000)) })]); clearTimeout(t) }
   }
   const exact = waitFetchMs > 0 // a row check: never a board cached, or a read begun, before the fetch it waited for

@@ -68,8 +68,7 @@ export function stopWhen(prev, given, words, now) {
   const why = g?.why ?? DEFAULT_WHY[f]
   const again = p && p.why === why && (why === 'ended' || why === 'red')
   const out = { for: f, why, onRequest: g?.onRequest ?? null, onPull: g?.onPull ?? null, retried: again ? p.retried + 1 : 0, at: now }
-  // "later": when the run of them began (one within the hour before continues it), so a week of them is a week
-  // "later": the run of them goes on while the stop before was "later" too (its `since` is cleared when it reaches ready)
+  // "later": a run of them goes on while the stop before was "later" too; reaching ready clears `since`, ending it
   if (why === 'later') out.since = p?.why === 'later' && typeof prev.since === 'string' ? prev.since : now
   return out
 }

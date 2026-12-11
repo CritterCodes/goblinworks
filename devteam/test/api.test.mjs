@@ -334,11 +334,9 @@ test('S1e review 2: before a ready-row session starts, the hub checks the row on
   let r = await claim('R5')
   assert.equal((await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, b)).status, 403) // the holder's to ask
   assert.equal((await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, OWNER)).status, 403)
-  const go = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)
-  assert.equal(go.status, 200); assert.equal(go.body.go, true); assert.equal(go.body.file, 'docs/READY.md') // the path is the hub's
   // a question opened on main since: stopped with the hub's mark, its claim over
   mains.demo.questions = [{ id: 'Q5', state: 'open' }]; mains.demo.readyText = READY_MD('**The runner**, needs Q5')
-  const ed = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a) // words changed too: replaced by the new words, stopped on Q5
+  const ed = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a) // words changed too, no session yet: replaced by the new words, stopped on Q5
   assert.equal(ed.body.go, false); assert.equal(ed.body.did, 'replaced')
   const repl = (await h.call('GET', `/projects/demo/requests/${ed.body.request.n}`, OWNER)).body.request
   assert.equal(repl.state, 'blocked'); assert.deepEqual(repl.waitsOn, ['Q5'])
@@ -353,6 +351,9 @@ test('S1e review 2: before a ready-row session starts, the hub checks the row on
   assert.equal((await h.call('POST', '/projects/demo/requests', b, { row: 'R5' })).body.did, 'refiled') // any runner, with the hub's mark
   // gone from main: stopped for the owner
   r = (await h.call('POST', `/projects/demo/requests/${r.n}/claim`, a)).body.request
+  mains.demo.readyText = READY_MD('**The runner**, see Q6')
+  const go = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)
+  assert.equal(go.status, 200); assert.equal(go.body.go, true); assert.equal(go.body.file, 'docs/READY.md') // the path is the hub's
   mains.demo.readyText = READY_MD().replace('| R5 |', '| R7 |')
   const gone = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)
   assert.equal(gone.body.go, false); assert.equal(gone.body.did, 'gone'); assert.equal(gone.body.request.stop.for, 'owner')
@@ -441,4 +442,27 @@ test('S1e review 3: a row check asks the board to wait a little (10 s at most) f
   await h.call('POST', '/projects/demo/requests/1/claim', a)
   await h.call('POST', '/projects/demo/requests/1/row-check', a)
   assert.deepEqual(mains.demo.sawRead, [null, { waitFetchMs: 10_000 }])
+})
+
+test('S1e review 5: an edited row never withdraws a request whose session has run — the owner is told on it, once', async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' }).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  const c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/row-check', a)).body.go, true) // its session starts
+  await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'blocked', words: 'Pushed; the check is red.', stop: { for: 'runner', why: 'other' } })
+  mains.demo.readyText = READY_MD('**The runner, edited**')
+  const n = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(n.status, 200); assert.equal(n.body.did, 'noted')
+  const r = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(r.state, 'blocked'); assert.match(r.updates.at(-1).words, /edited on main since this session ran; the open branch or pull request was built on the old words/)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409) // told once
+  // handed back and claimed again: the row check goes on with the old words, noting the edit (once)
+  const rf = await h.call('POST', '/projects/demo/requests/1/refile', OWNER, { words: 'go on' }); assert.equal(rf.status, 200, JSON.stringify(rf.body))
+  const cl = await h.call('POST', '/projects/demo/requests/1/claim', a); assert.equal(cl.status, 200, JSON.stringify(cl.body))
+  mains.demo.readyText = READY_MD('**The runner, edited twice**')
+  const rc = await h.call('POST', '/projects/demo/requests/1/row-check', a); assert.equal(rc.status, 200, JSON.stringify(rc.body))
+  assert.equal(rc.body.go, true); assert.equal(rc.body.noted, true)
+  assert.equal((await h.call('GET', '/projects/demo/requests', OWNER)).body.requests.length, 1) // nothing withdrawn, nothing new
 })

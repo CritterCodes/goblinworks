@@ -135,6 +135,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     ...(row.needs.length ? { waiting: waitWords(row), waitsOn: row.needs } : {}),
   })
   const editedWhy = (row) => `Its row ${row.id} was edited on main; the new words are filed as the next request.`
+  const editedNote = (row) => `Its row ${row.id} was edited on main since this session ran; the open branch or pull request was built on the old words. It is left as it is: the owner decides whether to build the new words.`
 
   /**
    * S1e (reviews 1–2): a runner names only a row of the project's ready list. The hub reads that list from main itself
@@ -174,6 +175,12 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     }
     if (held) { // the row's words changed on main
       if (held.state !== 'blocked' && held.state !== 'filed') no(409, `Row ${row.id} was edited on main, but request ${held.n} is being built or done; the edit waits for it.`)
+      if (held.startedAt) { // its session has run: never withdrawn (S1e review 5) — the owner is told, once
+        if (held.editedOnMain === row.key) no(409, `Row ${row.id} was edited on main; request ${held.n} has been told.`)
+        const r = store.noteEdited(held.id, { key: row.key, words: editedNote(row) })
+        log(`request #${r.n} in ${project}: ready-list row ${row.id} edited on main after its session ran — noted, not replaced`)
+        return [200, { request: r, did: 'noted' }]
+      }
       const r = store.fileReplacing(held.id, rowArgs(row, ready, who), editedWhy(row))
       log(`request #${r.n} filed in ${project} from edited ready-list row ${row.id} (replacing #${held.n}) by the runner on ${who.machine}`)
       return [201, { request: r, replaced: held.n }]
@@ -205,14 +212,19 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       const fresh = store.get(ref) // read again after the wait: it may have moved, or another runner may hold it now
       if (fresh.state !== 'working' || fresh.claim?.machine !== who.machine || fresh.claim?.k !== k) no(409, `It moved while main was read: it is ${fresh.state}${fresh.claim ? `, held by ${fresh.claim.machine}` : ''}.`)
       if (!row) return [200, { go: false, did: 'gone', request: store.report(ref, { state: 'blocked', words: `Row ${id} is no longer a ready row on main (${ready.file}); it is not built.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] }) }]
-      if (row.key !== fresh.key) {
+      let noted = false
+      if (row.key !== fresh.key && fresh.startedAt) { // a session ran on the old words: it goes on with them; the owner told once
+        if (fresh.editedOnMain !== row.key) store.noteEdited(ref, { key: row.key, words: editedNote(row) })
+        noted = true
+      } else if (row.key !== fresh.key) {
         if (!giveBack) no(429, `Row ${id} was edited on main, but this runner has filed thirty rows in the last hour; the new words wait.`)
         const n = store.fileReplacing(fresh.id, rowArgs(row, ready, who), editedWhy(row), { working: true })
         replaced = true
         return [200, { go: false, did: 'replaced', request: n, replaced: fresh.n }]
       }
       if (row.needs.length) return [200, { go: false, did: 'waiting', request: store.waitOn(ref, { waitsOn: row.needs, words: waitWords(row) }) }]
-      return [200, { go: true, file: ready.file, commit: ready.commit }]
+      store.started(ref)
+      return [200, { go: true, file: ready.file, commit: ready.commit, ...(noted ? { noted } : {}) }]
     } finally { if (giveBack && !replaced) giveBack() }
   }
 

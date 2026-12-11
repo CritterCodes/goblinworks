@@ -184,3 +184,39 @@ test('S1e review 4 (pE): a fetch ends when git does — a transport\'s leftover 
   assert.equal(n.fetched, false); assert.match(n.problem ?? '', /not a git repository of its own/)
   if (saved !== undefined) process.env.GIT_SSH_COMMAND = saved
 })
+
+test('S1e review 5 (pI): a row check fetches again when the last fetch is more than two seconds old', async () => {
+  const { readBoard } = await import('../src/board.mjs')
+  const saved = process.env.GIT_SSH_COMMAND; delete process.env.GIT_SSH_COMMAND
+  const work = join(TOP, 'i-work'), bare = join(TOP, 'i-origin.git'), hubDir = join(TOP, 'i-hub')
+  mkdirSync(join(work, 'docs'), { recursive: true }); git(work, 'init', '-q', '-b', 'main')
+  writeFileSync(join(work, 'docs', 'READY.md'), READY)
+  writeFileSync(join(work, 'docs', 'OPEN-QUESTIONS.md'), '# Open questions\n\n**Kind:** register\n\n## Open\n\n| # | Question | Kind | Status | Defined in |\n|---|---|---|---|---|\n')
+  git(work, 'add', '-A'); git(work, 'commit', '-qm', 'c1')
+  execFileSync('git', ['clone', '-q', '--bare', work, bare], { env: ENV }); execFileSync('git', ['clone', '-q', bare, hubDir], { env: ENV })
+  await readBoard(hubDir, { fresh: 2000, waitFetchMs: 10_000 }) // a fetch now
+  writeFileSync(join(work, 'docs', 'READY.md'), READY.replace('R6', 'R62')); git(work, 'commit', '-qam', 'c2'); git(work, 'push', '-q', bare, 'main')
+  const c2 = git(work, 'rev-parse', 'HEAD')
+  await new Promise((r) => setTimeout(r, 2500))
+  assert.equal((await readBoard(hubDir, { fresh: 2000, waitFetchMs: 10_000 })).commit, c2)
+  if (saved !== undefined) process.env.GIT_SSH_COMMAND = saved
+})
+
+test('S1e review 5: a fetch that meets a ref lock (another fetch of the same folder) is tried once more, and is not origin out of reach', async () => {
+  const { fetchOrigin } = await import('../src/board.mjs')
+  const saved = process.env.GIT_SSH_COMMAND; delete process.env.GIT_SSH_COMMAND
+  const work = join(TOP, 'l-work'), bare = join(TOP, 'l-origin.git'), d = join(TOP, 'l-hub')
+  git(work.replace(/l-work$/, ''), 'init', '-q', '-b', 'main', work)
+  writeFileSync(join(work, 'a'), '1'); git(work, 'add', '-A'); git(work, 'commit', '-qm', 'c1')
+  execFileSync('git', ['clone', '-q', '--bare', work, bare], { env: ENV }); execFileSync('git', ['clone', '-q', bare, d], { env: ENV })
+  writeFileSync(join(work, 'a'), '2'); git(work, 'commit', '-qam', 'c2'); git(work, 'push', '-q', bare, 'main')
+  const lock = join(d, '.git', 'refs', 'remotes', 'origin', 'main.lock')
+  writeFileSync(lock, '')
+  const said = []
+  const f = await fetchOrigin(d, { every: 0, timeoutMs: 15_000, log: (m) => said.push(m) })
+  assert.equal(f.ok, false); assert.equal(f.busy, true); assert.equal(said.length, 0) // not "out of reach"
+  rmSync(lock)
+  const g2 = await fetchOrigin(d, { every: 60_000, timeoutMs: 15_000, log: (m) => said.push(m) }) // not held off a minute
+  assert.equal(g2.ok, true); assert.equal(said.length, 0)
+  if (saved !== undefined) process.env.GIT_SSH_COMMAND = saved
+})

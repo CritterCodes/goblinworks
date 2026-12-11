@@ -141,7 +141,7 @@ test('S1e review 3: "set aside after a week" counts from the first "later" stop 
   const first = stopWhen(null, { for: 'runner', why: 'later' }, 'x', t8)
   assert.equal(first.since, t8)
   const again = stopWhen(first, { for: 'runner', why: 'later' }, 'x', new Date(Date.parse(t8) + 12 * 60_000).toISOString())
-  assert.equal(again.since, t8) // a run: tried every ten minutes
+  assert.equal(again.since, t8) // the stop before was "later": the same run
   const late = stopWhen({ ...first, at: ago(48).toISOString() }, { for: 'runner', why: 'later' }, 'x', ago(1).toISOString())
   assert.equal(late.since, t8) // review 4: however long between tries, still the same run
   assert.equal(stopWhen(null, { for: 'runner', why: 'other' }, 'x', t8).since, undefined)
@@ -264,7 +264,7 @@ test('review 2 nits: no undefined in the status, unknown pulls keep it open, an 
 test('S1e review 4 (pF): a run of "later" stops is a run by what happened, not by the clock — set aside a week after the first', () => {
   const H = 3_600_000, t0 = Date.parse('2026-12-01T00:00:00Z')
   let s = null, t = t0, aside = null
-  for (let i = 0; i < 400 && aside === null; i++) { // the next try 70 minutes later each time (a session ran between)
+  for (let i = 0; i < 400 && aside === null; i++) { // each try 70 minutes after the last (another request's session ran between): still one run
     s = stopWhen(s, { for: 'runner', why: 'later' }, 'x', new Date(t).toISOString())
     const plan = stopsToTidy([{ id: 'x', n: 1, state: 'blocked', stop: s, updatedAt: s.at, updates: [] }], { requests: [], pulls: [] }, new Date(t + 15 * 60_000))
     if (plan[0]?.do === 'setAside') aside = (t - t0) / (24 * H)
