@@ -223,7 +223,7 @@ export function createMcpHandler({ hub = null, hubUrl, path = '/mcp', publicUrl 
     }
     if (req.method !== 'POST') return rpcError(res, 405, 'POST only: this MCP keeps no sessions or streams.', { allow: 'POST' })
 
-    const server = buildServer({ hub, token, via: viaOf(req.headers['user-agent']), me: me.me, log })
+    const server = buildServer({ hub, token, via: viaOf(req.headers['user-agent']), log })
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, enableJsonResponse: true,
       // the SDK's own check as well (it compares exactly: the Host as sent, once it passed the check above)
