@@ -55,6 +55,7 @@ object Notifications {
             .setSmallIcon(R.drawable.ic_mic)
             .setContentIntent(tap)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)   // the same session's notification updated: no second sound
             .build()
         context.getSystemService(NotificationManager::class.java).notify(2000 + ((session ?: "").hashCode() and 0xffff), n)
     }

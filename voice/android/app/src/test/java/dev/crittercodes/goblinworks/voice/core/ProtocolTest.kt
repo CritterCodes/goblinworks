@@ -104,4 +104,17 @@ class ProtocolTest {
         assertEquals(listOf("/upload/demo/2-0.png"), h.items[0].images)
         assertEquals(2, h.items[1].pasted)
     }
+
+    @Test fun `ids for matching - a message's id and src, a history item's id and ids, the log frame`() {
+        val m = (Protocol.parse("""{"type":"message","seq":4,"from":"you","text":"hi","id":"p-1"}""") as Protocol.Frame.Msg).message
+        assertEquals("p-1", m.id)
+        val c = (Protocol.parse("""{"type":"message","seq":5,"from":"claude","text":"Done.","src":"toolu_1"}""") as Protocol.Frame.Msg).message
+        assertEquals("toolu_1", c.src)
+        val h = Protocol.parse("""{"type":"history","session":"demo","items":[{"role":"you","text":"a","ts":"t","id":"p-1"},{"role":"claude","text":"b","ts":"t","ids":["u-1","toolu_1"]}]}""") as Protocol.Frame.History
+        assertEquals("p-1", h.items[0].id)
+        assertEquals(listOf("u-1", "toolu_1"), h.items[1].ids)
+        assertEquals(Protocol.Frame.Log("log-1"), Protocol.parse("""{"type":"log","id":"log-1"}"""))
+        assertEquals("log-1", JSONObject(Protocol.hello(3, "log-1")).getString("log"))
+        assertEquals("log-1", Protocol.parseLog("""{"lastSeq":3,"log":"log-1","messages":[]}"""))
+    }
 }

@@ -572,19 +572,27 @@ class MainActivity : ComponentActivity() {
         // The real conversation (Claude's record of it), then anything said through Goblinworks since it was read.
         val tick = AppState.tick.intValue
         val history = AppState.history.toList()
-        val since = history.lastOrNull()?.ts ?: ""
-        val live = remember(tick, s.name, since, history.size) {
-            // Only what the history doesn't hold yet: an answer the Stop hook relayed is also in the transcript, by text.
-            val known = history.map { it.text.trim() }.toSet()
-            AppState.bySeq.values.filter { it.session == s.name && (it.from == "you" || it.fromClaude) && it.ts > since && since.isNotEmpty() }
-                .sortedBy { it.seq }
-                .map { Protocol.HistoryItem(if (it.from == "you") "you" else "claude", it.text.ifBlank { it.speak }, it.ts, it.from == "you", it.images) }
-                .filter { it.text.trim() !in known && (it.role == "claude" || it.images.isNotEmpty() || it.text.isNotBlank()) }
-                .distinctBy { it.role + it.text.trim() }
+        // Matched by id (core/Chat.kt): an answer or a message of his shows once, and stays until the record has it.
+        val thread = remember(tick, s.name, history, AppState.historyOf.value) {
+            if (AppState.historyOf.value == s.name) dev.crittercodes.goblinworks.voice.core.Chat.merge(history, AppState.bySeq.values.toList(), s.name) else emptyList()
         }
-        val thread = if (AppState.historyOf.value == s.name) history + live else emptyList()
         val list = rememberLazyListState()
-        LaunchedEffect(thread.size, s.working) { if (thread.isNotEmpty()) list.scrollToItem(thread.size - 1 + if (s.working) 1 else 0) }
+        // Follow new messages only while he is at the bottom; scrolled up to read, a button offers them instead.
+        var follow by remember(s.name) { mutableStateOf(true) }
+        var unseen by remember(s.name) { mutableStateOf(false) }
+        LaunchedEffect(list) {
+            androidx.compose.runtime.snapshotFlow { list.isScrollInProgress to list.canScrollForward }
+                .collect { (moving, more) -> if (moving) { follow = !more; if (!more) unseen = false } }
+        }
+        val lastIndex = thread.size - 1 + if (s.working) 1 else 0
+        LaunchedEffect(thread.size, s.working) {
+            if (thread.isEmpty()) return@LaunchedEffect
+            if (follow) list.scrollToItem(lastIndex) else unseen = true
+        }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val zone = remember { java.time.ZoneId.systemDefault() }
+        val h24 = remember { android.text.format.DateFormat.is24HourFormat(this@MainActivity) }
+        val now = remember(thread.size) { java.time.Instant.now() }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 AppState.historyLoading.value && thread.isEmpty() -> Text("Loading the conversation…", style = MaterialTheme.typography.bodyMedium,
@@ -594,14 +602,28 @@ class MainActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     items(thread.size) { i ->
                         val it = thread[i]
-                        when (it.role) {
-                            "you" -> OwnerBubble(it)
-                            "claude" -> ClaudeMessage(it)
-                            else -> Note(it.text)
+                        Column {
+                            if (dev.crittercodes.goblinworks.voice.core.Chat.startsDay(thread, i, zone))
+                                dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(it.ts, now, zone)?.let { d -> Note(d); Spacer(Modifier.height(16.dp)) }
+                            val time = dev.crittercodes.goblinworks.voice.core.Chat.timeLabel(it.ts, zone, h24 = h24)
+                            when (it.role) {
+                                "you" -> OwnerBubble(it, time)
+                                "claude" -> ClaudeMessage(it, time)
+                                else -> Note(it.text)
+                            }
                         }
                     }
                     if (s.working) item { Working() }
                 }
+            }
+            if (unseen && !follow) Row(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(CircleShape).background(p.card)
+                    .border(1.dp, p.border, CircleShape)
+                    .clickable { follow = true; unseen = false; scope.launch { list.animateScrollToItem(lastIndex.coerceAtLeast(0)) } }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("New messages \u2193", style = MaterialTheme.typography.labelLarge, color = p.foreground)
             }
             ChatTop(s, onMenu = { menu = true }, menu = menu, onMenuClose = { menu = false }, onRemove = { confirm = true })
         }
@@ -698,7 +720,7 @@ class MainActivity : ComponentActivity() {
 
     /** C3: right, up to 80 %, rounded 16 (bottom-right 8), thin border, gradient secondary → muted. */
     @Composable
-    private fun OwnerBubble(m: Protocol.HistoryItem) {
+    private fun OwnerBubble(m: Protocol.HistoryItem, time: String = "") {
         val p = LocalPalette.current
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             if (m.images.isNotEmpty()) Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -710,15 +732,20 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.width(4.dp))
                 Text(if (m.pasted == 1) "1 picture" else "${m.pasted} pictures", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
             }
-            if (m.text.isNotBlank()) Text(m.text, style = MaterialTheme.typography.bodyLarge, color = p.foreground,
-                modifier = Modifier.widthIn(max = 300.dp)
-                    .background(Brush.linearGradient(listOf(p.secondary, p.muted)), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
-                    .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp))
+            // Long-press selects the words (and offers Copy).
+            if (m.text.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(m.text, style = MaterialTheme.typography.bodyLarge, color = p.foreground,
+                    modifier = Modifier.widthIn(max = 300.dp)
+                        .background(Brush.linearGradient(listOf(p.secondary, p.muted)), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
+                        .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp))
+            }
+            if (time.isNotEmpty() && !m.viaVoice) Text(time, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground,
+                modifier = Modifier.padding(top = 4.dp, end = 4.dp))
             if (m.viaVoice) Row(Modifier.padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Mic, null, Modifier.size(12.dp), tint = p.mutedForeground)
                 Spacer(Modifier.width(3.dp))
-                Text("via Goblinworks", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                Text(if (time.isNotEmpty()) "via Goblinworks \u00b7 $time" else "via Goblinworks", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
             }
         }
     }
@@ -750,16 +777,20 @@ class MainActivity : ComponentActivity() {
 
     /** C4: the avatar, then the answer full width, markdown rendered. */
     @Composable
-    private fun ClaudeMessage(m: Protocol.HistoryItem) {
+    private fun ClaudeMessage(m: Protocol.HistoryItem, time: String = "") {
         val p = LocalPalette.current
         Row(Modifier.fillMaxWidth().animateContentSize()) {
             Avatar()
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(markdownLite(m.text, p), style = MaterialTheme.typography.bodyLarge, color = p.foreground)
-                Row(Modifier.padding(top = 2.dp)) {
+                // Long-press selects the words (and offers Copy).
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(markdownLite(m.text, p), style = MaterialTheme.typography.bodyLarge, color = p.foreground)
+                }
+                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.VolumeUp, "Read this aloud", Modifier.size(32.dp).clip(CircleShape).clickable { service?.playText(m.text) }.padding(7.dp),
                         tint = p.mutedForeground)
+                    if (time.isNotEmpty()) Text(time, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground)
                 }
             }
         }

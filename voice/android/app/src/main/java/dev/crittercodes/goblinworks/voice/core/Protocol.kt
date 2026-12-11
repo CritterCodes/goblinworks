@@ -17,6 +17,10 @@ object Protocol {
         val session: String? = null,
         /** Pictures sent with it, as addresses on the hub (/upload/<session>/<file>). */
         val images: List<String> = emptyList(),
+        /** The owner's message id (what he said), as the transcript also records it. */
+        val id: String? = null,
+        /** Where Claude's answer is in the transcript (a row uuid or the reply's tool-use id), to match the history. */
+        val src: String? = null,
     ) {
         val fromClaude: Boolean get() = from == "claude" || from == "notice"
     }
@@ -30,6 +34,8 @@ object Protocol {
         val role: String, val text: String, val ts: String, val viaVoice: Boolean,
         /** Pictures sent through Goblinworks (hub addresses), and how many were pasted elsewhere (not shown). */
         val images: List<String> = emptyList(), val pasted: Int = 0,
+        /** What he said: its message id. Claude's words: the transcript rows and reply calls they came from. */
+        val id: String? = null, val ids: List<String> = emptyList(),
     )
     data class Conversation(val id: String, val title: String, val lastPrompt: String, val lastActive: String, val sizeKb: Int)
 
@@ -40,6 +46,8 @@ object Protocol {
         data class Status(val thinking: Boolean) : Frame
         data class Ready(val lastSeq: Long, val thinking: Boolean) : Frame
         data class Error(val error: String) : Frame
+        /** The hub's message log, named first after hello: a new name means the numbering started again. */
+        data class Log(val id: String) : Frame
         data class Sessions(val list: List<Session>, val active: String?, val previous: String?, val lastAnswered: String?) : Frame
         /** The hub's own short spoken answer ("Switched to demo."), maybe with an answer to replay after it. */
         data class Announce(val said: String, val switchedTo: String?, val replaySeq: Long?, val conversation: Boolean? = null) : Frame
@@ -64,6 +72,7 @@ object Protocol {
             "status" -> Frame.Status(j.optString("state") == "thinking")
             "ready" -> Frame.Ready(j.optLong("lastSeq", 0), j.optString("state") == "thinking")
             "error" -> Frame.Error(j.optString("error", "unknown error"))
+            "log" -> j.str("id")?.let { Frame.Log(it) }
             "sessions" -> Frame.Sessions(
                 j.optJSONArray("list").items { s ->
                     val name = s.optString("name").ifEmpty { return@items null }
@@ -86,7 +95,7 @@ object Protocol {
             "history" -> Frame.History(j.optString("session"), j.optJSONArray("items").items { h ->
                 val role = h.optString("role").takeIf { it in setOf("you", "claude", "note") } ?: return@items null
                 HistoryItem(role, h.optString("text"), h.optString("ts"), h.optString("via") == "voice",
-                    h.optJSONArray("images").strings(), h.optInt("pasted", 0))
+                    h.optJSONArray("images").strings(), h.optInt("pasted", 0), h.str("id"), h.optJSONArray("ids").strings())
             })
             "project" -> Frame.ProjectInfo(j.optString("dir"), j.optBoolean("git"), j.str("branch"), j.optInt("changes"),
                 j.optJSONArray("commits").items { c -> Commit(c.optString("sha"), c.optString("subject"), c.optString("ts")) }, j.str("github"))
@@ -111,6 +120,8 @@ object Protocol {
             ts = j.optString("ts"),
             session = j.str("session"),
             images = j.optJSONArray("images").strings(),
+            id = j.str("id"),
+            src = j.str("src"),
         )
     }
 
@@ -120,10 +131,13 @@ object Protocol {
         return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseMessage) }
     }
 
+    /** The message log's name in the body of GET /messages (null from an older hub). */
+    fun parseLog(raw: String): String? = try { JSONObject(raw).str("log") } catch (_: Exception) { null }
+
     private fun frame(type: String, vararg kv: Pair<String, Any?>) =
         JSONObject().put("type", type).apply { for ((k, v) in kv) if (v != null) put(k, v) }.toString()
 
-    fun hello(since: Long) = frame("hello", "since" to since)
+    fun hello(since: Long, log: String? = null) = frame("hello", "since" to since, "log" to log)
     fun say(id: String, text: String) = frame("say", "id" to id, "text" to text)
     fun switchTo(session: String) = frame("switch", "session" to session)
     fun jump() = frame("jump")
