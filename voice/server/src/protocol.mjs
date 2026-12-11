@@ -7,11 +7,21 @@
 //                  {type:"call", on}                    a call (conversation mode) started / ended on this phone: in a
 //                                                       call his words reach the session with call="1", and each text
 //                                                       block Claude writes is spoken as it lands (src/follow.mjs)
+//                  {type:"barge", session?, on?}        in a call he started talking over Claude: the old turn's
+//                                                       writing is not spoken from now until his words reach it;
+//                                                       on:false, it was nothing (no words came)
+//                  {type:"answer", session, id, choice}  a prompt's button (DECISIONS 56, never voice): choice "approve",
+//                                                       "deny", or an option's number; keys go to the session's pane
+//                                                       only while it shows that prompt (src/approvals.mjs)
 //                  {type:"switch", session} {type:"jump"} {type:"back"}       change the active session
 //                  {type:"create", name, dir, from?}  {type:"remove", session}  manage sessions
 //                  {type:"projects"} {type:"conversations", dir}            find old conversations to bring back
 //                  {type:"history", session, before?, limit?}            the session's real conversation; `before`
 //                                                       (an item's ts) asks for the page of older items
+//                                                       2026-12-11, the hub's chat list (src/chat.mjs): beforeSeq (an
+//                                                       item's seq) asks for the page before it, fromSeq for every item
+//                                                       from that one on (a search hit's place)
+//                  {type:"search", q, session?}                           items holding all of q's words, newest first
 //                  {type:"project", dir}                                  the project's dashboard facts
 //                  {type:"newProject", name, github}  {type:"importRepo", url}     start or bring in a project
 // server → phone   {type:"log", id}                     first after hello: the message log's id. A phone whose hello named
@@ -24,17 +34,26 @@
 //                                                       live: a block spoken as Claude wrote it (a call; more may follow);
 //                                                       said: its words were heard already as Claude wrote them (shown only)
 //                  {type:"status", state}               "idle" | "thinking"
-//                  {type:"error", error}
-//                  {type:"sessions", active, previous, lastAnswered, list:[{name, dir, state, connected, rcUrl}]}
+//                  {type:"error", error, id?}           id: a say the hub could not take (not acked; the phone keeps it)
+//                  {type:"sessions", active, previous, lastAnswered, list:[{name, dir, state, connected, rcUrl,
+//                                                       activity, prompt}]}  prompt: a permission or question waiting,
+//                                                       {id, kind:"approval", tool, detail} | {id, kind:"question", tool,
+//                                                       question, options:[label]} (no options: open the chat), or null
 //                  {type:"announce", said, kind?, session?, replaySeq?}   the hub's own short spoken answers
 //                  {type:"projects", list} {type:"conversations", dir, list}
 //                  {type:"history", session, items:[{role, text, ts, via?, kind?}], before?, more}
+//                                                       from the chat list (2026-12-11): store:true, beforeSeq?, fromSeq?,
+//                                                       items [{key, seq, role: you|claude|tools|note, text, ts, id?, ids?,
+//                                                       tools?:[{name, detail?}]}] (tools: one folded line per turn)
+//                  {type:"chat", session, items}         items added or changed in a session's list, as they happen
+//                  {type:"search", q, results:[{session, ...item}]}
 //                  {type:"project", dir, git, branch, changes, commits:[{sha, subject, ts}], github}
 //                  {type:"projectReady", dir, session, github}       a project made or brought in, its session started
 // Every message carries `session` (null for a script's notice). v1 phones ignore what they don't know.
 // Every `say` with an id is answered {type:"ack", id} (words and commands); one whose id the hub already handled is
 // not run, stored or delivered again. The app re-sends what was not acked, with `session` (where it was spoken).
-// Announce kinds (2026-12-11): "switched", "conversation", "queued" (not running, or mid-turn), "compacting".
+// Announce kinds (2026-12-11): "switched", "conversation", "queued" (not running, or mid-turn), "compacting",
+// "approval" / "question" (with `prompt`: said once, in quiet mode a tick only).
 // Bridge ↔ hub (/bridge, this machine): {type:"deliver", id, text, files?, call?} → {type:"delivered", id} (header
 // x-goblin-receipts: 1); {type:"reply", call, replyId, args} → {type:"replied", call, replyId, seq, phones | error}.
 
@@ -64,6 +83,14 @@ export function parseClientFrame(raw) {
     }
     case 'call':
       return { type: 'call', on: j.on === true }
+    case 'barge':
+      return { type: 'barge', session: typeof j.session === 'string' && j.session ? j.session : null, on: j.on !== false }
+    case 'answer': {
+      // a prompt's button: "approve", "deny", or an option's number (from 1)
+      const ok = typeof j.session === 'string' && /^[a-z0-9-]{1,24}$/.test(j.session) && typeof j.id === 'string' && /^[\w-]{1,40}$/.test(j.id)
+      const choice = j.choice === 'approve' || j.choice === 'deny' ? j.choice : Number.isInteger(j.choice) && j.choice >= 1 && j.choice <= 9 ? j.choice : null
+      return ok && choice != null ? { type: 'answer', session: j.session, id: j.id, choice } : { error: 'answer needs session, id and choice' }
+    }
     case 'interrupt':
       return { type: 'interrupt', session: typeof j.session === 'string' && j.session ? j.session : null }
     case 'history': {
@@ -71,7 +98,15 @@ export function parseClientFrame(raw) {
       const f = { type: 'history', session: j.session }
       if (typeof j.before === 'string' && j.before) f.before = j.before
       if (Number.isInteger(j.limit) && j.limit > 0) f.limit = Math.min(j.limit, 200)
+      // the chat list's own numbers (2026-12-11): the page before item `beforeSeq`, or everything from `fromSeq` on
+      if (Number.isInteger(j.beforeSeq) && j.beforeSeq > 0) f.beforeSeq = j.beforeSeq
+      if (Number.isInteger(j.fromSeq) && j.fromSeq > 0) f.fromSeq = j.fromSeq
       return f
+    }
+    case 'search': {
+      const q = typeof j.q === 'string' ? j.q.trim().slice(0, 200) : ''
+      if (!q) return { error: 'empty search' }
+      return { type: 'search', q, ...(typeof j.session === 'string' && /^[a-z0-9-]{1,24}$/.test(j.session) ? { session: j.session } : {}) }
     }
     case 'switch':
     case 'remove':

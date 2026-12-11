@@ -49,6 +49,10 @@ class VoiceService : Service() {
         /** Play one answer (from its notification): extra EXTRA_SEQ. */
         const val ACTION_PLAY = "play"
         const val EXTRA_SEQ = "seq"
+        /** A prompt's button on its notification (DECISIONS 56): extras EXTRA_SESSION, EXTRA_PROMPT, EXTRA_CHOICE. */
+        const val ACTION_ANSWER = "answer"
+        const val EXTRA_PROMPT = "prompt"
+        const val EXTRA_CHOICE = "choice"
         /** In a call, while the session works: a soft tick this often. */
         private const val TICK_MS = 8_000L
         /** Answers missed while away are spoken only if this recent; older ones wait as notifications. */
@@ -82,12 +86,32 @@ class VoiceService : Service() {
     private val saidOnce = dev.crittercodes.goblinworks.voice.core.SaidOnce()
     /** What was spoken just before the current line: its echo is Claude's too (core/EchoGuard.kt). */
     private var spokeBefore: String? = null
+    /** Which prompts have had their notification (core/Prompts.kt). */
+    private val promptsNotified = dev.crittercodes.goblinworks.voice.core.Prompts.Notified()
 
     val isConnected: Boolean get() = ::connection.isInitialized && connection.isUp
 
+    /** A new default network (Wi-Fi to mobile data) leaves the socket dead though it looks open: a new one (round 2). */
+    private val defaultNetwork = dev.crittercodes.goblinworks.voice.core.DefaultNetwork()
     private val network = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(n: Network) { main.post { connection.kick() } }
+        override fun onAvailable(n: Network) {
+            main.post { if (defaultNetwork.available(n.networkHandle)) connection.reconnect("the network changed") else connection.kick() }
+        }
+        override fun onLost(n: Network) { main.post { defaultNetwork.lost(n.networkHandle) } }
+        // Behind a VPN (Tailscale) the default network stays; Wi-Fi giving way to mobile data shows in its transports.
+        override fun onCapabilitiesChanged(n: Network, caps: android.net.NetworkCapabilities) {
+            val now = listOf(android.net.NetworkCapabilities.TRANSPORT_WIFI, android.net.NetworkCapabilities.TRANSPORT_CELLULAR,
+                android.net.NetworkCapabilities.TRANSPORT_ETHERNET).filter { caps.hasTransport(it) }.toSet()
+            main.post { if (defaultNetwork.transports(n.networkHandle, now)) connection.reconnect("the network changed") }
+        }
     }
+    /** The chime and its wait: a turn's first words only, never over the held link (core/Liveness.kt). */
+    private val chimeRule = dev.crittercodes.goblinworks.voice.core.ChimeRule()
+    /** The held call link lost: opened again once, then the per-turn link for that call (core/Liveness.kt). */
+    private val linkKeeper = dev.crittercodes.goblinworks.voice.core.LinkKeeper()
+    private val holdAgain = Runnable { if (machine.conversation && !callLink.held && !linkKeeper.perTurn && glassesConnected()) holdLink() }
+    /** What Claude is saying now (and spokeBefore, just before): its echo is not him. */
+    private var spokeNow: String? = null
 
     // The glasses going away mid-answer must not move Claude's voice to the phone's speaker.
     private val noisy = object : BroadcastReceiver() {
@@ -152,7 +176,7 @@ class VoiceService : Service() {
             Notifications.SERVICE_ID, Notifications.service(this, Notifications.ServiceView("Connecting…")),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
-        callLink = CallLink(this)
+        callLink = CallLink(this, onLost = { if (machine.conversation) linkTrouble("lost") })
         mic = Mic(this,
             graceMs = { settings.graceMs },
             onHeard = { feed(Input.Heard(it)) },
@@ -218,6 +242,11 @@ class VoiceService : Service() {
             ACTION_END_CALL -> if (machine.conversation) setConversation(false)
             ACTION_QUIET -> setQuiet(!machine.quiet)
             ACTION_PLAY -> playSeq(intent.getLongExtra(EXTRA_SEQ, 0))
+            ACTION_ANSWER -> {
+                val s = intent.getStringExtra(Notifications.EXTRA_SESSION); val id = intent.getStringExtra(EXTRA_PROMPT)
+                val c = intent.getStringExtra(EXTRA_CHOICE)
+                if (s != null && id != null && c != null) answerPrompt(s, id, c)
+            }
         }
         return START_STICKY
     }
@@ -256,6 +285,14 @@ class VoiceService : Service() {
         val sent = t.isNotEmpty() && send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true))
         if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
         return sent
+    }
+
+    /**
+     * A prompt's button (chat banner, Waiting screen, notification): the hub answers it in the session's pane if it still
+     * shows it. Buttons only: his voice never answers a prompt (DECISIONS 56).
+     */
+    fun answerPrompt(session: String, id: String, choice: String) {
+        if (send(Protocol.answer(session, id, choice))) Notifications.cancelPrompt(this, session)
     }
 
     /** The chat's stop button: the hub stops the session's current turn. */
@@ -335,9 +372,37 @@ class VoiceService : Service() {
     /** Scrolled to the top of the chat: the page before the oldest item shown. */
     fun loadEarlier(session: String) {
         if (AppState.historyEarlierLoading.value || !AppState.historyMore.value || AppState.historyOf.value != session) return
-        val before = AppState.history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() } ?: return
-        if (send(Protocol.history(session, before = before, limit = 60))) AppState.historyEarlierLoading.value = true
+        // The hub's list pages by item number (never lost at a page edge); an older hub by time.
+        val frame = if (AppState.historyStore.value) Protocol.history(session, limit = 60, beforeSeq = AppState.history.firstOrNull()?.seq?.takeIf { it > 0 } ?: return)
+            else Protocol.history(session, before = AppState.history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() } ?: return, limit = 60)
+        if (send(frame)) AppState.historyEarlierLoading.value = true
     }
+
+    /** The chat's search: every session's list (the hub answers with a `search` frame). */
+    fun search(q: String) {
+        if (q.isBlank()) { AppState.searchResults.clear(); AppState.searching.value = false; return }
+        if (send(Protocol.search(q.trim()))) AppState.searching.value = true
+    }
+
+    /** A search result tapped: go to its session, load down to it if it is older than what is shown, then scroll. */
+    fun jumpTo(hit: Protocol.SearchHit) {
+        AppState.jumpTo.value = hit
+        if (hit.session != AppState.active.value) switchTo(hit.session) else loadDownTo()
+    }
+
+    /** The search result's item isn't in the loaded window: ask for everything from it to the oldest shown. */
+    private fun loadDownTo() {
+        val hit = AppState.jumpTo.value ?: return
+        if (hit.session != AppState.historyOf.value || !AppState.historyStore.value || AppState.historyLoading.value) return
+        if (AppState.history.any { it.key == hit.item.key } || AppState.historyEarlierLoading.value) return
+        val oldest = AppState.history.firstOrNull()?.seq?.takeIf { it > 0 }
+        if (oldest != null && hit.item.seq >= oldest) { AppState.jumpTo.value = null; return }   // gone from the list
+        if (send(Protocol.history(hit.session, beforeSeq = oldest, fromSeq = hit.item.seq))) AppState.historyEarlierLoading.value = true
+    }
+
+    /** "Read up to here", on this phone: the chat calls this while its bottom is on screen. */
+    fun readUpTo(session: String): Long = settings.readUpTo(session)
+    fun markRead(session: String, seq: Long, reset: Boolean = false) = settings.setReadUpTo(session, seq, reset)
     private val historyAgain = Runnable { AppState.active.value?.let { loadHistory(it) } }
     private fun historySoon() { main.removeCallbacks(historyAgain); main.postDelayed(historyAgain, 1500) }
 
@@ -357,6 +422,8 @@ class VoiceService : Service() {
             // He talked over Claude: the mic that heard him goes on as this turn's (his first words kept).
             Action.TakeOverListening -> mic.takeOver(patient = machine.patientListening)
             Action.StopListening -> mic.close()
+            // He started talking over Claude: the hub stops speaking the old turn at once (or, off, it was nothing).
+            is Action.Barge -> connection.send(Protocol.barge(AppState.active.value, a.on))
             Action.CancelListening -> mic.cancel()
             is Action.Send -> {
                 // "continue" / "repeat that": the phone answers these itself.
@@ -365,6 +432,7 @@ class VoiceService : Service() {
                     if (c == dev.crittercodes.goblinworks.voice.core.Playback.Command.RESUME) resumePlayback() else repeatPlayback()
                     continue
                 }
+                chimeRule.turnEnded()
                 val id = "p-" + UUID.randomUUID().toString().take(8)
                 if (!connection.send(Protocol.say(id, a.text))) perform(listOf(Action.Problem("Not sent: offline")))
             }
@@ -394,7 +462,8 @@ class VoiceService : Service() {
                 AppState.conversation.value = a.on
                 connection.send(Protocol.call(a.on))
                 phoneMicThisCall = false
-                if (a.on) { mic.newCall(); if (settings.holdCallLink && glassesConnected()) callLink.hold() }
+                linkKeeper.newCall(); main.removeCallbacks(holdAgain)
+                if (a.on) { mic.newCall(); if (settings.holdCallLink && glassesConnected()) holdLink() }
                 else {
                     main.removeCallbacks(tick); callLink.release()
                     // A video call that started during ours was not quiet's to see while the link was ours: look again.
@@ -413,8 +482,7 @@ class VoiceService : Service() {
             }
             Action.HeldTick -> if (settings.heldTicks && canHear()) tones.tick(callLink.held)
         }
-        // Claude stopped talking (done, a tap, his own words): stop listening over it.
-        if (machine.state != TurnMachine.State.SPEAKING) mic.stopWatch()
+        rewatch()
         if (machine.state != TurnMachine.State.SPEAKING && !speaker.isSpeaking) buttons.speaking(false)
         AppState.held.intValue = machine.heldCount
         AppState.listening.value = machine.state == TurnMachine.State.LISTENING
@@ -430,17 +498,40 @@ class VoiceService : Service() {
         if (machine.idleInCall) main.postDelayed(callIdle, if (machine.awaiting > 0) CALL_IDLE_AWAITING_MS else CALL_IDLE_MS)
     }
 
+    /**
+     * In a call over the held link, listen for him over Claude (Settings → Interrupt by talking): while it talks and,
+     * round 2, while its turn goes on between blocks (core/TurnMachine.kt listensOver). Between blocks only with the
+     * recognizer: the level detector can't tell his words from a noise or the working ticks. Otherwise the mic rests.
+     */
+    private fun rewatch() {
+        val between = machine.state != TurnMachine.State.SPEAKING
+        if (callLink.held && settings.bargeIn && machine.listensOver(activeWorking()) && !mic.isOpen && !(between && mic.levelOnly))
+            mic.watch(listOfNotNull(spokeBefore, spokeNow))
+        else mic.stopWatch()
+    }
+
+    /** Open the held call link for the call; if it won't open, or is lost later: once more, then the per-turn link. */
+    private fun holdLink() { if (!callLink.hold()) linkTrouble("would not open") }
+
+    private fun linkTrouble(what: String) {
+        when (linkKeeper.lost()) {
+            dev.crittercodes.goblinworks.voice.core.LinkKeeper.Step.RETRY -> { main.removeCallbacks(holdAgain); main.postDelayed(holdAgain, 1_000) }
+            dev.crittercodes.goblinworks.voice.core.LinkKeeper.Step.FALL_BACK -> status("The glasses' call link $what · opening it each turn for this call")
+        }
+        rewatch()
+    }
+
     private fun speak(a: Action.Speak) {
-        // In a call over the held link, listen while Claude talks: he can talk over it (Settings → Interrupt by talking).
-        if (machine.conversation && callLink.held && settings.bargeIn && !machine.quiet) mic.watch(listOfNotNull(spokeBefore, a.text))
-        spokeBefore = a.text
+        spokeBefore = spokeNow; spokeNow = a.text
+        rewatch()
+        val plain = chimeRule.plain(a.cue, a.more, callLink.held)
         if (a.cue == Cue.ANSWER) {
             // An answer is tracked sentence by sentence (pause keeps the place); a resume continues the same one.
             val (pb, offset) = resuming?.takeIf { it.first.remaining() == a.text || it.first.text == a.text } ?: (dev.crittercodes.goblinworks.voice.core.Playback(a.text) to 0)
             resuming = null
             AppState.playing.value = pb; AppState.playState.value = "speaking"; AppState.playingAt.intValue = offset
-            speaker.speak(a.text, a.cue) { i -> pb.at = offset + i; AppState.playingAt.intValue = pb.at }
-        } else speaker.speak(a.text, a.cue)
+            speaker.speak(a.text, a.cue, sentence = { i -> pb.at = offset + i; AppState.playingAt.intValue = pb.at }, plain = plain)
+        } else speaker.speak(a.text, a.cue, plain = plain)
     }
 
     private fun say(text: String, cue: Cue, seq: Long = 0, replay: Boolean = false, more: Boolean = false) = feed(Input.Incoming(text, cue, seq, replay, more))
@@ -451,14 +542,15 @@ class VoiceService : Service() {
         when (f) {
             is Protocol.Frame.Msg -> onMessage(f.message)
             // The active session's turn ended: in a call, if all of it was heard as Claude wrote it, the mic opens.
-            is Protocol.Frame.Status -> if (!f.thinking) feed(Input.TurnOver)
+            is Protocol.Frame.Status -> if (!f.thinking) { chimeRule.turnEnded(); feed(Input.TurnOver) }
             is Protocol.Frame.Log -> {
                 // A new log: its numbers start again, so forget the old ones (they'd hide every new answer).
                 val before = settings.marks
                 settings.marks = dev.crittercodes.goblinworks.voice.core.Seen.onLog(before, f.id)
                 if (before.log != null && before.log != f.id) { AppState.bySeq.clear(); AppState.answers.clear(); AppState.tick.intValue++ }
             }
-            is Protocol.Frame.Ready -> { catchingUp = false; openPendingSession(); Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
+            // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
+            is Protocol.Frame.Ready -> { catchingUp = false; if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
             is Protocol.Frame.Error -> {
                 AppState.error.value = f.error; AppState.projectBusy.value = false
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
@@ -471,14 +563,26 @@ class VoiceService : Service() {
             is Protocol.Frame.Sessions -> {
                 AppState.sessions.clear(); AppState.sessions.addAll(f.list)
                 if (f.active != AppState.active.value) f.active?.let { loadHistory(it) }
-                else if (f.list.firstOrNull { it.name == f.active }?.working == false) historySoon()  // a turn ended
+                // a turn ended: an older hub's history is read again (the hub's list comes as it changes)
+                else if (!AppState.historyStore.value && f.list.firstOrNull { it.name == f.active }?.working == false) historySoon()
                 // Going to a session counts as seeing its answer: no badge for it when he leaves again.
                 if (f.active != AppState.active.value) AppState.markSessionHeard(f.active)
                 if (f.active != null && f.active == AppState.starting.value) AppState.starting.value = null
                 AppState.active.value = f.active
                 AppState.lastAnswered.value = f.lastAnswered
+                // Prompts waiting (DECISIONS 56): a notification with its buttons for each new one, gone with it.
+                val (fresh, gone) = promptsNotified.update(f.list.mapNotNull { s -> s.prompt?.let { s.name to it } }.toMap())
+                for ((s, p) in fresh) Notifications.prompt(this, s, p, quiet = machine.quiet)
+                for (s in gone) Notifications.cancelPrompt(this, s)
+                rewatch()   // the session started or stopped working: listen over it, or rest
             }
             is Protocol.Frame.Announce -> {
+                // A prompt opened: said once ("demo needs your OK."); in quiet mode a tick only. Answered by buttons only.
+                if (f.prompt != null) {
+                    if (canHear()) { if (machine.quiet) tones.tick(callLink.held) else say(f.said, Cue.HUB) }
+                    status(f.said)
+                    return
+                }
                 if (canHear()) say(f.said, Cue.HUB)
                 // "demo isn't running; it gets this when it's back", "Queued for demo.", "demo is compacting.": shown too.
                 if (f.switchedTo == null && f.conversation == null) status(f.said)
@@ -488,7 +592,27 @@ class VoiceService : Service() {
             }
             is Protocol.Frame.Projects -> { AppState.projects.clear(); AppState.projects.addAll(f.list); AppState.projectsLoaded.value = true }
             is Protocol.Frame.Conversations -> { AppState.conversations.clear(); AppState.conversations.addAll(f.list) }
-            is Protocol.Frame.History -> if (f.session == AppState.active.value) {
+            is Protocol.Frame.ChatItems -> if (AppState.historyStore.value && f.session == AppState.historyOf.value && !AppState.historyLoading.value) {
+                val next = dev.crittercodes.goblinworks.voice.core.Chat.upsert(AppState.history.toList(), f.items)
+                AppState.history.clear(); AppState.history.addAll(next)
+            }
+            is Protocol.Frame.Search -> { AppState.searchResults.clear(); AppState.searchResults.addAll(f.results); AppState.searching.value = false }
+            is Protocol.Frame.History -> if (f.session == AppState.active.value && f.store) {
+                AppState.historyStore.value = true
+                val held = if (AppState.historyOf.value == f.session) AppState.history.toList() else emptyList()
+                if (f.beforeSeq != null || f.fromSeq != null) {
+                    AppState.historyEarlierLoading.value = false
+                    AppState.history.clear(); AppState.history.addAll(dev.crittercodes.goblinworks.voice.core.Chat.withEarlierItems(held, f.items))
+                    AppState.historyMore.value = f.more   // older items remain above (a search hit's stretch too)
+                } else {
+                    val next = dev.crittercodes.goblinworks.voice.core.Chat.withLatestItems(held, f.items)
+                    if (next.size == f.items.size) AppState.historyMore.value = f.more
+                    AppState.history.clear(); AppState.history.addAll(next)
+                }
+                AppState.historyOf.value = f.session; AppState.historyLoading.value = false
+                loadDownTo()
+            } else if (f.session == AppState.active.value) {
+                AppState.historyStore.value = false
                 if (f.before != null) earlierPage(f)
                 else {
                     // The latest page; older pages he loaded stay above it (core/Chat.kt, matched by ids).
@@ -514,7 +638,8 @@ class VoiceService : Service() {
     private fun onMessage(m: Protocol.Message) {
         AppState.bySeq[m.seq] = m
         AppState.tick.intValue++
-        if (m.session != null && m.session == AppState.active.value) historySoon()
+        // An older hub: its history is read again; the hub's list sends its own changes (`chat` frames).
+        if (!AppState.historyStore.value && m.session != null && m.session == AppState.active.value) historySoon()
         if (m.seq <= settings.lastSeq) {
             // History, already handled before: show it, never speak or notify it again.
             if (m.fromClaude && m.session != null) AppState.answers[m.session] = Answer(m.seq, m.speak, m.text, m.ts, heard = true)

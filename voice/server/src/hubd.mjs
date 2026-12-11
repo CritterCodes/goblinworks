@@ -17,6 +17,8 @@ import { startHttp } from './http.mjs'
 import { cachedProjects, listConversations } from './projects.mjs'
 import { Outbox, SeenIds } from './outbox.mjs'
 import { historyPage, transcriptPath } from './history.mjs'
+import { ChatLog } from './chat.mjs'
+import { chatAdapterFromEnv } from './chat-mongo.mjs'
 import { liveSession, linkChecker } from './rclink.mjs'
 import { homedir } from 'node:os'
 
@@ -91,20 +93,34 @@ function pressKey(name, key) {
   }))
 }
 
-/** The session's real conversation; a session brought in shows its original's until its own copy is written. */
-function history(name, { before = null, limit = 60 } = {}) {
+/** The session's transcript; a session brought in reads its original's until its own copy is written. */
+function conversationFile(name) {
   const s = registry.get(name)
-  if (!s) return []
+  if (!s) return null
   const own = sessionId(s) && transcriptPath(workdirOf(s), sessionId(s))
-  const file = own && existsSync(own) ? own : (forkFrom(s) || s.from) ? transcriptPath(s.dir, forkFrom(s) || s.from) : own
-  return historyPage(file, { before, limit, imageUrl })
+  return own && existsSync(own) ? own : (forkFrom(s) || s.from) ? transcriptPath(s.dir, forkFrom(s) || s.from) : own
+}
+
+// The chat history (DECISIONS 56, src/chat.mjs): files in the state folder, or the database when GOBLIN_MONGO_URI is set.
+let hub = null
+const chat = new ChatLog({
+  adapter: await chatAdapterFromEnv(process.env, join(config.stateDir, 'chat'), log),
+  transcriptOf: conversationFile, imageUrl, log, sessions: () => registry.names,
+  onChange: (session, items) => hub?.publishChat(session, items),
+})
+
+/** A page of the session's chat list; if the list fails, the transcript read directly, as before. */
+async function history(name, { before = null, beforeSeq = null, fromSeq = null, limit = 60 } = {}) {
+  if (!registry.get(name)) return []
+  try { return await chat.page(name, { before, beforeSeq, fromSeq, limit }) }
+  catch (e) { log(`chat ${name}: ${e.message}; read from the transcript`); return historyPage(conversationFile(name), { before, limit, imageUrl }) }
 }
 
 // The project list, read off the event loop and kept 30 s (item 4, 2026-12-11).
 const projects = cachedProjects()
 
-const hub = createHub({
-  store, registry, log, rcUrl,
+hub = createHub({
+  store, registry, log, rcUrl, chat,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
   // say ids already handled, kept on disk: a phone re-sending one after a restart does not run it again (2026-12-11)
@@ -140,6 +156,7 @@ const hub = createHub({
       await launcher('stop', s)
       registry.remove(name)
       hub.forgetSession(name)          // its waiting words go with it (review 1, 2026-12-11)
+      chat.archive(name).catch(e => log(`chat ${name}: ${e.message}`))   // its list put aside, kept
       if (s.worktree) {
         const r = removeWorktree(s.worktree.repo, s.worktree)
         log(r.removed ? `removed ${name}'s worktree` : `kept ${name}'s worktree: ${r.reason}`)
@@ -165,8 +182,13 @@ const hub = createHub({
       return projectInfo(dir)
     },
     history,
+    search: (q, o) => chat.search(q, o),
     // The app's stop button: Escape in the session's own pane ("=": this exact tmux session, see voice-session.sh).
     interrupt: name => pressKey(name, 'Escape'),
+    // Permission prompts (src/approvals.mjs): what the session's pane shows now, and the keys that answer one.
+    // null when tmux could not be asked (a failed look is not "no dialog")
+    pane: name => run(TMUX, ['capture-pane', '-p', '-t', `=gv-${name}:`], 5000),
+    keys: async (name, keys) => { for (const k of keys) if (!await pressKey(name, k)) return false; return true },
   },
 })
 
@@ -228,6 +250,16 @@ setInterval(keepRunning, 60_000)
 // says is over is ended (item 3, the watchdog: idle for 15 s).
 setInterval(() => hub.pingPhones(), 20_000)
 setInterval(() => hub.checkStuck(), 5_000)
+// Every session's transcript, followed into its chat list every 2 s (a stat, and the new bytes only); the first look at
+// a session reads the end of its transcript in.
+let following = false
+const followChats = async () => {
+  if (following) return
+  following = true
+  try { await chat.followAll(registry.names) } finally { following = false }
+}
+followChats()
+setInterval(followChats, 2_000)
 
 // Remote Control links: reconnect any an account switch dropped (src/rclink.mjs, incident 2026-12-10).
 const run = (bin, args, timeout = 30000) => new Promise(done => execFile(bin, args, { timeout, encoding: 'utf8' }, (err, out) => done(err ? null : out)))

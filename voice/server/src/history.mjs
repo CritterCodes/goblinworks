@@ -8,7 +8,7 @@ import { queuedPrompt, startsTurn, turnToSpeak } from './transcript.mjs'
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 
-function ownerText(r) {
+export function ownerText(r) {
   const queued = queuedPrompt(r)
   if (r.type !== 'user' && queued == null) return null
   const c = queued ?? r.message?.content

@@ -104,10 +104,13 @@ class TurnMachineTest {
         assertEquals(0, m.awaiting)
     }
 
-    @Test fun `losing the connection forgets what was awaited`() {
+    // Call round 2 (2026-12-11): a blip keeps what was awaited; the hub gone for good (HubGone, after 5 s) forgets it.
+    @Test fun `losing the connection for good forgets what was awaited`() {
         val m = online()
         m.on(Input.Tap); m.on(Input.Heard("x"))
         m.on(Input.Connection(false))
+        assertEquals(1, m.awaiting)
+        m.on(Input.HubGone)
         assertEquals(0, m.awaiting)
         assertEquals(listOf(Action.SayOffline), m.on(Input.Tap))
     }
