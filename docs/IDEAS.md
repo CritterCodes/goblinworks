@@ -32,3 +32,18 @@ The owner, 2026-12-09, in a Claude Code session: *"I kind of see it all as one e
    Size M.
 10. **Reconnect polish**: stop retrying after the hub refuses the token; say each glasses problem as its own plain state
     (VisionClaw's pattern). Size S. *Built 2026-12-11: app 0.20.0, branch `work/2026-12-11-notify`.*
+
+## Usage shares per project (the owner's idea, 2026-12-11; not decided)
+
+11. **Give each project's runners a share of the usage.** The owner (by voice, 2026-12-11): *"Let's say we had 3 projects
+    running and we wanted to allocate usage: 70% to one, 20% to another, and 10% to the last one. We could make the runners
+    all build off of their queues with an allotted amount of allowance. Is that correct?"* Builds on the usage card
+    (DECISIONS 59) and on idea 1's "share of machines and usage per project". Claude's notes, not decided:
+    - The limits are per account; Claude Swap reports one 5-hour and one weekly percentage each, as whole numbers.
+      Nothing reports usage per project.
+    - Per-project usage can be measured: Claude Code's transcripts record each message's tokens, so each runner's
+      sessions can be summed and turned into a share of what the accounts' percentages rose by in the same time.
+    - A scheduler then gates the runners: one over its share waits, or gets only what the others leave unused (shares
+      as floors, not caps, so nothing sits idle), and the weekly pace sets how fast all of them may go.
+    - Open: shares of the 5-hour window, the week or both; per account or pooled across accounts; what a runner does
+      at its limit (pause, cheaper model, finish the current job first).
