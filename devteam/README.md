@@ -41,9 +41,10 @@ Give the hub a database user that can reach only its own database. Every change 
 hubs can share one database. Another database (Postgres, MySQL/MariaDB) is a new adapter that passes the same contract
 test ([test/storage.test.mjs](test/storage.test.mjs)). Adapters are welcome.
 
-What is kept there: the build requests (collection `requests`, one document per request, numbered per project), the
-answers (`answers`) and the tokens (`tokens`, only a hash of each, with `token_names` keeping names unique among the live
-ones). Two hubs claiming the same request at once get one claim and one conflict; two issuing the same token name at once
+What is kept there: the build requests (collection `requests`, one document per request, numbered per project, each
+number held by a document of its own in `request_numbers` so no two requests share one), the answers (`answers`) and the
+tokens (`tokens`, only a hash of each, with `token_names` keeping names unique among the live ones: a reservation per
+name, never deleted, only changed by compare-and-set). Two hubs claiming the same request at once get one claim and one conflict; two issuing the same token name at once
 get one token and one "already taken", whatever their clocks say. A hub's or a session's word on a request is checked against the request's claim inside the same compare-and-set that writes it. A token issued or withdrawn on one hub, or with `bin/hub.mjs`, counts on every hub
 at once. `bin/hub.mjs` opens the same storage as the hub, from the same `.env`. With plain files only one process holds
 the folder at a time, so stop the hub to issue or withdraw a token (or use a database).
@@ -51,8 +52,9 @@ the folder at a time, so stop the hub to issue or withdraw a token (or use a dat
 **Moving from the files of before (2026-12-10):** earlier versions kept each project's requests in
 `devteam/projects/<name>/requests.json` and the tokens in `devteam/tokens.json`. The hub copies them into the storage the
 first time it opens them (`bin/hub.mjs` does too, for the tokens), keeping every id, number and token, and renames each
-file to `….imported`. It copies a file only while the storage holds nothing else for it; otherwise it leaves the file and
-says so in its log.
+file to `….imported`. It copies a file only while the storage holds nothing else for it (no other request with one of
+its numbers, no other token); otherwise it leaves the file, says so in its log, and keeps a note: the owner's request
+list carries it (`note`), and `bin/hub.mjs token list` says it for the tokens, until an import succeeds.
 
 **The hub's secret stays a file** (`devteam/secret`, private to the hub's machine). It signs the build sessions' tokens,
 and a secret is not put in a database that other machines reach. Hubs that share a database need the same secret file:

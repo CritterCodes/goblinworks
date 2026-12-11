@@ -70,7 +70,8 @@ try {
     say(`${name}: ${token}`)
     say('Shown once: keep it where that program or person loads its secrets (an .env), never in a repository.')
   } else if (what === 'token' && verb === 'list' && !rest.length) {
-    const ts = await withBook((book) => book.list())
+    const [ts, note] = await withBook(async (book) => [await book.list(), await book.importNote()])
+    if (note) console.error(`hub: ${note}`)
     say(ts.length ? ts.map((t) => `${t.id}  ${t.name}  ${t.role}${t.machine ? ` on ${t.machine}` : ''}  ${t.projects.join(',')}  issued ${t.createdAt.slice(0, 10)}${t.revokedAt ? `  withdrawn ${t.revokedAt.slice(0, 10)}` : ''}`).join('\n') : 'No tokens issued.')
   } else if (what === 'token' && verb === 'withdraw' && rest.length === 1) {
     const t = await withBook((book) => book.revoke(rest[0]))

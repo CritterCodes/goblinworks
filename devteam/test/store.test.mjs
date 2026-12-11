@@ -362,22 +362,60 @@ for (const [kind, openKind] of storageKinds(TOP)) {
   })
   test(`${kind}: review 1 (S1f): a request filed on another hub while this one imports never takes an imported number`, async (t) => {
     const { storage: real } = await open(t)
-    const B = new RequestStore({ storage: real, project: 'demo' })
     for (const at of ['first counter call', 'after the counter']) {
+      const project = at === 'first counter call' ? 'demo' : 'demo-two'
+      const B = new RequestStore({ storage: real, project })
       const file = oldFile([oldRequest(1), oldRequest(2)])
       let fired = false
       const fire = async () => { if (!fired) { fired = true; await B.file({ words: `filed on hub B: ${at}`, byName: 'Sam' }) } }
-      // A's view of the shared database: B's filing lands as A starts moving the counter, or just after
+      // A's view of the shared database: B's filing lands as A starts moving the counter, or just after it
       const viewA = {
         next: async (n) => { if (at === 'first counter call') await fire(); return real.next(n) },
-        collection: (n) => { const c = real.collection(n); return { ...c, find: async (q) => { if (at === 'after the counter') await fire(); return c.find(q) } } },
+        collection: (n) => { const c = real.collection(n); return { ...c, insert: async (d) => { if (at === 'after the counter') await fire(); return c.insert(d) } } },
       }
-      await importRequests({ storage: viewA, project: 'demo', file })
-      const all = await real.collection('requests').find({ where: { project: 'demo' } })
+      await importRequests({ storage: viewA, project, file })
+      const all = await real.collection('requests').find({ where: { project } })
       assert.equal(new Set(all.map((d) => d.n)).size, all.length, `${at}: ${all.map((d) => `${d.n}:${d.words}`).join(' | ')}`)
       assert.equal(fired, true)
-      await real.collection('requests').find({}).then((ds) => Promise.all(ds.map((d) => real.collection('requests').remove(d.id, d.v))))
     }
+  })
+  test(`${kind}: review 2 (S1f): a request numbered before the import but stored after it never shares a number`, async (t) => {
+    const { storage: real } = await open(t)
+    for (const where of ['requests', 'request_numbers']) { // B's slow write: the request, or its number too
+      const project = `p-${where.length}`
+      let release; const gate = new Promise((r) => { release = r })
+      const viewB = { next: (n) => real.next(n), collection: (n) => { const c = real.collection(n); return n === where ? { ...c, insert: async (d) => { await gate; return c.insert(d) } } : c } }
+      const B = new RequestStore({ storage: viewB, project })
+      const file = oldFile([oldRequest(1), oldRequest(2)])
+      const filing = B.file({ words: 'filed on hub B', byName: 'Sam' })
+      await new Promise((r) => setImmediate(r)) // B has its number
+      const imp = importRequests({ storage: real, project, file })
+      if (where === 'requests') await imp
+      release()
+      await Promise.all([filing, imp])
+      const all = await real.collection('requests').find({ where: { project } })
+      assert.equal(new Set(all.map((d) => d.n)).size, all.length, `${where}: ${all.map((d) => `${d.n}:${d.words}`).join(' | ')}`)
+      assert.ok(all.some((d) => d.words === 'filed on hub B'))
+    }
+  })
+
+  test(`${kind}: review 2 (S1f): a number already held makes filing take the next`, async (t) => {
+    const { s, storage } = await open(t)
+    await storage.collection('request_numbers').insert({ id: 'reqn:demo:1', request: 'req_00000000ffff' })
+    assert.equal((await s.file({ words: 'x', byName: 'a' })).n, 2)
+  })
+
+  test(`${kind}: review 2 (S1f): a skipped import is kept as a note the owner sees with the requests, gone once one succeeds`, async (t) => {
+    const { s, storage } = await open(t)
+    await s.file({ words: 'its own', byName: 'a' })
+    const file = oldFile([oldRequest(1, 'filed', 'req_0000000000ff')])
+    assert.ok((await importRequests({ storage, project: 'demo', file })).skipped)
+    const note = await s.importNote()
+    assert.match(note, /not imported/); assert.doesNotMatch(note, /\//) // no path
+    assert.equal(await new RequestStore({ storage, project: 'other' }).importNote(), null)
+    writeFileSync(file, JSON.stringify({ version: 1, next: 1, requests: [] }))
+    assert.deepEqual(await importRequests({ storage, project: 'demo', file }), { imported: 0 })
+    assert.equal(await s.importNote(), null)
   })
 }
 

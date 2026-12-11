@@ -2,7 +2,9 @@
 // document in the storage's `requests` collection, with its `project`. Any number of hubs, on any number of machines, may
 // share the storage: every change is one compare-and-set on one request (storage/index.mjs `mutate`), its rule checked
 // again on the request as it is now — so two runners claiming the same request at once get one "claimed" and one
-// conflict, never both. No file locks. Numbers come from the storage's counter `requests:<project>`, each given once.
+// conflict, never both. No file locks. Numbers come from the storage's counter `requests:<project>`, and each is made
+// unique by a document of its own in `request_numbers` (id `reqn:<project>:<n>`), inserted before the request: a number
+// already held (by the import of an old file, say) is never stored twice — filing takes the next one.
 //
 // Every move goes through the rules (requests.mjs): only forward as the work goes; a claim only from filed; ready and
 // shipped carry the commit; a stop says whom it is for. Errors are RequestError, with a code the API maps to its answer:
@@ -22,7 +24,7 @@ import { existsSync, renameSync, rmSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { readState } from '../../harness/src/state.mjs'
 import { lockHolder } from './fileLock.mjs'
-import { mutate, StorageError } from './storage/index.mjs'
+import { mutate, StorageError, setNote, getNote } from './storage/index.mjs'
 import { reportProblem, stopGivenFrom, stopWhen, stopFor, stopsToTidy, closesWithoutPull, movesOnWithPull, STATES, STATE_WORD } from './requests.mjs'
 
 export class RequestError extends Error {
@@ -164,10 +166,22 @@ export class RequestStore {
     const said = text(words, MAX_WORDS, 'What to build')
     const how = via === null || via === undefined || via === '' ? null : text(via, MAX_NAME, 'How it came')
     const { storage, c } = await this.#parts()
-    const n = await guard(() => storage.next(`requests:${this.project}`))
+    const id = `req_${randomBytes(6).toString('hex')}`
+    let n = null
+    for (let i = 0; i < 50 && n === null; i++) {
+      const k = await guard(() => storage.next(`requests:${this.project}`))
+      if (await holdNumber(storage, this.project, k, id)) n = k // else held already: the next one
+    }
+    if (n === null) fail('broken', `No free number for a request of ${this.project}; look at its request_numbers.`)
     const at = iso(this.now())
-    const r = { id: `req_${randomBytes(6).toString('hex')}`, project: this.project, n, byName: by, words: said, via: how, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
+    const r = { id, project: this.project, n, byName: by, words: said, via: how, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
     return strip(await guard(() => c.insert(r)))
+  }
+
+  /** Why an old requests file of this project was left unimported (shown with the list), or null. */
+  async importNote() {
+    const { storage } = await this.#parts()
+    return guard(() => getNote(storage, `requests:${this.project}`))
   }
 
   /**
@@ -175,7 +189,7 @@ export class RequestStore {
    * is kept — the machine, the runner's token (`by`), and its count `k` (each claim of a request a new one) — until the
    * request is filed again, withdrawn or shipped: a session's token is good for that claim only.
    */
-  async claim(ref, { machine, by = null } = {}) {
+  async claim(ref, { machine, by = null, check = null } = {}) {
     if (typeof machine !== 'string' || !MACHINE.test(machine)) fail('invalid', 'Which machine: a host name (letters, digits, dot, dash, underscore).')
     if (by !== null && (typeof by !== 'string' || !/^[\w-]{1,64}$/.test(by))) fail('invalid', 'by: the runner token\'s id.')
     return this.#change(ref, (r) => {
@@ -183,7 +197,7 @@ export class RequestStore {
       this.#move(r, 'working', `Picked up by the runner on ${machine}; a build session is starting.`)
       r.claims = (r.claims ?? 0) + 1
       r.claim = { machine, by, k: r.claims, at: r.updatedAt }
-    })
+    }, check)
   }
 
   /**
@@ -297,13 +311,27 @@ export class RequestStore {
   }
 }
 
+/** Holds number `n` of `project` for the request `id`: true when it is that request's (now, or from an earlier run). */
+async function holdNumber(storage, project, n, id) {
+  const c = storage.collection('request_numbers')
+  try { await guard(() => c.insert({ id: `reqn:${project}:${n}`, request: id })); return true } catch (e) {
+    if (!(e instanceof RequestError && e.code === 'conflict')) throw e
+  }
+  return (await guard(() => c.get(`reqn:${project}:${n}`)))?.request === id
+}
+
+/** Keeps, or clears, the note that an old file was left unimported (the owner sees it with the requests). */
+const noteImport = (storage, key, note) => guard(() => setNote(storage, key, note))
+
 /**
  * The one-time import of a project's requests file from before S1f (`file`, version 1: { version, next, requests }) into
  * the storage. The counter is moved past the file's numbers first, so from then on a request filed by any hub takes a
- * number after them. Then, unless the storage holds another request numbered within the file's (a history of its own,
- * or one filed before the counter moved), the file's requests are copied in — those an import cut off midway already
- * copied are left, so it is safe to run again — and the file is renamed `<file>.imported`. Ids, numbers and everything
- * else are kept. (The counter moves one number at a time: the storage's interface has no jump.) Returns { imported } (how many copied), or
+ * number after them. Then each of the file's numbers is held for its request (`request_numbers`); unless one is held by
+ * another request (a history of its own, or one a hub numbered before the counter moved, whenever its write lands), the
+ * file's requests are copied in — those an import cut off midway already copied are left, so it is safe to run again —
+ * and the file is renamed `<file>.imported`. Ids, numbers and everything else are kept. A skipped import is kept as a
+ * note (`importNote`, shown with the requests) until one succeeds. The counter moves one number at a time (the storage's
+ * interface has no jump), and a run again after one cut off midway uses up one number (the counter is already past). Returns { imported } (how many copied), or
  * { skipped: why } when it leaves the file, or null when there is no file. A file it cannot read whole and right is
  * broken (said, never read in part); one an older hub still has open (its lock held by a live process) is locked.
  */
@@ -331,15 +359,23 @@ export async function importRequests({ storage, project, file }) {
   const c = s.collection('requests')
   const top = v.next - 1
   if (top > 0) for (let n = 0; n < top;) n = await guard(() => s.next(`requests:${project}`))
-  // only after the counter moved: a request filed before it may hold one of the file's numbers
+  // only after the counter moved: a request numbered before it may hold one of the file's numbers
+  const skip = async (why) => {
+    await noteImport(s, `requests:${project}`, `An older requests file of ${project} on one hub was not imported: ${why}. It is left beside the hub's state for a person to look at.`)
+    return { skipped: `${why}; ${file} is left as it is for a person to look at` }
+  }
+  const held = []
+  for (const r of v.requests) if (!(await holdNumber(s, project, r.n, r.id))) held.push(r.n)
+  if (held.length) return skip(`the storage already holds other requests numbered ${held.join(', ')}`)
   const stored = await guard(() => c.find({ where: { project } }))
   const foreign = stored.filter((d) => !ids.has(d.id) && !(Number.isSafeInteger(d.n) && d.n > top))
-  if (foreign.length) return { skipped: `the storage already holds ${foreign.length} other request(s) of ${project} numbered up to ${top}; ${file} is left as it is for a person to look at` }
+  if (foreign.length) return skip(`the storage already holds ${foreign.length} other request(s) numbered up to ${top}`)
   let imported = 0
   for (const r of v.requests) {
     const { project: _p, v: _v, ...body } = r
     try { await guard(() => c.insert({ ...body, project })); imported++ } catch (e) { if (!(e instanceof RequestError && e.code === 'conflict')) throw e } // copied by an earlier run
   }
+  await noteImport(s, `requests:${project}`, null)
   try { renameSync(file, `${file}.imported`) } catch (e) { if (e.code !== 'ENOENT') throw e } // another importer renamed it first
   if (holder && (holder === process.pid || !alive(holder))) rmSync(lock, { force: true })
   return { imported }

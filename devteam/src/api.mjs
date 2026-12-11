@@ -30,6 +30,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { checkSessionToken, sessionToken, validProject } from './tokens.mjs'
 import { recordsPrompt } from './records.mjs'
 import { RequestError } from './store.mjs'
+import { StorageError } from './storage/index.mjs'
 
 const STATUS = { invalid: 400, missing: 404, forbidden: 403, conflict: 409, broken: 503, locked: 503, down: 503 }
 const BODY_LIMIT = 64 * 1024
@@ -113,18 +114,23 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     const [a0] = rest
     if (a0 === 'questions' || a0 === 'answers') {
       let board
-      try { board = boardFor(project) } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
+      try { board = boardFor(project) } catch (e) { no(503, e.message) } // the hub's own (its settings, its storage): never the caller's ask
       if (!board) no(404, `The hub has no questions board for ${project}.`)
       return await boardRoute(req, url, project, rest, who, board, write ? await readBody(req, res) : {})
     }
     let store
-    try { store = await storeFor(project) } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
+    try { store = await storeFor(project) } catch (e) { no(503, e.message) } // the hub's own (its settings, its storage): never the caller's ask
     if (!store) no(404, `The hub has no project ${project}.`)
     const body = write ? await readBody(req, res) : {}
     const [a, b, c] = rest
 
     if (a === 'requests' && b === undefined) {
-      if (req.method === 'GET') { only(who, ['owner', 'filer', 'runner'], 'The list'); return [200, { requests: await store.list() }] }
+      if (req.method === 'GET') {
+        only(who, ['owner', 'filer', 'runner'], 'The list')
+        // the owner also hears of an old requests file left unimported (its note), until an import succeeds
+        const note = who.role === 'owner' && typeof store.importNote === 'function' ? await store.importNote() : null
+        return [200, { requests: await store.list(), ...(note ? { note } : {}) }]
+      }
       if (write) {
         only(who, ['owner', 'filer'], 'Filing')
         if (who.role === 'filer' && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
@@ -158,7 +164,9 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       if (c === 'claim') {
         only(who, ['runner'], 'Claiming')
         if (body.machine !== undefined && body.machine !== who.machine) no(403, `This token is the runner on ${who.machine}; it claims only as that machine.`)
-        const r = await store.claim(ref, { machine: who.machine, by: who.tokenId })
+        // its token still live when the claim is written: checked inside the store's compare-and-set
+        const live = async () => { if (!(await book.live(who.tokenId))) no(401, 'That token was withdrawn.') }
+        const r = await store.claim(ref, { machine: who.machine, by: who.tokenId, check: live })
         log(`request #${r.n} in ${project} claimed by ${who.machine}`)
         return [200, { request: r, sessionToken: sessionToken(secret, { project, id: r.id, k: r.claim.k, by: who.tokenId }) }]
       }
@@ -259,7 +267,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       const [status, body] = await route(req, res, url, m[1], m[2].split('/').slice(1).map((x) => { try { return decodeURIComponent(x) } catch { no(400, 'A bad address.') } }))
       send(status, body)
     } catch (e) {
-      const status = e instanceof ApiError ? e.status : STATUS[e.code] ?? 500
+      const status = e instanceof ApiError ? e.status : e instanceof StorageError ? 503 : STATUS[e.code] ?? 500 // a storage's error is never the caller's
       if (status === 500) log(`request API: ${e.stack ?? e}`)
       // a storage's own words (a database's host, a file's path) are for the hub's log, never for a caller
       if (status === 503) log(`request API: the storage cannot serve: ${e.message}`)

@@ -100,6 +100,27 @@ export async function mutate(collection, id, change, { tries = 50 } = {}) {
 }
 
 /**
+ * Keeps (or, with null, clears) a short note for the owner in the `imports` collection under `key` — why an old file was
+ * left unimported — by insert or compare-and-set.
+ */
+export async function setNote(storage, key, note) {
+  const c = storage.collection('imports')
+  for (let i = 0; i < 20; i++) {
+    const d = await c.get(key)
+    if (!d) {
+      if (note === null) return
+      try { await c.insert({ id: key, note }); return } catch (e) { if (e.code !== 'duplicate') throw e; continue }
+    }
+    if (d.note === note) return
+    const { v, ...body } = d
+    if (await c.update(key, v, { ...body, note })) return
+  }
+  fail('down', `Too many writers at once on ${key}; try again.`)
+}
+/** The note kept under `key`, or null. */
+export async function getNote(storage, key) { return (await storage.collection('imports').get(key))?.note ?? null }
+
+/**
  * Opens storage from settings: { kind: 'memory' } | { kind: 'files', dir } | { kind: 'mongo', uri, prefix? }.
  * An adapter for another database is a module with the same open() — see memory.mjs for the smallest one.
  */
