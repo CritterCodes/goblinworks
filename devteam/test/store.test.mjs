@@ -331,3 +331,19 @@ test('S1e: a ready-list row is filed once — its key once ever, its row one ope
   code(() => again.file({ words: 'Job R5, edited', byName: 'the ready list', key: 'ready:R5:ffffffffffff', openKey: 'ready:R5' }), 'conflict')
   again.close()
 })
+
+test('S1e review 1: a row on an open question is filed already stopped for the owner — no runner can claim it; sent back once it closes', () => {
+  const { s } = open()
+  const r = s.file({ words: 'Job R3', byName: 'the ready list (R3)', key: 'ready:R3:0123456789ab', openKey: 'ready:R3', waiting: 'Row R3 names Q5, open in the register.' })
+  assert.equal(r.state, 'blocked'); assert.equal(r.stop.for, 'owner'); assert.equal(r.stop.why, 'waiting')
+  assert.match(r.updates.at(-1).words, /names Q5/)
+  code(() => s.claim(1, { machine: 'bench' }), 'conflict')
+  code(() => s.refile(1, { words: 'again' }), 'conflict') // the owner's: not the runner's to move
+  assert.equal(s.refile(1, { words: 'Q5 is closed', questionClosed: true }).state, 'filed')
+  // a session's own question is never moved by that door
+  const q = s.file({ words: 'other', byName: 'Sam' })
+  s.claim(q.n, { machine: 'bench' }); s.report(q.n, { state: 'blocked', words: 'Which colour?', stop: { for: 'owner' } })
+  code(() => s.refile(q.n, { words: 'x', questionClosed: true }), 'conflict')
+  code(() => s.file({ words: 'x', byName: 'y', waiting: 42 }), 'invalid')
+  s.close()
+})

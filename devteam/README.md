@@ -59,7 +59,9 @@ Its settings are in `.env` (see [../.env.example](../.env.example)): `GOBLIN_RUN
 
 ### A project's runner settings: `.goblinworks/runner.json`
 
-Committed in the project, chosen by the project's user. Nothing is built until `permissionMode` is set.
+Committed in the project, chosen by the project's user, and read from main as committed: origin's main when the
+project has that remote (fetched every few minutes), else the local main. A change in a working folder or on a branch
+counts for nothing until it is on main. Nothing is built until `permissionMode` is set.
 
 ```json
 { "permissionMode": "acceptEdits", "model": "opus", "base": "main",
@@ -77,12 +79,21 @@ Committed in the project, chosen by the project's user. Nothing is built until `
 The identity is put in the session's environment (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`). The runner's own author
 settings never reach a session.
 
+**On a shared runner, set `identity`.** With none set, a project's commits are made as whatever git identity the
+runner's machine has, usually its owner's. So a stranger's project built on your runner commits under your name and
+email unless its `runner.json` names its own. (Using the machine's git config as the fallback is Claude's reading of
+DECISIONS 52, 2026-12-10, not the owner's ruling.)
+
 ### What it does each pass (once a minute)
 
 1. Tells the hub how any session ended that it could not tell before (kept in its state file, tried again each pass).
 2. Tidies each project's stops (a session that ended early is tried once more, then set aside).
 3. Ends a hung session: one running past eight hours, or silent for two (no report, no new line in its log). Its
-   request is handed back, saying so.
+   request is handed back, saying so. It stops the session and every process under it, found by parent id in /proc:
+   each process group in that tree, SIGTERM then SIGKILL 15 seconds later, each time only what is still the same
+   process (pid and start time). A tool that made a process group of its own (a dev server, a watcher) is stopped too.
+   This needs no systemd scope, so it works on any Linux. A process that double-forked out of the tree before the stop
+   is not found.
 4. Takes up orphans: a request this machine holds, working, with no session here and silent two hours, is read as a
    session that ended (if it pushed and opened its pull request, it becomes ready; else it is handed back).
 5. Starts nothing more if a session is running (one at a time unless `GOBLIN_RUNNER_MAX` says more), usage is paused,
@@ -98,25 +109,46 @@ adopts another process that happens to work in the worktree.
 ### Jobs from the ready list
 
 With `"readyList": true`, the runner also builds the rows of the project's ready list (`docs/READY.md`, or where
-`.goblinworks/docs.json` puts it). It reads the list as committed on main, as the questions board reads the register,
-never from a working folder or a branch. It takes rows in state `ready`, top to bottom, after the filed requests.
+`.goblinworks/docs.json` puts it). It takes rows in state `ready`, top to bottom, after the filed requests.
 
-**Two runners never take the same row.** The runner files the row as a request through the hub, with two keys: the
-row's id (`ready:R5`) and a hash of its words. The hub files a row only while no other request for it is open, and
-each set of words only once. A second runner gets 409 and moves on. Then the claim's compare-and-set decides who
-builds it, as for any request. The row is marked in the docs by the build itself: its session is told to move the row
-off `ready` in its own pull request (`built <date> (in review 1)` with a short note, or `building`). Until that merges,
-main still says ready, but the hub's keys hold the row.
+**The hub decides what is filed, from main.** A runner names only a row's id (`POST /projects/<p>/requests {"row": "R5"}`).
+The hub reads that project's ready list and register from main itself (the questions board's read). It takes the row's
+words from there and refuses a row that is not `ready` on main. A runner token cannot choose what a session builds, and
+it cannot file into a project whose main has no such row. Runner filing is limited to 30 rows an hour per runner, the
+same as a filer.
 
-- A row the hub has filed before is not filed again. That holds even when its request was withdrawn or set aside.
-  To build a row again, edit its words; the new words are a new job.
-- A row that names a question open or parked in the register (`Q5` anywhere in the row) is not built. A session never
-  answers an open question, so the runner files the row and stops it for the owner, naming the question. Once the
-  register no longer has the question open, the runner that holds the row sends it back to be built.
+**Two runners never take the same row.** The hub files the row with two keys: the row's id (`ready:R5`) and a hash of
+its words. It files a row only while no other request for it is open, and each set of words only once. A second runner
+gets 409 and moves on. Then the claim's compare-and-set decides who builds it, as for any request. The row is marked in
+the docs by the build itself: its session is told to move the row off `ready` in its own pull request
+(`built <date> (in review 1)` with a short note, or `building`). Until that merges, main still says ready, but the hub's
+keys hold the row.
+
+- **A row that names an open question** (any `Q<n>` in the row that is open or parked in the register on main) is
+  filed already stopped for the owner, naming the question. No runner can claim it, because a session never answers an
+  open question. Once main no longer has the question open, any runner names the row again and the hub sends it back to
+  be built. Before any ready-row session starts, the runner reads the row on main once more. A row that now names an
+  open question, is no longer ready, or has new words is not built.
+- **A row edited on main** while its old request waits unbuilt (filed, or stopped) is filed afresh: the hub withdraws the
+  old request, saying why, and files the new words. One being built, or done, is left alone; the edit waits for it.
+- A row whose request was withdrawn or set aside is not filed again with the same words. To build it again, edit them.
 - A row someone builds by hand should be marked `building` first, or a runner may take it.
 
 That a row naming any open question waits on it, and that the ready list is opt-in, are Claude's design for job S1e
 (2026-12-10), not the owner's rulings.
+
+**For the storage-backed store (another branch, S1f).** The two key rules must hold across hubs sharing one database.
+Today's file store checks them inside one process. On storage, the design the review suggested (Claude's proposal,
+2026-12-10) uses reservation documents:
+
+- `reqkey` collection, one document per set of words (id = the key), naming its request. It is inserted with the
+  request, never deleted, and a duplicate insert is the 409.
+- `reqopen` collection, one document per row (id = the open key), naming the request that holds the row. It is never
+  deleted either. A new request takes it over by compare-and-set (`update(id, v, …)`) only when the holder is shipped or
+  withdrawn, or is missing after a grace period (a hub that died between the reservation and the request).
+
+The request is written after its reservations, so a reservation that names a missing request is a half-done filing,
+not a lost row.
 
 ## The questions board's routes
 

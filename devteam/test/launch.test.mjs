@@ -18,11 +18,12 @@ function repo() {
   git(d, 'init', '-q', '-b', 'main'); writeFileSync(join(d, 'a.txt'), 'a'); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'one')
   return d
 }
-const settingsIn = (d, v) => { mkdirSync(join(d, '.goblinworks'), { recursive: true }); writeFileSync(join(d, '.goblinworks', 'runner.json'), typeof v === 'string' ? v : JSON.stringify(v)) }
+// the settings as main has them (review 1: never the working folder): written and committed on main
+const settingsIn = (d, v) => { mkdirSync(join(d, '.goblinworks'), { recursive: true }); writeFileSync(join(d, '.goblinworks', 'runner.json'), typeof v === 'string' ? v : JSON.stringify(v)); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'settings', '--allow-empty') }
 
 test('settings: the project\'s user picks the permission mode; no silent default', () => {
   const d = repo()
-  assert.match(runnerSettings(d).problem, /missing: the project's user picks/)
+  assert.match(runnerSettings(d).problem, /no \.goblinworks\/runner\.json on main/)
   settingsIn(d, '{oops'); assert.match(runnerSettings(d).problem, /not valid JSON/)
   settingsIn(d, {}); assert.match(runnerSettings(d).problem, /permissionMode/)
   settingsIn(d, { permissionMode: 'yolo' }); assert.match(runnerSettings(d).problem, /permissionMode/)
@@ -116,4 +117,21 @@ test('review 1: git-ignored files count as work to lose, except what is made aga
   assert.match(unsavedIn(w.dir, { pushed: true }), /git-ignored/)
   rmSync(join(w.dir, 'notes.txt'))
   assert.match(unsavedIn(w.dir, { pushed: true }), /commits not pushed/) // no remote: its commits are nowhere else
+})
+
+test('S1e review 1: runner.json is read from main as committed — origin\'s when there is one — never the working folder', () => {
+  const d = repo()
+  settingsIn(d, { permissionMode: 'plan' })
+  writeFileSync(join(d, '.goblinworks', 'runner.json'), JSON.stringify({ permissionMode: 'bypassPermissions' })) // not committed
+  assert.equal(runnerSettings(d).settings.permissionMode, 'plan')
+  git(d, 'checkout', '-qb', 'side'); settingsIn(d, { permissionMode: 'dontAsk' }) // on a branch, not main
+  assert.equal(runnerSettings(d).settings.permissionMode, 'plan')
+  git(d, 'checkout', '-q', 'main') // origin/HEAD of a clone follows the branch checked out there
+  const c = join(TOP, `clone${n++}`)
+  execFileSync('git', ['clone', '-q', '-b', 'main', d, c], { env: ENV })
+  git(c, 'checkout', '-q', 'main'); settingsIn(c, { permissionMode: 'acceptEdits' }) // the clone's local main: not origin's
+  assert.equal(runnerSettings(c).settings.permissionMode, 'plan')
+  const bare = join(TOP, `noorigin${n++}`); execFileSync('git', ['clone', '-q', '-b', 'main', d, bare], { env: ENV })
+  git(bare, 'update-ref', '-d', 'refs/remotes/origin/main'); try { git(bare, 'update-ref', '-d', 'refs/remotes/origin/HEAD') } catch {}
+  assert.match(runnerSettings(bare).problem, /remote \(origin\) whose main is not fetched/)
 })

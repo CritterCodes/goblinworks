@@ -1,6 +1,6 @@
 // Starting a build session (job 2f): the project's runner settings, the request's worktree, and the session itself.
 //
-// Settings live in the project, in `.goblinworks/runner.json`, chosen by the project's user (DECISIONS 41, 2026-12-10:
+// Settings live in the project, in `.goblinworks/runner.json` as committed on main (read as the harness reads its own), chosen by the project's user (DECISIONS 41, 2026-12-10:
 // "Let the user pick what permission they want to run it in"):
 //   { "permissionMode": "bypassPermissions", "model": "opus", "base": "main",
 //     "identity": { "name": "…", "email": "…" }, "readyList": true }
@@ -16,20 +16,39 @@ import { execFileSync, spawn } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { harnessOf } from '../../harness/src/installed.mjs'
+import { MAIN_REFS } from '../../harness/src/config.mjs'
 
 export const PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan']
 const MODEL = /^[A-Za-z0-9][\w.:\[\]-]{0,79}$/
 const BRANCH = /^(?!.*\.\.)(?!.*\/\/)(?!\/)(?!.*\/$)(?!.*\.lock$)[\w./-]{1,100}$/
 
-/** The project's runner settings: { settings } or { problem } (said plainly; the runner builds nothing for it). */
+/**
+ * A file as the last commit on the project's main has it — the harness's rule for its settings (harness/src/config.mjs):
+ * origin's main when the project has a remote named origin (never a local main a session can move), else the local
+ * main. { text, ref } or { problem }; { missing, ref } when main has no such file.
+ */
+export function fromMain(repo, path) {
+  let listed
+  try { listed = git(repo, 'for-each-ref', '--format=%(refname) %(objectname)', ...MAIN_REFS) } catch (e) { return { problem: `git could not read ${repo} (${String(e.stderr || e.message).trim().split('\n')[0]})` } }
+  const refs = new Map(listed.split('\n').filter(Boolean).map((l) => l.split(' ')))
+  const ref = MAIN_REFS.find((r) => refs.get(r))
+  if (!ref) return { problem: `${repo} has no main branch yet (${MAIN_REFS.join(', ')}).` }
+  if (ref.startsWith('refs/heads/') && gitOk(repo, 'config', '--get', 'remote.origin.url')) return { problem: `${repo} has a remote (origin) whose main is not fetched here: run \`git fetch origin && git remote set-head origin -a\` in it.` }
+  if (!gitOk(repo, 'cat-file', '-e', `${ref}:${path}`)) return { missing: true, ref }
+  try { return { text: git(repo, 'cat-file', 'blob', `${ref}:${path}`), ref } } catch (e) { return { problem: `${path} on ${ref} could not be read (${String(e.message).split('\n')[0]})` } }
+}
+
+/**
+ * The project's runner settings, from `.goblinworks/runner.json` on main (review 1, 2026-12-10: never the working folder,
+ * which a session can edit): { settings } or { problem } (said plainly; the runner builds nothing for it).
+ */
 export function runnerSettings(repo) {
-  const file = join(repo, '.goblinworks', 'runner.json')
+  const file = '.goblinworks/runner.json'
+  const got = fromMain(repo, file)
+  if (got.problem) return { problem: got.problem }
+  if (got.missing) return { problem: `There is no ${file} on main (${got.ref}): the project's user picks how its build sessions run (at least "permissionMode": one of ${PERMISSION_MODES.join(', ')}), and commits it.` }
   let v
-  try { v = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, '')) } catch (e) {
-    return { problem: e.code === 'ENOENT'
-      ? `${file} is missing: the project's user picks how its build sessions run (at least "permissionMode": one of ${PERMISSION_MODES.join(', ')}).`
-      : `${file} is not valid JSON (${e.message}).` }
-  }
+  try { v = JSON.parse(got.text.replace(/^\ufeff/, '')) } catch (e) { return { problem: `${file} on main is not valid JSON (${e.message}).` } }
   if (!v || typeof v !== 'object' || Array.isArray(v)) return { problem: `${file} must hold one JSON object.` }
   if (!PERMISSION_MODES.includes(v.permissionMode)) return { problem: `${file}: "permissionMode" must be one of ${PERMISSION_MODES.join(', ')} — the project's user picks it.` }
   if (v.model !== undefined && (typeof v.model !== 'string' || !MODEL.test(v.model))) return { problem: `${file}: "model" is a model's name or alias (e.g. opus).` }

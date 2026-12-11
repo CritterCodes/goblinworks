@@ -136,6 +136,9 @@ export class RequestStore {
     return structuredClone([...open, ...shipped].sort((a, b) => b.n - a.n))
   }
 
+  /** The request filed under `key` (S1e: a ready-list row's words), in any state, or null. */
+  byKey(key) { this.#open(); const r = this.data.requests.find((x) => x.key === key); return r ? structuredClone(r) : null }
+
   /** What a runner acts on: filed (to build) and shipping (the owner said ship it), oldest first. */
   queue() {
     this.#open()
@@ -146,19 +149,22 @@ export class RequestStore {
    * Files a request: `words` what to build, `byName` who asked, `via` how it came (voice, phone, a runner…). `key`: filed
    * once ever under it; `openKey`: one request at a time that is not shipped or withdrawn (S1e: a ready-list row, so two
    * runners never file one row twice — conflict names the request that has it). The storage-backed store keeps the same
-   * two rules atomically (an insert keyed by each, its duplicate the conflict).
+   * two rules atomically (README: the reservation design). `waiting`: filed already stopped for the owner, with these
+   * words (a ready-list row that names an open question, S1e review 1) — no runner can claim it until it is sent back.
    */
-  file({ words, byName, via = null, key = null, openKey = null }) {
+  file({ words, byName, via = null, key = null, openKey = null, waiting = null }) {
     const by = text(byName, MAX_NAME, 'Who asked')
     const said = text(words, MAX_WORDS, 'What to build')
     const how = via === null || via === undefined || via === '' ? null : text(via, MAX_NAME, 'How it came')
     for (const [k, v] of [['key', key], ['openKey', openKey]]) if (v !== null && (typeof v !== 'string' || !KEY.test(v))) fail('invalid', `${k}: letters, digits and . _ : - (up to 128).`)
+    const wait = waiting === null || waiting === undefined ? null : text(waiting, MAX_UPDATE_WORDS, 'What it waits on')
     return this.#transact(() => {
       const had = key !== null && this.data.requests.find((x) => x.key === key)
       const open = openKey !== null && this.data.requests.find((x) => x.openKey === openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
       if (had || open) { const x = had || open; fail('conflict', `It is filed already: request ${x.n} (${word(x.state)}).`) }
       const at = iso(this.now())
       const r = { id: `req_${randomBytes(6).toString('hex')}`, n: this.data.next, byName: by, words: said, via: how, key, openKey, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
+      if (wait) { r.stop = stopWhen(null, { for: 'owner', why: 'waiting' }, wait, at); r.state = 'blocked'; r.updates.push({ at, state: 'blocked', words: wait }) }
       this.data.requests.push(r)
       this.data.next++
       return r
@@ -248,12 +254,14 @@ export class RequestStore {
    * A stopped or ready request built again fresh (a stuck pull request, a session ended by usage): back to filed with why.
    * Only from blocked — and then only the runner's own stop — or ready; the owner's question and a wait are never moved.
    */
-  refile(ref, { words } = {}) {
+  refile(ref, { words, questionClosed = false } = {}) {
     const said = text(words, MAX_UPDATE_WORDS, 'Why it is built again')
     return this.#transact(() => {
       const r = this.#find(ref)
       if (r.state !== 'blocked' && r.state !== 'ready') fail('conflict', `It is ${word(r.state)}: only a stuck or ready one is built again.`)
-      if (r.state === 'blocked' && stopFor(r) !== 'runner') fail('conflict', 'It is stopped for an answer or another job, not by the runner: it is left as it is.')
+      // questionClosed (the hub, having read main): a ready-list row filed stopped on an open question, now closed
+      const rowWait = questionClosed === true && r.state === 'blocked' && r.stop?.for === 'owner' && r.stop?.why === 'waiting' && typeof r.openKey === 'string'
+      if (r.state === 'blocked' && !rowWait && stopFor(r) !== 'runner') fail('conflict', 'It is stopped for an answer or another job, not by the runner: it is left as it is.')
       this.#move(r, 'filed', said)
       return r
     })

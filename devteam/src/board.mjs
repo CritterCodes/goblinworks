@@ -77,7 +77,7 @@ const cache = new Map()      // dir → { commit, board, at }
 const reading = new Map()    // dir → the read in flight, shared by everyone who asks meanwhile
 
 /**
- * The board of the project checked out at `dir`: { ref, commit, settings, questions (open and parked), closed,
+ * The board of the project checked out at `dir`: { ref, commit, settings, questions (open and parked), closed, readyText,
  * recorded (a Set of answer ids whose marker is in the docs on main), problems (the register's own) }. Reads of one
  * folder at once share one read; `fresh`: give a board read this many ms ago again.
  */
@@ -112,6 +112,8 @@ async function boardAt(dir, ref, commit) {
   if (reg === null) fail('missing', `The project keeps no questions register on main: ${settings.register} is not there (the docs kit's \`docs init\` makes one).`)
   const open = parseRegister(reg)
   const closedText = await fileAt(settings.closed, 'the closed questions')
+  let readyText = null // the ready list as main has it (S1e: the hub files a runner's row from it, never from the runner's words)
+  try { readyText = await fileAt(settings.ready, 'the ready list') } catch { readyText = null }
   const closed = closedText === null ? { questions: [], problems: [{ line: 1, message: `${settings.closed} is not on main` }] } : parseClosed(closedText)
 
   // the markers in the docs: Markdown files under the docs root, read as prose
@@ -126,7 +128,7 @@ async function boardAt(dir, ref, commit) {
   for (const text of texts.values()) for (const m of proseOf(text).matchAll(MARK)) recorded.add(m[1])
   const qid = (q) => /^Q[1-9]\d*$/.test(q.id)
   return {
-    ref, commit, settings, recorded,
+    ref, commit, settings, recorded, readyText,
     questions: open.questions.filter(qid),
     closed: closed.questions.filter(qid),
     problems: [...open.problems.map((p) => ({ file: settings.register, ...p })), ...closed.problems.map((p) => ({ file: settings.closed, ...p }))],

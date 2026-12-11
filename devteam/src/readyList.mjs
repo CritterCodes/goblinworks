@@ -6,9 +6,8 @@
 // and one request per row at a time (store.mjs `file`), so two runners on two machines never take the same row, and a row
 // edited later is a new job. A row that names an open or parked question (Q<n>) waits on it: a session never answers an
 // open question (docs/README.md), so the runner files it stopped for the owner, saying which (runner.mjs).
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { parseReady, GIT_ENV } from '../../harness/src/docs.mjs'
+import { parseReady } from '../../harness/src/docs.mjs'
 import { readBoard } from './board.mjs'
 
 const ROW_ID = /^[A-Za-z0-9][\w.-]{0,31}$/
@@ -40,21 +39,21 @@ export function readyWords(row, file, commit) {
   return `Ready-list job ${row.id} (${file} on main at ${String(commit).slice(0, 12)}): ${row.job}\n\nGoal: ${row.goal || '—'}\nDecided: ${row.decided || '—'}`
 }
 
-const show = (dir, spec) => new Promise((resolve, reject) => {
-  execFile('git', ['--no-optional-locks', '--no-replace-objects', 'cat-file', 'blob', spec], { cwd: dir, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 << 20, env: { ...GIT_ENV(), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } },
-    (e, out) => (e ? (e.code === 128 && !e.killed ? resolve(null) : reject(new Error(`git could not read ${spec}: ${String(e.message).split('\n')[0]}`))) : resolve(out)))
-})
-
 /**
- * The ready list of the project checked out at `dir`, from main: { file, commit, rows, problems }, or { problem } when
- * there is none to read (no main, no register, no ready list) — said, never read as an empty list.
+ * The ready list of the project checked out at `dir`, from main (the board's read, board.mjs): { file, commit, rows,
+ * problems }, or { problem } when there is none to read (no main, no register, no ready list) — said, never read as an
+ * empty list.
  */
 export async function readReady(dir) {
   let board
   try { board = await readBoard(dir) } catch (e) { return { problem: e.message } }
+  return readyFromBoard(board)
+}
+
+/** The same from a board already read (readBoard's view). */
+export function readyFromBoard(board) {
   const file = board.settings.ready
-  const text = await show(dir, `${board.commit}:${file}`)
-  if (text === null) return { problem: `There is no ready list on main (${file}).` }
-  const { rows, problems } = readyRows(text, board.questions)
+  if (typeof board.readyText !== 'string') return { problem: `There is no ready list on main (${file}).` }
+  const { rows, problems } = readyRows(board.readyText, board.questions)
   return { file, commit: board.commit, rows, problems }
 }

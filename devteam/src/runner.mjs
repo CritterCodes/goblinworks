@@ -13,30 +13,32 @@
 //   tried again every pass.
 // Everything outside — the hub, git, the disk, processes — comes in `hub` and `sys`; bin/runner.mjs gives the real ones.
 //
-// Ready-list rows (S1e): the row is filed through the hub with its key (the hub files a key once, one open request per
-// row), then claimed like any request (the claim's compare-and-set), so two runners on two machines never take the same
-// row. The session marks the row in its own pull request. A row naming an open question is filed and stopped for the
-// owner, saying which; once the register no longer has it open, the runner that holds it sends it back to be built.
+// Ready-list rows (S1e): the runner names a row to the hub, which reads the row from main itself, files its words with
+// its keys (a set of words once, one open request per row) and answers; the runner then claims it like any request (the
+// claim's compare-and-set), so two runners on two machines never take the same row. A row naming an open question is
+// filed by the hub already stopped for the owner; once main has the question closed, any runner names the row again and
+// the hub sends it back. The session marks the row in its own pull request. Before a ready-row session starts, the
+// runner reads the row on main again: one that now names an open question, or is no longer ready, is not built.
 import { join } from 'node:path'
 import { readState, writeState } from '../../harness/src/state.mjs'
 import { branchOf, pickedUpOn } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
 import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES } from './runnerRules.mjs'
 import { afterSession } from './afterSession.mjs'
-import { readyWords } from './readyList.mjs'
 
 const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
-const READY_FILE = /^Ready-list job \S+ \(([A-Za-z0-9._/-]{1,200}) on main\b/
+/** A hub answer that told it: 200, or 409 (it had moved on — the answer wanted), or 404 (it is gone). Else a throw: kept and tried again. */
+const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !== 404) throw new Error(`the hub answered ${r?.status}${r?.error ? ` (${r.error})` : ''}`); return r }
 
 /**
  * `o`: { machine, projects: [{ name, dir }], stateDir, hubUrl, reportCommand, maxSessions = 1, env = process.env,
  *        hub, sys, now = () => new Date(), log }
  * hub (as this machine's runner): queue(p), list(p), claim(p, n) → { status, request?, sessionToken? },
- *   report(p, id, body) → { status }, tidy(p, { usagePaused }), file(p, body) → { status, request? }, refile(p, id, body)
+ *   report(p, id, body) → { status }, tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? } (api.mjs)
  * sys: freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
  *   trees(root) → [{ project, n }], runnerSettings(dir), identity(dir, settings) → { name, email } | { problem },
  *   worktreeFor(o), startSession(o) → child, procStart(pid) → its start (text) or null when gone, logAt(file) → ms,
- *   stop(pid), readyList(dir) → { file, commit, rows } | { problem }, sessionDeps(project, job, log) → afterSession's
+ *   stop(pid, start) — the session and every process under it, each only while it is still the same process, readyList(dir) → { file, commit, rows } | { problem }, sessionDeps(project, job, log) → afterSession's
  *   deps less hub, pause and now
  */
 export function createRunner(o) {
@@ -68,7 +70,7 @@ export function createRunner(o) {
     try {
       const r = await afterSession(f.job, f.code, {
         ...sys.sessionDeps(f.project, f.job, f.log),
-        hub: { report: (rid, body) => hub.report(f.project, rid, body) },
+        hub: { report: async (rid, body) => told(await hub.report(f.project, rid, body)) },
         pause: async (until) => pause(until),
         now,
       }, f.words ? { said: f.words } : { stopped: f.stopped ?? null })
@@ -102,20 +104,29 @@ export function createRunner(o) {
   /** Starts request `r`'s session. Anything failing after the claim hands the request back — never left working. */
   async function launch(project, r, sessionToken) {
     const p = projects.find((x) => x.name === project)
-    const block = (words, stop) => hub.report(project, r.id, { state: 'blocked', words, stop, onlyFrom: ['working'] })
+    const block = async (words, stop) => told(await hub.report(project, r.id, { state: 'blocked', words, stop, onlyFrom: ['working'] }))
     try {
       const got = sys.runnerSettings(p.dir)
       if (got.problem) { await block(`The runner cannot build it: ${got.problem}`, { for: 'owner', why: 'other' }); return false }
       const who = sys.identity(p.dir, got.settings)
       if (who.problem) { await block(`The runner cannot build it: ${who.problem}`, { for: 'owner', why: 'other' }); return false }
+      let ready = null
+      if (typeof r.openKey === 'string' && r.openKey.startsWith('ready:')) { // a ready-list row: read again from main before it is built
+        const id = r.openKey.slice(6)
+        const list = await sys.readyList(p.dir)
+        if (list.problem) { await block(`The runner could not read the ready list on main: ${list.problem}`, { for: 'runner', why: 'ended' }); return false }
+        const onMain = list.rows.find((x) => x.id === id)
+        if (!onMain) { await block(`Row ${id} is no longer a ready row on main (${list.file}); it is not built.`, { for: 'owner', why: 'other' }); return false }
+        if (onMain.needs.length) { await block(`Ready-list row ${id} names ${onMain.needs.join(', ')}, open in the questions register; a build session never answers an open question. It is built once ${onMain.needs.length > 1 ? 'they are' : 'it is'} closed.`, { for: 'owner', why: 'waiting' }); return false }
+        if (r.key && onMain.key !== r.key) { await block(`Row ${id} was edited on main since it was filed; the runner files the new words.`, { for: 'runner', why: 'other' }); return false }
+        ready = { row: id, file: list.file }
+      }
       const today = now()
       const job = { id: r.id, n: r.n, branch: branchOf(r.n, today), base: got.settings.base, words: r.words }
       let wt
       try { wt = sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project) }) } catch (e) {
         await block(`The runner could not make its worktree: ${e.message}`, { for: 'runner', why: 'other' }); return false
       }
-      const row = typeof r.openKey === 'string' && r.openKey.startsWith('ready:') ? r.openKey.slice(6) : null
-      const ready = row ? { row, file: READY_FILE.exec(r.words)?.[1] ?? 'docs/READY.md' } : null
       const logFile = join(stateDir, 'logs', project, `request-${r.n}-${today.toISOString().replace(/[:.]/g, '-')}.log`)
       const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today, ready, identity: { name: who.name, email: who.email } })
       const env = sessionEnv(o.env ?? process.env, { requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity: { name: who.name, email: who.email } })
@@ -149,7 +160,7 @@ export function createRunner(o) {
       if (!why) continue
       s.stopping = why
       log(`request ${s.n} in ${s.project}: ${why} — the runner stops its session`)
-      sys.stop(s.pid)
+      sys.stop(s.pid, s.start)
     }
   }
 
@@ -173,7 +184,7 @@ export function createRunner(o) {
     }
   }
 
-  /** The next ready-list row of project `p` that nobody has filed: filed, claimed and started — or stopped on a question. */
+  /** The next ready-list row of project `p` that nobody has filed: named to the hub (which files it from main), claimed, started. */
   async function fromReady(p, list) {
     let got
     try { got = await sys.readyList(p.dir) } catch (e) { got = { problem: e.message } }
@@ -182,27 +193,20 @@ export function createRunner(o) {
     for (const row of got.rows) {
       const held = open.get(row.openKey)
       if (held) {
-        // the runner stopped it on an open question that is closed now: back to be built (by the runner that holds it)
-        if (held.state === 'blocked' && held.stop?.for === 'owner' && held.stop?.why === 'waiting' && held.key === row.key && !row.needs.length && held.claim?.machine === machine) {
-          const b = await hub.report(p.name, held.id, { state: 'blocked', words: 'The question it waited on is closed in the register.', stop: { for: 'runner', why: 'other' }, onlyFrom: ['blocked'] })
-          if (b.status === 200) { const f = await hub.refile(p.name, held.id, { words: `Ready-list row ${row.id}: the question it waited on is closed; it goes back to be built.` }); log(`${p.name}: ready-list row ${row.id} (request ${held.n}) — its question is closed: ${f.status === 200 ? 'refiled' : `refiling answered ${f.status}`}`) }
-        }
-        continue
-      }
-      if (taken.has(row.key)) continue
-      const f = await hub.file(p.name, { words: readyWords(row, got.file, got.commit), key: row.key, openKey: row.openKey })
-      if (f.status === 409) { taken.add(row.key); continue } // filed already, by this runner or another
-      if (f.status !== 201) { log(`${p.name}: filing ready-list row ${row.id} answered ${f.status}${f.error ? ` (${f.error})` : ''}`); return null }
-      log(`${p.name}: ready-list row ${row.id} filed as request ${f.request.n}`)
+        // only two reasons to name a held row again — the hub checks both on main: its question closed, or its words edited while it waits
+        const questionClosed = held.key === row.key && held.state === 'blocked' && held.stop?.for === 'owner' && held.stop?.why === 'waiting' && !row.needs.length
+        const edited = held.key !== row.key && (held.state === 'blocked' || held.state === 'filed')
+        if (!questionClosed && !edited) continue
+      } else if (taken.has(row.key)) continue
+      const f = await hub.fileRow(p.name, row.id)
+      if (f.status === 409) { if (!held) taken.add(row.key); continue } // filed already, by this runner or another
+      if (f.status === 200) { log(`${p.name}: ready-list row ${row.id} (request ${f.request?.n}) — its question is closed: back to be built`); continue }
+      if (f.status !== 201) { log(`${p.name}: naming ready-list row ${row.id} answered ${f.status}${f.error ? ` (${f.error})` : ''}`); return null }
+      log(`${p.name}: ready-list row ${row.id} filed as request ${f.request.n}${f.replaced ? ` (replacing ${f.replaced}, its words edited)` : ''}`)
+      if (f.request.state !== 'filed') { log(`${p.name}: ready-list row ${row.id} (request ${f.request.n}) waits on ${row.needs.join(', ') || 'an open question'}`); continue }
       const c = await hub.claim(p.name, f.request.n)
       if (c.status === 409) continue // another runner took it
       if (c.status !== 200) { log(`${p.name}: claiming request ${f.request.n} answered ${c.status}`); return null }
-      if (row.needs.length) {
-        const qs = row.needs.join(', ')
-        await hub.report(p.name, c.request.id, { state: 'blocked', words: `Ready-list row ${row.id} names ${qs}, open in the questions register; a build session never answers an open question. It is built once ${row.needs.length > 1 ? 'they are' : 'it is'} closed.`, stop: { for: 'owner', why: 'waiting' }, onlyFrom: ['working'] })
-        log(`${p.name}: ready-list row ${row.id} (request ${f.request.n}) waits on ${qs}`)
-        continue
-      }
       if (await launch(p.name, c.request, c.sessionToken)) return { did: 'started', project: p.name, n: f.request.n, row: row.id }
     }
     return null
@@ -274,8 +278,8 @@ export function createRunner(o) {
       const jobOf = (a) => ({ id: a.id, n: a.n, branch: branchOf(a.n, new Date(a.claim?.at ?? a.updatedAt)), base, words: a.words })
       for (const a of plan.adopt) { const rec = here.find((s) => s.pid === a.pid); watch(p.name, rec.job ?? jobOf(a), rec); done.adopted.push(a.n) }
       for (const s of plan.stop) {
-        sys.stop(s.pid)
         const rec = here.find((x) => x.pid === s.pid)
+        sys.stop(s.pid, rec?.start ?? null)
         if (rec) { delete mem.sessions[rec.id]; save() }
         if (s.id && !s.again) { mem.finishing[s.id] = { project: p.name, job: rec?.job ?? jobOf(s), code: null, log: rec?.log ?? null, stopped: 'it ran past eight hours from before the runner restarted' }; await settle(s.id) }
         done.stopped.push(s.n)

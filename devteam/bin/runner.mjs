@@ -19,6 +19,7 @@ import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn } fro
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
 import { prBodyFile } from '../src/session.mjs'
 import { readReady } from '../src/readyList.mjs'
+import { stopTree, startOf } from '../src/procTree.mjs'
 
 const say = (m) => process.stderr.write(`[goblinworks runner] ${m}\n`)
 const quit = (m) => { say(m); process.exit(2) }
@@ -55,8 +56,8 @@ const hub = {
   list: async (p) => ok(await call('GET', `${P(p)}/requests`)).requests,
   claim: (p, n) => call('POST', `${P(p)}/requests/${n}/claim`, {}),
   report: (p, id, body) => call('POST', `${P(p)}/requests/${id}/report`, body),
-  file: (p, body) => call('POST', `${P(p)}/requests`, body),
-  refile: (p, id, body) => call('POST', `${P(p)}/requests/${id}/refile`, body),
+  // a ready-list row, named by its id: the hub reads its words from main (api.mjs fileRow)
+  fileRow: (p, row) => call('POST', `${P(p)}/requests`, { row }),
   tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused })),
 }
 
@@ -64,13 +65,14 @@ const hub = {
 const run = (cwd, cmd, args, timeout = 60_000) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] }); return r.status === 0 ? r.stdout.trim() : null }
 const TICKS = 100
 const fetchedAt = new Map()
-const bootMs = (() => { try { return Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))[1]) * 1000 } catch { return null } })()
-
-/** When the process `pid` started (clock ticks since boot, as text), or null when there is none: with the pid, it names one process. */
-function procStart(pid) {
-  if (!Number.isSafeInteger(pid) || pid < 1) return null
-  try { const st = readFileSync(`/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2).split(' ')[19] ?? null } catch { return null }
+/** origin fetched at most every five minutes: the runner's settings and the ready list are read from origin's main. */
+function fetchSoon(dir) {
+  const t = Date.now()
+  if (t - (fetchedAt.get(dir) ?? 0) < 5 * 60_000) return
+  fetchedAt.set(dir, t)
+  if (run(dir, 'git', ['remote', 'get-url', 'origin']) !== null) run(dir, 'git', ['fetch', '-q', 'origin'], 120_000)
 }
+const bootMs = (() => { try { return Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))[1]) * 1000 } catch { return null } })()
 
 /** Per worktree, whether any process works in it (a worktree in use is never cleared). Sessions themselves are the runner's records. */
 function liveSessions(root) {
@@ -125,18 +127,15 @@ const sys = {
     say(`cleared ${f.name} for disk`)
   },
   trees: (root) => projects.flatMap((p) => { try { return readdirSync(join(root, p.name)).map((x) => /^request-(\d+)$/.exec(x)).filter(Boolean).map((m) => ({ project: p.name, n: Number(m[1]) })) } catch { return [] } }),
-  runnerSettings, worktreeFor,
+  runnerSettings: (dir) => { fetchSoon(dir); return runnerSettings(dir) }, // from origin's main: fetched now and then
+  worktreeFor,
   identity: (dir, settings) => gitIdentity(dir, settings),
-  procStart,
+  procStart: startOf,
   logAt: (file) => { try { return file ? statSync(file).mtimeMs : 0 } catch { return 0 } },
-  readyList: async (dir) => {
-    // origin's main, fetched at most every five minutes (the ready list is read from main, as the board reads it)
-    const t = Date.now()
-    if (t - (fetchedAt.get(dir) ?? 0) > 5 * 60_000) { fetchedAt.set(dir, t); if (run(dir, 'git', ['remote', 'get-url', 'origin']) !== null) run(dir, 'git', ['fetch', '-q', 'origin'], 120_000) }
-    return readReady(dir)
-  },
+  readyList: async (dir) => { fetchSoon(dir); return readReady(dir) },
   startSession: (o) => { mkdirSync(dirname(o.log), { recursive: true }); mkdirSync(join(stateDir, 'bodies'), { recursive: true }); return startSession(o) },
-  stop: (pid) => { try { process.kill(-pid, 'SIGTERM') } catch { /* gone */ } setTimeout(() => { try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ } }, 15_000).unref() },
+  // the session and every process under it, each process group, each only while still the same process (src/procTree.mjs)
+  stop: (pid, start) => { stopTree(pid, start).then((r) => { if (!r.stopped) say(`process ${pid} was already gone (or is another process now): nothing stopped`) }, (e) => say(`stopping ${pid}: ${e.message}`)) },
   sessionDeps: (project, job, log) => {
     const repo = projects.find((p) => p.name === project).dir
     return {

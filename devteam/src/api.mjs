@@ -5,7 +5,7 @@
 //   GET  /requests/queue              filed and shipping, oldest first   owner, runner
 //   GET  /requests/<id or n>          one                           owner, filer, runner, its session
 //   POST /requests                    file one {words, byName?, via?}    owner, filer (a filer files as itself)
-//                                     a ready-list row {words, key, openKey}   runner (S1e: the row filed once)
+//                                     a ready-list row {row}: its words from main   runner (S1e: the row filed once)
 //   POST /requests/<ref>/claim        take a filed one; answers its session token   runner (as its own machine)
 //   POST /requests/<ref>/report       {state: working|blocked|ready, words, commit?, stop?, onlyFrom?}   owner, runner, its session
 //   POST /requests/<ref>/ship         ready → shipping              owner
@@ -31,11 +31,12 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { checkSessionToken, sessionToken, validProject } from './tokens.mjs'
 import { recordsPrompt } from './records.mjs'
 import { RequestError } from './store.mjs'
+import { readyFromBoard, readyWords } from './readyList.mjs'
 
 const STATUS = { invalid: 400, missing: 404, forbidden: 403, conflict: 409, broken: 503, locked: 503, closed: 503 }
 const BODY_LIMIT = 64 * 1024
 const REPORT_STATES = ['working', 'blocked', 'ready']
-const READY_KEY = /^ready:([A-Za-z0-9][\w.-]{0,31}):[0-9a-f]{12}$/
+const ROW_ID = /^[A-Za-z0-9][\w.-]{0,31}$/
 const DEDUP_MS = 10 * 60_000, DEDUP_MAX = 2000
 // writes per caller: 120 a minute; a filer's new requests: 30 an hour (a runaway program, not a person, hits these)
 const WRITES = { per: 60_000, max: 120 }, READS = { per: 60_000, max: 600 }, FILES = { per: 3_600_000, max: 30 }
@@ -106,6 +107,55 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
   const only = (who, roles, what) => { if (!roles.includes(who.role)) no(403, `${what} is not for ${who.role === 'session' ? 'a build session' : `a ${who.role} token`}.`) }
   const refOf = (s) => (/^\d{1,9}$/.test(s) ? Number(s) : /^req_[0-9a-f]{12}$/.test(s) ? s : no(400, 'A request: its number or its id.'))
 
+  /**
+   * S1e (review 1): a runner names only a row of the project's ready list. The hub reads that list from main itself (the
+   * board's read), takes the row's words and keys from there, and refuses a row that is not ready on main — a runner token
+   * never chooses what a session builds. A row naming an open question is filed already stopped for the owner. A row
+   * already filed: 409 — unless its question has closed (sent back to be built, by any runner) or its words were edited on
+   * main while the old request waits unbuilt (the old one withdrawn, saying why, and the new words filed).
+   */
+  async function fileRow(project, store, who, body) {
+    if (body.row === undefined) no(403, 'A runner files only ready-list rows: { row }.')
+    if (Object.keys(body).some((k) => k !== 'row')) no(400, 'A runner names only the row: { row }. Its words come from main.')
+    if (typeof body.row !== 'string' || !ROW_ID.test(body.row)) no(400, 'row: the ready-list row\'s id (R5).')
+    if (tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty rows in an hour from this runner; the rest wait an hour.')
+    let board
+    try { board = boardFor(project) } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
+    if (!board) no(404, `The hub reads no docs for ${project}: it has no ready list.`)
+    let view
+    try { view = await board.read() } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e }
+    const ready = readyFromBoard(view)
+    if (ready.problem) no(404, ready.problem)
+    const row = ready.rows.find((x) => x.id === body.row) ?? no(404, `${body.row} is not a ready row on main (${ready.file}).`)
+    const name = `the ready list (${row.id})`
+    const fileIt = () => store.file({
+      words: readyWords(row, ready.file, ready.commit), byName: name, via: `runner:${who.machine}`, key: row.key, openKey: row.openKey,
+      waiting: row.needs.length ? `Ready-list row ${row.id} names ${row.needs.join(', ')}, open in the questions register; a build session never answers an open question. It is built once ${row.needs.length > 1 ? 'they are' : 'it is'} closed.` : null,
+    })
+    // from here to the answer nothing waits: two runners' calls cannot interleave in the store
+    const held = store.list().find((x) => x.openKey === row.openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
+    if (held && held.key === row.key) {
+      if (held.state === 'blocked' && held.stop?.for === 'owner' && held.stop?.why === 'waiting' && !row.needs.length) {
+        const r = store.refile(held.id, { words: `The question row ${row.id} waited on is closed on main; it goes back to be built.`, questionClosed: true })
+        log(`request #${r.n} in ${project}: ready-list row ${row.id}'s question closed — refiled by the runner on ${who.machine}`)
+        return [200, { request: r, did: 'refiled' }]
+      }
+      no(409, `It is filed already: request ${held.n}.`)
+    }
+    if (held) { // the row's words changed on main
+      if (held.state !== 'blocked' && held.state !== 'filed') no(409, `Row ${row.id} was edited on main, but request ${held.n} is being built or done; the edit waits for it.`)
+      const had = store.byKey(row.key)
+      if (had) no(409, `It is filed already: request ${had.n}.`)
+      store.withdraw(held.id, { by: name, words: `Its row ${row.id} was edited on main; the new words are filed as the next request.` })
+      const r = fileIt()
+      log(`request #${r.n} filed in ${project} from edited ready-list row ${row.id} (replacing #${held.n}) by the runner on ${who.machine}`)
+      return [201, { request: r, replaced: held.n }]
+    }
+    const r = fileIt()
+    log(`request #${r.n} filed in ${project} from ready-list row ${row.id} by the runner on ${who.machine}${r.state === 'blocked' ? ', stopped on an open question' : ''}`)
+    return [201, { request: r }]
+  }
+
   async function route(req, res, url, project, rest) {
     const who = caller(req, project)
     const write = req.method === 'POST'
@@ -128,16 +178,8 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       if (req.method === 'GET') { only(who, ['owner', 'filer', 'runner'], 'The list'); return [200, { requests: store.list() }] }
       if (write) {
         only(who, ['owner', 'filer', 'runner'], 'Filing')
-        if (who.role !== 'runner' && (body.key !== undefined || body.openKey !== undefined)) no(400, 'key and openKey are a ready-list row\'s, which only a runner files.')
-        if (who.role === 'runner') {
-          // S1e: a runner files only a row of a project's ready list, keyed so the row is filed once (the store's rule)
-          if (body.key === undefined) no(403, 'A runner files only ready-list rows (with their key).')
-          const k = typeof body.key === 'string' ? READY_KEY.exec(body.key) : null
-          if (!k || body.openKey !== `ready:${k[1]}`) no(400, 'key: ready:<row>:<12 hex>, and openKey: ready:<row>.')
-          const r = store.file({ words: body.words, byName: `the ready list (${k[1]})`, via: `runner:${who.machine}`, key: body.key, openKey: body.openKey })
-          log(`request #${r.n} filed in ${project} from ready-list row ${k[1]} by the runner on ${who.machine}`)
-          return [201, { request: r }]
-        }
+        if (who.role !== 'runner' && ['key', 'openKey', 'row', 'waiting'].some((k) => body[k] !== undefined)) no(400, 'A ready-list row is filed only by a runner.')
+        if (who.role === 'runner') return await fileRow(project, store, who, body)
         if (who.role === 'filer' && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
         const r = who.role === 'owner'
           ? store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null })
