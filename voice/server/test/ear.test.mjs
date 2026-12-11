@@ -114,6 +114,19 @@ test('shaping twice changes nothing (the Stop hook shapes, then the hub)', () =>
   }
 })
 
+test('review: ordinary words, numbers and signs are never taken for paths, tags, versions or ids', () => {
+  assert.equal(forEar('Pick red/green/blue/yellow'), 'Pick red green blue yellow.')
+  assert.equal(forEar('Built with React/Next.js and Express/Node.js.'), 'Built with React Next.js and Express Node.js.')
+  assert.equal(forEar('See docs/DECISIONS.md now.'), 'See DECISIONS.md in docs now.')
+  assert.equal(forEar('If x<y and y>z then stop.'), 'If x<y and y>z then stop.')
+  assert.equal(forEar('Line one<br>line two'), 'Line one line two.')
+  assert.equal(forEar('The V8 engine is fast.'), 'The V8 engine is fast.')
+  assert.equal(forEar('Meet on 12.11.2026 at 192.168.1.10.'), 'Meet on 12.11.2026 at 192.168.1.10.')
+  assert.equal(forEar('Done (a001850, 3b2c1d0).'), 'Done.')
+  assert.equal(forEar('The colour #ffaa0011 is set.'), 'The colour #ffaa0011 is set.')
+  assert.equal(forEar('a <-> b'), 'A and b.')
+})
+
 test('empty or code-only text', () => {
   assert.equal(forEar(''), '')
   assert.equal(forEar('   \n  '), '')

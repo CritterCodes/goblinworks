@@ -113,10 +113,11 @@ class Speaker(
         tts.setSpeechRate(prefs.speechRate)
         val want = prefs.ttsVoice
         if (want == voiceSet) return
-        voiceSet = want
         val v = if (want.isEmpty()) null else runCatching { tts.voices?.firstOrNull { it.name == want } }.getOrNull()
-        // gone (uninstalled, another engine) or the default: the phone's own voice for its language
-        if (v == null || tts.setVoice(v) != TextToSpeech.SUCCESS) tts.language = Locale.getDefault()
+        if (v != null && tts.setVoice(v) == TextToSpeech.SUCCESS) { voiceSet = want; return }
+        // the default, or not there now (uninstalled, not listed yet): the phone's own voice; tried again next answer
+        tts.language = Locale.getDefault()
+        if (want.isEmpty()) voiceSet = want
     }
 
     /**

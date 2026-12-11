@@ -60,7 +60,7 @@ fun VoiceSettings(settings: Settings) {
     }
     val sample = {
         tts.value?.let { e ->
-            val v = e.voices?.firstOrNull { it.name == voice }
+            val v = runCatching { e.voices?.firstOrNull { it.name == voice } }.getOrNull()   // some engines throw here
             if (v == null || e.setVoice(v) != TextToSpeech.SUCCESS) e.language = Locale.getDefault()
             e.setSpeechRate(rate)
             e.speak("Fixed. The tests pass, and the new app is on your phone.", TextToSpeech.QUEUE_FLUSH, null, "sample")

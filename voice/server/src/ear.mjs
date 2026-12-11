@@ -39,7 +39,7 @@ export function siteName(url) {
 const ID_NOUNS = new Set(['commit', 'commits', 'session', 'id', 'sha', 'hash', 'message', 'run', 'build', 'item', 'row',
   'uuid', 'branch', 'tag', 'job', 'request', 'issue', 'conversation'])
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
-const HASH = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g
+const HASH = /(?<!#)\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g
 
 function dropId(said) {
   return (m, ...rest) => {
@@ -60,11 +60,12 @@ function sayPath(m) {
   const segs = p.split('/').filter(s => s && s !== '~' && s !== '.' && s !== '..')
   if (!segs.length) return m
   const last = segs[segs.length - 1]
-  const file = !dir && /\.[A-Za-z0-9]{1,6}$/.test(last)
+  // a file: an extension, and folders in lower case ("React/Next.js" is two names, not a file)
+  const file = !dir && /\.[A-Za-z0-9]{1,6}$/.test(last) && segs.slice(0, -1).every(x => !/^[A-Z]/.test(x))
   let said
-  if (segs.length === 2 && !absolute && !file && !dir) said = segs.join(' ')
-  else if (file) said = absolute || segs.length < 2 ? last : `${last} in ${segs.slice(0, Math.min(2, segs.length - 1)).join(' ')}`
-  else said = absolute ? `the ${last} folder` : segs.slice(0, 3).join(' ')
+  if (file) said = absolute || segs.length < 2 ? last : `${last} in ${segs.slice(0, Math.min(2, segs.length - 1)).join(' ')}`
+  else if (absolute) said = `the ${last} folder`
+  else said = segs.join(' ')                                           // red/green/blue, voice/server/test: every word
   return said + tail
 }
 
@@ -73,7 +74,8 @@ function inline(s) {
   let t = String(s)
   t = t.replace(/\\([\\`*_{}[\]()#+.!|>~-])/g, '$1')                          // markdown escapes
   t = t.replace(/<(https?:\/\/[^>\s]+)>/g, '$1')                               // autolinks
-  t = t.replace(/<\/?[a-zA-Z][^>]*>/g, ' ')                                     // html tags
+  // html tags, known ones only ("x<y and y>z" is not a tag)
+  t = t.replace(/<\/?(?:br|p|div|span|details|summary|sub|sup|b|i|u|em|strong|code|pre|kbd|img|a|ul|ol|li|table|tr|td|th|hr|h[1-6]|blockquote)\b[^<>]*>/gi, ' ')
   t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')                               // images: their alt text
   t = t.replace(/\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')               // links: their label
   t = t.replace(/`([^`]+)`/g, (m, c) => {
@@ -91,19 +93,23 @@ function inline(s) {
   t = t.replace(/\bvs\b\.?(?=\s)/g, 'versus').replace(/\bapprox\b\.?(?=\s)/gi, 'about')
   t = t.replace(/(^|\s)w\/o(?=\s)/g, '$1without').replace(/(^|\s)w\/(?=\s)/g, '$1with')
   t = t.replace(/\bPRs\b/g, 'pull requests').replace(/\bPR\b/g, 'pull request')
-  t = t.replace(/\s*(?:→|->|=>|⇒)\s*/g, ' to ').replace(/\s+&\s+/g, ' and ').replace(/~(?=\d)/g, 'about ')
+  t = t.replace(/\s*(?:<->|↔)\s*/g, ' and ').replace(/\s*(?:→|->|=>|⇒)\s*/g, ' to ').replace(/\s+&\s+/g, ' and ').replace(/~(?=\d)/g, 'about ')
   t = t.replace(/(\d)\s*[–—]\s*(\d)/g, '$1 to $2').replace(/\s*[—–]\s*/g, ', ')
   // links, ids, paths, versions
   t = t.replace(/\bhttps?:\/\/[^\s<>()]*[^\s<>().,;:!?'"]/g, u => siteName(u))
   t = t.replace(/\b[0-9a-f]{7,40}\.{2,3}[0-9a-f]{7,40}\b/g, 'commits')
-  t = t.replace(UUID, dropId('an id')).replace(HASH, dropId('a commit')).replace(/\((?:a commit|an id|commits)\)/g, '')
+  t = t.replace(UUID, dropId('an id')).replace(HASH, dropId('a commit')).replace(/\(\s*(?:(?:a commit|an id|commits)\s*,?\s*)+\)/g, '')
   t = t.replace(/(\w\s*)#(\d+)\b/g, '$1$2').replace(/(^|\s)#(\d+)\b/g, '$1number $2')
   t = t.replace(/(?<![\w/:.@-])(?:~|\.{1,2})?\/?(?:[\w@.+-]+\/)+[\w@.+-]*(?::\d+(?::\d+)?)?/g, sayPath)
   // "Version" at a sentence's start, so it still starts one
   const version = (m, at, all) => /^\s*$|[.!?]\s+$/.test(all.slice(0, at)) || /^V/.test(m) ? 'Version ' : 'version '
-  t = t.replace(/(version\s+)?\b[vV]?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?\b/gi, (m, said, a, b, c, d, at, all) =>
-    (said || /^v/i.test(m) ? version(m, at, all) : '') + [a, b, c, d].filter(x => x !== undefined).join(' point '))
-  t = t.replace(/(version\s+)?\bv(\d+)(?:\.(\d+))?\b/gi, (m, said, a, b, at, all) => `${version(m, at, all)}${a}${b !== undefined ? ` point ${b}` : ''}`)
+  // a.b.c is a version when it says so ("v", "version") or looks like one: not a date (12.11.2026) or an address
+  t = t.replace(/(version\s+)?\b[vV]?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?\b/gi, (m, said, a, b, c, d, at, all) => {
+    const named = said || /^v/i.test(m)
+    if (!named && (d !== undefined || a.length > 2 || b.length > 3 || c.length > 3)) return m
+    return (named ? version(m, at, all) : '') + [a, b, c, d].filter(x => x !== undefined).join(' point ')
+  })
+  t = t.replace(/([Vv]ersion\s+)?\bv(\d+)(?:\.(\d+))?\b(?![A-Za-z])/g, (m, said, a, b, at, all) => `${version(m, at, all)}${a}${b !== undefined ? ` point ${b}` : ''}`)
   // tidy
   t = t.replace(/\(\s*\)/g, '').replace(/[|\\]/g, ' ').replace(/\s+/g, ' ')
   t = t.replace(/\s+([.,;:!?])/g, '$1').replace(/([.,;:!?])(?:[,.])+(?=\s|$)/g, '$1').replace(/,\s*\./g, '.')
