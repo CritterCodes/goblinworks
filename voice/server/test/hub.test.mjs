@@ -9,6 +9,7 @@ import { MessageStore } from '../src/store.mjs'
 import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
+import { until, sync, closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
 
@@ -19,7 +20,7 @@ async function setup(names = ['demo', 'goblin'], control = {}) {
   const registry = new Registry(join(dir, 'sessions.json'))
   for (const name of names) registry.add({ name, dir })
   const hub = createHub({ store, registry, control })
-  const srv = await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, uploadsDir })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, uploadsDir }))
   return { store, registry, hub, srv, base: `127.0.0.1:${srv.port}`, uploadsDir }
 }
 
@@ -43,7 +44,6 @@ const bridge = async (base, name, answer = t => `${name} heard ${t}.`) => {
   await ws.opened
   return ws
 }
-const pause = ms => new Promise(r => setTimeout(r, ms))
 
 test('phones and bridges need the token', async () => {
   const { srv, base } = await setup()
@@ -100,7 +100,7 @@ test('words for a session whose bridge is down wait, and arrive when it connects
   const { srv, base } = await setup()
   const p = await phone(base)
   p.send(JSON.stringify({ type: 'say', id: 'w', text: 'still there?' }))
-  await pause(50)
+  await p.next(f => f.type === 'message' && f.id === 'w')
   await bridge(base, 'demo')
   assert.equal((await p.next(f => f.type === 'message' && f.from === 'claude')).speak, 'Demo heard still there?')
   await srv.close()
@@ -132,7 +132,7 @@ test('create and remove go to the hub\'s control; projects and conversations are
   assert.deepEqual((await p.next(f => f.type === 'projects')).list, [{ dir: '/x', conversations: 2 }])
   assert.deepEqual((await p.next(f => f.type === 'conversations')).list, [{ id: 'c1', dir: '/x' }])
   p.send(JSON.stringify({ type: 'remove', session: 'dev' }))
-  await pause(50)
+  await until(() => calls.length === 2, 'the remove')
   assert.deepEqual(calls, [['create', 'dev', '845da2d1-15b2-4a21-b49e-0418515ebed9'], ['remove', 'dev']])
   await srv.close()
 })
@@ -176,7 +176,7 @@ test('a picture from the phone reaches the session as a file Claude can read, an
   const mine = await p.next(f => f.type === 'message' && f.from === 'you')
   assert.equal(mine.text, 'what is this')
   assert.match(mine.images[0], /^\/upload\/demo\/\d+-0\.png$/)
-  await pause(50)
+  await until(() => got.length, 'the delivery')
   assert.equal(got[0].files.length, 1)
   assert.ok(got[0].files[0].startsWith(uploadsDir))
   assert.match(got[0].text, /^what is this\n\n\[Images attached — open them with the Read tool: /)
@@ -245,7 +245,7 @@ test('a reply sent again with the same replyId (a slow ack, a retry) is stored o
   const acks = []
   k.on('message', d => { const j = JSON.parse(d); if (j.type === 'replied') acks.push(j) })
   for (const call of [1, 2]) k.send(JSON.stringify({ type: 'reply', call, replyId: 'toolu_x', args: { speak: 'Once.' } }))
-  await pause(80)
+  await until(() => acks.length === 2, 'both acks')
   assert.equal(store.since(0).filter(m => m.speak === 'Once.').length, 1)
   assert.equal(acks.length, 2)
   assert.equal(acks[1].seq, acks[0].seq)
@@ -304,7 +304,7 @@ test('stop: an interrupt goes to the session\'s control (Escape in its pane) and
   await p.next(f => f.type === 'sessions' && f.list.find(s => s.name === 'goblin')?.state === 'idle')
   hub.setState('demo', 'thinking')
   p.send(JSON.stringify({ type: 'interrupt' }))   // no session named: the active one
-  await pause(50)
+  await until(() => stopped.length === 2, 'the second stop')
   assert.deepEqual(stopped, ['goblin', 'demo'])
   p.send(JSON.stringify({ type: 'interrupt', session: 'nope' }))
   assert.match((await p.next(f => f.type === 'error')).error, /no session/i)
@@ -316,7 +316,7 @@ test('stop is ignored for an idle session (two Escapes there open Claude Code\'s
   const { srv, base } = await setup(['demo'], { interrupt: async name => { stopped.push(name); return true } })
   const p = await phone(base)
   p.send(JSON.stringify({ type: 'interrupt', session: 'demo' }))
-  await pause(50)
+  await sync(p)
   assert.deepEqual(stopped, [])
   p.close(); await srv.close()
 })

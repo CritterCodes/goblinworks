@@ -10,6 +10,7 @@ import { MessageStore } from '../src/store.mjs'
 import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
+import { pause, until, sync, closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
 
@@ -21,7 +22,7 @@ async function setup() {
   const registry = new Registry(join(dir, 'sessions.json'))
   registry.add({ name: 'demo', dir })
   const hub = createHub({ store, registry, transcriptOf: name => name === 'demo' ? file : null, followEveryMs: 20 })
-  const srv = await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 }))
   return { store, hub, srv, base: `127.0.0.1:${srv.port}`, file }
 }
 
@@ -45,7 +46,6 @@ const bridge = async base => {
   await ws.opened
   return ws
 }
-const pause = ms => new Promise(r => setTimeout(r, ms))
 const row = (uuid, ...content) => JSON.stringify({ type: 'assistant', uuid, message: { content } }) + '\n'
 const text = t => ({ type: 'text', text: t })
 const claudeSaid = p => p.frames.filter(f => f.type === 'message' && f.from === 'claude')
@@ -55,7 +55,7 @@ async function inCall() {
   const b = await bridge(s.base)
   const p = await phone(s.base)
   p.send(JSON.stringify({ type: 'call', on: true }))
-  await pause(30)
+  await sync(p)
   p.send(JSON.stringify({ type: 'say', id: 'p-1', text: 'check the build' }))
   await b.next(f => f.type === 'deliver')
   return { ...s, b, p }
@@ -139,7 +139,7 @@ test('the Stop hook naming an earlier spoken row (its final row not written yet)
 })
 
 test('talking over Claude: what it goes on writing for the old message is not spoken; the answer to his new one is', async () => {
-  const { srv, p, file } = await inCall()
+  const { srv, p, file, hub } = await inCall()
   appendFileSync(file, row('a1', text('Here is the long plan.')))
   await p.next(f => f.type === 'message' && f.src === 'a1')
   p.send(JSON.stringify({ type: 'say', id: 'p-2', text: 'no wait use the other branch' }))
@@ -147,7 +147,7 @@ test('talking over Claude: what it goes on writing for the old message is not sp
   // Claude Code writes the channel text into a queue-operation row about 40 ms after delivery: not yet his turn.
   appendFileSync(file, JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: '<channel source="goblin-voice" message_id="p-2" call="1">no wait use the other branch</channel>' }) + '\n')
   appendFileSync(file, row('a2', text('Step two of the old plan.')))
-  await pause(80)
+  hub.catchUp('demo')
   appendFileSync(file, JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: '<channel source="goblin-voice" message_id="p-2" call="1">no wait use the other branch</channel>' } }) + '\n')
   appendFileSync(file, row('a3', text('Switching to the other branch.')))
   await p.next(f => f.type === 'message' && f.src === 'a3')
@@ -191,7 +191,7 @@ test('for the ear: a block is shaped as it is spoken, and a reply repeating it i
 test('the call ending stops the following', async () => {
   const { srv, p, file } = await inCall()
   p.send(JSON.stringify({ type: 'call', on: false }))
-  await pause(50)
+  await sync(p)
   appendFileSync(file, row('a1', text('Still working.')))
   await pause(100)
   assert.deepEqual(claudeSaid(p), [])
@@ -205,7 +205,7 @@ test('a call that starts while the session works follows from then on', async ()
   hub.setState('demo', 'thinking')
   appendFileSync(file, row('a0', text('Said before the call.')))
   p.send(JSON.stringify({ type: 'call', on: true }))
-  await pause(50)
+  await sync(p)
   appendFileSync(file, row('a1', text('Said in the call.')))
   await p.next(f => f.type === 'message' && f.src === 'a1')
   assert.deepEqual(claudeSaid(p).map(m => m.src), ['a1'])
@@ -215,17 +215,17 @@ test('a call that starts while the session works follows from then on', async ()
 // Round 2 (2026-12-11): the instant he starts talking over Claude the phone sends {type:'barge'}; what Claude goes on
 // writing for the old message is not spoken from then, even before his words are sent.
 test('a barge mutes the rest of the old turn at once; his words then lift it when they show in the transcript', async () => {
-  const { srv, p, file } = await inCall()
+  const { srv, p, file, hub } = await inCall()
   appendFileSync(file, row('a1', text('Here is the long plan.')))
   await p.next(f => f.type === 'message' && f.src === 'a1')
   p.send(JSON.stringify({ type: 'barge', session: 'demo' }))
-  await pause(30)
+  await sync(p)
   appendFileSync(file, row('a2', text('Step two of the old plan.')))
-  await pause(80)
+  hub.catchUp('demo')
   p.send(JSON.stringify({ type: 'say', id: 'p-2', text: 'use the other branch' }))
   await p.next(f => f.type === 'message' && f.id === 'p-2')
   appendFileSync(file, row('a3', text('Step three of the old plan.')))
-  await pause(80)
+  hub.catchUp('demo')
   appendFileSync(file, JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: '<channel source="goblin-voice" message_id="p-2" call="1">use the other branch</channel>' } }) + '\n')
   appendFileSync(file, row('a4', text('Switching to the other branch.')))
   await p.next(f => f.type === 'message' && f.src === 'a4')
@@ -235,19 +235,19 @@ test('a barge mutes the rest of the old turn at once; his words then lift it whe
 
 // Review of round 2: the phone's new reconnects (a network change, no ack in 5 s) dropped the follow and its mute.
 test('the mute and the wait for his words survive the phone reconnecting', async () => {
-  const { srv, p, file, base } = await inCall()
+  const { srv, p, file, base, hub } = await inCall()
   appendFileSync(file, row('a1', text('Here is the plan.')))
   await p.next(f => f.type === 'message' && f.src === 'a1')
   p.send(JSON.stringify({ type: 'barge', session: 'demo' }))
   p.send(JSON.stringify({ type: 'say', id: 'p-2', text: 'use the other branch' }))
   await p.next(f => f.type === 'message' && f.id === 'p-2')
   p.close()
-  await pause(50)
+  await until(() => !hub.inCall, 'the call to end with the phone')
   const q = await phone(base)
   q.send(JSON.stringify({ type: 'call', on: true }))
-  await pause(50)
+  await sync(q)
   appendFileSync(file, row('a2', text('Step two of the old plan.')))
-  await pause(80)
+  hub.catchUp('demo')
   appendFileSync(file, JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: '<channel source="goblin-voice" message_id="p-2" call="1">use the other branch</channel>' } }) + '\n')
   appendFileSync(file, row('a3', text('Switching.')))
   await q.next(f => f.type === 'message' && f.src === 'a3')
@@ -256,15 +256,15 @@ test('the mute and the wait for his words survive the phone reconnecting', async
 })
 
 test('a barge that heard nothing (on:false) lets the turn be heard again', async () => {
-  const { srv, p, file } = await inCall()
+  const { srv, p, file, hub } = await inCall()
   appendFileSync(file, row('a1', text('Looking.')))
   await p.next(f => f.type === 'message' && f.src === 'a1')
   p.send(JSON.stringify({ type: 'barge', session: 'demo' }))
-  await pause(30)
+  await sync(p)
   appendFileSync(file, row('a2', text('Said while he coughed.')))
-  await pause(80)
+  hub.catchUp('demo')
   p.send(JSON.stringify({ type: 'barge', session: 'demo', on: false }))
-  await pause(30)
+  await sync(p)
   appendFileSync(file, row('a3', text('Found it.')))
   await p.next(f => f.type === 'message' && f.src === 'a3')
   assert.deepEqual(claudeSaid(p).map(m => m.src), ['a1', 'a3'])

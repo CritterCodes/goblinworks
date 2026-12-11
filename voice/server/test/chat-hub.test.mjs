@@ -10,6 +10,7 @@ import { MessageStore } from '../src/store.mjs'
 import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
+import { closeAfter } from './support.mjs'
 import { ChatLog } from '../src/chat.mjs'
 import { memoryAdapter } from '../src/chat-files.mjs'
 import { parseClientFrame } from '../src/protocol.mjs'
@@ -33,7 +34,7 @@ async function setup() {
     history: (name, o) => chat.page(name, o),
     search: (q, o) => chat.search(q, o),
   } })
-  const srv = await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 }))
   return { hub, srv, base: `127.0.0.1:${srv.port}`, file, chat }
 }
 

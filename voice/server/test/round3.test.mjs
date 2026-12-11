@@ -14,10 +14,10 @@ import { startHttp } from '../src/http.mjs'
 import { Outbox } from '../src/outbox.mjs'
 import { ChatLog } from '../src/chat.mjs'
 import { filesAdapter, memoryAdapter } from '../src/chat-files.mjs'
+import { pause, until, sync, closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
 const BASH = { kind: 'approval', tool: 'Bash', detail: 'rm -rf build', match: 'rm -rf build' }
-const pause = ms => new Promise(r => setTimeout(r, ms))
 
 async function setup({ names = ['demo'], ...opts } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'r3-'))
@@ -25,7 +25,7 @@ async function setup({ names = ['demo'], ...opts } = {}) {
   const registry = new Registry(join(dir, 'sessions.json'))
   for (const name of names) registry.add({ name, dir })
   const hub = createHub({ store, registry, outbox: new Outbox(), ...opts })
-  const srv = await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 }))
   return { dir, store, registry, hub, srv, base: `127.0.0.1:${srv.port}` }
 }
 
@@ -135,10 +135,10 @@ test('/health says whether any phone is in a call, so a restart can wait', async
   assert.deepEqual(await (await fetch(`http://${base}/health`)).json(), { ok: true, inCall: false })
   const p = await phone(base)
   p.send(JSON.stringify({ type: 'call', on: true }))
-  await pause(30)
+  await sync(p)
   assert.equal((await (await fetch(`http://${base}/health`)).json()).inCall, true)
   p.send(JSON.stringify({ type: 'call', on: false }))
-  await pause(30)
+  await sync(p)
   assert.equal((await (await fetch(`http://${base}/health`)).json()).inCall, false)
   p.close(); await srv.close()
 })
@@ -180,8 +180,7 @@ test('the message store batches its writes, and flush writes at once', async () 
   const first = readFileSync(file, 'utf8')
   for (const t of ['a', 'b', 'c']) s.append({ from: 'you', text: t })
   assert.equal(readFileSync(file, 'utf8'), first, 'not written on every message')
-  await pause(300)
-  assert.equal(JSON.parse(readFileSync(file, 'utf8')).lastSeq, 3)
+  await until(() => JSON.parse(readFileSync(file, 'utf8')).lastSeq === 3, 'the batched write')
   s.append({ from: 'you', text: 'd' })
   s.flush()
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).lastSeq, 4)

@@ -13,16 +13,16 @@ import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
 import { Outbox, SeenIds } from '../src/outbox.mjs'
+import { pause, until, sync, closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
-const pause = ms => new Promise(r => setTimeout(r, ms))
 
 async function setup({ names = ['demo', 'goblin'], dir = mkdtempSync(join(tmpdir(), 'hubr2-')), store = new MessageStore(), ...opts } = {}) {
   const registry = new Registry(join(dir, 'sessions.json'))
   for (const name of names) if (!registry.get(name)) registry.add({ name, dir })
   const outbox = opts.outbox ?? new Outbox({ file: join(dir, 'outbox.json') })
   const hub = createHub({ store, registry, outbox, ...opts })
-  const srv = await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 }))
   return { dir, store, registry, hub, srv, outbox, base: `127.0.0.1:${srv.port}` }
 }
 
@@ -56,8 +56,7 @@ test('1: a bridge that comes up while Claude Code says the session is busy (a hu
   const { srv, base, hub } = await setup({ liveStatus: () => 'busy' })
   assert.equal(hub.stateOf('demo'), 'idle')
   await bridge(base)
-  await pause(30)
-  assert.equal(hub.stateOf('demo'), 'thinking')
+  await until(() => hub.stateOf('demo') === 'thinking', 'thinking')
   await srv.close()
 })
 
@@ -81,9 +80,10 @@ test('1: a bridge dropping while Claude Code says busy keeps thinking; a session
   let t = 0, status = 'busy'
   const { srv, base, hub } = await setup({ now: () => t, liveStatus: () => status })
   const b = await bridge(base)
-  await pause(20)
-  assert.equal(hub.stateOf('demo'), 'thinking')
-  b.close(); await pause(50)
+  await until(() => hub.stateOf('demo') === 'thinking', 'thinking')
+  const p = await phone(base)
+  b.close()
+  await until(() => p.frames.filter(f => f.type === 'sessions').at(-1)?.list.find(s => s.name === 'demo').connected === false, 'the bridge to be gone')
   assert.equal(hub.stateOf('demo'), 'thinking')
   status = null                                                           // Claude Code is gone
   hub.checkStuck(); t = 16_000; hub.checkStuck()
@@ -97,7 +97,7 @@ test('1: in a call, a turn found by the watchdog is followed: Claude is heard as
   let t = 0
   const { srv, base, hub } = await setup({ dir, now: () => t, liveStatus: () => 'busy', transcriptOf: () => file, followEveryMs: 20 })
   const p = await phone(base)
-  p.send(JSON.stringify({ type: 'call', on: true })); await pause(30)
+  p.send(JSON.stringify({ type: 'call', on: true })); await sync(p)
   hub.checkStuck(); t = 5000; hub.checkStuck()
   assert.equal(hub.stateOf('demo'), 'thinking')
   appendFileSync(file, JSON.stringify({ type: 'assistant', uuid: 'a1', message: { content: [{ type: 'text', text: 'Still on the tests.' }] } }) + '\n')
@@ -113,9 +113,9 @@ test('2: words that never got in end "thinking" at once when nothing else is wor
   const { srv, base, hub } = await setup({ now: () => t, liveStatus: () => null })
   await bridge(base, 'demo', { confirm: false })
   const p = await phone(base)
-  say(p, 'u-1', 'hello?'); await p.next(f => f.type === 'ack' && f.id === 'u-1'); await pause(20)
+  say(p, 'u-1', 'hello?'); await p.next(f => f.type === 'ack' && f.id === 'u-1')
   assert.equal(hub.stateOf('demo'), 'thinking')
-  for (const at of [31_000, 62_000, 93_000]) { t = at; hub.checkStuck(); await pause(10) }
+  for (const at of [31_000, 62_000, 93_000]) { t = at; hub.checkStuck() }
   await p.next(f => f.type === 'announce' && f.kind === 'undelivered')
   assert.equal(hub.stateOf('demo'), 'idle')
   await srv.close()
@@ -126,8 +126,8 @@ test('2: ...but not while Claude Code says the session is busy with an earlier t
   const { srv, base, hub } = await setup({ now: () => t, liveStatus: () => 'busy' })
   await bridge(base, 'demo', { confirm: false })
   const p = await phone(base)
-  say(p, 'u-2', 'and this'); await p.next(f => f.type === 'ack' && f.id === 'u-2'); await pause(20)
-  for (const at of [31_000, 62_000, 93_000]) { t = at; hub.checkStuck(); await pause(10) }
+  say(p, 'u-2', 'and this'); await p.next(f => f.type === 'ack' && f.id === 'u-2')
+  for (const at of [31_000, 62_000, 93_000]) { t = at; hub.checkStuck() }
   await p.next(f => f.type === 'announce' && f.kind === 'undelivered')
   assert.equal(hub.stateOf('demo'), 'thinking')
   await srv.close()
@@ -147,7 +147,7 @@ test('3: a command re-sent after a hub restart is not run again (handled ids are
   assert.ok(existsSync(seenFile))
   const b = await setup({ dir, seen: new SeenIds({ file: seenFile }) })
   const q = await phone(b.base)
-  say(q, 'c-1', 'switch to goblin'); await q.next(f => f.type === 'ack' && f.id === 'c-1'); await pause(20)
+  say(q, 'c-1', 'switch to goblin'); await q.next(f => f.type === 'ack' && f.id === 'c-1'); await sync(q)
   assert.equal(q.frames.some(f => f.type === 'announce' && f.kind === 'switched'), false)
   assert.equal(b.registry.active, 'demo')
   q.close(); await b.srv.close()
@@ -167,9 +167,8 @@ test('4: a newer bridge for the same session closes the older one with "replaced
   const c = await old.closed
   assert.equal(c.code, 4001)
   assert.equal(c.reason, 'replaced')
-  await pause(20)
   const p = await phone(base)
-  assert.equal(p.frames.find(f => f.type === 'sessions').list.find(s => s.name === 'demo').connected, true)
+  await until(() => p.frames.filter(f => f.type === 'sessions').at(-1).list.find(s => s.name === 'demo').connected, 'the newer bridge listed')
   await srv.close()
 })
 
@@ -179,18 +178,20 @@ test('4 (review): an older Claude Code connecting last does not replace the newe
   const fresh = at(2000); await fresh.opened
   const stale = at(1000); await stale.opened
   assert.equal((await stale.closed).code, 4001)
-  await pause(30)
-  assert.equal(fresh.readyState, 1)
   const p = await phone(base)
-  assert.equal(p.frames.find(f => f.type === 'sessions').list.find(s => s.name === 'demo').connected, true)
+  assert.equal(fresh.readyState, 1)
+  await until(() => p.frames.filter(f => f.type === 'sessions').at(-1).list.find(s => s.name === 'demo').connected, 'the newer bridge listed')
   await srv.close()
 })
 
 test('1 (review): with no bridge and Claude Code gone, waiting words do not hold "thinking" on', async () => {
   let t = 0, status = 'busy'
   const { srv, base, hub, outbox } = await setup({ now: () => t, liveStatus: () => status })
-  const b = await bridge(base); await pause(20)
-  b.close(); await pause(50)
+  const b = await bridge(base)
+  await until(() => hub.stateOf('demo') === 'thinking', 'thinking')
+  const p = await phone(base)
+  b.close()
+  await until(() => p.frames.filter(f => f.type === 'sessions').at(-1)?.list.find(s => s.name === 'demo').connected === false, 'the bridge to be gone')
   outbox.add('demo', { id: 'z-1', text: 'still there?' })
   status = null
   hub.checkStuck(); t = 16_000; hub.checkStuck()
@@ -203,8 +204,8 @@ test('2 (review): "Couldn\'t deliver" leaves a turn on while Claude Code is mid-
   const { srv, base, hub } = await setup({ now: () => t, liveStatus: () => 'waiting' })
   await bridge(base, 'demo', { confirm: false })
   const p = await phone(base)
-  say(p, 'u-3', 'and this'); await p.next(f => f.type === 'ack' && f.id === 'u-3'); await pause(20)
-  for (const at of [31_000, 62_000, 93_000]) { t = at; hub.checkStuck(); await pause(10) }
+  say(p, 'u-3', 'and this'); await p.next(f => f.type === 'ack' && f.id === 'u-3')
+  for (const at of [31_000, 62_000, 93_000]) { t = at; hub.checkStuck() }
   await p.next(f => f.type === 'announce' && f.kind === 'undelivered')
   assert.equal(hub.stateOf('demo'), 'thinking')
   await srv.close()
@@ -218,11 +219,15 @@ test('5: words go to a session in order: a later one waits while an earlier one 
   const b = await bridge(base, 'demo', { confirm: false })
   const p = await phone(base)
   say(p, 'o-1', 'first do this'); await p.next(f => f.type === 'ack' && f.id === 'o-1')
-  say(p, 'o-2', 'then that'); await p.next(f => f.type === 'ack' && f.id === 'o-2'); await pause(20)
+  say(p, 'o-2', 'then that'); await p.next(f => f.type === 'ack' && f.id === 'o-2')
+  await until(() => b.delivered.length >= 1, 'the first words')
+  await pause(20)                                                          // (nothing else may follow)
   assert.deepEqual(b.delivered.map(d => d.id), ['o-1'])
-  t = 31_000; hub.checkStuck(); await pause(20)
+  t = 31_000; hub.checkStuck()
+  await until(() => b.delivered.length >= 2, 'the first words sent again')
   assert.deepEqual(b.delivered.map(d => d.id), ['o-1', 'o-1'])            // only the first is sent again
-  b.send(JSON.stringify({ type: 'delivered', id: 'o-1' })); await pause(30)
+  b.send(JSON.stringify({ type: 'delivered', id: 'o-1' }))
+  await until(() => b.delivered.length >= 3, 'the next words')
   assert.deepEqual(b.delivered.map(d => d.id), ['o-1', 'o-1', 'o-2'])
   assert.deepEqual(outbox.of('demo').map(d => d.id), ['o-2'])
   await srv.close()
@@ -232,9 +237,8 @@ test('5: a reconnecting bridge gets only the first waiting words, then the next 
   const { srv, base, outbox } = await setup()
   outbox.add('demo', { id: 'w-1', text: 'one' }); outbox.add('demo', { id: 'w-2', text: 'two' })
   const b = await bridge(base)                                            // confirms each
-  await pause(60)
+  await until(() => !outbox.has('demo'), 'both confirmed')
   assert.deepEqual(b.delivered.map(d => d.id), ['w-1', 'w-2'])
-  assert.equal(outbox.has('demo'), false)
   await srv.close()
 })
 
@@ -247,7 +251,7 @@ async function inCall({ phones = 1 } = {}) {
   const b = await bridge(s.base)
   const ps = []
   for (let i = 0; i < phones; i++) ps.push(await phone(s.base))
-  ps[0].send(JSON.stringify({ type: 'call', on: true })); await pause(30)
+  ps[0].send(JSON.stringify({ type: 'call', on: true })); await sync(ps[0])
   say(ps[0], 'p-1', 'fix both bugs'); await b.next(f => f.type === 'deliver')
   return { ...s, b, p: ps[0], q: ps[1], file }
 }
@@ -266,10 +270,10 @@ test('6: the same short words twice in one turn, in two rows, are spoken twice',
 })
 
 test('6: words said by the Stop hook or a reply still silence the one row that repeats them, not later ones', async () => {
-  const { srv, p, file, b } = await inCall()
+  const { srv, p, file, b, hub } = await inCall()
   b.send(JSON.stringify({ type: 'reply', call: 1, replyId: 'r-1', args: { speak: 'On it.' } }))
   await p.next(f => f.type === 'message' && f.src === 'r-1')
-  appendFileSync(file, row('a1', 'On it.')); await pause(80)
+  appendFileSync(file, row('a1', 'On it.')); hub.catchUp('demo')
   appendFileSync(file, tool('a2') + row('a3', 'On it.'))
   await p.next(f => f.type === 'message' && f.src === 'a3')
   assert.equal(p.frames.some(f => f.type === 'message' && f.src === 'a1'), false)
@@ -292,16 +296,15 @@ test('7: talking over Claude, the old turn ending first does not flash idle', as
   await p.next(f => f.type === 'message' && f.src === 'e1')
   const m0 = p.frames.length
   say(p, 'p-2', 'just the server part'); await p.next(f => f.type === 'ack' && f.id === 'p-2')
-  appendFileSync(file, row('e2', 'The diff touches the hub and the app.')); await pause(60)
+  appendFileSync(file, row('e2', 'The diff touches the hub and the app.'))     // (the notice reads it first itself)
   hub.notice({ speak: 'The diff touches the hub and the app.', from: 'claude', session: 'demo' })   // the old turn ends
-  await pause(30)
   assert.equal(hub.stateOf('demo'), 'thinking')
   appendFileSync(file, JSON.stringify({ type: 'user', uuid: 'u2', message: { content: '<channel source="goblin-voice" message_id="p-2" call="1">just the server part</channel>' } }) + '\n')
   appendFileSync(file, row('e3', 'The server part adds the outbox.'))
   await p.next(f => f.type === 'message' && f.src === 'e3')
   hub.notice({ speak: 'The server part adds the outbox.', from: 'claude', session: 'demo' })
   assert.equal(hub.stateOf('demo'), 'idle')
-  await pause(30)
+  await sync(p)
   assert.deepEqual(statuses(p, m0), ['idle'])                             // no idle before the new turn's end
   await srv.close()
 })

@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, chmodSync, readdirSync, mkdirSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { usageCommand, recordSample, weekOf, buildFrame, labelOf, UsageMonitor } from '../src/usage.mjs'
+import { closeAfter } from './support.mjs'
 
 const utcDay = ts => new Date(ts).toISOString().slice(0, 10)
 const T = s => Date.parse(s)
@@ -187,7 +188,7 @@ async function hubWith(usage) {
   const { startHttp } = await import('../src/http.mjs')
   const store = new MessageStore()
   const hub = createHub({ store, registry: new Registry(join(mkdtempSync(join(tmpdir(), 'usage-hub-')), 's.json')), ...(usage ? { usage } : {}) })
-  const srv = await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, ...(usage ? { usage } : {}) })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, ...(usage ? { usage } : {}) }))
   const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws`, { headers: { authorization: `Bearer ${TOKEN}` } })
   const frames = []
   ws.on('message', d => frames.push(JSON.parse(d)))

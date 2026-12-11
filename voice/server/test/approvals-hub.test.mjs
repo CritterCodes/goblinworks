@@ -10,6 +10,7 @@ import { MessageStore } from '../src/store.mjs'
 import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
+import { pause, closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
 const fixture = n => readFileSync(new URL(`./fixtures/${n}.txt`, import.meta.url), 'utf8')
@@ -28,7 +29,7 @@ async function setup({ pane = fixture('pane-bash') } = {}) {
     keys: async (name, keys) => { sent.push([name, ...keys]); return true },
   }
   const hub = createHub({ store, registry, control, now: () => t.now })
-  const srv = await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 }))
   return { hub, srv, base: `127.0.0.1:${srv.port}`, sent, t }
 }
 
@@ -46,7 +47,6 @@ function open(url, headers) {
 }
 const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); ws.frames.length = 0; return ws }  // only what comes after
 const post = (base, body) => fetch(`http://${base}/state`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
-const pause = ms => new Promise(r => setTimeout(r, ms))
 const promptOf = (frame, name = 'demo') => frame.list.find(s => s.name === name)?.prompt ?? null
 const lastSessions = p => [...p.frames].reverse().find(f => f.type === 'sessions')
 

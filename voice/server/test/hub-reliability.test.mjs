@@ -10,17 +10,17 @@ import { MessageStore } from '../src/store.mjs'
 import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
+import { pause, until, sync, closeAfter } from './support.mjs'
 import { Outbox } from '../src/outbox.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
-const pause = ms => new Promise(r => setTimeout(r, ms))
 
 async function setup({ names = ['demo', 'goblin'], dir = mkdtempSync(join(tmpdir(), 'hubr-')), store = new MessageStore(), ...opts } = {}) {
   const registry = new Registry(join(dir, 'sessions.json'))
   for (const name of names) if (!registry.get(name)) registry.add({ name, dir })
   const outbox = opts.outbox ?? new Outbox({ file: join(dir, 'outbox.json') })
   const hub = createHub({ store, registry, outbox, ...opts })
-  const srv = await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: opts.port ?? 0 })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: opts.port ?? 0 }))
   return { dir, store, registry, hub, srv, outbox, base: `127.0.0.1:${srv.port}` }
 }
 
@@ -73,16 +73,19 @@ test('item 2: a delivery not confirmed by the bridge is sent again when it recon
   const p = await phone(base)
   const lost = await bridge(base, 'demo', { confirm: false })
   p.send(JSON.stringify({ type: 'say', id: 'p-3', text: 'first' }))
-  await pause(50)
+  await until(() => lost.delivered.length, 'the first send')
   assert.equal(lost.delivered.length, 1)
   assert.deepEqual(outbox.of('demo').map(d => d.id), ['p-3'])
-  lost.close(); await pause(50)
+  const gone = () => p.frames.filter(f => f.type === 'sessions').at(-1)?.list.find(s => s.name === 'demo').connected === false
+  lost.close(); await until(gone, 'the bridge to be gone')
   const b = await bridge(base, 'demo')
-  await pause(50)
+  await until(() => !outbox.has('demo'), 'the words confirmed')
   assert.deepEqual(b.delivered.map(d => d.id), ['p-3'])
-  assert.deepEqual(outbox.of('demo'), [])
-  b.close(); await pause(50)
-  const again = await bridge(base, 'demo'); await pause(50)
+  const n = p.frames.length
+  b.close(); await until(() => p.frames.slice(n).some(f => f.type === 'sessions' && !f.list.find(s => s.name === 'demo').connected), 'the bridge to be gone')
+  const again = await bridge(base, 'demo')
+  await until(() => p.frames.filter(f => f.type === 'sessions').at(-1).list.find(s => s.name === 'demo').connected, 'the bridge up')
+  await pause(30)                                                          // (nothing may come)
   assert.deepEqual(again.delivered, [])
   p.close(); await srv.close()
 })
@@ -105,11 +108,10 @@ test('item 3: a reply mid-turn does not end "thinking"; the Stop hook does; a br
   await p.next(f => f.type === 'sessions' && f.list.find(s => s.name === 'demo').state === 'thinking')
   b.send(JSON.stringify({ type: 'reply', call: 1, args: { speak: 'On it.', in_reply_to: 'p-5' } }))
   await p.next(f => f.type === 'message' && f.from === 'claude')
-  await pause(30)
+  await sync(p)
   assert.equal(stateOf(p, 'demo'), 'thinking')
   hub.notice({ speak: 'Done.', from: 'claude', session: 'demo' })
-  await pause(30)
-  assert.equal(stateOf(p, 'demo'), 'idle')
+  await until(() => stateOf(p, 'demo') === 'idle', 'idle')
   hub.setState('demo', 'thinking')
   b.close()
   await p.next(f => f.type === 'sessions' && f.list.find(s => s.name === 'demo').state === 'idle' && !f.list.find(s => s.name === 'demo').connected)
@@ -152,7 +154,7 @@ test('item 4: a reply sent again with the same replyId is stored and shown once'
   assert.equal(r1.seq, r2.seq)
   assert.equal(r2.replyId, 'r-abc')
   assert.equal(store.messages.filter(m => m.from === 'claude').length, 1)
-  await pause(30)
+  await sync(p)
   assert.equal(p.frames.filter(f => f.type === 'message' && f.from === 'claude').length, 1)
   p.close(); await srv.close()
 })
@@ -174,7 +176,8 @@ test('item 10: words waiting for a session survive a hub restart', async () => {
   await p.next(f => f.type === 'announce' && f.kind === 'queued')
   p.close(); await one.srv.close()
   const two = await setup({ dir })                     // a new hub, the same state folder
-  const b = await bridge(two.base, 'demo'); await pause(50)
+  const b = await bridge(two.base, 'demo')
+  await until(() => !two.outbox.has('demo'), 'the kept words confirmed')
   assert.deepEqual(b.delivered.map(d => [d.id, d.text]), [['p-6', 'remember me']])
   await two.srv.close()
 })
@@ -185,7 +188,7 @@ test('item 11: the same words sent again (same id) are not stored or delivered t
   const p = await phone(base)
   p.send(JSON.stringify({ type: 'say', id: 'p-7', text: 'once' }))
   p.send(JSON.stringify({ type: 'say', id: 'p-7', text: 'once' }))
-  await pause(80)
+  await sync(p); await until(() => b.delivered.length, 'the delivery'); await pause(20)
   assert.equal(store.messages.filter(m => m.from === 'you').length, 1)
   assert.equal(b.delivered.length, 1)
   assert.ok(p.frames.filter(f => f.type === 'message' && f.id === 'p-7').length >= 1)  // echoed, so the phone stops re-sending
@@ -197,9 +200,10 @@ test('item 11: a phone that stops answering pings is dropped, so "delivered to N
   const live = await phone(base)
   const dead = await phone(base, { autoPong: false })
   assert.equal(hub.clients, 2)
-  hub.pingPhones(); await pause(50)
-  hub.pingPhones(); await pause(50)
-  assert.equal(hub.clients, 1)
+  // the live phone pongs before it sees the first answer; the second question follows that pong, so the hub has it
+  hub.pingPhones(); await sync(live); await sync(live)
+  hub.pingPhones()
+  await until(() => hub.clients === 1, 'the deaf phone dropped')
   live.close(); dead.terminate(); await srv.close()
 })
 
@@ -217,7 +221,7 @@ test('review: every say is acked by id, commands included; a command sent again 
   const switches = p.frames.filter(f => f.type === 'announce' && f.kind === 'switched').length
   p.send(JSON.stringify({ type: 'say', id: 'c-2', text: 'go back' }))          // re-sent after a reconnect
   await p.next(f => f.type === 'ack' && f.id === 'c-2' && p.frames.filter(g => g.type === 'ack' && g.id === 'c-2').length === 2)
-  await pause(30)
+  await sync(p)
   assert.equal(registry.active, 'demo')
   assert.equal(p.frames.filter(f => f.type === 'announce' && f.kind === 'switched').length, switches)
   p.send(JSON.stringify({ type: 'say', id: 'w-1', text: 'plain words' }))
@@ -232,7 +236,7 @@ test('merge: typed words are acked and kept once too, and never read as a comman
   const typed = JSON.stringify({ type: 'say', id: 't-1', text: 'go back', typed: true })
   p.send(typed); p.send(typed)
   await p.next(f => f.type === 'ack' && f.id === 't-1' && p.frames.filter(g => g.type === 'ack' && g.id === 't-1').length === 2)
-  await pause(30)
+  await until(() => b.delivered.length, 'the delivery'); await pause(20)
   assert.equal(store.messages.filter(m => m.id === 't-1').length, 1)
   assert.deepEqual(b.delivered.map(d => d.text), ['go back'])
   assert.equal(registry.active, 'demo')
@@ -245,7 +249,8 @@ test('review: words that name their session go there, not to whichever session i
   const p = await phone(base)
   assert.equal(registry.active, 'demo')
   p.send(JSON.stringify({ type: 'say', id: 's-1', text: 'for goblin', session: 'goblin' }))
-  await p.next(f => f.type === 'ack' && f.id === 's-1'); await pause(30)
+  await p.next(f => f.type === 'ack' && f.id === 's-1')
+  await until(() => g.delivered.length, 'the delivery to goblin'); await pause(20)
   assert.deepEqual(g.delivered.map(x => x.id), ['s-1'])
   assert.deepEqual(d.delivered, [])
   assert.equal(p.frames.find(f => f.type === 'message' && f.id === 's-1').session, 'goblin')
@@ -272,11 +277,10 @@ test('review: an unconfirmed delivery is sent again every 30 s, three times; the
   const b = await bridge(base, 'demo', { confirm: false })
   const p = await phone(base)
   p.send(JSON.stringify({ type: 'say', id: 'r-1', text: 'hello?' }))
-  await p.next(f => f.type === 'ack' && f.id === 'r-1'); await pause(30)
-  assert.equal(b.delivered.length, 1)
+  await p.next(f => f.type === 'ack' && f.id === 'r-1')
+  await until(() => b.delivered.length === 1, 'the first send')
   t = 10_000; hub.checkStuck(); await pause(20); assert.equal(b.delivered.length, 1)       // not yet
-  for (const at of [31_000, 62_000]) { t = at; hub.checkStuck(); await pause(20) }
-  assert.equal(b.delivered.length, 3)
+  for (const [i, at] of [31_000, 62_000].entries()) { t = at; hub.checkStuck(); await until(() => b.delivered.length === 2 + i, `send ${2 + i}`) }
   t = 93_000; hub.checkStuck(); await pause(20)
   assert.equal(b.delivered.length, 3)                                                    // three tries in all
   assert.equal(outbox.has('demo'), false)
@@ -304,8 +308,9 @@ test('review: a bridge that reconnects with words it had already put in does not
   const p = await phone(base)
   const ws = open(`ws://${base}/bridge`, { authorization: `Bearer ${TOKEN}`, 'x-goblin-session': 'demo', 'x-goblin-receipts': '1' })
   ws.on('message', d => { const j = JSON.parse(d); if (j.type === 'deliver') ws.send(JSON.stringify({ type: 'delivered', id: j.id, again: true })) })
-  await ws.opened; await pause(50)
-  assert.equal(outbox.has('demo'), false)
+  await ws.opened
+  await until(() => !outbox.has('demo'), 'the words confirmed')
+  await sync(p)
   assert.notEqual(stateOf(p, 'demo'), 'thinking')
   p.close(); await srv.close()
 })

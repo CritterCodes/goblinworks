@@ -15,6 +15,16 @@ export async function until(pred, what = 'a condition', ms = 5000) {
   }
 }
 
+/**
+ * Every frame a phone sent before this has been handled by the hub (its frames are handled in order): a `usage?`
+ * round trip, which changes nothing. Waits on the phone's `frames` list.
+ */
+export async function sync(p) {
+  const n = p.frames.length
+  p.send(JSON.stringify({ type: 'usage?' }))
+  await until(() => p.frames.slice(n).some(f => f.type === 'usage'), 'the hub to catch up')
+}
+
 const open = new Set()
 /** Closed after the test, whatever happened in it (closing twice is harmless). */
 export function closeAfter(srv) { open.add(srv); return srv }

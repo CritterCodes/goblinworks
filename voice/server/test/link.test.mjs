@@ -5,8 +5,7 @@ import assert from 'node:assert/strict'
 import { WebSocketServer } from 'ws'
 import { hubLink } from '../src/link.mjs'
 import { Backoff } from '../src/backoff.mjs'
-
-const pause = ms => new Promise(r => setTimeout(r, ms))
+import { pause, until, closeAfter } from './support.mjs'
 
 /** A fake hub on `port` (0: any): records what the bridge sends; `answer` decides how it answers a reply. */
 async function fakeHub(port = 0, answer = j => ({ type: 'replied', call: j.call, replyId: j.replyId, seq: 7, phones: 1 })) {
@@ -17,8 +16,8 @@ async function fakeHub(port = 0, answer = j => ({ type: 'replied', call: j.call,
     conns.push(ws); headers.push(req.headers)
     ws.on('message', d => { const j = JSON.parse(d); got.push(j); if (j.type === 'reply') { const a = answer(j); if (a) ws.send(JSON.stringify(a)) } })
   })
-  const connected = async (n = 1) => { while (conns.length < n) await pause(10) }
-  return { wss, got, conns, headers, connected, port: wss.address().port, close: () => new Promise(r => { for (const c of wss.clients) c.terminate(); wss.close(r) }) }
+  const connected = (n = 1) => until(() => conns.length >= n, `${n} connection(s)`)
+  return closeAfter({ wss, got, conns, headers, connected, port: wss.address().port, close: () => new Promise(r => { for (const c of wss.clients) c.terminate(); wss.close(() => r()) }) })
 }
 
 const link = (port, deliver = async () => true) => hubLink({ url: `ws://127.0.0.1:${port}/bridge`, headers: { 'x-goblin-session': 'demo' },
@@ -32,7 +31,7 @@ test('each message goes into the session once and is confirmed; one sent again i
   assert.equal(hub.headers[0]['x-goblin-receipts'], '1')
   hub.conns[0].send(JSON.stringify({ type: 'deliver', id: 'm1', text: 'hello' }))
   hub.conns[0].send(JSON.stringify({ type: 'deliver', id: 'm1', text: 'hello' }))
-  await pause(50)
+  await until(() => hub.got.filter(j => j.type === 'delivered').length === 2, 'both receipts')
   assert.deepEqual(put, ['m1'])
   assert.deepEqual(hub.got.filter(j => j.type === 'delivered').map(j => [j.id, !!j.again]), [['m1', false], ['m1', true]])   // the second: already in (review, 2026-12-11)
   l.stop(); await hub.close()
@@ -55,12 +54,12 @@ test('a reply while the hub is away is kept, said to be kept, and sent when it i
   const r = await l.reply({ speak: 'Build passed.' })
   assert.equal(r.queued, 'down')
   const hub = await fakeHub(port)
-  await hub.connected(); await pause(50)
+  await hub.connected(); await until(() => hub.got.some(j => j.type === 'reply'), 'the kept reply')
   const sent = hub.got.filter(j => j.type === 'reply')
   assert.equal(sent.length, 1)
   assert.equal(sent[0].args.speak, 'Build passed.')
   assert.ok(sent[0].replyId)
-  hub.conns[0].terminate(); await hub.connected(2); await pause(50)
+  hub.conns[0].terminate(); await hub.connected(2); await pause(50)                // (nothing may come)
   assert.equal(hub.got.filter(j => j.type === 'reply').length, 1)          // confirmed: not sent again
   l.stop(); await hub.close()
 })
@@ -73,9 +72,9 @@ test('a reply the hub was too slow to confirm is sent again after a reconnect, w
   const r = await l.reply({ speak: 'Deployed.' })
   assert.equal(r.queued, 'slow')
   silent = false
-  hub.conns[0].terminate(); await hub.connected(2); await pause(50)
+  hub.conns[0].terminate(); await hub.connected(2)
+  await until(() => hub.got.filter(j => j.type === 'reply').length === 2, 'the reply sent again')
   const sent = hub.got.filter(j => j.type === 'reply')
-  assert.equal(sent.length, 2)
   assert.equal(sent[0].replyId, sent[1].replyId)
   const ok = await l.reply({ speak: 'And done.' }, 'toolu_abc')                   // Claude Code's tool-use id, when given
   assert.deepEqual([ok.seq, ok.phones], [9, 0])
@@ -90,7 +89,8 @@ test('replaced by a newer bridge for the same session (close 4001), the link sto
     backoff: new Backoff({ initialMs: 20, maxMs: 40 }), log: m => logged.push(m) })
   l.connect(); await hub.connected()
   hub.conns[0].close(4001, 'replaced')
-  await pause(200)
+  await until(() => logged.some(m => /replaced/.test(m)), 'the link to say replaced')
+  await pause(200)                                                           // (no reconnect may come)
   assert.equal(hub.conns.length, 1)                                          // no reconnect
   assert.equal(l.connected, false)
   assert.ok(logged.some(m => /replaced/.test(m)), logged.join(' | '))

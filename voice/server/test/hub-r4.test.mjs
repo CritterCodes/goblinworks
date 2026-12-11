@@ -13,7 +13,7 @@ import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
 import { Outbox, SavedPrompts } from '../src/outbox.mjs'
-import { pause, until, closeAfter } from './support.mjs'
+import { pause, until, sync, closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
 const fixture = n => readFileSync(new URL(`./fixtures/${n}.txt`, import.meta.url), 'utf8')
@@ -164,18 +164,18 @@ async function inCall() {
 
 test('3: a reply that comes while he talks over Claude is shown, marked said, and not spoken; nor is its row later', async () => {
   const { hub, p, file } = await inCall()
-  p.send(JSON.stringify({ type: 'barge', on: true })); await pause(20)
+  p.send(JSON.stringify({ type: 'barge', on: true })); await sync(p)
   hub.reply('demo', { speak: 'Twelve pass, one fails.' }, 'toolu_g3')
   const m = await p.next(f => f.type === 'message' && f.src === 'toolu_g3')
   assert.equal(m.said, true, 'not spoken over him')
   appendFileSync(file, row('gr3', 'Twelve pass, one fails.'))
-  await pause(80)
+  hub.catchUp('demo'); await sync(p)
   assert.ok(!p.frames.some(f => f.type === 'message' && f.src === 'gr3' && !f.said), 'its row is not spoken either')
 })
 
 test('3: the Stop hook\'s answer after he talked over Claude (his words not in yet) is shown, marked said, not spoken', async () => {
   const { hub, p } = await inCall()
-  p.send(JSON.stringify({ type: 'barge', on: true })); await pause(20)
+  p.send(JSON.stringify({ type: 'barge', on: true })); await sync(p)
   say(p, 'g-2', 'no tell me about the watchdog'); await p.next(f => f.type === 'ack' && f.id === 'g-2')
   hub.notice({ speak: 'In short, it retries three times.', from: 'claude', session: 'demo' })
   const m = await p.next(f => f.type === 'message' && f.from === 'claude' && /retries/.test(f.speak))
