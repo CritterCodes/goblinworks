@@ -100,6 +100,8 @@ class VoiceService : Service() {
             },
             onDown = { reason ->
                 catchingUp = true
+                // Whatever was on its way is not coming: let the buttons work again.
+                AppState.projectBusy.value = false; AppState.starting.value = null; AppState.historyEarlierLoading.value = false
                 feed(Input.Connection(false))
                 status("Offline: $reason")
             },
@@ -134,11 +136,17 @@ class VoiceService : Service() {
 
     // ---- what the screen can ask for ----
 
-    /** Typed in the app's composer: goes to the active session like speech. */
-    fun sendText(text: String) {
+    /**
+     * Typed in the app's composer: goes to the active session as written (marked typed, so "back" or "goodbye" is never
+     * taken for a voice command). False when it could not be sent: the composer keeps the words.
+     */
+    fun sendText(text: String): Boolean {
         val t = text.trim()
-        if (t.isNotEmpty()) send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t))
+        return t.isNotEmpty() && send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true))
     }
+
+    /** The chat's stop button: the hub stops the session's current turn. */
+    fun interrupt(session: String) = send(Protocol.interrupt(session))
 
     // ---- pause, resume, repeat ----
     /** Set while a resume or repeat is on its way to the speaker: (what, where it starts). */
@@ -172,7 +180,9 @@ class VoiceService : Service() {
     fun switchTo(session: String) = send(Protocol.switchTo(session))
     fun jump() { speaker.stop(); send(Protocol.jump()) }
     fun back() { speaker.stop(); send(Protocol.back()) }
-    fun create(name: String, dir: String, from: String?) = send(Protocol.create(name, dir, from))
+    fun create(name: String, dir: String, from: String?) {
+        if (send(Protocol.create(name, dir, from))) AppState.starting.value = name
+    }
     fun remove(session: String) = send(Protocol.remove(session))
     fun loadProjects() = send(Protocol.projects())
     fun loadProject(dir: String) = send(Protocol.project(dir))
@@ -183,15 +193,26 @@ class VoiceService : Service() {
 
     /** Ask for a session's real conversation; done again (once things settle) whenever it changes. */
     fun loadHistory(session: String) {
-        if (AppState.historyOf.value != session) { AppState.history.clear(); AppState.historyOf.value = session; AppState.historyLoading.value = true }
+        if (AppState.historyOf.value != session) {
+            AppState.history.clear(); AppState.historyOf.value = session; AppState.historyLoading.value = true
+            AppState.historyMore.value = false; AppState.historyEarlierLoading.value = false; AppState.historyPrepended.intValue = 0
+        }
         main.removeCallbacks(historyAgain)
         send(Protocol.history(session))
+    }
+    /** Scrolled to the top of the chat: the page before the oldest item shown. */
+    fun loadEarlier(session: String) {
+        if (AppState.historyEarlierLoading.value || !AppState.historyMore.value || AppState.historyOf.value != session) return
+        val before = AppState.history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() } ?: return
+        if (send(Protocol.history(session, before = before, limit = 60))) AppState.historyEarlierLoading.value = true
     }
     private val historyAgain = Runnable { AppState.active.value?.let { loadHistory(it) } }
     private fun historySoon() { main.removeCallbacks(historyAgain); main.postDelayed(historyAgain, 1500) }
 
-    private fun send(frame: String) {
-        if (!connection.send(frame)) AppState.error.value = "Not connected to the server"
+    private fun send(frame: String): Boolean {
+        val sent = connection.send(frame)
+        if (!sent) AppState.error.value = "Not connected to the server"
+        return sent
     }
 
     // ---- the turn ----
@@ -255,13 +276,19 @@ class VoiceService : Service() {
             is Protocol.Frame.Msg -> onMessage(f.message)
             is Protocol.Frame.Status -> {}
             is Protocol.Frame.Ready -> { catchingUp = false; Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
-            is Protocol.Frame.Error -> { AppState.error.value = f.error; AppState.projectBusy.value = false }
+            is Protocol.Frame.Error -> {
+                AppState.error.value = f.error; AppState.projectBusy.value = false
+                AppState.starting.value = null; AppState.historyEarlierLoading.value = false
+            }
             is Protocol.Frame.ProjectInfo -> AppState.projectInfo[f.dir] = f
             is Protocol.Frame.ProjectReady -> { AppState.projectBusy.value = false; AppState.projectReady.value = f }
             is Protocol.Frame.Sessions -> {
                 AppState.sessions.clear(); AppState.sessions.addAll(f.list)
                 if (f.active != AppState.active.value) f.active?.let { loadHistory(it) }
                 else if (f.list.firstOrNull { it.name == f.active }?.working == false) historySoon()  // a turn ended
+                // Going to a session counts as seeing its answer: no badge for it when he leaves again.
+                if (f.active != AppState.active.value) AppState.markSessionHeard(f.active)
+                if (f.active != null && f.active == AppState.starting.value) AppState.starting.value = null
                 AppState.active.value = f.active
                 AppState.lastAnswered.value = f.lastAnswered
             }
@@ -271,12 +298,31 @@ class VoiceService : Service() {
                 // "Go there": after "Switched to demo.", the answer that was waiting there.
                 f.replaySeq?.let { AppState.bySeq[it] }?.let { m -> if (canHear()) say(spoken(m), Cue.ANSWER, m.seq) }
             }
-            is Protocol.Frame.Projects -> { AppState.projects.clear(); AppState.projects.addAll(f.list) }
+            is Protocol.Frame.Projects -> { AppState.projects.clear(); AppState.projects.addAll(f.list); AppState.projectsLoaded.value = true }
             is Protocol.Frame.Conversations -> { AppState.conversations.clear(); AppState.conversations.addAll(f.list) }
             is Protocol.Frame.History -> if (f.session == AppState.active.value) {
-                AppState.history.clear(); AppState.history.addAll(f.items); AppState.historyOf.value = f.session; AppState.historyLoading.value = false
+                if (f.before != null) earlierPage(f)
+                else {
+                    // The latest page; older pages he loaded stay above it.
+                    val first = f.items.firstOrNull()?.ts
+                    val older = if (first.isNullOrEmpty() || AppState.historyOf.value != f.session) emptyList() else AppState.history.takeWhile { it.ts.isNotEmpty() && it.ts < first }
+                    if (older.isEmpty()) AppState.historyMore.value = f.more
+                    AppState.history.clear(); AppState.history.addAll(older + f.items)
+                }
+                AppState.historyOf.value = f.session; AppState.historyLoading.value = false
             }
         }
+    }
+
+    /** "Load earlier": a page older than what the chat shows goes above it. */
+    private fun earlierPage(f: Protocol.Frame.History) {
+        AppState.historyEarlierLoading.value = false
+        if (AppState.historyOf.value != f.session) return
+        val oldest = AppState.history.firstOrNull()?.ts
+        val add = f.items.filter { oldest == null || it.ts < oldest }
+        AppState.history.addAll(0, add)
+        AppState.historyMore.value = f.more
+        AppState.historyPrepended.intValue = add.size
     }
 
     private fun onMessage(m: Protocol.Message) {

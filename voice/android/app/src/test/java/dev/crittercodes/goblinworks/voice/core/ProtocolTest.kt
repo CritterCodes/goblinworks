@@ -104,4 +104,24 @@ class ProtocolTest {
         assertEquals(listOf("/upload/demo/2-0.png"), h.items[0].images)
         assertEquals(2, h.items[1].pasted)
     }
+
+    @Test fun `typed words are marked, so the hub never reads them as a voice command`() {
+        assertEquals(true, JSONObject(Protocol.say("p-1", "goodbye", typed = true)).getBoolean("typed"))
+        assertEquals(false, JSONObject(Protocol.say("p-1", "goodbye")).has("typed"))
+    }
+
+    @Test fun `stop a session's turn`() {
+        val f = JSONObject(Protocol.interrupt("demo"))
+        assertEquals("interrupt", f.getString("type")); assertEquals("demo", f.getString("session"))
+    }
+
+    @Test fun `history pages - asking for older items, and whether there are more`() {
+        val ask = JSONObject(Protocol.history("demo", before = "2026-12-11T10:00:00Z", limit = 40))
+        assertEquals("2026-12-11T10:00:00Z", ask.getString("before")); assertEquals(40, ask.getInt("limit"))
+        assertEquals(false, JSONObject(Protocol.history("demo")).has("before"))
+        val page = Protocol.parse("""{"type":"history","session":"demo","before":"t9","more":true,"items":[{"role":"you","text":"old","ts":"t1"}]}""") as Protocol.Frame.History
+        assertEquals("t9", page.before); assertTrue(page.more)
+        val latest = Protocol.parse("""{"type":"history","session":"demo","items":[]}""") as Protocol.Frame.History
+        assertNull(latest.before); assertEquals(false, latest.more)
+    }
 }

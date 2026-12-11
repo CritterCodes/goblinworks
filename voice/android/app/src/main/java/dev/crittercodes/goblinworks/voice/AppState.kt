@@ -29,6 +29,16 @@ object AppState {
     val history = mutableStateListOf<Protocol.HistoryItem>()
     val historyOf = mutableStateOf<String?>(null)
     val historyLoading = mutableStateOf(false)
+    /** Older items remain on the hub ("load earlier"); one such page is on its way; how many the last one added. */
+    val historyMore = mutableStateOf(false)
+    val historyEarlierLoading = mutableStateOf(false)
+    val historyPrepended = androidx.compose.runtime.mutableIntStateOf(0)
+    /** A session asked for and not in the list yet: the chat says "Starting <name>…" instead of the old one. */
+    val starting = mutableStateOf<String?>(null)
+    /** The microphone permission was refused: the chat offers to ask again. */
+    val micDenied = mutableStateOf(false)
+    /** The hub has answered "projects" at least once (so an empty list means none, not "still loading"). */
+    val projectsLoaded = mutableStateOf(false)
     /** Pictures picked for the next message, not sent yet. */
     val picked = mutableStateListOf<android.net.Uri>()
     val conversations = mutableStateListOf<Protocol.Conversation>()
@@ -60,5 +70,11 @@ object AppState {
     fun markHeard(seq: Long) {
         val e = answers.entries.firstOrNull { it.value.seq == seq } ?: return
         answers[e.key] = e.value.copy(heard = true)
+    }
+
+    /** He went to the session, or its chat is on screen: its last answer counts as seen (no badge when he leaves). */
+    fun markSessionHeard(session: String?) {
+        val a = answers[session ?: return] ?: return
+        if (!a.heard) answers[session] = a.copy(heard = true)
     }
 }
