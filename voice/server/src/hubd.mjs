@@ -165,6 +165,9 @@ const hub = createHub({
     history,
     // The app's stop button: Escape in the session's own pane ("=": this exact tmux session, see voice-session.sh).
     interrupt: name => pressKey(name, 'Escape'),
+    // Permission prompts (src/approvals.mjs): what the session's pane shows now, and the keys that answer one.
+    pane: async name => (await run(TMUX, ['capture-pane', '-p', '-t', `=gv-${name}:`], 5000)) ?? '',
+    keys: async (name, keys) => { for (const k of keys) if (!await pressKey(name, k)) return false; return true },
   },
 })
 

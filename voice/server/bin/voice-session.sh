@@ -97,10 +97,11 @@ run() {
   # its end speaks the answer in the glasses (bin/speak-turn.mjs).
   # Each tool call, each "needs you" notification and each compaction tells the hub what it's doing, for Bolin
   # (bin/activity.mjs). Async hooks (Claude Code runs them in the background): a tool call never waits on the hub
-  # (item 8, 2026-12-11).
+  # (item 8, 2026-12-11). A permission dialog opening (PermissionRequest) tells it what the dialog asks, for the phone's
+  # Approve / Deny (src/approvals.mjs, DECISIONS 56).
   local act="{\"hooks\":[{\"type\":\"command\",\"command\":\"$NODE_BIN $SERVER_DIR/bin/activity.mjs\",\"timeout\":3,\"async\":true}]}"
-  printf '{"remoteControlAtStartup":%s,"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"%s %s/bin/turn-start.mjs","timeout":5}]}],"Stop":[{"hooks":[{"type":"command","command":"%s %s/bin/speak-turn.mjs","timeout":10}]},%s],"PreToolUse":[%s],"Notification":[%s],"PreCompact":[%s],"PostCompact":[%s]}}\n' \
-    "$REMOTE_CONTROL" "$NODE_BIN" "$SERVER_DIR" "$NODE_BIN" "$SERVER_DIR" "$act" "$act" "$act" "$act" "$act" > "$settings"
+  printf '{"remoteControlAtStartup":%s,"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"%s %s/bin/turn-start.mjs","timeout":5}]}],"Stop":[{"hooks":[{"type":"command","command":"%s %s/bin/speak-turn.mjs","timeout":10}]},%s],"PreToolUse":[%s],"PermissionRequest":[%s],"Notification":[%s],"PreCompact":[%s],"PostCompact":[%s]}}\n' \
+    "$REMOTE_CONTROL" "$NODE_BIN" "$SERVER_DIR" "$NODE_BIN" "$SERVER_DIR" "$act" "$act" "$act" "$act" "$act" "$act" > "$settings"
   # A session with its own worktree is told so (hubd.mjs writes the note).
   local note_args=()
   [[ -s "$STATE_DIR/system-note" ]] && note_args=(--append-system-prompt "$(cat "$STATE_DIR/system-note")")

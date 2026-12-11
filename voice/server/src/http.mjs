@@ -1,5 +1,6 @@
 // HTTP + WebSocket, on the listed addresses only. Everything but /health needs the token.
 import { ACTIVITIES } from './activity.mjs'
+import { sanitizePrompt } from './approvals.mjs'
 import http from 'node:http'
 import { WebSocketServer } from 'ws'
 import { checkBearer } from './auth.mjs'
@@ -63,8 +64,11 @@ export function createHttpHandler({ hub, store, token, appDir = null, sessions =
         const b = await readJson(req)
         if (b.state !== undefined && !['idle', 'thinking'].includes(b.state)) return json(res, 400, { error: 'state is idle or thinking' })
         if (b.activity !== undefined && b.activity !== null && !ACTIVITIES.includes(b.activity)) return json(res, 400, { error: 'unknown activity' })
+        // prompt: what a PermissionRequest hook read; at: when the hook ran (src/approvals.mjs)
+        const prompt = b.prompt == null ? null : sanitizePrompt(b.prompt)
+        if (b.prompt != null && (!prompt || !/^needs_/.test(b.activity || ''))) return json(res, 400, { error: 'bad prompt' })
         if (b.state) hub.setState(b.session, b.state)
-        if (b.activity !== undefined) hub.setActivity(b.session, b.activity)
+        if (b.activity !== undefined) hub.setActivity(b.session, b.activity, { prompt, at: Number.isFinite(b.at) ? b.at : null })
         return json(res, 200, { ok: true })
       }
       if (url.pathname === '/sessions' && req.method === 'GET' && sessions) return json(res, 200, sessions())

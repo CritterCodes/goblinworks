@@ -7,6 +7,9 @@
 //                  {type:"call", on}                    a call (conversation mode) started / ended on this phone: in a
 //                                                       call his words reach the session with call="1", and each text
 //                                                       block Claude writes is spoken as it lands (src/follow.mjs)
+//                  {type:"answer", session, id, choice}  a prompt's button (DECISIONS 56, never voice): choice "approve",
+//                                                       "deny", or an option's number; keys go to the session's pane
+//                                                       only while it shows that prompt (src/approvals.mjs)
 //                  {type:"switch", session} {type:"jump"} {type:"back"}       change the active session
 //                  {type:"create", name, dir, from?}  {type:"remove", session}  manage sessions
 //                  {type:"projects"} {type:"conversations", dir}            find old conversations to bring back
@@ -25,7 +28,10 @@
 //                                                       said: its words were heard already as Claude wrote them (shown only)
 //                  {type:"status", state}               "idle" | "thinking"
 //                  {type:"error", error}
-//                  {type:"sessions", active, previous, lastAnswered, list:[{name, dir, state, connected, rcUrl}]}
+//                  {type:"sessions", active, previous, lastAnswered, list:[{name, dir, state, connected, rcUrl,
+//                                                       activity, prompt}]}  prompt: a permission or question waiting,
+//                                                       {id, kind:"approval", tool, detail} | {id, kind:"question", tool,
+//                                                       question, options:[label]} (no options: open the chat), or null
 //                  {type:"announce", said, kind?, session?, replaySeq?}   the hub's own short spoken answers
 //                  {type:"projects", list} {type:"conversations", dir, list}
 //                  {type:"history", session, items:[{role, text, ts, via?, kind?}], before?, more}
@@ -34,7 +40,8 @@
 // Every message carries `session` (null for a script's notice). v1 phones ignore what they don't know.
 // Every `say` with an id is answered {type:"ack", id} (words and commands); one whose id the hub already handled is
 // not run, stored or delivered again. The app re-sends what was not acked, with `session` (where it was spoken).
-// Announce kinds (2026-12-11): "switched", "conversation", "queued" (not running, or mid-turn), "compacting".
+// Announce kinds (2026-12-11): "switched", "conversation", "queued" (not running, or mid-turn), "compacting",
+// "approval" / "question" (with `prompt`: said once, in quiet mode a tick only).
 // Bridge ↔ hub (/bridge, this machine): {type:"deliver", id, text, files?, call?} → {type:"delivered", id} (header
 // x-goblin-receipts: 1); {type:"reply", call, replyId, args} → {type:"replied", call, replyId, seq, phones | error}.
 
@@ -64,6 +71,12 @@ export function parseClientFrame(raw) {
     }
     case 'call':
       return { type: 'call', on: j.on === true }
+    case 'answer': {
+      // a prompt's button: "approve", "deny", or an option's number (from 1)
+      const ok = typeof j.session === 'string' && /^[a-z0-9-]{1,24}$/.test(j.session) && typeof j.id === 'string' && /^[\w-]{1,40}$/.test(j.id)
+      const choice = j.choice === 'approve' || j.choice === 'deny' ? j.choice : Number.isInteger(j.choice) && j.choice >= 1 && j.choice <= 9 ? j.choice : null
+      return ok && choice != null ? { type: 'answer', session: j.session, id: j.id, choice } : { error: 'answer needs session, id and choice' }
+    }
     case 'interrupt':
       return { type: 'interrupt', session: typeof j.session === 'string' && j.session ? j.session : null }
     case 'history': {
