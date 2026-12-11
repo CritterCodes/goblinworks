@@ -52,9 +52,19 @@ the folder at a time, so stop the hub to issue or withdraw a token (or use a dat
 **Moving from the files of before (2026-12-10):** earlier versions kept each project's requests in
 `devteam/projects/<name>/requests.json` and the tokens in `devteam/tokens.json`. The hub copies them into the storage the
 first time it opens them (`bin/hub.mjs` does too, for the tokens), keeping every id, number and token, and renames each
-file to `….imported`. It copies a file only while the storage holds nothing else for it (no other request with one of
-its numbers, no other token); otherwise it leaves the file, says so in its log, and keeps a note: the owner's request
-list carries it (`note`), and `bin/hub.mjs token list` says it for the tokens, until an import succeeds.
+file to `….imported`. A requests file is copied only while no other request holds one of its numbers. Tokens are copied
+one by one, each live one the way a token is issued, so a name another live token holds is never given twice: that
+token is left out. When anything is left out, the file stays, the hub says so in its log, and a note is kept until an
+import succeeds: the owner's request list carries it (`note`), and `bin/hub.mjs token list` says which tokens came in
+and which did not.
+
+**Every hub sharing one database must run this version** (2026-12-10 or later, with the review fixes). Hubs of the
+first S1f commits number requests without holding the number and reserve token names without marking them, so the
+safety above does not hold while one of them still writes.
+
+**A known limit:** whether a token is withdrawn is read from the token's own document, inside the same compare-and-set
+that changes a request, but it is not part of it. A withdrawal that lands a moment before another hub writes a
+report may not stop that one report. Everything after it is refused.
 
 **The hub's secret stays a file** (`devteam/secret`, private to the hub's machine). It signs the build sessions' tokens,
 and a secret is not put in a database that other machines reach. Hubs that share a database need the same secret file:
