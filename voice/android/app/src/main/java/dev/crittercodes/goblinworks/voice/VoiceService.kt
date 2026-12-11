@@ -174,6 +174,7 @@ class VoiceService : Service() {
 
     /** Our link closed: communication mode is ours for a few seconds more; look again after that. */
     private fun ourLinkClosed() {
+        if (instance !== this) return   // shutting down: nothing to look at again
         linkClosedAt = android.os.SystemClock.elapsedRealtime()
         main.removeCallbacks(modeAgain); main.postDelayed(modeAgain, dev.crittercodes.goblinworks.voice.core.PhoneCall.SETTLE_MS + 100)
     }
@@ -188,7 +189,9 @@ class VoiceService : Service() {
     }
 
     /** The hub still down this long after it dropped ends a call (a blip doesn't; in a call, a hub restart doesn't). */
-    private val hubGone = Runnable { feed(Input.HubGone) }
+    private val hubGone = Runnable { hubGoneArmed = false; heldWords.clear(); feed(Input.HubGone) }
+    /** Armed once when the hub drops, not again on each retry (a retry every 0.5 s must not put the end off for ever). */
+    private var hubGoneArmed = false
 
     /** The call sat idle for its limit: end it. */
     private val callIdle = Runnable { feed(Input.CallIdle) }
@@ -217,6 +220,7 @@ class VoiceService : Service() {
             linkHeld = { callLink.held },
             onDeaf = { callLink.release(); phoneMicThisCall = true; feed(Input.LinkDeaf) },
             onBargeIn = { feed(Input.BargeIn) },
+            onLinkClosed = ::ourLinkClosed,
         )
         speaker = Speaker(this, onDone = {
             if (AppState.playState.value == "speaking") AppState.playState.value = "done"
@@ -241,6 +245,7 @@ class VoiceService : Service() {
             log = { settings.logId },
             onFrame = ::onFrame,
             onUp = {
+                main.removeCallbacks(hubGone); hubGoneArmed = false
                 feed(Input.Connection(true))
                 // Back in a call after a blip: the hub must know, to tell the session and follow it.
                 if (machine.conversation) connection.send(Protocol.call(true))
@@ -254,7 +259,7 @@ class VoiceService : Service() {
                 // Whatever was on its way is not coming: let the buttons work again.
                 AppState.projectBusy.value = false; AppState.starting.value = null; AppState.historyEarlierLoading.value = false
                 feed(Input.Connection(false))
-                main.removeCallbacks(hubGone); main.postDelayed(hubGone, dev.crittercodes.goblinworks.voice.core.Redial.goneAfterMs(machine.conversation))
+                if (!hubGoneArmed) { hubGoneArmed = true; main.postDelayed(hubGone, dev.crittercodes.goblinworks.voice.core.Redial.goneAfterMs(machine.conversation)) }
                 hubRefused = refused; retryS = retryMs?.let { it / 1000 }
                 if (refused) flushReplies(refused = true)
                 AppState.linkDetail.value = reason; linkKnown = true
@@ -501,10 +506,10 @@ class VoiceService : Service() {
             Action.StartListening -> { speaker.stop(); mic.open(patient = machine.patientListening, phoneMic = phoneMicThisCall && machine.conversation) }
             // He talked over Claude: the mic that heard him goes on as this turn's (his first words kept).
             Action.TakeOverListening -> mic.takeOver(patient = machine.patientListening)
-            Action.StopListening -> { if (mic.isOpen) ourLinkClosed(); mic.close() }
+            Action.StopListening -> mic.close()
             // He started talking over Claude: the hub stops speaking the old turn at once (or, off, it was nothing).
             is Action.Barge -> connection.send(Protocol.barge(AppState.active.value, a.on))
-            Action.CancelListening -> { if (mic.isOpen) ourLinkClosed(); mic.cancel() }
+            Action.CancelListening -> mic.cancel()
             is Action.Send -> {
                 // "continue" / "repeat that": the phone answers these itself.
                 val c = dev.crittercodes.goblinworks.voice.core.Playback.command(a.text)
@@ -555,6 +560,7 @@ class VoiceService : Service() {
                 if (a.on) { mic.newCall(); if (settings.bargeIn && glassesConnected()) holdLink() }
                 else {
                     main.removeCallbacks(tick)
+                    heldWords.clear()   // the call ended: words held for it are not sent later
                     if (callLink.held) ourLinkClosed()
                     callLink.release()
                     // A video call that started during ours was not quiet's to see while the link was ours: look again.

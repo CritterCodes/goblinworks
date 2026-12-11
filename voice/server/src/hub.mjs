@@ -210,7 +210,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       if (!await control.keys(name, keys)) throw new Error(`Couldn't answer it: ${name} didn't take the key.`)
       p.busy = false
       log(`${name}: answered ${choice} (${keys.join(' ')})`)
-      if (choice === 'deny') { clearPrompts(name, 'denied'); setState(name, 'idle'); setActivity(name, null); publishSessions() }
+      if (choice === 'deny') {
+        // Words held behind the prompt go in as it clears: then the session has a turn to take, not an idle one.
+        const held = outbox.has(name)
+        clearPrompts(name, 'denied'); setState(name, held ? 'thinking' : 'idle'); setActivity(name, null); publishSessions()
+      }
       else { activities.set(name, 'working'); dropFront(name, `answered ${choice}`) }
     } finally { p.busy = false }
   }
@@ -451,7 +455,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       else if (busy && !call) announce(`Queued for ${name}.`, { kind: 'queued', session: name })
       // Mid-turn in a call: he talked over Claude. Catch up first, then wait for his words in the transcript.
       if (call && busy) { if (follows.has(name)) readFollowed(name); hushed.set(name, { ...hushed.get(name), waitFor: msgId }) }
-      setState(name, 'thinking')
+      // Not behind a prompt: a new turn would clear the prompt and send his words into it (review, 2026-12-11).
+      if (!frontOf(name)) setState(name, 'thinking')
       if (call && name === registry.active) follow(name)
     }
     log(`← you → ${name}: ${text.slice(0, 80)}`)

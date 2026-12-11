@@ -96,6 +96,7 @@ object Redial {
         private val words = ArrayList<String>()
         fun hold(frame: String) { words += frame }
         fun take(): List<String> = words.toList().also { words.clear() }
+        fun clear() = words.clear()
         val isEmpty: Boolean get() = words.isEmpty()
     }
 }

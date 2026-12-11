@@ -58,6 +58,8 @@ class Mic(
     private val onDeaf: () -> Unit = {},
     /** While watching: he is talking over Claude. */
     private val onBargeIn: () -> Unit = {},
+    /** The mic was open and has now closed: communication mode may linger a moment (round 3). */
+    private val onLinkClosed: () -> Unit = {},
 ) {
     companion object {
         const val MAX_OPEN_MS = 30_000L
@@ -417,7 +419,7 @@ class Mic(
             audio.clearCommunicationDevice()
             settledAt = SystemClock.elapsedRealtime() + LINK_SETTLE_MS
         }
-        if (openedAt != 0L) { onOpenMs(SystemClock.elapsedRealtime() - openedAt); openedAt = 0L }
+        if (openedAt != 0L) { onOpenMs(SystemClock.elapsedRealtime() - openedAt); openedAt = 0L; onLinkClosed() }
     }
 
     fun release() { close() }

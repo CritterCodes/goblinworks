@@ -88,6 +88,19 @@ test('a bridge without receipts gets the held words when the prompt clears too',
   p.close(); b.close(); await srv.close()
 })
 
+test('words while a prompt waits do not clear it, even when the hub thought the session idle (review, 2026-12-11)', async () => {
+  const { srv, base, hub } = await setup()
+  const b = await bridge(base, 'demo', { receipts: false })
+  const p = await phone(base)
+  // A hub restart: the prompt is posted again, but the session's state was not (idle by default).
+  await post(base, { session: 'demo', activity: 'needs_approval', prompt: BASH, at: 10 })
+  p.send(JSON.stringify({ type: 'say', id: 'p-1', text: 'yes' }))
+  await p.next(f => f.type === 'ack' && f.id === 'p-1')
+  await pause(60)
+  assert.deepEqual(b.delivered, [], 'his words did not reach the prompt')
+  p.close(); b.close(); await srv.close()
+})
+
 test('words to a session waiting on a prompt say so (not "Queued")', async () => {
   const { srv, base, hub } = await setup()
   const b = await bridge(base, 'demo')
