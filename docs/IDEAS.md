@@ -47,3 +47,21 @@ The owner, 2026-12-09, in a Claude Code session: *"I kind of see it all as one e
       as floors, not caps, so nothing sits idle), and the weekly pace sets how fast all of them may go.
     - Open: shares of the 5-hour window, the week or both; per account or pooled across accounts; what a runner does
       at its limit (pause, cheaper model, finish the current job first).
+
+## Bolin as second in command (the owner's vision, 2026-12-11; not decided, building paused — DECISIONS 61)
+
+12. **Bolin keeps every project healthy.** After the research in
+    [`research/APP-IDEAS-AND-ASSISTANTS-2026-12-11.md`](research/APP-IDEAS-AND-ASSISTANTS-2026-12-11.md), the owner, by
+    voice: *"Honestly I don't care about phone calls. That's the last thing I'm worried about. I want him to be my second
+    in command, be my development partner, and be completely centered around just keeping things healthy … monitoring
+    the releases, letting me know, sending me notifications … maybe even telling conversations, chats, and subagents and
+    everybody that they're making sure they're doing things right. Essentially we've been having a lot of problems with
+    the dev team at [another project]: blocks, errors, and things that are keeping the release from happening … being
+    able to send you messages, being able to send them messages, and just kind of keep an eye on everything on a
+    day-to-day basis … monitoring all the projects and keeping things well greased. Not me coming back to not having
+    problems but having solutions built and things, with problems being caught as soon as they're happening instead of
+    hours of shit going by before I notice and now we've lost a whole day of development."*
+    Claude's reading, not decided: phone calls dropped. The job is a watcher of every project's runner, queue, builds,
+    releases and sessions that catches a block or error within minutes, tells him, messages the sessions involved
+    (through the hub, as he does), and starts a fix within limits he sets — so he comes back to solutions, not problems.
+    First steps in the research doc's phased path (event feed and rule alerts, then a brief), aimed at the release path.
