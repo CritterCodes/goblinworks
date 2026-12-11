@@ -41,12 +41,13 @@ test('the hook can run before the final message reaches the file: last_assistant
   assert.equal(turnToSpeak([channel('q'), tool('mcp__goblin-voice__reply'), result()], 'I replied.'), null)
 })
 
-test('a reply first, then more work: the turn\'s final text is the answer and is spoken; a reply last: nothing more', () => {
+test('any reply in a turn is its answer: the final text is not spoken again, even after more tools (ScheduleWakeup, a commit)', () => {
   const ch = { type: 'user', isMeta: true, origin: { kind: 'channel' }, message: { content: '<channel source="goblin-voice">go</channel>' } }
   const rep = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__goblin-voice__reply', input: { speak: 'On it.' } }] } }
   const res = { type: 'user', message: { content: [{ type: 'tool_result', content: 'ok' }] } }
   const bash = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: {} }] } }
   const done = { type: 'assistant', message: { content: [{ type: 'text', text: 'Done: all pass.' }] } }
-  assert.deepEqual(turnToSpeak([ch, rep, res, bash, res, done], 'Done: all pass.'), { text: 'Done: all pass.' })
+  assert.equal(turnToSpeak([ch, rep, res, bash, res, done], 'Done: all pass.'), null)
+  assert.deepEqual(turnToSpeak([ch, bash, res, done], 'Done: all pass.'), { text: 'Done: all pass.' })
   assert.equal(turnToSpeak([ch, bash, res, rep, res, done], 'Done: all pass.'), null)
 })

@@ -8,6 +8,7 @@ const blocks = row => {
 }
 
 export function startsTurn(row) {
+  if (queuedVoice(row)) return true   // a voice message that came while Claude worked: answered from here on
   if (row?.type !== 'user') return false
   if (row.isMeta && row.origin?.kind !== 'channel') return false
   const b = blocks(row)
@@ -35,18 +36,19 @@ export function turnToSpeak(rows, lastText = '') {
 }
 
 const isReply = b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
+/** The words of a voice message queued while Claude was working (an attachment row, not a user row), or null. */
+export function queuedVoice(row) {
+  const a = row?.type === 'attachment' ? row.attachment : null
+  return a?.type === 'queued_command' && typeof a.prompt === 'string' && a.prompt.startsWith('<channel ') ? a.prompt : null
+}
+
 /**
- * Whether a turn's answer was the voice reply: a reply was sent and no other tool ran after the last one. Text after
- * it is the same answer written for the terminal. Work after the last reply (an "on it" first, the result later) means
- * the final text is the answer, and it is spoken and shown.
+ * Whether a turn was answered with the voice reply. Then the final text is the same answer written for the terminal:
+ * neither spoken again nor shown twice. Long work that finishes later is told with a reply of its own (the server's
+ * instructions say so), and a wake-up (a task notification) starts a new turn.
  */
 export function repliedLast(turn) {
-  let replied = false
-  for (const r of turn) {
-    if (r.type !== 'assistant') continue
-    for (const b of blocks(r)) { if (isReply(b)) replied = true; else if (b.type === 'tool_use' && replied) replied = false }
-  }
-  return replied
+  return turn.some(r => r.type === 'assistant' && blocks(r).some(isReply))
 }
 
 export function parseJsonl(text) {

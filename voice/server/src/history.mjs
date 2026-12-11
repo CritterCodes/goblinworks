@@ -4,11 +4,13 @@ import { statSync, openSync, readSync, closeSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECTS_DIR } from './projects.mjs'
 import { splitAttachments } from './uploads.mjs'
-import { startsTurn, repliedLast } from './transcript.mjs'
+import { startsTurn, repliedLast, queuedVoice } from './transcript.mjs'
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 
 function ownerText(r) {
+  const queued = queuedVoice(r)
+  if (queued) { const m = queued.match(/^<channel [^>]*>\s*([\s\S]*?)\s*<\/channel>$/); return m ? { ...splitAttachments(m[1].trim()), via: 'voice' } : null }
   if (r.type !== 'user') return null
   const c = r.message?.content
   if (Array.isArray(c) && c.every(b => b.type === 'tool_result')) return null
@@ -34,8 +36,8 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
   const items = []
   let run = []        // Claude's rows since the turn began (an owner message, or a wake-up: a task notification)
   // A turn answered with the voice reply shows each reply as its own item (each the text the hub sent, so the phone
-  // matches them), and not the final message after it, which is the same answer written for the terminal. If work
-  // followed the last reply ("on it", then the result), the turn's last text is shown too. Without a reply: the text.
+  // matches them), and not its text, which is the same answer written for the terminal (repliedLast, as the Stop hook).
+  // Without a reply: the text, with the last of it its own item, the words the Stop hook sent, so the phone matches it.
   const flush = () => {
     const texts = [], replies = []
     let ts = null, lastText = null
@@ -47,8 +49,11 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
       else { texts.push(t); lastText = { role: 'claude', text: t, ts: r.timestamp } }
       ts = r.timestamp || ts
     }
-    if (!replies.length) { if (texts.length) items.push({ role: 'claude', text: texts.join('\n\n'), ts }) }
-    else { items.push(...replies); if (!repliedLast(run) && lastText) items.push(lastText) }
+    if (repliedLast(run)) items.push(...replies)
+    else if (texts.length) {
+      if (texts.length > 1) items.push({ role: 'claude', text: texts.slice(0, -1).join('\n\n'), ts: run[0]?.timestamp ?? ts })
+      items.push(lastText)
+    }
     run = []
   }
   for (const r of rows) {

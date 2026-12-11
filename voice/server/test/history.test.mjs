@@ -7,9 +7,9 @@ const said = (text) => ({ type: 'assistant', timestamp: '2026-12-09T20:00:05Z', 
 const tool = (name) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input: {} }] } })
 const result = () => ({ type: 'user', message: { content: [{ type: 'tool_result', content: 'ok' }] } })
 
-test('a turn: what the owner said, then Claude\'s words joined (tool calls and results left out)', () => {
+test('a turn: what the owner said, then Claude\'s words — the last its own item, as the Stop hook sends it (tool calls and results left out)', () => {
   const items = historyFrom([user('run the tests'), said('Running them.'), tool('Bash'), result(), said('All 22 pass.')])
-  assert.deepEqual(items.map(i => [i.role, i.text]), [['you', 'run the tests'], ['claude', 'Running them.\n\nAll 22 pass.']])
+  assert.deepEqual(items.map(i => [i.role, i.text]), [['you', 'run the tests'], ['claude', 'Running them.'], ['claude', 'All 22 pass.']])
 })
 
 test('voice messages lose their wrapping; the reply tool\'s words count as Claude\'s', () => {
@@ -66,16 +66,19 @@ test('a turn answered with the voice reply shows that reply only, not the final 
   assert.deepEqual(claude, ['**Maybe, but not tonight.**', 'Now this.'])
 })
 
-test('a wake-up starts a new turn: an early reply hides neither the result after a task notification nor a result after more work', () => {
+test('a wake-up starts a new turn (a result after a task notification is shown); any reply in a turn is its answer, each reply its own item; a voice message queued mid-turn is shown', () => {
   const reply = (t) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__goblin-voice__reply', input: { speak: t } }] } })
   const rows = [
     user('<channel source="goblin-voice" message_id="p-2">run the review and tell me</channel>', { isMeta: true, origin: { kind: 'channel' } }),
     reply('On it.'), result(), said('Started the reviewer in the background.'),
     user('<task-notification>done</task-notification>', { origin: { kind: 'task-notification' } }),
     said('The review found one must-fix.'),
-    user('try again'), reply('Will do.'), result(), tool('Bash'), result(), said('0.13.0 is on its way.'),
+    user('try again'), reply('Will do.'), result(), tool('ScheduleWakeup'), result(), said('Will do, for the terminal.'),
+    { type: 'attachment', attachment: { type: 'queued_command', prompt: '<channel source="goblin-voice" message_id="p-3">and the app?</channel>' } },
+    reply('The app too.'), result(), said('The app too, for the terminal.'),
     user('two answers'), reply('First.'), result(), reply('Second.'), result(), said('First. Second, for the terminal.'),
   ]
+  assert.ok(historyFrom(rows).some(i => i.role === 'you' && i.text === 'and the app?' && i.via === 'voice'))
   const claude = historyFrom(rows).filter(i => i.role === 'claude').map(i => i.text)
-  assert.deepEqual(claude, ['On it.', 'The review found one must-fix.', 'Will do.', '0.13.0 is on its way.', 'First.', 'Second.'])
+  assert.deepEqual(claude, ['On it.', 'The review found one must-fix.', 'Will do.', 'The app too.', 'First.', 'Second.'])
 })
