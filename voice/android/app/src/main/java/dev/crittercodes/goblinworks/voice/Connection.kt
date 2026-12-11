@@ -5,6 +5,7 @@ import android.os.Looper
 import dev.crittercodes.goblinworks.voice.core.Backoff
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
+import dev.crittercodes.goblinworks.voice.core.Unechoed
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -57,7 +58,10 @@ class Connection(
         open()
     }
 
-    fun send(text: String): Boolean = isUp && socket?.send(text) == true
+    /** His words sent but not yet echoed back: sent again after a reconnect (item 11; the hub keeps an id once). */
+    private val unechoed = Unechoed()
+
+    fun send(text: String): Boolean = (isUp && socket?.send(text) == true).also { if (it) unechoed.sent(text) }
 
     private fun open() {
         if (stopped) return
@@ -75,7 +79,12 @@ class Connection(
                 val f = Protocol.parse(text) ?: return
                 main.post {
                     if (gen != generation) return@post
-                    if (f is Protocol.Frame.Ready && !isUp) { isUp = true; backoff.reset(); onUp() }
+                    unechoed.received(text)
+                    if (f is Protocol.Frame.Ready && !isUp) {
+                        isUp = true; backoff.reset(); onUp()
+                        // The catch-up (before "ready") echoed whatever arrived; the rest goes again.
+                        for (w in unechoed.toResend()) socket?.send(w)
+                    }
                     onFrame(f)
                 }
             }
