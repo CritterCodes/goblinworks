@@ -94,6 +94,30 @@ HTTP: `GET /health` (open), `GET /messages?since=N`, `POST /say {text}`, `POST /
 Messages are numbered; a phone sends `hello {since}` and gets what it missed. The last 500 are kept in
 `~/.local/state/goblinworks-voice/messages.json`.
 
+## Nothing lost, nothing doubled (2026-12-11)
+
+From a critic's list after DECISIONS 55 (what the code does, `src/hub.mjs`, `src/link.mjs`, `src/outbox.mjs`):
+
+- **His words** wait in the hub's outbox (`outbox.json` in the state folder, written atomically) until the session's
+  bridge confirms them (`{type:'delivered', id}`, sent once the channel notification or the tmux typing succeeded).
+  Anything unconfirmed is sent again when the bridge reconnects, and survives a hub restart; the bridge puts an id in
+  only once. A session that is not running, or is mid-turn, is said at once ("demo isn't running; it gets this when
+  it's back", "Queued for demo."). A bridge started before this change (no `x-goblin-receipts` header) is sent to
+  once, as before, until its session restarts.
+- **"Thinking"** ends only at the turn's end (the Stop hook), when the session's bridge goes away, or when Claude
+  Code's own session record says idle for 15 s (a watchdog, every 5 s). A `reply` mid-turn no longer ends it.
+- **Replies** carry a `replyId` made once per `reply` call. While the hub is away, restarting or slow, the bridge
+  keeps the reply and sends it when the hub is back; the hub stores and shows a `replyId` once. Claude is told
+  "kept … do not send it again" instead of "the owner will not hear this". The bridge reconnects within 4 s.
+- **Phones** are pinged every 20 s and one that does not answer is dropped, so "delivered to N phones" is true. The
+  hub keeps a message id once, so the app sends again its words that were not echoed back after a reconnect.
+- **The hub's event loop**: the project list is read with `fs/promises` and kept 30 s; a session's worktree (git and
+  the harness installer) is made asynchronously; the Remote Control check reads a transcript from its end the first
+  time, back only to its last link event (at most 8 MB).
+- **Hooks**: the activity hook (`bin/activity.mjs`) runs as an async hook, so tool calls never wait on it, and posts
+  only when the activity changes (or every 20 s). PreCompact shows and says "demo is compacting"; PostCompact clears
+  it. Sessions pick up the new hook settings when their Claude restarts (the launcher writes them at each start).
+
 ## Tests
 
 `npm test` — the token check, config (never listens on every interface), protocol, store, delivery, and an end-to-end

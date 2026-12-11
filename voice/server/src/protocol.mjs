@@ -20,6 +20,10 @@
 //                  {type:"project", dir, git, branch, changes, commits:[{sha, subject, ts}], github}
 //                  {type:"projectReady", dir, session, github}       a project made or brought in, its session started
 // Every message carries `session` (null for a script's notice). v1 phones ignore what they don't know.
+// A `say` whose id the hub already has is not stored or delivered again (the app re-sends words not echoed back).
+// Announce kinds (2026-12-11): "switched", "conversation", "queued" (not running, or mid-turn), "compacting".
+// Bridge ↔ hub (/bridge, this machine): {type:"deliver", id, text, files?} → {type:"delivered", id} (header
+// x-goblin-receipts: 1); {type:"reply", call, replyId, args} → {type:"replied", call, replyId, seq, phones | error}.
 
 export const PROTOCOL_VERSION = 1
 export const MAX_TEXT = 4000
