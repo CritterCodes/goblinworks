@@ -31,7 +31,7 @@ A ruling that lives only in chat is lost.
 | What is undecided — never answer these yourself | [OPEN-QUESTIONS](OPEN-QUESTIONS.md) · closed: [CLOSED-QUESTIONS](CLOSED-QUESTIONS.md) |
 | What to build next | [READY](READY.md) — decided jobs, in order |
 | Goals | [GOAL-V1](GOAL-V1.md) (voice) · [GOAL-DEVTEAM](GOAL-DEVTEAM.md) (the dev team, in four sections) · new ones from [TEMPLATE-GOAL](TEMPLATE-GOAL.md) |
-| Research | [research/](research/) — the glasses, the camera, and [how the dev team's backbone was built](research/DEVTEAM-BACKBONE-2026-12-10.md) |
+| Research | [research/](research/) — the glasses, the camera, and [how the dev team's backbone was built](research/DEVTEAM-BACKBONE-2026-12-10.md); app ideas and assistants: [APP-IDEAS-AND-ASSISTANTS](research/APP-IDEAS-AND-ASSISTANTS-2026-12-11.md) |
 | What happened | [RUN-2026-12-09](RUN-2026-12-09.md) · [INCIDENT-2026-12-10](INCIDENT-2026-12-10-REMOTE-CONTROL.md) |
 | Ideas, annoyances | [IDEAS](IDEAS.md) · [FRICTION-LOG](FRICTION-LOG.md) |
 | Bolin, the mascot | [BOLIN](BOLIN.md) · the app against BARF: [parity/](parity/BARF-PARITY.md) |
