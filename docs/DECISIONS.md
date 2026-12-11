@@ -99,6 +99,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     *"we need to be able to pause, resume, and repeat long messages. we need a goblin mascot and logo, maybe you can make
     one in blender?. like muse has the little pet. links need to be clickable."* How pause/resume works on the glasses
     (Claude's proposal): a tap while Claude talks pauses it and opens the mic; "continue" resumes, "repeat that" starts over.
+    *Superseded by 55 (2026-12-11):* that tap opening the mic put whatever he said to stop Claude into the chat. Now a
+    tap while Claude talks only stops the voice (its place and what waits are kept); the next tap talks.
 24. **The mascot: the owner's own character sheet, made 3D with a free tool** (2026-12-09). He supplied a character sheet
     (`art/reference/goblin-character-sheet.png`: the goblin with goggles, ear rings, gear apron, five expressions, and the
     "GOBLIN WORKS" gear wordmark) in place of Claude's first Blender goblin. Asked how to bring it to life smoothly:
@@ -308,7 +310,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     have time to be answering this right now. Just go with your best judgment and maybe leave the questions there or
     document them later if we want to make changes. If I bring up 'I don't like how it works,' then we can go off of
     that."* Claude's choices under that ruling (each is Claude's, open to change when he says so):
-    - **Quiet mode:** turned on and off by a Quiet button (notification and app), by voice ("quiet" / "I'm back"), and
+    - **Quiet mode:** turned on and off by a Quiet button (notification and app), by voice ("go quiet" / "quiet mode" / "do not disturb", and "I'm back"; changed
+      from a lone "quiet" on 2026-12-11, Claude's call, so a "quiet" answering Claude's own question doesn't trigger it), and
       automatically during any phone or video call that isn't ours; no glasses tap pattern (taps are taken). Held
       answers tick once each; leaving quiet says how many wait, and a tap plays them.
     - **Call mode:** one call link held for the whole call, answers played over it (phone-call audio quality), ended

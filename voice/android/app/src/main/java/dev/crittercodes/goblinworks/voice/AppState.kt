@@ -58,6 +58,11 @@ object AppState {
     val playState = mutableStateOf("done")
     /** Conversation mode (like a phone call) is on. */
     val conversation = mutableStateOf(false)
+    /** Quiet mode (do-not-disturb, DECISIONS 56) is on, and how many answers wait to be heard. */
+    val quiet = mutableStateOf(false)
+    val held = androidx.compose.runtime.mutableIntStateOf(0)
+    /** A session to open, from an answer's notification, waiting for the service and the hub (a cold start). */
+    val pendingSession = mutableStateOf<String?>(null)
     val speaking = mutableStateOf(false)
     val running = mutableStateOf(false)
     val update = mutableStateOf("")

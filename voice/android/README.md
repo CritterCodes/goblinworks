@@ -8,10 +8,12 @@ play/pause button works the same way: the glasses are just the phone's headset.
 
 | Piece | File |
 |---|---|
-| The turn logic (tap → listen → send → speak; a reply never talks over the open mic) | `core/TurnMachine.kt` |
+| The turn logic (tap → listen → send → speak; a reply never talks over the open mic; a tap while Claude talks only stops it; the call) | `core/TurnMachine.kt`, `core/CallWords.kt` |
 | The tap: a media session that owns the play/pause button — **the battery fix** | `ButtonClaim.kt` |
+| Quiet mode and the call (DECISIONS 56): answers held while quiet; the glasses' call link held for a whole call | `core/TurnMachine.kt`, `CallLink.kt` |
 | The mic: beep, the glasses' call-style mic link only while you speak, always closed by a 20 s timer | `Mic.kt` |
 | The voice: chime, then text-to-speech as media audio; other audio ducks | `Speaker.kt` |
+| Tones that mix over the voice: link lost / back, the soft tick while a session works in a call | `Tones.kt`, `core/Chime.kt` |
 | The light connection: one WebSocket, a ping a minute, back-off 2 s → 5 min, retry at once when the network returns | `Connection.kt`, `core/Backoff.kt` |
 | The backup: every 15 minutes, if the connection is down, fetch Claude's messages and notify | `CatchUpWorker.kt` |
 | Server address and token checks (plain `ws://` only to Tailscale/private addresses) | `core/Pairing.kt` |
