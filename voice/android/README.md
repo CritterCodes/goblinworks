@@ -37,6 +37,23 @@ mic link only after a tap, and takes the button back quietly after another app's
 With no glasses (or headphones) connected, a message from Claude waits on the phone as a notification instead of
 playing out loud (Setup → "Speak on the phone…" changes that).
 
+## Permission prompts and Claude's questions (0.19.0, 2026-12-11)
+
+When a session asks for permission ("may I run this command?") or asks you a question with choices, Goblinworks says
+it once in your glasses (*"demo needs your OK."*, *"demo is asking you something."*; in quiet mode a soft tick only)
+and shows it:
+
+- **In the session's chat**, a card above the composer: the tool and its command or file (or the question), with
+  **Approve** / **Deny** (or one button per option, and **Cancel**).
+- **On the Waiting screen**, under *Needs you*, the same card for every session that is asking.
+- **As a notification** with the same buttons (the first two options and Cancel when there are more). They need the
+  phone unlocked, so nobody answers from the lock screen. Tapping it opens that session's chat.
+
+Only the buttons answer it, never your voice (DECISIONS 56): a misheard word could approve. The hub presses the key in
+the session's window only if it still shows that prompt; if it was answered at the terminal meanwhile, nothing is sent
+and the card goes. A question with several parts can't be answered from here: the card offers the chat and *Open in
+Claude*. Code: `core/Prompts.kt`, `PromptCard` in `MainActivity.kt`, `Notifications.prompt`.
+
 ## Using the chat
 
 What changed on 2026-12-11 (branch `work/2026-12-11-ui-fixes`):

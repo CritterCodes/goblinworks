@@ -49,6 +49,10 @@ class VoiceService : Service() {
         /** Play one answer (from its notification): extra EXTRA_SEQ. */
         const val ACTION_PLAY = "play"
         const val EXTRA_SEQ = "seq"
+        /** A prompt's button on its notification (DECISIONS 56): extras EXTRA_SESSION, EXTRA_PROMPT, EXTRA_CHOICE. */
+        const val ACTION_ANSWER = "answer"
+        const val EXTRA_PROMPT = "prompt"
+        const val EXTRA_CHOICE = "choice"
         /** In a call, while the session works: a soft tick this often. */
         private const val TICK_MS = 8_000L
         /** Answers missed while away are spoken only if this recent; older ones wait as notifications. */
@@ -82,6 +86,8 @@ class VoiceService : Service() {
     private val saidOnce = dev.crittercodes.goblinworks.voice.core.SaidOnce()
     /** What was spoken just before the current line: its echo is Claude's too (core/EchoGuard.kt). */
     private var spokeBefore: String? = null
+    /** Which prompts have had their notification (core/Prompts.kt). */
+    private val promptsNotified = dev.crittercodes.goblinworks.voice.core.Prompts.Notified()
 
     val isConnected: Boolean get() = ::connection.isInitialized && connection.isUp
 
@@ -218,6 +224,11 @@ class VoiceService : Service() {
             ACTION_END_CALL -> if (machine.conversation) setConversation(false)
             ACTION_QUIET -> setQuiet(!machine.quiet)
             ACTION_PLAY -> playSeq(intent.getLongExtra(EXTRA_SEQ, 0))
+            ACTION_ANSWER -> {
+                val s = intent.getStringExtra(Notifications.EXTRA_SESSION); val id = intent.getStringExtra(EXTRA_PROMPT)
+                val c = intent.getStringExtra(EXTRA_CHOICE)
+                if (s != null && id != null && c != null) answerPrompt(s, id, c)
+            }
         }
         return START_STICKY
     }
@@ -256,6 +267,14 @@ class VoiceService : Service() {
         val sent = t.isNotEmpty() && send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true))
         if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
         return sent
+    }
+
+    /**
+     * A prompt's button (chat banner, Waiting screen, notification): the hub answers it in the session's pane if it still
+     * shows it. Buttons only: his voice never answers a prompt (DECISIONS 56).
+     */
+    fun answerPrompt(session: String, id: String, choice: String) {
+        if (send(Protocol.answer(session, id, choice))) Notifications.cancelPrompt(this, session)
     }
 
     /** The chat's stop button: the hub stops the session's current turn. */
@@ -477,8 +496,18 @@ class VoiceService : Service() {
                 if (f.active != null && f.active == AppState.starting.value) AppState.starting.value = null
                 AppState.active.value = f.active
                 AppState.lastAnswered.value = f.lastAnswered
+                // Prompts waiting (DECISIONS 56): a notification with its buttons for each new one, gone with it.
+                val (fresh, gone) = promptsNotified.update(f.list.mapNotNull { s -> s.prompt?.let { s.name to it } }.toMap())
+                for ((s, p) in fresh) Notifications.prompt(this, s, p, quiet = machine.quiet)
+                for (s in gone) Notifications.cancelPrompt(this, s)
             }
             is Protocol.Frame.Announce -> {
+                // A prompt opened: said once ("demo needs your OK."); in quiet mode a tick only. Answered by buttons only.
+                if (f.prompt != null) {
+                    if (canHear()) { if (machine.quiet) tones.tick(callLink.held) else say(f.said, Cue.HUB) }
+                    status(f.said)
+                    return
+                }
                 if (canHear()) say(f.said, Cue.HUB)
                 // "demo isn't running; it gets this when it's back", "Queued for demo.", "demo is compacting.": shown too.
                 if (f.switchedTo == null && f.conversation == null) status(f.said)
