@@ -727,9 +727,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // rest follow each receipt); the bridge ignores an id it already put in.
     const waiting = outbox.of(name)
     if (withReceipts) { for (const d of waiting) outbox.update(name, d.id, { tries: 0, sent: 0 }); pump(name) }   // its own tries
-    else for (const d of waiting) send(ws, { type: 'deliver', ...payload(d) })
-    // An older bridge: sent is delivered, so a turn starts. With receipts, "thinking" waits for a new receipt.
-    if (!withReceipts) { outbox.clear(name); if (waiting.length) setState(name, 'thinking') }
+    // An older bridge: sent is delivered, so a turn starts. With receipts, "thinking" waits for a new receipt. Behind
+    // a prompt, nothing goes yet (release sends it when the prompt clears).
+    else if (!frontOf(name)) {
+      for (const d of waiting) send(ws, { type: 'deliver', ...payload(d) })
+      outbox.clear(name); if (waiting.length) setState(name, 'thinking')
+    }
     // Back mid-turn (a hub restart, the bridge reconnecting): Claude Code says busy, so the phone shows it (item 1).
     if (busyButIdle(name)) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking') }
     publishSessions()

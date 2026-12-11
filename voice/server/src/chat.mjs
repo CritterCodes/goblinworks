@@ -176,7 +176,7 @@ export class ChatLog {
    */
   dropIdle() {
     for (const [session, s] of this.open) {
-      if (s.busy || !s.loaded || s.dirty?.size || this.clock() - s.used < this.idleMs) continue
+      if (s.busy || !s.loaded || s.dirty?.size || s.meta.saved !== s.meta.offset || this.clock() - s.used < this.idleMs) continue
       this.open.delete(session)
       this.closed.set(session, { ...s.meta })
     }
