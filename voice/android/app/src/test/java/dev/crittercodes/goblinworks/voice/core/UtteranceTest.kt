@@ -25,7 +25,7 @@ class UtteranceTest {
     @Test fun `nothing heard is reported, never sent`() {
         val u = Utterance(1500)
         assertEquals(Next.NotHeard("Didn't catch that"), u.heard("  "))
-        assertEquals(Next.NotHeard("no match"), u.failed("no match"))
+        assertEquals(Next.NotHeard("no match"), u.failed("no match", silence = true))
         assertEquals(Next.NotHeard("Didn't catch that"), u.graceOver())
         assertEquals(Next.TimedOut, u.timeLimit())
     }
@@ -40,6 +40,7 @@ class UtteranceTest {
         val u = Utterance(1500)
         assertEquals(Next.Wait(1500), u.partial("run the"))
         assertEquals(Next.Wait(1500), u.partial("run the tests"))
+        assertEquals(Next.Finalize(800), u.graceOver())
         assertEquals(Next.Send("run the tests"), u.graceOver())
     }
 
@@ -60,6 +61,7 @@ class UtteranceTest {
     @Test fun `in a call silence keeps listening until the window ends`() {
         val u = Utterance(1500, patient = true)
         assertEquals(Next.ListenMore(0), u.failed("Didn't catch that", silence = true))
+        assertEquals(Next.Retry(300), u.failed("Speech recognition needs the network"))
         assertEquals(Next.NotHeard("Speech recognition needs the network"), u.failed("Speech recognition needs the network"))
         assertEquals(Next.TimedOut, u.timeLimit())
         assertEquals(Next.NotHeard("Didn't catch that"), Utterance(1500).failed("Didn't catch that", silence = true))

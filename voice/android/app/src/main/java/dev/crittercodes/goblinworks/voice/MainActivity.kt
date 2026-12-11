@@ -77,6 +77,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DoNotDisturbOn
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -207,6 +208,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleLink(intent: Intent?) {
+        // An answer's notification: open Goblinworks on that session (DECISIONS 56).
+        intent?.getStringExtra(Notifications.EXTRA_SESSION)?.let { s ->
+            if (s != AppState.active.value) VoiceService.instance?.switchTo(s)
+            goTab(Tab.CHAT)
+        }
         val data = intent?.data?.toString() ?: return
         when (val r = Pairing.parseLink(data)) {
             is Pairing.Result.Ok -> pendingPair.value = r.settings
@@ -329,9 +335,21 @@ class MainActivity : ComponentActivity() {
             Text(s.name, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp).widthIn(max = 180.dp).clip(CircleShape).clickable { sidebarOpen.value = true }
                     .padding(horizontal = 8.dp, vertical = 2.dp))
+            if (AppState.quiet.value) {
+                val n = AppState.held.intValue
+                Text(if (n > 0) "Quiet · $n waiting" else "Quiet", style = MaterialTheme.typography.labelSmall, color = p.onAccent, maxLines = 1,
+                    modifier = Modifier.padding(top = 3.dp).clip(CircleShape).background(p.amber).clickable { service?.setQuiet(false) }
+                        .padding(horizontal = 10.dp, vertical = 2.dp))
+            }
         }
         Row(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 10.dp).height(48.dp).clip(CircleShape).background(p.card)
             .border(1.dp, p.border, CircleShape), verticalAlignment = Alignment.CenterVertically) {
+            val quiet = AppState.quiet.value
+            Box(Modifier.size(48.dp).clip(CircleShape).background(if (quiet) p.amber else Color.Transparent)
+                .clickable { service?.setQuiet(!quiet) }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.DoNotDisturbOn, if (quiet) "Quiet is on: tap to hear answers again" else "Quiet: hold answers without a sound",
+                    Modifier.size(20.dp), tint = if (quiet) p.onAccent else p.foreground)
+            }
             val calling = AppState.conversation.value
             Box(Modifier.size(48.dp).clip(CircleShape).background(if (calling) p.accent else Color.Transparent)
                 .clickable { service?.setConversation(!calling) ?: startIfReady() }, contentAlignment = Alignment.Center) {
@@ -1227,9 +1245,17 @@ class MainActivity : ComponentActivity() {
             }
             KCard("Conversation") {
                 Text("Tap the phone icon in the chat box, or say \"let's talk\": after each answer the mic opens again by itself, " +
-                    "like a phone call. Say \"goodbye\", \"hang up\" or \"end the conversation\", tap while it listens, use End call on the notification, or stay quiet. It keeps the glasses' call link " +
+                    "like a phone call. Say \"goodbye\", \"hang up\" or \"end the conversation\", tap while it listens, use End call on the notification, or stay quiet for two turns. It keeps the glasses' call link " +
                     "busier, so it uses more of their battery.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground,
                     modifier = Modifier.padding(horizontal = 6.dp))
+                var hold by remember { mutableStateOf(settings.holdCallLink) }
+                SettingRow("Hold the call link", "One call link for the whole call, Claude's voice over it. Off: open it each turn, if your glasses misbehave") {
+                    Switch(hold, { hold = it; settings.holdCallLink = it })
+                }
+                var ticks by remember { mutableStateOf(settings.heldTicks) }
+                SettingRow("Tick for waiting answers", "While quiet, or after a tap stopped Claude: a soft tick for each answer that comes") {
+                    Switch(ticks, { ticks = it; settings.heldTicks = it })
+                }
             }
             KCard("Listening") {
                 SectionLabel("After a pause")

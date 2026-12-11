@@ -44,7 +44,7 @@ class TurnMachineTest {
         assertEquals(1, m.waitingToSpeak)
         assertEquals(listOf(Action.StopSpeaking), m.on(Input.Tap))
         assertEquals(State.IDLE, m.state)
-        assertEquals(1, m.waitingToSpeak)
+        assertEquals(1, m.heldCount)
         assertEquals(listOf(Action.StartListening), m.on(Input.Tap))
         // what was held plays after his message
         assertEquals(listOf(Action.StopListening, Action.Send("hi"), Action.Speak("two")), m.on(Input.Heard("hi")))
@@ -53,7 +53,7 @@ class TurnMachineTest {
     @Test fun `a tap while the stop chime plays lets the message go`() {
         val m = online()
         m.on(Input.Tap)
-        m.on(Input.MicStopping)
+        m.on(Input.MicStopping(heard = true))
         assertEquals(emptyList<Action>(), m.on(Input.Tap))
         assertEquals(State.LISTENING, m.state)
         assertEquals(listOf(Action.StopListening, Action.Send("deploy it")), m.on(Input.Heard("deploy it")))

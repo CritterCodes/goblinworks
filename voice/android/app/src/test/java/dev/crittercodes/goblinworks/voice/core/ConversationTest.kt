@@ -39,18 +39,39 @@ class ConversationTest {
         assertEquals(emptyList<Action>(), m.on(Input.SpeechDone))
     }
 
-    // DECISIONS 55: "The natural phone call thing is super whack" — two short silences ended it.
-    @Test fun `the mic waits one long window, and silence through all of it ends the call`() {
+    // DECISIONS 55: "The natural phone call thing is super whack" — two short silences ended it. DECISIONS 56: each
+    // turn waits one long window; two empty turns in a row end the call.
+    @Test fun `each turn waits one long window, and two empty turns end the call`() {
         val m = online()
         m.on(Input.Conversation(true))
         assertTrue(m.patientListening)
-        assertEquals(listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.MicTimeout))
+        assertEquals(listOf(Action.StopListening, Action.StartListening), m.on(Input.MicTimeout))
+        assertEquals(listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.NotHeard("Didn't catch that")))
         assertFalse(m.conversation)
         assertFalse(m.patientListening)
     }
 
+    @Test fun `being heard starts the count of empty turns again`() {
+        val m = online()
+        m.on(Input.Conversation(true))
+        m.on(Input.MicTimeout)
+        m.on(Input.Heard("yes"))
+        m.on(Input.Incoming("ok")); m.on(Input.SpeechDone)
+        assertEquals(listOf(Action.StopListening, Action.StartListening), m.on(Input.MicTimeout))
+    }
+
+    @Test fun `a deaf call link is said once, then the next turn listens (on the phone's mic), not counted as empty`() {
+        val m = online()
+        m.on(Input.Conversation(true))
+        m.on(Input.MicTimeout)
+        assertEquals(listOf(Action.StopListening, Action.Speak(TurnMachine.DEAF_LINK, Cue.HUB)), m.on(Input.LinkDeaf))
+        assertEquals(listOf(Action.StartListening), m.on(Input.SpeechDone))
+        assertEquals(listOf(Action.StopListening, Action.StartListening), m.on(Input.MicTimeout))
+        assertEquals(emptyList<Action>(), m.on(Input.LinkDeaf))
+    }
+
     @Test fun `end phrases end the call on the phone, without sending them`() {
-        for (said in listOf("End the conversation.", "hang up", "That's all", "goodbye", "end call", "stop conversation", "conversation off")) {
+        for (said in listOf("End the conversation.", "hang up", "That's all", "goodbye", "end call", "stop conversation", "conversation off", "Bye!")) {
             val m = online()
             m.on(Input.Conversation(true))
             assertEquals(said, listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.Heard(said)))
@@ -88,7 +109,7 @@ class ConversationTest {
         m.on(Input.Incoming("one")); m.on(Input.Incoming("two"))
         assertEquals(listOf(Action.StopSpeaking, Action.ConversationChanged(false)), m.on(Input.GlassesGone))
         assertEquals(State.IDLE, m.state)
-        assertEquals(1, m.waitingToSpeak)
+        assertEquals(1, m.heldCount)
         assertFalse(m.conversation)
         assertEquals(emptyList<Action>(), m.on(Input.GlassesGone))
     }

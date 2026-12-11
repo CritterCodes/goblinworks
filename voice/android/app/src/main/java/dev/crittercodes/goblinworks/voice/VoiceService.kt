@@ -35,6 +35,10 @@ class VoiceService : Service() {
         const val ACTION_STOP = "stop"
         const val ACTION_TAP = "tap"
         const val ACTION_END_CALL = "endCall"
+        /** Quiet mode on/off (the notification's Quiet button). */
+        const val ACTION_QUIET = "quiet"
+        /** Link lost / back tones only for a state that lasts this long (a blip makes no sound). */
+        private const val LINK_TONE_AFTER_MS = 3_000L
         /** Play one answer (from its notification): extra EXTRA_SEQ. */
         const val ACTION_PLAY = "play"
         const val EXTRA_SEQ = "seq"
@@ -58,6 +62,13 @@ class VoiceService : Service() {
     private lateinit var mic: Mic
     private lateinit var speaker: Speaker
     private val tones = Tones()
+    private lateinit var callLink: CallLink
+    /** Bumped whenever the voice is stopped: a speech that was waiting for the mic link to settle is dropped. */
+    private var speakToken = 0
+    private var shownView: Notifications.ServiceView? = null
+    private var statusText = "Connecting…"
+    /** The held call link was deaf: the phone's mic for the rest of this call. */
+    private var phoneMicThisCall = false
     /** True from (re)connecting until the hub's "ready": messages then are ones missed while away. */
     private var catchingUp = true
 
@@ -76,14 +87,38 @@ class VoiceService : Service() {
     }
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
-            if (removed.any { it.isSink && it.type in GLASSES_TYPES } && !bluetoothAudio()) feed(Input.GlassesGone)
+            // A2DP and the call link (SCO) go away separately: either one, with no Bluetooth audio left, is the glasses gone.
+            if (removed.any { it.isSink && (it.type in GLASSES_TYPES || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) } && !bluetoothAudio())
+                feed(Input.GlassesGone)
         }
     }
 
-    /** In a call, while his message is with a busy session: a soft tick, so the air isn't dead. */
+    /**
+     * In a call, while his message is with a busy session: a soft tick, so the air isn't dead. It keeps checking until
+     * the answer comes or the call ends, so a hub line in between only skips a tick.
+     */
     private val tick = object : Runnable {
         override fun run() {
-            if (machine.shouldTick(activeWorking()) && canHear()) { tones.tick(); main.postDelayed(this, TICK_MS) }
+            if (!machine.conversation || machine.awaiting == 0) return
+            if (machine.shouldTick(activeWorking()) && canHear()) tones.tick()
+            main.postDelayed(this, TICK_MS)
+        }
+    }
+
+    private val lostTone = Runnable { if (canHear() && !machine.quiet) tones.linkLost() }
+    private val backTone = Runnable { if (canHear() && !machine.quiet) tones.linkBack() }
+
+    /**
+     * Quiet by itself during a phone or video call that isn't ours (DECISIONS 56). Our own call link never sets the
+     * phone's mode, but to be safe a "communication" mode while our mic or call link is open is not counted.
+     */
+    private val modes = AudioManager.OnModeChangedListener { mode ->
+        main.post {
+            val ours = mic.isOpen || callLink.held
+            val busy = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE ||
+                mode == AudioManager.MODE_CALL_SCREENING || (mode == AudioManager.MODE_IN_COMMUNICATION && !ours)
+            if (busy) feed(Input.Quiet(true, auto = true))
+            else if (mode == AudioManager.MODE_NORMAL) feed(Input.Quiet(false, auto = true))
         }
     }
 
@@ -96,21 +131,28 @@ class VoiceService : Service() {
         machine = TurnMachine()
         Notifications.channels(this)
         startForeground(
-            Notifications.SERVICE_ID, Notifications.service(this, "Connecting…"),
+            Notifications.SERVICE_ID, Notifications.service(this, Notifications.ServiceView("Connecting…")),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
+        callLink = CallLink(this)
         mic = Mic(this,
             graceMs = { settings.graceMs },
             onHeard = { feed(Input.Heard(it)) },
             onNotHeard = { feed(Input.NotHeard(it)) },
             onTimeout = { feed(Input.MicTimeout) },
             onOpenMs = { settings.micOpenMs += it },
-            onStopping = { feed(Input.MicStopping) },
+            onStopping = { feed(Input.MicStopping(it)) },
+            linkHeld = { callLink.held },
+            onDeaf = { callLink.release(); phoneMicThisCall = true; feed(Input.LinkDeaf) },
         )
         speaker = Speaker(this, onDone = {
             if (AppState.playState.value == "speaking") AppState.playState.value = "done"
             feed(Input.SpeechDone)
-        }, onSpokeMs = { settings.speakingMs += it })
+        }, onSpokeMs = { settings.speakingMs += it },
+            overCall = { callLink.held },
+            // Another app took the audio for good: stop the voice the way a tap does (the place and the queue are kept).
+            onFocusLost = { if (machine.state == TurnMachine.State.SPEAKING) feed(Input.Tap) },
+        )
         buttons = ButtonClaim(this,
             onTap = { feed(Input.Tap) },
             onDoubleTap = { jump() },
@@ -138,6 +180,7 @@ class VoiceService : Service() {
         val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, noisyFilter, RECEIVER_NOT_EXPORTED) else registerReceiver(noisy, noisyFilter)
         getSystemService(AudioManager::class.java).registerAudioDeviceCallback(devices, main)
+        getSystemService(AudioManager::class.java).addOnModeChangedListener(mainExecutor, modes)
         connection.start()
         AppState.running.value = true
     }
@@ -147,6 +190,7 @@ class VoiceService : Service() {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
             ACTION_TAP -> feed(Input.Tap)
             ACTION_END_CALL -> if (machine.conversation) setConversation(false)
+            ACTION_QUIET -> setQuiet(!machine.quiet)
             ACTION_PLAY -> playSeq(intent.getLongExtra(EXTRA_SEQ, 0))
         }
         return START_STICKY
@@ -157,7 +201,9 @@ class VoiceService : Service() {
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network) }
         runCatching { unregisterReceiver(noisy) }
         runCatching { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devices) }
-        main.removeCallbacks(tick)
+        runCatching { getSystemService(AudioManager::class.java).removeOnModeChangedListener(modes) }
+        main.removeCallbacks(tick); main.removeCallbacks(lostTone); main.removeCallbacks(backTone)
+        callLink.release()
         connection.stop()
         mic.release()
         speaker.shutdown()
@@ -189,14 +235,14 @@ class VoiceService : Service() {
         val rest = pb?.remaining().orEmpty()
         if (pb == null || rest.isBlank()) { say("There's nothing to continue.", Cue.HUB); return }
         resuming = pb to pb.at
-        say(rest, Cue.ANSWER)
+        say(rest, Cue.ANSWER, replay = true)
     }
 
     fun repeatPlayback() {
         val pb = AppState.playing.value ?: run { say("There's nothing to repeat.", Cue.HUB); return }
         pb.at = 0
         resuming = pb to 0
-        say(pb.text, Cue.ANSWER)
+        say(pb.text, Cue.ANSWER, replay = true)
     }
 
     /** Hear one answer from Chat again (the whole of it, made speakable). */
@@ -204,15 +250,18 @@ class VoiceService : Service() {
         val pb = dev.crittercodes.goblinworks.voice.core.Playback(dev.crittercodes.goblinworks.voice.core.Spoken.forSpeech(markdown))
         feed(Input.StopSpeech)
         resuming = pb to 0
-        say(pb.text, Cue.ANSWER)
+        say(pb.text, Cue.ANSWER, replay = true)
     }
 
     /** "Play" on an answer's notification: that answer, from the start. */
     private fun playSeq(seq: Long) {
         val m = AppState.bySeq[seq] ?: return
         feed(Input.StopSpeech)
-        say(spoken(m), Cue.ANSWER, m.seq)
+        say(spoken(m), Cue.ANSWER, m.seq, replay = true)
     }
+
+    /** Quiet mode from the app's button or the notification. */
+    fun setQuiet(on: Boolean) = feed(Input.Quiet(on))
 
     fun switchTo(session: String) = send(Protocol.switchTo(session))
     // Through the machine, not speaker.stop(): the speaker never reports a stop as done, so the turn would stay "speaking".
@@ -246,7 +295,7 @@ class VoiceService : Service() {
 
     private fun perform(actions: List<Action>) {
         for (a in actions) when (a) {
-            Action.StartListening -> { speaker.stop(); mic.open(patient = machine.patientListening) }
+            Action.StartListening -> { speaker.stop(); mic.open(patient = machine.patientListening, phoneMic = phoneMicThisCall && machine.conversation) }
             Action.StopListening -> mic.close()
             Action.CancelListening -> mic.cancel()
             is Action.Send -> {
@@ -262,16 +311,16 @@ class VoiceService : Service() {
             is Action.Speak -> {
                 if (a.cue == Cue.ANSWER) main.removeCallbacks(tick)
                 if (a.seq > 0) AppState.markHeard(a.seq)
+                // The machine's own lines ("Conversation ended.", hub lines) are never said out of the phone's speaker.
+                if (a.cue == Cue.HUB && !canHear()) { val t = speakToken; main.post { if (t == speakToken) feed(Input.SpeechDone) }; continue }
                 buttons.speaking(true)
-                if (a.cue == Cue.ANSWER) {
-                    // An answer is tracked sentence by sentence (pause keeps the place); a resume continues the same one.
-                    val (pb, offset) = resuming?.takeIf { it.first.remaining() == a.text || it.first.text == a.text } ?: (dev.crittercodes.goblinworks.voice.core.Playback(a.text) to 0)
-                    resuming = null
-                    AppState.playing.value = pb; AppState.playState.value = "speaking"; AppState.playingAt.intValue = offset
-                    speaker.speak(a.text, a.cue) { i -> pb.at = offset + i; AppState.playingAt.intValue = pb.at }
-                } else speaker.speak(a.text, a.cue)
+                // Right after the per-turn mic link closes the glasses are still switching back: wait, or the start is clipped.
+                val settle = mic.msUntilSettled()
+                if (settle > 0) { val t = speakToken; main.postDelayed({ if (t == speakToken) speak(a) }, settle); continue }
+                speak(a)
             }
             Action.StopSpeaking -> {
+                speakToken++
                 speaker.stop(); buttons.speaking(false)
                 if (AppState.playState.value == "speaking") AppState.playState.value = "paused"
             }
@@ -282,19 +331,41 @@ class VoiceService : Service() {
             is Action.Problem -> { speaker.problemTone(); status(a.reason) }
             is Action.ConversationChanged -> {
                 AppState.conversation.value = a.on
-                if (!a.on) main.removeCallbacks(tick)
-                status(if (a.on) "Conversation on · say \"end the conversation\" to stop" else "Connected · tap your glasses to talk")
+                phoneMicThisCall = false
+                if (a.on) { if (settings.holdCallLink && glassesConnected()) callLink.hold() }
+                else { main.removeCallbacks(tick); callLink.release() }
+                status(if (a.on) "Conversation on · say \"goodbye\" to end it" else "Connected · tap your glasses to talk")
             }
-            Action.LinkLost -> if (canHear()) tones.linkLost()
-            Action.LinkBack -> if (canHear()) tones.linkBack()
+            Action.LinkLost -> { main.removeCallbacks(backTone); main.postDelayed(lostTone, LINK_TONE_AFTER_MS) }
+            Action.LinkBack -> {
+                // Back within the debounce: no tone either way.
+                if (main.hasCallbacks(lostTone)) main.removeCallbacks(lostTone) else main.postDelayed(backTone, LINK_TONE_AFTER_MS)
+            }
+            is Action.QuietChanged -> {
+                AppState.quiet.value = a.on
+                status(if (a.on) "Quiet · answers wait without a sound" else "Connected · tap your glasses to talk")
+            }
+            Action.HeldTick -> if (settings.heldTicks && canHear()) tones.tick()
         }
         if (machine.state != TurnMachine.State.SPEAKING && !speaker.isSpeaking) buttons.speaking(false)
+        AppState.held.intValue = machine.heldCount
         AppState.listening.value = machine.state == TurnMachine.State.LISTENING
         AppState.speaking.value = machine.state == TurnMachine.State.SPEAKING
         AppState.connected.value = machine.connected
+        refreshNotification()
     }
 
-    private fun say(text: String, cue: Cue, seq: Long = 0) = feed(Input.Incoming(text, cue, seq))
+    private fun speak(a: Action.Speak) {
+        if (a.cue == Cue.ANSWER) {
+            // An answer is tracked sentence by sentence (pause keeps the place); a resume continues the same one.
+            val (pb, offset) = resuming?.takeIf { it.first.remaining() == a.text || it.first.text == a.text } ?: (dev.crittercodes.goblinworks.voice.core.Playback(a.text) to 0)
+            resuming = null
+            AppState.playing.value = pb; AppState.playState.value = "speaking"; AppState.playingAt.intValue = offset
+            speaker.speak(a.text, a.cue) { i -> pb.at = offset + i; AppState.playingAt.intValue = pb.at }
+        } else speaker.speak(a.text, a.cue)
+    }
+
+    private fun say(text: String, cue: Cue, seq: Long = 0, replay: Boolean = false) = feed(Input.Incoming(text, cue, seq, replay))
 
     // ---- from the hub ----
 
@@ -317,7 +388,7 @@ class VoiceService : Service() {
                 if (canHear()) say(f.said, Cue.HUB)
                 f.conversation?.let { feed(Input.Conversation(it)) }
                 // "Go there": after "Switched to demo.", the answer that was waiting there.
-                f.replaySeq?.let { AppState.bySeq[it] }?.let { m -> if (canHear()) say(spoken(m), Cue.ANSWER, m.seq) }
+                f.replaySeq?.let { AppState.bySeq[it] }?.let { m -> if (canHear()) say(spoken(m), Cue.ANSWER, m.seq, replay = true) }
             }
             is Protocol.Frame.Projects -> { AppState.projects.clear(); AppState.projects.addAll(f.list) }
             is Protocol.Frame.Conversations -> { AppState.conversations.clear(); AppState.conversations.addAll(f.list) }
@@ -342,7 +413,7 @@ class VoiceService : Service() {
         val session = m.session
         if (session != null) AppState.answers[session] = Answer(m.seq, m.speak, m.text, m.ts, heard = false)
         val rcUrl = AppState.sessions.firstOrNull { it.name == session }?.rcUrl
-        Notifications.answer(this, session, m.speak, m.text, rcUrl, m.seq)
+        Notifications.answer(this, session, m.speak, m.text, rcUrl, m.seq, quiet = machine.quiet)
         settings.notifiedSeq = maxOf(settings.notifiedSeq, m.seq)
 
         val recent = !catchingUp || age(m) < SPEAK_MISSED_WITHIN_MS
@@ -390,6 +461,18 @@ class VoiceService : Service() {
 
     private fun status(text: String) {
         AppState.status.value = text
-        Notifications.updateService(this, text, inCall = machine.conversation)
+        statusText = text
+        refreshNotification()
+    }
+
+    /** The service's notification, redrawn only when what it shows changes. */
+    private fun refreshNotification() {
+        val held = machine.heldCount
+        val text = if (machine.quiet && held > 0) "Quiet · $held waiting" else statusText
+        val v = Notifications.ServiceView(text, inCall = machine.conversation, quiet = machine.quiet,
+            speaking = machine.state == TurnMachine.State.SPEAKING)
+        if (v == shownView) return
+        shownView = v
+        Notifications.updateService(this, v)
     }
 }

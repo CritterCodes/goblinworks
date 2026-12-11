@@ -14,6 +14,10 @@ class Utterance(private val graceMs: Long, private val patient: Boolean = false)
         /** Keep listening; (re)start the silence timer at this. */
         data class Wait(val ms: Long) : Next
         data object Nothing : Next
+        /** Ask the recognizer for its final words (stop listening) and wait this long for them. */
+        data class Finalize(val ms: Long) : Next
+        /** Start the recognizer again after this long (a passing error). */
+        data class Retry(val ms: Long) : Next
         data class Send(val text: String) : Next
         data class NotHeard(val reason: String) : Next
         data object TimedOut : Next
@@ -22,6 +26,9 @@ class Utterance(private val graceMs: Long, private val patient: Boolean = false)
     private val parts = mutableListOf<String>()
     /** The words of the piece still being heard (partial results), replaced by its final result. */
     private var pending = ""
+    /** The pause timer ran out and the final words were asked for. */
+    private var finalizing = false
+    private var retried = false
     val text: String get() = (parts + pending).filter { it.isNotEmpty() }.joinToString(" ")
 
     /** The recognizer's words so far for the current piece. */
@@ -37,6 +44,7 @@ class Utterance(private val graceMs: Long, private val patient: Boolean = false)
         val p = piece.trim()
         if (p.isNotEmpty()) parts.add(p)
         return when {
+            finalizing && text.isNotEmpty() -> Next.Send(text)
             parts.isEmpty() -> Next.NotHeard("Didn't catch that")
             graceMs > 0 -> Next.ListenMore(graceMs)
             else -> Next.Send(text)
@@ -44,7 +52,12 @@ class Utterance(private val graceMs: Long, private val patient: Boolean = false)
     }
 
     /** The grace period passed in silence. */
-    fun graceOver(): Next = if (text.isEmpty()) Next.NotHeard("Didn't catch that") else Next.Send(text)
+    fun graceOver(): Next = when {
+        text.isEmpty() -> Next.NotHeard("Didn't catch that")
+        // Partial words are rough ("bill" for "build"): the recognizer's final result is better, if it comes soon.
+        pending.isNotEmpty() && !finalizing -> { finalizing = true; Next.Finalize(800) }
+        else -> Next.Send(text)
+    }
 
     /**
      * The recognizer failed (often: nothing more was said; `silence` says that is all it was). What was already heard
@@ -53,6 +66,8 @@ class Utterance(private val graceMs: Long, private val patient: Boolean = false)
     fun failed(reason: String, silence: Boolean = false): Next = when {
         text.isNotEmpty() -> Next.Send(text)
         patient && silence -> Next.ListenMore(0)
+        // Busy, client or network errors often pass (Samsung, right after a restart): once more first.
+        !silence && !retried -> { retried = true; Next.Retry(300) }
         else -> Next.NotHeard(reason)
     }
 

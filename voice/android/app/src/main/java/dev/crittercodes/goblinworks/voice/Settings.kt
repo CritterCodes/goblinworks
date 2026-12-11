@@ -36,6 +36,16 @@ class Settings(context: Context) {
         get() = p.getLong("graceMs", 1_500)
         set(v) = p.edit().putLong("graceMs", v).apply()
 
+    /** In a call, open the glasses' call link once for the whole call (DECISIONS 56); off: once per turn (the old way). */
+    var holdCallLink: Boolean
+        get() = p.getBoolean("holdCallLink", true)
+        set(v) = p.edit().putBoolean("holdCallLink", v).apply()
+
+    /** While quiet (or with answers held behind a tap), one soft tick for each answer that comes in. */
+    var heldTicks: Boolean
+        get() = p.getBoolean("heldTicks", true)
+        set(v) = p.edit().putBoolean("heldTicks", v).apply()
+
     /** "system", "light" or "dark" (BARF's Light mode toggle). */
     var themeMode: String
         get() = p.getString("themeMode", "system") ?: "system"
