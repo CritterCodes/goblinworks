@@ -48,6 +48,11 @@ Settings come from the repository's git-ignored `.env` (see [`.env.example`](../
 | `GOBLIN_MCP_HOST` | `127.0.0.1` | Where to listen. Never every address: apps reach it through a proxy or a tunnel (below) |
 | `GOBLIN_MCP_PORT` | `8791` | The port |
 | `GOBLIN_MCP_PUBLIC_URL` | none | The HTTPS address apps use. Calls must name this server: its host here, or `localhost`, `127.0.0.1` or `[::1]` with its port; anything else is refused (DNS rebinding). OAuth will need it too |
+| `GOBLIN_MCP_STATE_DIR` | `~/.local/state/goblinworks-mcp` | Where it keeps `known.json`: the tokens checked good in the last 24 hours, as salted hashes only, in a private file. Copies of the MCP that share it know each other's tokens |
+| `GOBLIN_MCP_TRUST_PROXY` | none | The IP addresses of your proxy or tunnel (comma-separated), whose `X-Forwarded-For` names the real caller. Set it to `127.0.0.1` behind a tunnel or proxy on this machine; left empty, the header is ignored |
+| `GOBLIN_MCP_REQUEST_TIMEOUT_MS` | `30000` | How long a whole request may take |
+| `GOBLIN_MCP_HEADERS_TIMEOUT_MS` | `10000` | How long a request's headers may take |
+| `GOBLIN_MCP_MAX_CONNECTIONS` | `256` | Connections open at once; past it new ones are closed |
 | `GOBLIN_MCP_ENV` | the repo's `.env` | Another settings file |
 
 From the settings file it reads only its own settings (`GOBLIN_MCP_*`) and `GOBLIN_VOICE_PORT`, never the rest.
@@ -85,6 +90,12 @@ Your token travels in a header on every call. Use HTTPS (both of these do), and 
 tunnel's company sees the traffic it carries, headers included: a filer token through a tunnel is fine, **the owner's
 key never** (below).
 
+**Behind a proxy or a tunnel on this machine, set `GOBLIN_MCP_TRUST_PROXY=127.0.0.1`.** Otherwise every caller seems to
+come from 127.0.0.1 and shares one address's limit (below). **And rate-limit at the proxy or the tunnel** when the
+address is public: this server keeps a flood from reaching the hub and from keeping known tokens out, but a flood can
+still keep out a token it has not seen before (below). With Caddy, the `rate_limit` module; with nginx, `limit_req`;
+with Cloudflare, a rate-limiting rule on your own domain (a quick tunnel has none, so keep its address to yourself).
+
 ## Connect an app or an agent
 
 **Claude Code, or any agent that can send a header.** An agent on the MCP's own machine uses the local address. The
@@ -101,6 +112,10 @@ claude mcp add --scope local --transport http goblinworks http://127.0.0.1:8791/
   `claude mcp get goblinworks` should show the variable's name, not the token.
 - **Set the variable only for the session that needs it,** e.g. `GOBLIN_MCP_TOKEN=… claude` in that one terminal (read
   from a private file), never in a shell profile such as `~/.bashrc`, where every program you run would have it.
+- **If the variable is not set** when Claude Code starts, it sends the words `${GOBLIN_MCP_TOKEN}` as the token. The
+  MCP answers 401 with "The token sent was the words ${GOBLIN_MCP_TOKEN}: that variable was not set when the app
+  started", and Claude Code shows the server as failed (`/mcp` lists it so). Set the variable and start Claude Code
+  again.
 
 An agent on another machine uses `https://<your address>/mcp` the same way, with a filer token only (below).
 
@@ -158,10 +173,16 @@ PKCE verifier, a reused or expired code, a foreign redirect and a withdrawn toke
 - **Every caller is checked with the hub first** (`GET /projects` with the caller's token). An unknown or withdrawn
   token is refused 401 before any tool runs. A good check is kept for 5 seconds per token, so a tool call costs one
   hub read, not three; **a withdrawn token stops working within those 5 seconds**.
-- **Junk tokens cannot lock anyone out, or flood the hub.** A token checked good in the last 24 hours is known: it is
-  still asked about every 5 seconds (so withdrawing it works), but straight away. A token not known waits for one of 4
-  slots checking with the hub at once, with 64 more waiting; past those it is answered 429 with `Retry-After` and the
-  hub is not asked. So a flood of junk can slow the first sign-in of a new token, but never refuses a known one.
+- **Junk tokens cannot flood the hub or keep known tokens out.** A token checked good in the last 24 hours is known:
+  it is still asked about every 5 seconds (so withdrawing it works), but straight away. Known tokens are kept on disk
+  (`GOBLIN_MCP_STATE_DIR`, hashes only), so a restart or another copy of the MCP knows them too. A token not known
+  waits for one of 4 slots checking with the hub at once, with 64 more waiting, and one address holds at most 8 of
+  those; past them it is answered 429 with `Retry-After` and the hub is not asked.
+- **What a flood can still do:** keep a token this MCP has not seen good in the last day waiting, or refused with 429,
+  for as long as the flood lasts. Callers at the flood's own address are always affected. Everyone is affected when
+  the flood comes from many addresses at once, or through a proxy not named in `GOBLIN_MCP_TRUST_PROXY` (then all
+  callers share its address). Known tokens are not affected. That is why a public address should be rate-limited at
+  its proxy or tunnel too (above).
 - **The hub's own trouble stays on this machine.** When the hub cannot be reached or fails (5xx), the caller gets 503
   "The hub can't serve just now", and the detail goes to this server's log: the hub's messages can name its files. A
   hub that does not know `GET /projects` (started before this piece, or without the dev team piece) is said as such.
@@ -179,6 +200,9 @@ cd mcp && npm test
 
 They run the hub's real API in the same process, with memory storage and a throwaway project repository. They cover
 sign-in refused (no token, a bad one, a withdrawn one, one withdrawn mid-conversation, one that is not plain text), real
-tokens getting in while junk floods, the slots for unknown tokens, the sign-in cache, the hub down or broken (its detail never reaching the caller), its 429 passed
+tokens getting in while junk floods (with the default limits), the slots for unknown tokens and the limit per address,
+the caller's address behind a trusted proxy, known tokens kept on disk (across a restart, between two copies, expiring
+after a day, a broken file), a caller gone while it waited, an unset `${VARIABLE}` as the token, the server's deadlines,
+the sign-in cache, the hub down or broken (its detail never reaching the caller), its 429 passed
 on, Host and Origin, the hub's role checks passed on (a filer cannot answer, a runner cannot file, a token stays in its
 projects), and each tool's normal use through the SDK's own client.

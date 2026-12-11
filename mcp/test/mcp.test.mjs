@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -16,7 +16,7 @@ import { RequestStore } from '../../devteam/src/store.mjs'
 import { AnswerStore } from '../../devteam/src/answers.mjs'
 import { readBoard } from '../../devteam/src/board.mjs'
 import { openStorage } from '../../devteam/src/storage/index.mjs'
-import { createMcpHandler, viaOf, unspecified } from '../src/server.mjs'
+import { createMcpHandler, createMcpHttpServer, viaOf, unspecified, clientAddress } from '../src/server.mjs'
 import { hubClient, HubError } from '../src/hub.mjs'
 import { INSTRUCTIONS } from '../src/tools.mjs'
 
@@ -228,14 +228,14 @@ async function fakeMcp(t, answer, { listen = '127.0.0.1', ...opts } = {}) {
   const s = createServer((req, res) => { handle(req, res) }); await new Promise((r) => s.listen(0, listen, r))
   t.after(() => { s.close(); s.closeAllConnections() })
   const port = s.address().port
-  const send = (token, { headers = {}, body = INIT, method = 'POST' } = {}) => new Promise((resolve, reject) => {
+  const send = (token, { headers = {}, body = INIT, method = 'POST', from = undefined } = {}) => new Promise((resolve, reject) => {
     const data = JSON.stringify(body)
-    const r = request({ host: listen, port, path: '/mcp', method, headers: { host: `${listen}:${port}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': Buffer.byteLength(data), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers } }, (res) => {
+    const r = request({ host: listen, port, path: '/mcp', method, localAddress: from, agent: false, headers: { host: `${listen}:${port}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': Buffer.byteLength(data), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers } }, (res) => {
       let text = ''; res.on('data', (c) => { text += c }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }))
     })
     r.on('error', reject); r.end(data)
   })
-  return { calls, logged, send, port, tick: (ms) => { time += ms } }
+  return { calls, logged, send, port, handle, tick: (ms) => { time += ms } }
 }
 const ME = { you: { name: 'The owner', role: 'owner' }, projects: [{ name: 'demo', board: true }] }
 const TOOL = (name, args) => ({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } })
@@ -336,13 +336,15 @@ const slowHub = () => {
 
 test('review 2: junk tokens never lock real ones out: one unseen for over 5 s and one never seen both get in during a flood', async (t) => {
   const h = slowHub()
-  const f = await fakeMcp(t, h.answer, { unknownMax: 2, unknownQueue: 1000 })
+  const f = await fakeMcp(t, h.answer)                                    // the defaults
   assert.equal((await f.send('good-token-seen')).status, 200)
   f.tick(6_000)                                                           // its 5 s are over: it is asked about again
-  const flood = Array.from({ length: 200 }, (_, i) => f.send(`junk-token-${i}xxxx`))
-  const [seen, fresh] = await Promise.all([f.send('good-token-seen'), f.send('good-token-fresh'), ...flood])
-  assert.equal(seen.status, 200); assert.equal(fresh.status, 200)
-  assert.ok(h.peak() <= 2 + 1, `at most the slots for unknown tokens at the hub at once (and the known one): ${h.peak()}`)
+  const flood = Array.from({ length: 200 }, (_, i) => f.send(`junk-token-${i}xxxx`, { from: '127.0.0.2' }))
+  const [seen, elsewhere, sameAddress] = await Promise.all([f.send('good-token-seen', { from: '127.0.0.2' }), f.send('good-token-fresh', { from: '127.0.0.3' }), f.send('good-token-new-on-flood', { from: '127.0.0.2' }), ...flood])
+  assert.equal(seen.status, 200)                                          // known: never waits, whatever the flood
+  assert.equal(elsewhere.status, 200)                                     // new, from another address: under its own limit
+  assert.ok([200, 429].includes(sameAddress.status), String(sameAddress.status))   // new, from the flood's address: may wait it out
+  assert.ok(h.peak() <= 4 + 1, `at most the slots for unknown tokens at the hub at once (and the known one): ${h.peak()}`)
   for (let i = 0; i < 40; i++) await f.send(`junk-again-${i}xxxx`)      // a long run of failures, one after another
   f.tick(6_000)
   assert.equal((await f.send('good-token-seen')).status, 200)
@@ -384,4 +386,93 @@ test('review 2: Host may be the socket\'s own address and port (a proxy that rew
   assert.equal((await f.send('tok-1234567890', { headers: { host: 'mcp.example.com:8443' } })).status, 403)
   const p = await fakeMcp(t, () => ME, { publicUrl: 'http://mcp.example.com' })
   assert.equal((await p.send('tok-1234567890', { headers: { host: 'mcp.example.com:80' } })).status, 200)
+})
+
+// ── review 3 ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test('review 3: one address holds at most a few unknown-token checks; another address still gets a place', async (t) => {
+  const h = slowHub()
+  const f = await fakeMcp(t, h.answer, { unknownPerAddress: 3 })
+  const flood = await Promise.all(Array.from({ length: 30 }, (_, i) => f.send(`junk-addr-${i}xxxx`, { from: '127.0.0.2' })))
+  const by = {}; for (const r of flood) by[r.status] = (by[r.status] ?? 0) + 1
+  assert.ok(by[429] >= 20, JSON.stringify(by)); assert.equal(by[401] + by[429], 30)
+  assert.equal((await f.send('good-token-other', { from: '127.0.0.3' })).status, 200)
+})
+
+test('review 3: the client\'s address is the socket\'s; a forwarded one only from a proxy named in GOBLIN_MCP_TRUST_PROXY', () => {
+  const req = (remoteAddress, xff) => ({ socket: { remoteAddress }, headers: xff ? { 'x-forwarded-for': xff } : {} })
+  assert.equal(clientAddress(req('::ffff:192.0.2.7', '198.51.100.1'), []), '192.0.2.7')
+  assert.equal(clientAddress(req('127.0.0.1', '198.51.100.1'), []), '127.0.0.1')
+  assert.equal(clientAddress(req('127.0.0.1', '198.51.100.1'), ['127.0.0.1']), '198.51.100.1')
+  assert.equal(clientAddress(req('127.0.0.1', '203.0.113.5, 198.51.100.1'), ['127.0.0.1']), '198.51.100.1')   // the hop the proxy saw
+  assert.equal(clientAddress(req('127.0.0.1', '203.0.113.5, 127.0.0.1'), ['127.0.0.1']), '203.0.113.5')
+  assert.equal(clientAddress(req('127.0.0.1', 'nonsense'), ['127.0.0.1']), '127.0.0.1')
+  assert.equal(clientAddress(req('127.0.0.1'), ['127.0.0.1']), '127.0.0.1')
+})
+
+test('review 3: known tokens are kept on disk (hashes only, private, 24 h) across a restart and shared with another process', async (t) => {
+  const dir = mkdtempSync(join(TOP, 'known-'))
+  const file = join(dir, 'state', 'known.json')
+  // a hub that holds every junk-hold check until the test lets it go, so a slot stays taken as long as needed
+  let open = () => {}, gate = new Promise((r) => { open = r })
+  const h = { answer: async (tok) => { if (tok.startsWith('junk-hold')) { await gate; throw new HubError(401, 'unknown') } if (!good(tok)) throw new HubError(401, 'unknown'); return ME } }
+  const reopen = () => { open(); gate = new Promise((r) => { open = r }) }
+  const a = await fakeMcp(t, h.answer, { knownFile: file })
+  const b = await fakeMcp(t, h.answer, { knownFile: file, unknownPerAddress: 1, unknownMax: 1, unknownQueue: 0 })   // the "second process", already running
+  assert.equal((await a.send('good-token-persist')).status, 200)
+  a.handle.flush()
+  const text = readFileSync(file, 'utf8')
+  assert.equal(text.includes('good-token-persist'), false)
+  assert.equal(statSync(file).mode & 0o077, 0); assert.equal(statSync(dirname(file)).mode & 0o077, 0)
+  // b: its one slot taken by a slow junk check, so only a known token gets in now
+  const junk = b.send('junk-hold-xxxxxx', { from: '127.0.0.1' })
+  await new Promise((r) => setTimeout(r, 5))
+  assert.equal((await b.send('good-token-persist', { from: '127.0.0.1' })).status, 200)
+  assert.equal((await b.send('good-token-never-xx', { from: '127.0.0.1' })).status, 429)
+  reopen(); await junk
+  // a restart: a new handler on the same file knows it too
+  const c = await fakeMcp(t, h.answer, { knownFile: file, unknownMax: 1, unknownQueue: 0 })
+  const junk2 = c.send('junk-hold-2xxxxx'); await new Promise((r) => setTimeout(r, 5))
+  assert.equal((await c.send('good-token-persist')).status, 200)
+  reopen(); await junk2
+  // 24 h later the file's entry no longer counts
+  const d = await fakeMcp(t, h.answer, { knownFile: file, unknownMax: 1, unknownQueue: 0, now: () => Date.now() + 25 * 3600_000 })
+  const junk3 = d.send('junk-hold-3xxxxx'); await new Promise((r) => setTimeout(r, 5))
+  assert.equal((await d.send('good-token-persist')).status, 429)
+  reopen(); await junk3
+  // a broken file is said in the log and read as empty, never a crash
+  writeFileSync(file, '{ broken')
+  const e = await fakeMcp(t, h.answer, { knownFile: file })
+  assert.equal((await e.send('good-token-persist')).status, 200)
+  assert.match(e.logged.join('\n'), /known/)
+})
+
+test('review 3: a waiter whose caller went away is not checked with the hub', async (t) => {
+  const h = slowHub()
+  const f = await fakeMcp(t, h.answer, { unknownMax: 1 })
+  const first = f.send('junk-first-xxxx')
+  await new Promise((r) => setTimeout(r, 2))
+  await new Promise((resolve) => {   // a caller that gives up while waiting
+    const data = JSON.stringify(INIT)
+    const r = request({ host: '127.0.0.1', port: f.port, path: '/mcp', method: 'POST', agent: false, headers: { host: `127.0.0.1:${f.port}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': Buffer.byteLength(data), authorization: 'Bearer junk-gone-xxxxx' } })
+    r.on('error', () => resolve()); r.end(data)
+    setTimeout(() => { r.destroy(); resolve() }, 5)
+  })
+  await first
+  await new Promise((r) => setTimeout(r, 60))
+  assert.equal(f.calls.length, 1)
+})
+
+test('review 3: an unset ${VARIABLE} sent as the token is said as such, without asking the hub', async (t) => {
+  const f = await fakeMcp(t, () => ME)
+  const r = await f.send('${GOBLIN_MCP_TOKEN}')
+  assert.equal(r.status, 401); assert.match(r.text, /GOBLIN_MCP_TOKEN.*not set/)
+  assert.equal(f.calls.length, 0)
+})
+
+test('review 3: the HTTP server has a request deadline, a headers deadline and a cap on connections', () => {
+  const s = createMcpHttpServer(() => {}, {})
+  assert.equal(s.requestTimeout, 30_000); assert.equal(s.headersTimeout, 10_000); assert.equal(s.maxConnections, 256)
+  const o = createMcpHttpServer(() => {}, { requestTimeoutMs: 5_000, headersTimeoutMs: 2_000, maxConnections: 10 })
+  assert.equal(o.requestTimeout, 5_000); assert.equal(o.headersTimeout, 2_000); assert.equal(o.maxConnections, 10)
 })
