@@ -484,11 +484,11 @@ test('review 3: the HTTP server has a request deadline, a headers deadline and a
 test('review 4: X-Forwarded-For is walked back unfiltered; an entry that is not a bare IP ends the walk at the socket\'s address', () => {
   const req = (xff) => ({ socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-forwarded-for': xff } })
   const T = ['127.0.0.1']
-  assert.equal(clientAddress(req('6.6.6.6, 203.0.113.9:5555'), T), '127.0.0.1')   // never the made-up 6.6.6.6
+  assert.equal(clientAddress(req('192.0.2.66, 203.0.113.9:5555'), T), '127.0.0.1')   // never the made-up 192.0.2.66
   assert.equal(clientAddress(req('unknown'), T), '127.0.0.1')
-  assert.equal(clientAddress(req('6.6.6.6, unknown'), T), '127.0.0.1')
+  assert.equal(clientAddress(req('192.0.2.66, unknown'), T), '127.0.0.1')
   assert.equal(clientAddress(req('[2001:db8::1]:443'), T), '127.0.0.1')
-  assert.equal(clientAddress(req('6.6.6.6, 198.51.100.1, 127.0.0.1'), T), '198.51.100.1')
+  assert.equal(clientAddress(req('192.0.2.66, 198.51.100.1, 127.0.0.1'), T), '198.51.100.1')
   assert.equal(clientAddress(req('2001:DB8::1'), T), '2001:db8::1')
 })
 
