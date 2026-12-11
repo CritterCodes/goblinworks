@@ -31,7 +31,14 @@ object Protocol {
 
     data class Session(val name: String, val dir: String, val working: Boolean, val connected: Boolean, val rcUrl: String?,
                        /** What it's doing, from its hooks (coding, testing, needs_approval …), for Bolin. */
-                       val activity: String? = null)
+                       val activity: String? = null,
+                       /** A permission prompt or one of Claude's questions waiting for his buttons (DECISIONS 56). */
+                       val prompt: Prompt? = null)
+    /**
+     * A permission prompt (kind "approval": the tool and what it will do) or a question of Claude's (kind "question",
+     * with its options when one can be picked from here). Answered with [answer], never by voice.
+     */
+    data class Prompt(val id: String, val kind: String, val tool: String?, val detail: String?, val question: String?, val options: List<String>)
     data class Project(val dir: String, val conversations: Int, val lastActive: String)
     /** One item of a session's real conversation: role "you", "claude" or "note". */
     data class HistoryItem(
@@ -60,7 +67,9 @@ object Protocol {
         data class Log(val id: String) : Frame
         data class Sessions(val list: List<Session>, val active: String?, val previous: String?, val lastAnswered: String?) : Frame
         /** The hub's own short spoken answer ("Switched to demo."), maybe with an answer to replay after it. */
-        data class Announce(val said: String, val switchedTo: String?, val replaySeq: Long?, val conversation: Boolean? = null) : Frame
+        data class Announce(val said: String, val switchedTo: String?, val replaySeq: Long?, val conversation: Boolean? = null,
+                            /** A prompt just opened in [promptSession] ("demo needs your OK."): said once, a tick when quiet. */
+                            val prompt: Prompt? = null, val promptSession: String? = null) : Frame
         data class Projects(val list: List<Project>) : Frame
         data class Conversations(val dir: String, val list: List<Conversation>) : Frame
         /** A page of it: the latest, or (with `before`) the one older than that time; `more`: older items remain. */
@@ -93,7 +102,8 @@ object Protocol {
             "sessions" -> Frame.Sessions(
                 j.optJSONArray("list").items { s ->
                     val name = s.optString("name").ifEmpty { return@items null }
-                    Session(name, s.optString("dir"), s.optString("state") == "thinking", s.optBoolean("connected"), s.str("rcUrl"), s.str("activity"))
+                    Session(name, s.optString("dir"), s.optString("state") == "thinking", s.optBoolean("connected"), s.str("rcUrl"), s.str("activity"),
+                        parsePrompt(s.optJSONObject("prompt")))
                 },
                 j.str("active"), j.str("previous"), j.str("lastAnswered"),
             )
@@ -101,7 +111,8 @@ object Protocol {
                 val said = j.optString("said").ifEmpty { return null }
                 Frame.Announce(said, if (j.optString("kind") == "switched") j.str("session") else null,
                     if (j.isNull("replaySeq") || !j.has("replaySeq")) null else j.optLong("replaySeq"),
-                    if (j.optString("kind") == "conversation") j.optBoolean("on") else null)
+                    if (j.optString("kind") == "conversation") j.optBoolean("on") else null,
+                    parsePrompt(j.optJSONObject("prompt")), if (j.has("prompt")) j.str("session") else null)
             }
             "projects" -> Frame.Projects(j.optJSONArray("list").items { p ->
                 Project(p.optString("dir").ifEmpty { return@items null }, p.optInt("conversations"), p.optString("lastActive"))
@@ -131,6 +142,13 @@ object Protocol {
         return HistoryItem(role, h.optString("text"), if (h.isNull("ts")) "" else h.optString("ts"), h.optString("via") == "voice",
             h.optJSONArray("images").strings(), h.optInt("pasted", 0), h.str("id"), h.optJSONArray("ids").strings(),
             h.str("key"), h.optLong("seq", 0), h.optJSONArray("tools").items { t -> t.str("name")?.let { Tool(it, t.str("detail")) } })
+    }
+
+    fun parsePrompt(p: JSONObject?): Prompt? {
+        if (p == null) return null
+        val id = p.str("id") ?: return null
+        val kind = p.optString("kind").takeIf { it == "approval" || it == "question" } ?: return null
+        return Prompt(id, kind, p.str("tool"), p.str("detail"), p.str("question"), p.optJSONArray("options").strings())
     }
 
     fun parseMessage(j: JSONObject): Message? {
@@ -175,6 +193,9 @@ object Protocol {
     fun interrupt(session: String) = frame("interrupt", "session" to session)
     /** A call started / ended here: in a call the hub tells the session, and speaks each block as Claude writes it. */
     fun call(on: Boolean) = frame("call", "on" to on)
+    /** A prompt's button: "approve", "deny", or an option's number ("1"…), sent as a number. Never from his voice. */
+    fun answer(session: String, id: String, choice: String) =
+        frame("answer", "session" to session, "id" to id, "choice" to (choice.toIntOrNull() ?: choice))
     fun switchTo(session: String) = frame("switch", "session" to session)
     fun jump() = frame("jump")
     fun back() = frame("back")

@@ -8,6 +8,12 @@ import { randomUUID } from 'node:crypto'
 import { Outbox, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
 import { wire } from './chat.mjs'
+import { samePrompt, wirePrompt, spokenPrompt, paneShows, parsePane, keysFor, dialogText } from './approvals.mjs'
+
+/** A prompt the pane has stopped showing this many looks in a row (one every few seconds) was answered elsewhere. */
+export const PROMPT_MISSES = 2
+/** A prompt is first looked for in the pane after this long (Claude Code may still be drawing it). */
+export const PROMPT_LOOK_AFTER_MS = 3000
 
 /** How long Claude Code must say a session is idle before a "thinking" the hub still shows is ended (item 3). */
 export const STUCK_MS = 15_000
@@ -62,6 +68,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       list: registry.sessions.map(s => ({
         name: s.name, dir: s.dir, state: stateOf(s.name), connected: bridges.has(s.name), rcUrl: rcUrl(s),
         activity: activities.get(s.name) ?? null,
+        prompt: wirePrompt(frontOf(s.name)) ?? null,
       })),
     }
   }
@@ -69,18 +76,146 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   // What each session is doing, from its hooks (src/activity.mjs), for Bolin; cleared when a turn ends.
   const activities = new Map()
-  function setActivity(name, activity) {
-    if (!name || (activities.get(name) ?? null) === activity) return
+
+  // ---- permission prompts and Claude's questions (src/approvals.mjs, DECISIONS 56) ----
+  // session name → its prompts, oldest first: { id, kind, tool, detail, match, question, options, at (the hook's clock),
+  // since (the hub's, as the front one), misses, busy, dialog (the dialog's text when first seen on screen) }. Only the
+  // first is shown and answered: Claude Code shows parallel calls' dialogs one at a time, in order (review 1: the phone
+  // showed the second while the pane showed the first). Answered only by the phone's buttons, with keys in the pane
+  // while it still shows that prompt.
+  const prompts = new Map()
+  const frontOf = name => prompts.get(name)?.[0]
+
+  /** The front prompt is new: shown, and said once. */
+  function showFront(name) {
+    const p = frontOf(name)
+    publishSessions()
+    if (!p) return
+    p.since = now(); p.misses = 0
+    announce(spokenPrompt(name, p), { kind: p.kind, session: name, prompt: wirePrompt(p) })
+    log(`${name} asks: ${p.tool ?? ''} ${(p.detail ?? p.question ?? '').slice(0, 80)}`)
+  }
+
+  function openPrompt(name, p, at) {
+    const q = prompts.get(name) ?? []
+    if (q.some(x => samePrompt(x, p))) return
+    q.push({ ...p, id: `a-${randomUUID().slice(0, 8)}`, at: Number.isFinite(at) ? at : null, since: now(), misses: 0 })
+    prompts.set(name, q)
+    if (q.length === 1) showFront(name)
+  }
+
+  /** The front prompt is done (answered, or gone from the screen): the next one, if any, is shown. */
+  function dropFront(name, why) {
+    const q = prompts.get(name)
+    if (!q?.length) return false
+    q.shift()
+    log(`${name}: prompt cleared (${why})`)
+    if (!q.length) prompts.delete(name)
+    showFront(name)
+    return true
+  }
+
+  function clearPrompts(name, why) {
+    if (!prompts.delete(name)) return false
+    log(`${name}: prompts cleared (${why})`)
+    return true
+  }
+
+  /**
+   * From the activity hook. `prompt`: what a PermissionRequest hook read (needs_approval / needs_input); `at`: when the
+   * hook ran (its clock), so a post from before a prompt opened (both hooks run in the background) cannot clear it.
+   */
+  function setActivity(name, activity, { prompt = null, at = null } = {}) {
+    if (!name) return
+    const q = prompts.get(name)
+    if (/^needs_/.test(activity || '')) {
+      if (prompt) openPrompt(name, prompt, at)
+      // The Notification that follows a prompt (a question's says "permission" too) changes nothing.
+      else if (q?.length) return
+      // No hook said what it is (a session started before the hook was there): read the dialog from the pane.
+      else if (activity === 'needs_approval') lookAtPane(name)
+    } else if (q?.length) {
+      // Another tool started: the prompts opened before its hook ran are done.
+      const keep = q.filter(p => Number.isFinite(at) && p.at != null && at < p.at)
+      if (keep.length === q.length) return
+      const front = q[0]
+      if (keep.length) prompts.set(name, keep); else prompts.delete(name)
+      log(`${name}: ${q.length - keep.length} prompt(s) cleared (the session moved on)`)
+      if (keep[0] && keep[0] !== front) showFront(name)
+      else if ((activities.get(name) ?? null) === activity) publishSessions()
+    }
+    if ((activities.get(name) ?? null) === activity) return
     if (activity) activities.set(name, activity); else activities.delete(name)
     publishSessions()
     // A compaction takes a minute or more with no answer: say so, so it does not look like a lost turn (item 9).
     if (activity === 'compacting') announce(`${name} is compacting.`, { kind: 'compacting', session: name })
   }
 
+  /** What the pane shows now; null when it could not be read (not the same as "no dialog"). */
+  async function paneOf(name) {
+    try { const p = await control.pane(name); return typeof p === 'string' ? p : null } catch { return null }
+  }
+
+  async function lookAtPane(name) {
+    if (!control.pane) return
+    const p = parsePane(await paneOf(name))
+    if (p && !prompts.get(name)?.length) openPrompt(name, p, null)
+  }
+
+  /**
+   * The phone's Approve / Deny, or an option's number: the keys go to the pane only if it shows this prompt, as the
+   * same dialog first seen there, on two looks in a row (review 1). Deny is Escape, which ends Claude's turn (no Stop
+   * hook then): the hub ends "thinking" itself.
+   */
+  async function answerPrompt(name, id, choice) {
+    const p = frontOf(name)
+    if (!p || p.id !== id || p.busy) { publishSessions(); throw new Error(`That prompt is no longer waiting in ${name}.`) }
+    const keys = keysFor(p, choice)
+    if (!keys) throw new Error(`That isn't an answer to ${name}'s prompt.`)
+    if (!control.pane || !control.keys) throw new Error('This hub cannot answer prompts.')
+    p.busy = true
+    try {
+      const pane = await paneOf(name)
+      if (pane == null) throw new Error(`Couldn't read ${name}'s window; nothing was sent.`)
+      const d = dialogText(pane)
+      if (!paneShows(pane, p) || (p.dialog && p.dialog !== d)) {
+        p.busy = false; dropFront(name, 'not on screen when answered')
+        throw new Error(`${name} isn't showing that prompt any more; nothing was sent.`)
+      }
+      p.dialog ??= d
+      // Just before the key: still the same dialog (not answered at the terminal, another not opened in its place).
+      if (dialogText(await paneOf(name)) !== d) throw new Error(`${name}'s window changed; nothing was sent.`)
+      if (!await control.keys(name, keys)) throw new Error(`Couldn't answer it: ${name} didn't take the key.`)
+      p.busy = false
+      log(`${name}: answered ${choice} (${keys.join(' ')})`)
+      if (choice === 'deny') { clearPrompts(name, 'denied'); setState(name, 'idle'); setActivity(name, null); publishSessions() }
+      else { activities.set(name, 'working'); dropFront(name, `answered ${choice}`) }
+    } finally { p.busy = false }
+  }
+
+  /** Every few seconds (checkStuck): a prompt the pane stopped showing was answered there, or the turn moved on. */
+  function checkPrompts() {
+    if (!control.pane) return
+    for (const [name, q] of prompts) {
+      const p = q[0]
+      if (!p || p.busy || p.looking || now() - p.since < PROMPT_LOOK_AFTER_MS) continue
+      p.looking = true
+      paneOf(name).then(pane => {
+        p.looking = false
+        if (frontOf(name) !== p || p.busy || pane == null) return     // a capture that failed is not a miss
+        if (!p.dialog && paneShows(pane, p)) p.dialog = dialogText(pane)
+        p.misses = paneShows(pane, p, { strict: false }) ? 0 : p.misses + 1
+        if (p.misses >= PROMPT_MISSES) dropFront(name, 'no longer on screen')
+      })
+    }
+  }
+
   function setState(name, state) {
     if (!name || stateOf(name) === state) return
     states.set(name, state)
     idleSeen.delete(name)
+    // A new turn, or the end of one: no dialog is open any more.
+    clearPrompts(name, `turn ${state === 'thinking' ? 'started' : 'ended'}`)
     // A turn starts: nothing of it is spoken yet; in a call, Claude is heard as it writes. A turn ends: the last of it.
     if (state === 'thinking') { stopFollow(name); spokenBy.delete(name); if (name === registry.active && inCall.size) follow(name) }
     else stopFollow(name)
@@ -187,7 +322,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /** A session removed: nothing waits for it any more (review 1). */
   function forgetSession(name) {
     stopFollow(name); spokenBy.delete(name)
-    outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name)
+    outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name); prompts.delete(name)
   }
 
   /**
@@ -335,6 +470,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /** Every few seconds (hubd): "thinking" that Claude Code says has been idle for STUCK_MS ends (item 3). */
   function checkStuck() {
     tendOutbox()
+    checkPrompts()
     for (const s of registry.sessions) {
       const name = s.name
       if (stateOf(name) !== 'thinking' || outbox.has(name)) { idleSeen.delete(name); continue }
@@ -381,6 +517,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             break
           }
           case 'call': setCall(ws, f.on); break
+          // A prompt's button (never his voice, DECISIONS 56): keys in the pane, if it still shows the prompt.
+          case 'answer': await answerPrompt(f.session, f.id, f.choice); break
           case 'switch': switchTo(f.session); break
           case 'jump': runCommand({ cmd: 'jump' }); break
           case 'back': runCommand({ cmd: 'back' }); break
@@ -468,7 +606,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   return {
     attachPhone, attachBridge, say, reply, pingPhones, checkStuck, stateOf, forgetSession,
-    get active() { return registry.active }, notice, publishChat, setState, setActivity, switchTo, publishSessions,
+    get active() { return registry.active }, notice, publishChat, setState, setActivity, switchTo, publishSessions, answerPrompt,
     get state() { return stateOf(registry.active) },
     get clients() { return phones.size },
     get lastAnswered() { return lastAnswered },

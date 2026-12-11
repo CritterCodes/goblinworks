@@ -96,6 +96,50 @@ object Notifications {
         context.getSystemService(NotificationManager::class.java).notify(2000 + ((session ?: "").hashCode() and 0xffff), n)
     }
 
+    /**
+     * A permission prompt or one of Claude's questions (DECISIONS 56): Approve / Deny (or the question's options) right
+     * on the notification, each needing the phone unlocked, so nobody answers from the lock screen. A tap opens the
+     * session's chat. One per session, replaced by its next prompt, gone when the prompt is.
+     */
+    fun prompt(context: Context, session: String, p: dev.crittercodes.goblinworks.voice.core.Protocol.Prompt, quiet: Boolean = false) {
+        val code = codeOf(context, session) % 4_000
+        val tap = PendingIntent.getActivity(context, 20_000 + code,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_SESSION, session),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val body = dev.crittercodes.goblinworks.voice.core.Prompts.body(p).ifBlank { "Open the chat to see it" }
+        val all = dev.crittercodes.goblinworks.voice.core.Prompts.buttons(p)
+        // A notification shows three actions at most: the first options, then Cancel / Deny.
+        val shown = if (all.size > 3) all.take(2) + all.last() else all
+        val n = Notification.Builder(context, if (quiet) QUIET_CHANNEL else MESSAGE_CHANNEL)
+            .setContentTitle(dev.crittercodes.goblinworks.voice.core.Prompts.title(session, p))
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setSmallIcon(R.drawable.ic_mic)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_REMINDER)
+            .apply {
+                shown.forEachIndexed { i, (label, choice) ->
+                    addAction(Notification.Action.Builder(null, label, answerIntent(context, session, p.id, choice, code * 10 + i))
+                        .setAuthenticationRequired(true).build())
+                }
+            }
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(promptId(session), n)
+    }
+
+    fun cancelPrompt(context: Context, session: String) =
+        context.getSystemService(NotificationManager::class.java).cancel(promptId(session))
+
+    private fun promptId(session: String) = 3000 + (session.hashCode() and 0xffff)
+
+    private fun answerIntent(context: Context, session: String, id: String, choice: String, code: Int) = PendingIntent.getService(
+        context, 30_000 + code,
+        Intent(context, VoiceService::class.java).setAction(VoiceService.ACTION_ANSWER)
+            .putExtra(EXTRA_SESSION, session).putExtra(VoiceService.EXTRA_PROMPT, id).putExtra(VoiceService.EXTRA_CHOICE, choice),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
     private fun playIntent(context: Context, seq: Long) = PendingIntent.getService(
         context, 10_000 + (seq % 100_000).toInt(),
         Intent(context, VoiceService::class.java).setAction(VoiceService.ACTION_PLAY).putExtra(VoiceService.EXTRA_SEQ, seq),

@@ -751,6 +751,7 @@ class MainActivity : ComponentActivity() {
                 onSearch = if (fromList) ({ searching = true }) else null)
             if (searching) ChatSearch(onClose = { searching = false })
         }
+        s.prompt?.let { PromptCard(s, it) }
         PlayerBar()
         Composer()
     }
@@ -1385,13 +1386,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * A permission prompt or one of Claude's questions (DECISIONS 56): what it is about, and its buttons. Only these
+     * buttons answer it, never his voice; the hub sends the keys only while the session still shows it.
+     */
+    @Composable
+    private fun PromptCard(s: Protocol.Session, pr: Protocol.Prompt, inList: Boolean = false) {
+        val p = LocalPalette.current
+        val buttons = dev.crittercodes.goblinworks.voice.core.Prompts.buttons(pr)
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = if (inList) 0.dp else 12.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(14.dp)).background(p.card).border(1.dp, p.amber, RoundedCornerShape(14.dp))
+                .padding(12.dp),
+        ) {
+            Text(dev.crittercodes.goblinworks.voice.core.Prompts.title(s.name, pr), style = MaterialTheme.typography.titleSmall, color = p.foreground)
+            val body = dev.crittercodes.goblinworks.voice.core.Prompts.body(pr)
+            if (body.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(body, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                    color = p.mutedForeground, maxLines = 6, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((label, choice) in buttons) {
+                    if (choice == "deny") OutlinedButton(onClick = { service?.answerPrompt(s.name, pr.id, choice) }) { Text(label) }
+                    else Button(onClick = { service?.answerPrompt(s.name, pr.id, choice) }) { Text(label) }
+                }
+                // Nothing to pick from here (several questions, or several answers): the chat, or Claude itself.
+                if (buttons.isEmpty()) {
+                    if (inList) Button(onClick = { service?.switchTo(s.name); goTab(Tab.CHAT) }) { Text("Open the chat") }
+                    s.rcUrl?.let { url -> OutlinedButton(onClick = { openInClaude(url) }) { Text("Open in Claude") } }
+                }
+            }
+        }
+    }
+
     @Composable
     private fun ColumnScope.WaitingPage() {
         val waiting = AppState.sessions.filter { hasNews(it.name) }
-        Header("Waiting for You", if (waiting.isEmpty()) "Nothing waiting" else "${waiting.size} with an answer you haven't heard")
-        if (waiting.isEmpty()) { EmptyPage("Nothing needs your attention.", ""); return }
+        val asking = AppState.sessions.filter { it.prompt != null }
+        Header("Waiting for You", if (waiting.isEmpty() && asking.isEmpty()) "Nothing waiting"
+            else listOfNotNull(asking.size.takeIf { it > 0 }?.let { "$it asking you" },
+                waiting.size.takeIf { it > 0 }?.let { "$it with an answer you haven't heard" }).joinToString(" · "))
+        if (waiting.isEmpty() && asking.isEmpty()) { EmptyPage("Nothing needs your attention.", ""); return }
         PageBody {
-            item {
+            if (asking.isNotEmpty()) item {
+                KCard("Needs you", asking.size) { for (s in asking) PromptCard(s, s.prompt!!, inList = true) }
+            }
+            if (waiting.isNotEmpty()) item {
                 KCard("Answers waiting", waiting.size) {
                     for (s in waiting) {
                         val a = AppState.answers[s.name]!!

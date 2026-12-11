@@ -170,6 +170,35 @@ From a critic's list after DECISIONS 55 (what the code does, `src/hub.mjs`, `src
   only when the activity changes (or every 20 s; forgotten at each turn's end, through a Stop hook). PreCompact shows and says "demo is compacting"; PostCompact clears
   it. Sessions pick up the new hook settings when their Claude restarts (the launcher writes them at each start).
 
+## Permission prompts and Claude's questions (2026-12-11)
+
+DECISIONS 56: a permission prompt is said and shown ("demo needs your OK") with Approve / Deny buttons in the app,
+and never approved by voice. How it works (`src/approvals.mjs`, `src/hub.mjs`; checked against Claude Code 2.1.337):
+
+- **What it says.** The launcher registers the activity hook for **PermissionRequest** too. Claude Code runs it the
+  moment a permission dialog opens, with the tool and its input; its questions (AskUserQuestion) come through it as
+  well. The hook posts `{session, activity, prompt, at}` to `/state`: `prompt` is `{kind:"approval", tool, detail}`
+  (the command, the file, the address) or `{kind:"question", question, options}` (options only when there is one
+  question with one answer to pick; otherwise the phone opens the chat). The Notification that follows a few seconds
+  later changes nothing. A session started before this change has no such hook: its "needs your permission"
+  notification makes the hub read the dialog from the session's tmux pane (`capture-pane`) instead.
+- **Said and shown.** The hub says it once (`announce`, kind `approval` / `question`, with the prompt) and lists it
+  on the session in every `sessions` frame (`prompt`, or null).
+- **Answered.** The phone's buttons send `{type:"answer", session, id, choice}`: `approve` → key `1` (Yes, once),
+  `deny` → Escape (Claude Code then ends the turn, so the hub ends "thinking"), an option's number → that digit. The
+  hub sends the keys only if the pane still shows that same dialog: its footer is the pane's last line, and it shows the
+  command's whole first line or the file's name, or the question and its numbered options; it is the same dialog
+  the hub first saw there; and a second look just before the key still shows it. Otherwise nothing is sent and the
+  phone is told. An old prompt's id answers nothing. Several dialogs at once (parallel tool calls) wait in order:
+  the phone shows and answers the first, then the next (review 1, 2026-12-11).
+- **Cleared** when another tool starts (a post from a hook that ran before the dialog opened is ignored), when the
+  turn starts or ends (the Stop hook, the stop button, the watchdog, the bridge going), after it is answered, or when
+  the pane has stopped showing it two looks in a row (every 5 s: answered at the terminal).
+- **Restart needed:** the hub, for the new frames; each session's Claude, for the new hook (the launcher writes its
+  settings at each start). Until a session restarts, its prompts are read from its pane.
+- Voice sessions run in the machine's default permission mode; with *bypass permissions* (`docs/RUN-2026-12-09.md`,
+  question 2) Claude Code asks for nothing, and none of this shows.
+
 ## Tests
 
 `npm test` — the token check, config (never listens on every interface), protocol, store, delivery, and an end-to-end
