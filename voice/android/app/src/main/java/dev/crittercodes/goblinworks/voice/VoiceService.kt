@@ -30,7 +30,7 @@ import java.util.UUID
  * Taps: one = talk (or, while Claude talks, stop the voice only: the next tap talks), two = jump to the session that just answered and hear it,
  * three = back to the session before.
  *
- * In a call (2026-12-11): an "mm-hm" the moment the hub has his words, each block spoken as Claude writes it (the hub
+ * In a call (2026-12-11): a soft tick the moment the hub has his words, each block spoken as Claude writes it (the hub
  * follows the transcript), and, over the held call link, talking over Claude stops it (Settings → Interrupt by talking).
  */
 class VoiceService : Service() {
@@ -546,11 +546,11 @@ class VoiceService : Service() {
     private fun spoken(m: Protocol.Message): String =
         if (settings.readWhole && m.text.isNotBlank()) dev.crittercodes.goblinworks.voice.core.Spoken.forSpeech(m.text).ifBlank { m.speak } else m.speak
 
-    /** His message reached the hub: in a call, a soft "mm-hm" at once, then a tick every few seconds while the session works. */
+    /** His message reached the hub: in a call, a soft tick at once (the same as the working ticks), then one every few seconds. */
     private fun hubTook() {
         if (!machine.conversation || machine.awaiting == 0 || !canHear()) return
         main.removeCallbacks(tick)
-        tones.mmHm(callLink.held)
+        tones.tick(callLink.held)
         main.postDelayed(tick, TICK_MS)
     }
 

@@ -325,8 +325,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     - **A call that feels like a conversation** (2026-12-11, after he tried call mode: *"it still just feels like … if
       I were to tap and send a message and then wait for you to respond"*; *"whenever I say something to you it takes
       you a long time to say something back and then the interrupting … it doesn't let me interrupt you right now"*;
-      the beeps are fine). Claude's choices: a hummed, tonal "mm-hm" (four variants, never the same twice in a row)
-      the moment the hub has his words, not a spoken one; each text block Claude writes spoken as it lands, the
+      the beeps are fine). Claude's choices: one soft tick, the same as the working ticks,
+      the moment the hub has his words (a hummed "mm-hm" was tried first: the owner, trying it live the same day,
+      found it *"terrible"*); each text block Claude writes spoken as it lands, the
       session told it is a call (`call="1"`) and asked to say one short sentence before long work; talking over Claude
       stops it and his words are the next turn, with the rest of that answer dropped (it is in the chat) and other
       lines held; the recognizer listens while Claude talks, with a level detector as the fallback where it can't;

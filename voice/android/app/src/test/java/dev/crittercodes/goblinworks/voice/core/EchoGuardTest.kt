@@ -3,10 +3,8 @@ package dev.crittercodes.goblinworks.voice.core
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
 
 /** Talking over Claude (2026-12-11): his words stop Claude; Claude's own voice, heard back by the mic, must not. */
 class EchoGuardTest {
@@ -75,21 +73,5 @@ class EchoGuardTest {
         val said = Protocol.parseMessage(JSONObject("""{"seq":5,"from":"claude","text":"Done.","said":true}"""))!!
         assertTrue(said.said); assertFalse(said.live)
         assertEquals("""{"type":"call","on":true}""", Protocol.call(true))
-    }
-
-    // ---- the "mm-hm" when the hub has his words ----
-
-    @Test fun `the acknowledgement is short, soft, two hums, and varies`() {
-        val rate = 16_000
-        val a = Chime.mmHm(rate, 0)
-        val ms = a.size * 1000 / rate
-        assertTrue("$ms ms", ms in 250..500)
-        val peak = a.maxOf { abs(it.toInt()) }
-        assertTrue("peak $peak", peak in 3_000..16_000)
-        assertNotEquals(a.toList(), Chime.mmHm(rate, 1).toList())
-        // two humps: sound, a dip, sound
-        val third = a.size / 3
-        val loud = { from: Int, to: Int -> (from until to).maxOf { abs(a[it].toInt()) } }
-        assertTrue(loud(0, third) > 1_000 && loud(2 * third, a.size) > 1_000)
     }
 }
