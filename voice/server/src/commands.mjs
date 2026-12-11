@@ -31,8 +31,8 @@ export function parseCommand(text, names) {
   if (t.split(' ').length > 8) return null
   if (/^(go there|take me there|jump|jump there|go to it|switch there|switch to it)$/.test(t)) return { cmd: 'jump' }
   if (/^(go back|back|switch back|previous session|last session)$/.test(t)) return { cmd: 'back' }
-  if (/^(lets talk|start (a |the )?conversation|conversation (mode )?on|talk to me|call mode)$/.test(t)) return { cmd: 'conversation', on: true }
-  if (/^(end (the )?conversation|stop (the )?conversation|conversation (mode )?off|thats all|hang up|end call|goodbye)$/.test(t)) return { cmd: 'conversation', on: false }
+  if (/^(lets talk|start (a |the )?(conversation|call)|conversation (mode )?on|talk to me|call mode)$/.test(t)) return { cmd: 'conversation', on: true }
+  if (/^(end (the )?(conversation|call)|stop (the )?conversation|conversation (mode )?off|thats all|hang up|end call|goodbye)$/.test(t)) return { cmd: 'conversation', on: false }
   if (/^(which|what|list|list the|list my|show) (sessions|session)( are there| do i have| are open)?$/.test(t) ||
       /^(which|what) sessions (are there|do i have|are open)$/.test(t)) return { cmd: 'list' }
   const m = t.match(/^(switch|go|change|move|jump)( over)? to (.+)$/)

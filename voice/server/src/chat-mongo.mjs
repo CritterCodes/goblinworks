@@ -20,6 +20,11 @@ export function mongoAdapter(db, { prefix = '' } = {}) {
       const meta = await metas.findOne({ _id: session })
       return { items: docs.map(strip), meta: meta ? strip(meta) : {} }
     },
+    /** Each item, oldest first, from a cursor (a search, without the whole list in memory; round 3). */
+    async scan(session, fn) {
+      await indexed
+      for await (const d of items.find({ session }).sort({ seq: 1 })) fn(strip(d))
+    },
     async put(session, item) {
       await items.replaceOne({ _id: `${session}/${item.id}` }, { ...item, session }, { upsert: true })
     },

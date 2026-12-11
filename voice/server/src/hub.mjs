@@ -30,6 +30,8 @@ const SEEN_SAYS = 500
  */
 export const BUSY_MS = 4000
 export const IDLE_GRACE_MS = 10_000
+/** A session made from the phone this recently whose bridge isn't up yet is "starting", not "not running" (round 3). */
+export const NEW_SESSION_GRACE_MS = 90_000
 
 /** In a call, the followed transcript is read this often (a stat, and the new bytes only). */
 export const FOLLOW_MS = 400
@@ -43,6 +45,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
+  const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
   // `seen`: the same ids on disk (src/outbox.mjs), so a phone re-sending one after a hub restart is not run again
   const phones = new Set()
@@ -129,12 +132,14 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     log(`${name}: prompt cleared (${why})`)
     if (!q.length) prompts.delete(name)
     showFront(name)
+    release(name)
     return true
   }
 
   function clearPrompts(name, why) {
     if (!prompts.delete(name)) return false
     log(`${name}: prompts cleared (${why})`)
+    release(name)
     return true
   }
 
@@ -156,7 +161,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       const keep = q.filter(p => Number.isFinite(at) && p.at != null && at < p.at)
       if (keep.length === q.length) return
       const front = q[0]
-      if (keep.length) prompts.set(name, keep); else prompts.delete(name)
+      if (keep.length) prompts.set(name, keep); else { prompts.delete(name); release(name) }
       log(`${name}: ${q.length - keep.length} prompt(s) cleared (the session moved on)`)
       if (keep[0] && keep[0] !== front) showFront(name)
       else if ((activities.get(name) ?? null) === activity) publishSessions()
@@ -328,13 +333,27 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /** Spoken by the phone, not stored: the hub's own short answers ("Switched to demo."). */
   const announce = (said, extra = {}) => toPhones({ type: 'announce', said, ...extra })
 
-  /** Words to a session: kept (on disk) until its bridge confirms them; an older bridge without receipts is sent to once. */
+  /**
+   * Words to a session: kept (on disk) until its bridge confirms them; an older bridge without receipts is sent to once.
+   * While a prompt waits in the session they stay in the outbox, so his words never answer it (DECISIONS 56: never
+   * approved by voice; round 3, 2026-12-11), and go when it clears (`release`).
+   */
   function deliver(name, d) {
     const ws = bridges.get(name)
     const up = ws?.readyState === 1
-    if (up && !receipts.has(ws)) return send(ws, { type: 'deliver', ...d })
+    if (up && !receipts.has(ws) && !frontOf(name)) return send(ws, { type: 'deliver', ...d })
     outbox.add(name, { ...d, at: now(), tries: 0, sent: 0 })
     pump(name)
+  }
+
+  /** The session's prompts are all gone: the words held behind them go in now. */
+  function release(name) {
+    if (frontOf(name) || !outbox.has(name)) return
+    const ws = bridges.get(name)
+    if (ws?.readyState !== 1) return
+    if (receipts.has(ws)) return pump(name)
+    for (const d of outbox.of(name)) send(ws, { type: 'deliver', ...payload(d) })
+    outbox.clear(name)
   }
 
   /**
@@ -343,7 +362,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    */
   function pump(name) {
     const ws = bridges.get(name)
-    if (ws?.readyState !== 1 || !receipts.has(ws)) return
+    if (ws?.readyState !== 1 || !receipts.has(ws) || frontOf(name)) return
     const d = outbox.of(name)[0]
     if (!d || d.tries) return
     send(ws, { type: 'deliver', ...payload(d) })
@@ -359,7 +378,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       const old = outbox.removeWhere(name, d => now() - d.at > KEEP_MS)
       if (old) { announce(`Dropped ${old} old message${old > 1 ? 's' : ''} for ${name}.`, { kind: 'dropped', session: name }); log(`${name}: dropped ${old} old message(s)`) }
       const ws = bridges.get(name)
-      if (ws?.readyState !== 1 || !receipts.has(ws)) continue
+      // held behind a prompt: not sent, so not counted as failing to go in
+      if (ws?.readyState !== 1 || !receipts.has(ws) || frontOf(name)) continue
       const failed = outbox.removeWhere(name, d => d.tries >= MAX_TRIES && now() - d.sent >= RESEND_MS)
       if (failed) {
         announce(`Couldn't deliver to ${name}.`, { kind: 'undelivered', session: name }); log(`${name}: ${failed} message(s) never confirmed`)
@@ -382,7 +402,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function forgetSession(name) {
     stopFollow(name); spokenBy.delete(name); hushed.delete(name)
     outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name); prompts.delete(name)
-    busySeen.delete(name); idleAt.delete(name)
+    busySeen.delete(name); idleAt.delete(name); madeAt.delete(name)
   }
 
   /**
@@ -419,12 +439,16 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const connected = bridges.get(name)?.readyState === 1, busy = stateOf(name) === 'thinking'
     // In a call the session is told (call="1"): it answers like a phone call, a short sentence before long work.
     deliver(name, { id: msgId, text: withAttachments(text, images), ...(images.length ? { files: images } : {}), ...(call ? { call: true } : {}) })
-    // Never silent (item 2): a session that is not running, or mid-turn, is said at once.
-    if (!connected) announce(now() - startedAt < startGraceMs ? `Reconnecting to ${name}; it gets this in a moment.`
+    // Never silent (item 2): a session that is not running, or mid-turn, is said at once. One just made from the
+    // phone is starting (round 3: the grace was counted from the hub's start only).
+    if (!connected) announce(now() - (madeAt.get(name) ?? -Infinity) < NEW_SESSION_GRACE_MS ? `${name} is starting; it gets this in a moment.`
+      : now() - startedAt < startGraceMs ? `Reconnecting to ${name}; it gets this in a moment.`
       : `${name} isn't running; it gets this when it's back.`, { kind: 'queued', session: name })
     else {
+      // Held behind a prompt (round 3): his words wait for its buttons.
+      if (frontOf(name)) announce(`${name} needs your OK first; it gets this after.`, { kind: 'queued', session: name })
       // In a call he talked over Claude to say this: "Queued for demo." would only get in the way.
-      if (busy && !call) announce(`Queued for ${name}.`, { kind: 'queued', session: name })
+      else if (busy && !call) announce(`Queued for ${name}.`, { kind: 'queued', session: name })
       // Mid-turn in a call: he talked over Claude. Catch up first, then wait for his words in the transcript.
       if (call && busy) { if (follows.has(name)) readFollowed(name); hushed.set(name, { ...hushed.get(name), waitFor: msgId }) }
       setState(name, 'thinking')
@@ -460,7 +484,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     }
     if (c.cmd === 'conversation') {
       // The phone does the listening; the hub only says it and tells the phone.
-      announce(c.on ? 'Conversation on. Go ahead.' : 'Conversation ended.', { kind: 'conversation', on: c.on })
+      announce(c.on ? 'Call started.' : 'Call ended.', { kind: 'conversation', on: c.on })
       return true
     }
     if (c.cmd === 'list') {
@@ -578,6 +602,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       try {
         switch (f.type) {
           case 'hello':
+            // After a hub restart the hub shows idle; Claude Code's own word says whether a turn is on (round 3), so a
+            // call that rode out the restart doesn't take "ready" for the turn's end. The watchdog ends it later.
+            if (registry.active && busyButIdle(registry.active)) { log(`${registry.active}: Claude Code is busy; a turn is on`); setState(registry.active, 'thinking') }
             // A phone that knew another log (the file was lost and numbering started again) gets the whole new log.
             send(ws, { type: 'log', id: store.logId })
             for (const m of store.since(f.log && f.log !== store.logId ? 0 : f.since)) send(ws, asWire(m))
@@ -612,6 +639,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           case 'back': runCommand({ cmd: 'back' }); break
           case 'create': {
             const s = await control.create?.(f)
+            if (s) madeAt.set(s.name, now())
             publishSessions()
             if (s) switchTo(s.name)
             break
@@ -623,6 +651,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             const p = await (f.type === 'newProject' ? control.newProject?.(f) : control.importRepo?.(f))
             if (!p) break
             const s = await control.create?.({ name: p.session, dir: p.dir })
+            if (s) madeAt.set(s.name, now())
             publishSessions()
             if (s) switchTo(s.name)
             send(ws, { type: 'projectReady', dir: p.dir, session: s?.name ?? null, github: p.github ?? null })
@@ -664,6 +693,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     }
     held?.close(REPLACED, 'replaced')
     bridges.set(name, ws)
+    madeAt.delete(name)
     bridgeStarted.set(ws, started)
     if (withReceipts) receipts.add(ws)
     log(`bridge up: ${name}`)
