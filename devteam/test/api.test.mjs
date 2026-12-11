@@ -986,3 +986,10 @@ test('review 7 (S1f): GOBLIN_TOKEN_IMPORT_HOLD_MINUTES: whole minutes, else a se
   assert.notEqual(out.code, 0); assert.match(out.e, /GOBLIN_TOKEN_IMPORT_HOLD_MINUTES/)
   assert.equal(existsSync(join(state, 'devteam', 'store')), false) // stopped before the storage
 })
+
+test('review 8 (S1f): bin/hub.mjs checks the import hold only for the token commands (project ones run with a bad one)', async () => {
+  const state = mkdtempSync(join(DIR, 'cli8-'))
+  const env = { PATH: process.env.PATH, HOME: state, GOBLIN_VOICE_ENV: join(state, 'no.env'), GOBLIN_VOICE_STATE_DIR: state, GOBLIN_TOKEN_IMPORT_HOLD_MINUTES: '15m' }
+  const out = await new Promise((res) => { const k = spawn(process.execPath, [fileURLToPath(new URL('../bin/hub.mjs', import.meta.url)), 'project', 'list'], { env }); let o = ''; k.stdout.on('data', (d) => { o += d }); k.on('close', (code) => res({ code, o })) })
+  assert.equal(out.code, 0); assert.match(out.o, /No project takes requests yet/)
+})

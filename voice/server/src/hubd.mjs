@@ -13,6 +13,7 @@ import { gitRoot, addWorktree, removeWorktree, worktreeNote } from './worktree.m
 import { makeProject, importRepo, sessionNameFor } from './newproject.mjs'
 import { projectInfo } from './projectinfo.mjs'
 import { createHub } from './hub.mjs'
+import { startPiece } from './piece.mjs'
 import { startHttp } from './http.mjs'
 import { listProjects, listConversations } from './projects.mjs'
 import { historyFrom, readTail, transcriptPath } from './history.mjs'
@@ -161,7 +162,7 @@ async function requestsApi() {
   const { readBoard } = await import('../../../devteam/src/board.mjs')
   const { openStorage, storageFromEnv } = await import('../../../devteam/src/storage/index.mjs')
   const f = files.hubFiles()
-  const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting stops the hub's start (code settings)
+  const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting turns the request API off (said), voice stays
   // the hub's storage (DECISIONS 47-48): GOBLIN_STORE / GOBLIN_MONGO_URI in its .env, else files beside the hub's own.
   // Opened when first needed, and again after a failure: a database that is down leaves the rest of the hub working.
   let opening = null
@@ -210,7 +211,7 @@ async function requestsApi() {
 await startHttp({
   hub, store, token: config.token, hosts: config.hosts, port: config.port, appDir: config.appDir, uploadsDir, log,
   // the dev team's piece failing to start leaves the voice hub running without it, said in the log
-  requestsApi: await requestsApi().catch(e => { if (e.code === 'settings') throw e; log(`request API off: ${e.message}`); return null }),
+  requestsApi: await startPiece(requestsApi, log),
   sessions: () => ({ active: registry.active, sessions: registry.sessions }),
 })
 // Keep every session running: start them now, and every minute start any that stopped ("start" is a no-op for a

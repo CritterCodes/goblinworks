@@ -31,13 +31,13 @@ const f = hubFiles()
 const [what, verb, ...rest] = process.argv.slice(2)
 const say = (s) => console.log(s)
 const fail = (s, code = 1) => { console.error(`hub: ${s}`); process.exit(code) }
-// this hub's settings, checked at the start: a bad one stops here, said, never later as something else
-let importHoldMs
-try { importHoldMs = importHoldFromEnv(process.env) } catch (e) { fail(e.message) }
 const usage = () => fail('usage: hub.mjs project add <name> [<folder>] | project list | token issue <name> (--filer | --runner <machine>) [--project <p>]... | token list | token withdraw <name>', 2)
 
 // the token book on the hub's storage, the old token file imported first if it is still there
 async function withBook(fn) {
+  // the token commands' setting, checked first: a bad one stops here, said, never later as something else
+  let importHoldMs
+  try { importHoldMs = importHoldFromEnv(process.env) } catch (e) { fail(e.message) }
   let storage
   try { storage = await openStorage(storageFromEnv(process.env, join(f.dir, 'store'))) } catch (e) {
     if (e.code === 'locked') fail(`another process has the plain-files storage open (one at a time): ${e.message} If it is the hub, stop it, run this, start it again — or give the hub a database (GOBLIN_MONGO_URI).`)

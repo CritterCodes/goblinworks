@@ -50,7 +50,8 @@ const TOKEN_ID = /^[0-9a-f]{12}$/
 const STALE_MS = 60_000
 const IMPORT_HOLD_MS = 15 * 60_000, IMPORT_HOLD_MAX_MS = 7 * 24 * 60 * 60_000
 /** How long this hub's imports hold their names (ms): GOBLIN_TOKEN_IMPORT_HOLD_MINUTES, whole minutes from 1 to a week,
- *  else 15 minutes. A bad value throws (code settings): read once when the hub or bin/hub.mjs starts, which stops. */
+ *  else 15 minutes. A bad value throws (code settings): read once when the hub starts (its request API then off, said; voice stays) and by
+ *  bin/hub.mjs's token commands (which stop). */
 export function importHoldFromEnv(env = process.env) {
   const v = env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES
   if (v === undefined || v === '') return IMPORT_HOLD_MS
