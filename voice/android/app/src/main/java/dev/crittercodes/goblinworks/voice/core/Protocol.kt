@@ -58,6 +58,16 @@ object Protocol {
 
     data class Commit(val sha: String, val subject: String, val ts: String)
 
+    /** A usage window (5-hour, weekly, or a model's own weekly limit), with the weekly pace when the hub has it. */
+    data class UsageWindow(val pct: Double?, val resetsAt: String?, val name: String? = null,
+                           val expectedPct: Double? = null, val aheadOfPace: Boolean? = null,
+                           val projectedExhaustionAt: String? = null, val willLastToReset: Boolean? = null)
+    data class UsageDay(val day: String, val pct: Double)
+    /** One Claude account's usage (voice/server/src/usage.mjs): `today` is derived, the rise in its weekly pct. */
+    data class UsageAccount(val number: Int?, val label: String, val plan: String?, val active: Boolean, val status: String?,
+                            val stale: Boolean, val fiveHour: UsageWindow?, val sevenDay: UsageWindow?, val scoped: List<UsageWindow>,
+                            val today: Double, val week: List<UsageDay>, val fetchedAt: String?, val ageSeconds: Long?)
+
     sealed interface Frame {
         data class Msg(val message: Message) : Frame
         data class Status(val thinking: Boolean) : Frame
@@ -84,6 +94,8 @@ object Protocol {
         data class ProjectInfo(val dir: String, val git: Boolean, val branch: String?, val changes: Int, val commits: List<Commit>, val github: String?) : Frame
         /** A project made or brought in (DECISIONS 27); its session is started and active. */
         data class ProjectReady(val dir: String, val session: String?, val github: String?) : Frame
+        /** Claude usage per account (2026-12-11); available false: the hub has no source, so the card hides. */
+        data class Usage(val available: Boolean, val accounts: List<UsageAccount>) : Frame
     }
 
     private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifEmpty { null }
@@ -130,8 +142,26 @@ object Protocol {
             "project" -> Frame.ProjectInfo(j.optString("dir"), j.optBoolean("git"), j.str("branch"), j.optInt("changes"),
                 j.optJSONArray("commits").items { c -> Commit(c.optString("sha"), c.optString("subject"), c.optString("ts")) }, j.str("github"))
             "projectReady" -> Frame.ProjectReady(j.optString("dir"), j.str("session"), j.str("github"))
+            "usage" -> Frame.Usage(j.optBoolean("available", false), j.optJSONArray("accounts").items(::usageAccount))
             else -> null
         }
+    }
+
+    private fun JSONObject.num(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
+    private fun JSONObject.bool(k: String): Boolean? = if (!has(k) || isNull(k)) null else optBoolean(k)
+
+    private fun usageWindow(w: JSONObject?): UsageWindow? = w?.let {
+        UsageWindow(it.num("pct"), it.str("resetsAt"), it.str("name"), it.num("expectedPct"), it.bool("aheadOfPace"),
+            it.str("projectedExhaustionAt"), it.bool("willLastToReset"))
+    }
+
+    private fun usageAccount(a: JSONObject): UsageAccount? {
+        val label = a.str("label") ?: return null
+        return UsageAccount(if (a.has("number") && !a.isNull("number")) a.optInt("number") else null, label, a.str("plan"),
+            a.optBoolean("active"), a.str("status"), a.optBoolean("stale"), usageWindow(a.optJSONObject("fiveHour")),
+            usageWindow(a.optJSONObject("sevenDay")), a.optJSONArray("scoped").items { usageWindow(it) },
+            a.num("today") ?: 0.0, a.optJSONArray("week").items { d -> d.str("day")?.let { UsageDay(it, d.num("pct") ?: 0.0) } },
+            a.str("fetchedAt"), if (a.has("ageSeconds") && !a.isNull("ageSeconds")) a.optLong("ageSeconds") else null)
     }
 
     private val ROLES = setOf("you", "claude", "note", "tools")
@@ -214,4 +244,6 @@ object Protocol {
         frame("history", "session" to session, "before" to before, "limit" to limit, "beforeSeq" to beforeSeq, "fromSeq" to fromSeq)
     /** Items holding all of [q]'s words, in every session (or one). */
     fun search(q: String, session: String? = null) = frame("search", "q" to q, "session" to session)
+    /** Claude usage now (the hub reads it afresh at most once a minute). */
+    fun usage() = frame("usage?")
 }

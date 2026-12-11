@@ -25,6 +25,8 @@ object AppState {
     /** The dashboard's project facts, by folder. */
     val projectInfo = mutableStateMapOf<String, Protocol.Frame.ProjectInfo>()
     val projectReady = mutableStateOf<Protocol.Frame.ProjectReady?>(null)
+    /** Claude usage per account, from the hub (2026-12-11); null or not available: the dashboard's card is hidden. */
+    val usage = mutableStateOf<Protocol.Frame.Usage?>(null)
     /** The chat on screen (the hub's list: the active session's, or the one he reads) and whose it is. */
     val history = mutableStateListOf<Protocol.HistoryItem>()
     val historyOf = mutableStateOf<String?>(null)

@@ -367,3 +367,15 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     under decision 56, written here for him to change.
 58. **Claude may restart the voice hub itself when an update is ready** (2026-12-11). The owner, by voice, asked
     whether Claude may restart it whenever an update is ready or should ask each time: *"yes restart when you need to"*.
+59. **Claude usage on the dashboard, every Claude Swap account** (2026-12-11, app 0.22.0). The owner, by voice: *"a
+    way for me to see my usage on both accounts in the Goblin Works dashboard … keep track of both my accounts and my
+    daily, 5-hour, and weekly usage for all the accounts that I have inside of Claude Swap."* Claude's choices: an
+    optional hub module (`voice/server/src/usage.mjs`), on when Claude Swap is on the machine or `GOBLIN_USAGE_CMD`
+    names a command, off and silent otherwise; it reads `claude-swap list --json` every 5 minutes and when a phone asks
+    (at most once a minute), without a shell. Claude has no daily limit, so **today** is derived: the rise in each
+    account's weekly percentage since local midnight, counted from the reset when the week resets, from readings kept
+    a week in the hub's state folder (which also gives a 7-day row). A "Claude usage" card tops the Dashboard whatever
+    the project: per account its name (alias, else the email before the @; never the email or organization on the
+    wire), plan, an "active" badge, 5-hour, weekly and today bars, per-model limits, reset countdowns, a tick where
+    the week's pace would be, and "At this pace runs out …" in amber (red inside a day) when Claude Swap projects the
+    week will not last; a refresh button. No source: no card. No sidebar chip.

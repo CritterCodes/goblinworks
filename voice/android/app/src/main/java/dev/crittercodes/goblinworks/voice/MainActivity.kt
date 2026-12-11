@@ -64,6 +64,7 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.CallEnd
@@ -121,6 +122,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -153,6 +155,7 @@ import dev.crittercodes.goblinworks.voice.core.ChatText
 import dev.crittercodes.goblinworks.voice.core.Pairing
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
+import dev.crittercodes.goblinworks.voice.core.Usage
 import java.time.Duration
 import java.time.Instant
 
@@ -1292,7 +1295,18 @@ class MainActivity : ComponentActivity() {
         // Per project (DECISIONS 27): the project of the session you're in. Fills out as the dev team is ported.
         val p = LocalPalette.current
         val dir = activeSession()?.dir
-        if (dir == null) { Header("Dashboard"); EmptyPage("No project yet", "Start a voice session in a project and its dashboard shows here.") { service?.loadProjects(); go(Page.NewProject) }; return }
+        // Claude usage (2026-12-11) shows whatever the project: asked afresh when the page opens (the hub: once a minute).
+        LaunchedEffect(Unit) { service?.loadUsage() }
+        val usage = AppState.usage.value?.takeIf { it.available }
+        if (dir == null) {
+            Header("Dashboard")
+            if (usage == null) { EmptyPage("No project yet", "Start a voice session in a project and its dashboard shows here.") { service?.loadProjects(); go(Page.NewProject) }; return }
+            PageBody {
+                item { UsageCard(usage) }
+                item { KCard { CardEmpty("No project yet. Start a voice session in a project and its dashboard shows here.") } }
+            }
+            return
+        }
         val sessions = AppState.sessions.filter { it.dir == dir }
         val names = sessions.map { it.name }.toSet()
         val info = AppState.projectInfo[dir]
@@ -1301,6 +1315,7 @@ class MainActivity : ComponentActivity() {
         val tick = AppState.tick.intValue
         val recent = remember(tick, dir) { AppState.bySeq.values.filter { it.fromClaude && it.session in names }.sortedByDescending { it.seq }.take(6) }
         PageBody {
+            if (usage != null) item { UsageCard(usage) }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1341,6 +1356,89 @@ class MainActivity : ComponentActivity() {
                     if (recent.isEmpty()) CardEmpty("Nothing yet")
                     for (m in recent) KRow(m.speak, listOfNotNull(m.session, ago(m.ts)).joinToString(" · "),
                         onClick = { m.session?.let { service?.switchTo(it) }; goTab(Tab.CHAT) })
+                }
+            }
+        }
+    }
+
+    // ================================================================ Claude usage (2026-12-11)
+
+    /** The owner's Claude accounts (from Claude Swap, through the hub): 5-hour, weekly and today, with resets and pace. */
+    @Composable
+    private fun UsageCard(u: Protocol.Frame.Usage) {
+        val p = LocalPalette.current
+        val now by produceState(System.currentTimeMillis()) { while (true) { kotlinx.coroutines.delay(30_000); value = System.currentTimeMillis() } }
+        KCard("Claude usage", action = {
+            Icon(Icons.Outlined.Refresh, "Refresh usage", Modifier.clip(CircleShape).clickable { service?.loadUsage() }.padding(4.dp).size(18.dp), tint = p.mutedForeground)
+        }) {
+            if (u.accounts.isEmpty()) CardEmpty("No reading yet")
+            for (a in u.accounts.sortedByDescending { it.active }) UsageAccountRow(a, now)
+        }
+    }
+
+    @Composable
+    private fun UsageAccountRow(a: Protocol.UsageAccount, now: Long) {
+        val p = LocalPalette.current
+        val age = a.fetchedAt?.let { runCatching { (now - java.time.Instant.parse(it).toEpochMilli()) / 1000 }.getOrNull() }?.coerceAtLeast(0) ?: a.ageSeconds
+        Column(Modifier.fillMaxWidth().background(p.card, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(a.label, style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (a.plan != null) Text("  ${a.plan}", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1)
+                if (a.active) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("active", style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = p.onAccent,
+                        modifier = Modifier.background(p.accent, CircleShape).padding(horizontal = 7.dp, vertical = 1.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Usage.age(age)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground) }
+            }
+            if (a.stale) Text("Last reading kept${a.status?.let { " · ${it.replace('_', ' ')}" } ?: ""}", style = MaterialTheme.typography.bodySmall, color = p.amber)
+            if (a.fiveHour == null && a.sevenDay == null) { Text("No usage yet", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground); return@Column }
+            a.fiveHour?.let { UsageBar("5-hour", it.pct, Usage.countdown(it.resetsAt, now)?.let { c -> "resets in $c" }) }
+            a.sevenDay?.let { UsageBar("Weekly", it.pct, Usage.countdown(it.resetsAt, now)?.let { c -> "resets in $c" }, it.expectedPct) }
+            UsageBar("Today", a.today, "of the week")
+            for (s in a.scoped) UsageBar("${s.name ?: "Model"} weekly", s.pct, Usage.countdown(s.resetsAt, now)?.let { c -> "resets in $c" }, s.expectedPct)
+            Usage.paceWarning(a.sevenDay, now)?.let { w -> Text(w.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = if (w.urgent) p.red else p.amber) }
+            if (a.week.isNotEmpty()) UsageWeek(a.week)
+        }
+    }
+
+    /** A label, a thin bar (lime, amber from 70 %, red from 90 %) with a tick where the week's pace would be, and its words. */
+    @Composable
+    private fun UsageBar(label: String, pct: Double?, sub: String?, expected: Double? = null) {
+        val p = LocalPalette.current
+        val v = (pct ?: 0.0).coerceIn(0.0, 100.0)
+        val color = when { v >= 90 -> p.red; v >= 70 -> p.amber; else -> p.accent }
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = MaterialTheme.typography.bodySmall, color = p.foreground, modifier = Modifier.weight(1f))
+                if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                Text(if (pct == null) "  –" else "  ${"%.0f".format(v)}%", style = MaterialTheme.typography.labelMedium, color = p.foreground)
+            }
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(p.muted)) {
+                if (v > 0) Box(Modifier.fillMaxWidth((v / 100).toFloat()).height(6.dp).clip(CircleShape).background(color))
+                if (expected != null && expected in 0.0..100.0) Box(Modifier.fillMaxWidth((expected / 100).toFloat()).height(6.dp)) {
+                    Box(Modifier.align(Alignment.CenterEnd).width(2.dp).height(6.dp).background(p.foreground.copy(alpha = 0.6f)))
+                }
+            }
+        }
+    }
+
+    /** The last seven days' use (the rise in the weekly pct each day), today last. */
+    @Composable
+    private fun UsageWeek(week: List<Protocol.UsageDay>) {
+        val p = LocalPalette.current
+        val top = week.maxOf { it.pct }.coerceAtLeast(1.0)
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
+            for ((i, d) in week.withIndex()) {
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.fillMaxWidth().height((22 * (d.pct / top)).coerceAtLeast(2.0).dp).clip(RoundedCornerShape(3.dp))
+                            .background(if (i == week.lastIndex) p.accent else p.mutedForeground.copy(alpha = if (d.pct > 0) 0.5f else 0.15f)))
+                    }
+                    val day = runCatching { java.time.LocalDate.parse(d.day).dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, java.util.Locale.US) }.getOrDefault("")
+                    Text(day, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = p.mutedForeground)
                 }
             }
         }

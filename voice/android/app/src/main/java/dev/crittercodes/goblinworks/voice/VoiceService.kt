@@ -436,6 +436,7 @@ class VoiceService : Service() {
     fun remove(session: String) = send(Protocol.remove(session))
     fun loadProjects() = send(Protocol.projects())
     fun loadProject(dir: String) = send(Protocol.project(dir))
+    fun loadUsage() = send(Protocol.usage())
     fun newProject(name: String, github: Boolean) { AppState.projectBusy.value = true; send(Protocol.newProject(name, github)) }
     fun importRepo(url: String) { AppState.projectBusy.value = true; send(Protocol.importRepo(url)) }
     fun loadConversations(dir: String) { AppState.conversations.clear(); send(Protocol.conversations(dir)) }
@@ -651,6 +652,7 @@ class VoiceService : Service() {
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
             }
             is Protocol.Frame.ProjectInfo -> AppState.projectInfo[f.dir] = f
+            is Protocol.Frame.Usage -> AppState.usage.value = f
             is Protocol.Frame.ProjectReady -> {
                 AppState.projectBusy.value = false; AppState.projectReady.value = f
                 f.session?.let { AppState.startedAt[it] = System.currentTimeMillis() }
