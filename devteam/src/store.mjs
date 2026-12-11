@@ -126,6 +126,7 @@ export class RequestStore {
     if (r.updates.length > MAX_UPDATES) r.updates.splice(0, r.updates.length - MAX_UPDATES)
     Object.assign(r, extra, { state, updatedAt: at }) // a stop is kept when it moves on: the same stop again is counted
     r.waitsOn = extra.waitsOn ?? null // the hub's mark lives only on its own waiting stop: any other move drops it
+    if ((state === 'ready' || state === 'shipped') && r.stop && 'since' in r.stop) { r.stop = { ...r.stop }; delete r.stop.since } // a run of "later" stops ends
     if (state === 'filed' || state === 'withdrawn' || state === 'shipped') r.claim = null // the claim is over: its session's token with it
   }
 

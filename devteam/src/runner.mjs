@@ -204,10 +204,10 @@ export function createRunner(o) {
       } else if (taken.has(row.key)) continue
       const f = await hub.fileRow(p.name, row.id)
       if (f.status === 409) { if (!held) taken.add(row.key); continue } // filed already, by this runner or another
-      if (f.status === 200) { log(`${p.name}: ready-list row ${row.id} (request ${f.request?.n}) — ${f.did === 'rewaited' ? `now waits on ${row.needs.join(', ')}` : 'its question is closed: back to be built'}`); continue }
+      if (f.status === 200) { log(`${p.name}: ready-list row ${row.id} (request ${f.request?.n}) — ${f.did === 'rewaited' ? `now waits on ${(f.request?.waitsOn ?? []).join(', ') || 'an open question'} (the hub's)` : 'its question is closed: back to be built'}`); continue }
       if (f.status !== 201) { log(`${p.name}: naming ready-list row ${row.id} answered ${f.status}${f.error ? ` (${f.error})` : ''}`); return null }
       log(`${p.name}: ready-list row ${row.id} filed as request ${f.request.n}${f.replaced ? ` (replacing ${f.replaced}, its words edited)` : ''}`)
-      if (f.request.state !== 'filed') { log(`${p.name}: ready-list row ${row.id} (request ${f.request.n}) waits on ${row.needs.join(', ') || 'an open question'}`); continue }
+      if (f.request.state !== 'filed') { log(`${p.name}: ready-list row ${row.id} (request ${f.request.n}) waits on ${(f.request.waitsOn ?? []).join(', ') || 'an open question'} (the hub's)`); continue }
       const c = await hub.claim(p.name, f.request.n)
       if (c.status === 409) continue // another runner took it
       if (c.status !== 200) { log(`${p.name}: claiming request ${f.request.n} answered ${c.status}`); return null }

@@ -125,8 +125,11 @@ memory, so it starts again when the hub restarts, and each hub process counts on
 
 **The hub fetches the project itself.** The hub reads the project's folder on its own machine and fetches its origin
 in the background: at most once a minute per project, stopped with everything it started after a minute, `set-head -a`
-after each fetch. A read never waits on a fetch; it gives the main fetched last. A row check alone waits for the fetch
-up to 10 seconds. So the hub's folder needs an origin it can fetch without a prompt: an SSH key (the project's own
+after each fetch. A fetch ends when git does, even if something the transport started is still running, and the
+timeout stops git's whole process group. Only a folder that is a git repository of its own is fetched. A read never
+waits on a fetch; it gives the main fetched last. A row check alone waits for the fetch, up to 10 seconds, and then
+reads main afresh: never a board cached or a read begun before that fetch (a fetch that brings something in drops the
+cached board). So the hub's folder needs an origin it can fetch without a prompt: an SSH key (the project's own
 `core.sshCommand`, a deploy key say, is used) or a credential helper for the user the hub runs as. Prompts are off
 (ssh `BatchMode`, no askpass), and the fetch runs no hooks and no housekeeping. When origin cannot be reached, the hub
 says so once in its log and reads the main it fetched last.
@@ -151,8 +154,9 @@ keys hold the row.
   longer ready. The runner's own copy of main never decides, so a runner whose fetch is behind never strands a row.
   The hub acts only if, after reading main, the request is still that runner's claim. When the hub cannot read main,
   or cannot be reached, the runner stops the request "for later": tidy sends it back after ten minutes, and that never
-  counts toward setting it aside. A week after the first of a run of them (each within an hour of the last), it is set
-  aside.
+  counts toward setting it aside. A run of them goes on as long as each stop follows a "later" stop, however far apart
+  the tries are; it ends when the request reaches ready or gets a different stop. A week after the first stop of a run,
+  the request is set aside.
 - **A row edited on main** while its old request waits unbuilt (filed, or stopped) is filed afresh: the hub checks the
   new words can be filed, then withdraws the old request, saying why, and files them, both in one step. One being
   built, or done, is left alone; the edit waits for it.
@@ -167,7 +171,10 @@ row's words go into a build session's prompt word for word, and `runner.json` se
 (`bypassPermissions` included). Nothing a runner, a session or a branch says changes either: only main does. So a
 pull request that touches the ready list (`docs/READY.md`, or where `docs.json` puts it) or `.goblinworks/runner.json`
 changes what future sessions do and how freely, and the owner should read those lines before it ships, the way he
-would read a change to a deploy script. (Claude's description of the design, 2026-12-10. Flagging such pull requests
+would read a change to a deploy script. The hub's fetch also uses the project folder's own `.git/config` (its
+`core.sshCommand`, its credential helpers), which the build worktrees share: a session that edits it changes how the
+hub fetches. The hub and the runner run as the same user, so this gives a session nothing it did not have, but it is
+part of what main does not guard. (Claude's description of the design, 2026-12-10. Flagging such pull requests
 on the review screen is an idea for later: [docs/IDEAS.md](../docs/IDEAS.md).)
 
 **For the storage-backed store (another branch, S1f).** The two key rules must hold across hubs sharing one database.
@@ -189,7 +196,8 @@ whoever combines the branches needs all of it:
 - The reservations above for `key` and `openKey`, and `waitsOn` as a stored field of the request (the hub's mark).
 - `byKey(key)`.
 - `#move` drops `waitsOn` unless the move sets it (the mark lives only on the hub's waiting stop); `waitOn` also
-  re-marks a request already stopped with the mark. A "later" stop's `since`.
+  re-marks a request already stopped with the mark. A "later" stop's `since`: kept while the stop before was "later",
+  cleared when the request reaches ready.
 - `refile(…, { questionClosed: true })`: allowed only for a blocked request with a non-empty `waitsOn`, and it clears
   the mark.
 - `fileReplacing(old, args, why, { working })`: the new words checked, the old request withdrawn and the new one filed

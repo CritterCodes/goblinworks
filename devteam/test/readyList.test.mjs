@@ -138,3 +138,49 @@ test('S1e review 3: the board never waits on a slow fetch — the last-fetched m
   assert.ok(Date.now() - t0 < 2500, `took ${Date.now() - t0} ms`)
   if (saved === undefined) delete process.env.GIT_SSH_COMMAND; else process.env.GIT_SSH_COMMAND = saved
 })
+
+test('S1e review 4 (pG): a row check reads the main just fetched — not the board cached, or read, before the fetch', async () => {
+  const { readBoard } = await import('../src/board.mjs')
+  const saved = process.env.GIT_SSH_COMMAND; delete process.env.GIT_SSH_COMMAND
+  const work = join(TOP, 'g-work'), bare = join(TOP, 'g-origin.git'), hubDir = join(TOP, 'g-hub')
+  mkdirSync(join(work, 'docs'), { recursive: true }); git(work, 'init', '-q', '-b', 'main')
+  writeFileSync(join(work, 'docs', 'READY.md'), READY)
+  writeFileSync(join(work, 'docs', 'OPEN-QUESTIONS.md'), '# Open questions\n\n**Kind:** register\n\n## Open\n\n| # | Question | Kind | Status | Defined in |\n|---|---|---|---|---|\n')
+  git(work, 'add', '-A'); git(work, 'commit', '-qm', 'c1')
+  execFileSync('git', ['clone', '-q', '--bare', work, bare], { env: ENV }); execFileSync('git', ['clone', '-q', bare, hubDir], { env: ENV })
+  writeFileSync(join(work, 'docs', 'READY.md'), READY.replace('R6', 'R61')); git(work, 'commit', '-qam', 'c2'); git(work, 'push', '-q', bare, 'main')
+  const c2 = git(work, 'rev-parse', 'HEAD')
+  const first = await readBoard(hubDir, { fresh: 2000 }) // the filing's read: the main fetched last; the fetch begins
+  assert.notEqual(first.commit, c2)
+  const check = await readBoard(hubDir, { fresh: 2000, waitFetchMs: 10_000 })
+  assert.equal(check.commit, c2)
+  assert.equal((await readBoard(hubDir, { fresh: 2000 })).commit, c2) // the fetch dropped the cached board
+  if (saved !== undefined) process.env.GIT_SSH_COMMAND = saved
+})
+
+test('S1e review 4 (pE): a fetch ends when git does — a transport\'s leftover holding its output never keeps it, or the next one, waiting', async () => {
+  const { fetchOrigin } = await import('../src/board.mjs')
+  const { chmodSync } = await import('node:fs')
+  const saved = process.env.GIT_SSH_COMMAND; delete process.env.GIT_SSH_COMMAND
+  const tag = `sleep 12.${process.pid}`
+  for (const mode of ['hang', 'fail']) {
+    const d = join(TOP, `e-${mode}`); mkdirSync(d)
+    git(d, 'init', '-q', '-b', 'main'); git(d, 'remote', 'add', 'origin', 'ssh://nobody@example.invalid/x.git')
+    const ssh = join(TOP, `e-ssh-${mode}.sh`)
+    // 'fail': the leftover holds only stderr (git's own exits at once); 'hang': git itself never ends
+    writeFileSync(ssh, `#!/bin/sh\n${mode === 'hang' ? `setsid ${tag} &\nexec sleep 100` : `setsid ${tag} >/dev/null </dev/null &\necho "fake: refused" >&2; exit 1`}\n`); chmodSync(ssh, 0o755)
+    git(d, 'config', 'core.sshCommand', ssh)
+    const t0 = Date.now()
+    const r = await fetchOrigin(d, { every: 0, timeoutMs: 1500, log: () => {} })
+    assert.ok(Date.now() - t0 < 5000, `${mode}: ${Date.now() - t0} ms`)
+    if (mode === 'hang') assert.match(r.problem, /timed out/); else assert.doesNotMatch(r.problem, /timed out/)
+    const again = await fetchOrigin(d, { every: 0, timeoutMs: 1500, log: () => {} }) // not stuck behind the first
+    assert.equal(again.ok, false)
+  }
+  try { execFileSync('pkill', ['-f', tag]) } catch {}
+  // a folder that is not a repository of its own (a subfolder of one) is not fetched
+  const sub = join(TOP, 'e-hang', 'sub'); mkdirSync(sub)
+  const n = await fetchOrigin(sub, { every: 0, timeoutMs: 1500, log: () => {} })
+  assert.equal(n.fetched, false); assert.match(n.problem ?? '', /not a git repository of its own/)
+  if (saved !== undefined) process.env.GIT_SSH_COMMAND = saved
+})

@@ -86,17 +86,23 @@ const fetchEnv = (ssh) => {
  * did). It runs in its own process group, and a timeout stops the whole group — the ssh or http transport with it.
  */
 const gitRun = (dir, args, timeout, env) => new Promise((resolve) => {
-  let err = '', done = false, timedOut = false
+  let err = '', done = false, exited = false, grace = null
   const child = spawn('git', [...FETCH_CONFIG, ...args], { cwd: dir, env: env ?? fetchEnv(process.env.GIT_SSH_COMMAND), detached: true, stdio: ['ignore', 'ignore', 'pipe'] })
-  const end = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v) } }
-  const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL') } catch {} }, timeout)
+  const stopGroup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
+  const end = (v) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(grace); child.stderr.destroy(); resolve(v) }
+  // S1e review 4: settled by git's own exit (or the timer), never by its output closing — a transport's leftover that
+  // holds stderr open cannot keep the fetch, or the project's next one, waiting
+  const timer = setTimeout(() => { stopGroup(); end(exited ? said(err, 'failed') : `timed out after ${timeout / 1000} s`) }, timeout)
   child.stderr.on('data', (b) => { if (err.length < 4096) err += b })
   child.on('error', (e) => end(e.message))
-  child.on('close', (code, signal) => {
-    if (timedOut) { try { process.kill(-child.pid, 'SIGKILL') } catch {} return end(`timed out after ${timeout / 1000} s`) }
-    end(code === 0 ? null : err.trim().split('\n')[0] || `failed (${signal ?? code})`)
+  child.on('exit', (code, signal) => {
+    exited = true
+    const v = code === 0 ? null : () => said(err, `failed (${signal ?? code})`)
+    grace = setTimeout(() => { stopGroup(); end(typeof v === 'function' ? v() : v) }, 200) // its last words, a moment more
+    child.on('close', () => end(typeof v === 'function' ? v() : v))
   })
 })
+const said = (err, or) => err.trim().split('\n')[0] || or
 const gitOut = (dir, args) => new Promise((resolve) => {
   execFile('git', args, { cwd: dir, timeout: 10_000, env: GIT_ENV(), maxBuffer: 1 << 16 }, (e, out) => resolve(e ? null : String(out).trim() || null))
 })
@@ -117,6 +123,10 @@ export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log
   if (last && now() - last.at < every) return { ok: !last.failing, fetched: false, problem: last.failing }
   if (fetching.has(dir)) return fetching.get(dir)
   const p = (async () => {
+    const top = await gitOut(dir, ['rev-parse', '--show-toplevel'])
+    let own = false
+    try { own = top !== null && realpathSync(top) === realpathSync(dir) } catch {}
+    if (!own) return { ok: false, fetched: false, problem: `${dir} is not a git repository of its own: not fetched` }
     if ((await gitOut(dir, ['remote', 'get-url', 'origin'])) === null) { fetched.set(dir, { at: now(), failing: null }); return { ok: true, fetched: false, problem: null } }
     const env = fetchEnv(await sshFor(dir))
     let problem = await gitRun(dir, ['fetch', '-q', 'origin'], timeoutMs, env)
@@ -126,6 +136,7 @@ export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log
     if (problem && !was) log(`${dir}: ${problem} — the last-fetched main (its runner.json and ready list) is used until it can be reached`)
     if (!problem && was) log(`${dir}: origin can be reached again`)
     fetched.set(dir, { at: now(), failing: problem })
+    if (!problem) { cache.delete(dir); gens.set(dir, (gens.get(dir) ?? 0) + 1) } // the board read before it is old now
     return { ok: !problem, fetched: !problem, problem }
   })()
   fetching.set(dir, p)
@@ -135,6 +146,7 @@ export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log
 const isFile = (e) => e && e.type === 'blob' && (e.mode === '100644' || e.mode === '100755')
 const cache = new Map()      // dir → { commit, board, at }
 const reading = new Map()    // dir → the read in flight, shared by everyone who asks meanwhile
+const gens = new Map()       // dir → how many fetches have brought something in: a read begun before one is not cached
 
 /**
  * The board of the project checked out at `dir`: { ref, commit, settings, questions (open and parked), closed, readyText,
@@ -148,20 +160,22 @@ export async function readBoard(dir, { fresh = 0, now = Date.now, fetchEvery = 6
     const f = fetchOrigin(dir, { every: fetchEvery, ...(log ? { log } : {}) }).catch(() => null)
     if (waitFetchMs > 0) { let t; await Promise.race([f, new Promise((r) => { t = setTimeout(r, Math.min(waitFetchMs, 10_000)) })]); clearTimeout(t) }
   }
+  const exact = waitFetchMs > 0 // a row check: never a board cached, or a read begun, before the fetch it waited for
   const kept = cache.get(dir)
-  if (kept && now() - kept.at < fresh) return kept.board      // `fresh` ms: the hub's polling costs no git at all
-  if (reading.has(dir)) return reading.get(dir)
+  if (!exact && kept && now() - kept.at < fresh) return kept.board      // `fresh` ms: the hub's polling costs no git at all
+  if (!exact && reading.has(dir)) return reading.get(dir)
+  const gen = gens.get(dir) ?? 0
   const p = (async () => {
     if (!dir || !existsSync(dir)) fail('missing', `The project's folder (${dir}) is not on this machine.`)
     const top = await git(dir, ['rev-parse', '--show-toplevel'], { no: [128] })
     if (top === null || realpathSync(top.toString('utf8').trim()) !== realpathSync(dir)) fail('missing', `${dir} is not a git repository of its own.`)
     const { ref, commit } = await mainOf(dir)
     const board = kept?.commit === commit ? kept.board : await boardAt(dir, ref, commit)
-    cache.set(dir, { commit, board, at: now() })
+    if ((gens.get(dir) ?? 0) === gen) cache.set(dir, { commit, board, at: now() }) // a fetch since: not kept as fresh
     return board
   })()
-  reading.set(dir, p)
-  try { return await p } finally { reading.delete(dir) }
+  if (!exact) reading.set(dir, p)
+  try { return await p } finally { if (reading.get(dir) === p) reading.delete(dir) }
 }
 
 async function boardAt(dir, ref, commit) {

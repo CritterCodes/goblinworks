@@ -142,8 +142,8 @@ test('S1e review 3: "set aside after a week" counts from the first "later" stop 
   assert.equal(first.since, t8)
   const again = stopWhen(first, { for: 'runner', why: 'later' }, 'x', new Date(Date.parse(t8) + 12 * 60_000).toISOString())
   assert.equal(again.since, t8) // a run: tried every ten minutes
-  const fresh = stopWhen({ ...first, at: ago(48).toISOString() }, { for: 'runner', why: 'later' }, 'x', ago(1).toISOString())
-  assert.equal(fresh.since, ago(1).toISOString()) // an hour and more since the last: a new run
+  const late = stopWhen({ ...first, at: ago(48).toISOString() }, { for: 'runner', why: 'later' }, 'x', ago(1).toISOString())
+  assert.equal(late.since, t8) // review 4: however long between tries, still the same run
   assert.equal(stopWhen(null, { for: 'runner', why: 'other' }, 'x', t8).since, undefined)
   const plan = stopsToTidy([blocked(30, { ...stop({ why: 'later' }), since: t8, at: ago(0.3) }, { updatedAt: ago(0.3) })], { requests: [], pulls: [] }, now)
   assert.deepEqual(plan.map((a) => [a.n, a.do]), [[30, 'setAside']])
@@ -259,4 +259,22 @@ test('review 2 nits: no undefined in the status, unknown pulls keep it open, an 
   assert.equal(closesWithoutPull({ id: 'r', n: 1, state: 'ready', updatedAt: ago(5), updates: [] }, {}, now), null)
   assert.equal(leftPullPlan({ id: '', pushed: 'a', pulls: 0, body: 'Request: ' }).do, 'cannot')
   assert.equal(leftPullPlan({ pushed: 'a', pulls: 0, body: 'Request: ' }).do, 'cannot')
+})
+
+test('S1e review 4 (pF): a run of "later" stops is a run by what happened, not by the clock — set aside a week after the first', () => {
+  const H = 3_600_000, t0 = Date.parse('2026-12-01T00:00:00Z')
+  let s = null, t = t0, aside = null
+  for (let i = 0; i < 400 && aside === null; i++) { // the next try 70 minutes later each time (a session ran between)
+    s = stopWhen(s, { for: 'runner', why: 'later' }, 'x', new Date(t).toISOString())
+    const plan = stopsToTidy([{ id: 'x', n: 1, state: 'blocked', stop: s, updatedAt: s.at, updates: [] }], { requests: [], pulls: [] }, new Date(t + 15 * 60_000))
+    if (plan[0]?.do === 'setAside') aside = (t - t0) / (24 * H)
+    t += 70 * 60_000
+  }
+  assert.ok(aside !== null && aside >= 6.9 && aside <= 7.1, `set aside after ${aside} days`)
+  const back = stopWhen(stopWhen(null, { for: 'runner', why: 'later' }, 'x', new Date(t0).toISOString()), { for: 'runner', why: 'later' }, 'x', new Date(t0 - 24 * H).toISOString())
+  assert.equal(back.since, new Date(t0).toISOString()) // the clock stepped back: the run's start stays
+  const other = stopWhen({ ...back, why: 'other' }, { for: 'runner', why: 'later' }, 'x', new Date(t0 + H).toISOString())
+  assert.equal(other.since, new Date(t0 + H).toISOString()) // after a different stop: a new run
+  const noSince = stopWhen({ for: 'runner', why: 'later', at: new Date(t0).toISOString() }, { for: 'runner', why: 'later' }, 'x', new Date(t0 + H).toISOString())
+  assert.equal(noSince.since, new Date(t0 + H).toISOString()) // a "later" whose run ended (it reached ready): a new run
 })

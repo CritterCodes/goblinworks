@@ -167,6 +167,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       }
       if (held.state === 'blocked' && Array.isArray(held.waitsOn) && row.needs.length && !sameSet(row.needs, held.waitsOn)) {
         const r = store.waitOn(held.id, { waitsOn: row.needs, words: waitWords(row) }) // its open questions changed on main
+        log(`request #${r.n} in ${project}: ready-list row ${row.id} now waits on ${r.waitsOn.join(', ')} (was ${held.waitsOn.join(', ')}) — named by the runner on ${who.machine}`)
         return [200, { request: r, did: 'rewaited' }]
       }
       no(409, `It is filed already: request ${held.n}.`)

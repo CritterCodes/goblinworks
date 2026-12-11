@@ -404,3 +404,14 @@ test('S1e review 3 (pA): the hub\'s mark lives only on its own waiting stop — 
   code(() => s.waitOn(r.n, { waitsOn: ['Q7'], words: 'x' }), 'conflict') // a session's own stop is not the hub's to re-mark
   s.close()
 })
+
+test('S1e review 4: a request that reaches ready ends its run of "later" stops', () => {
+  const c = clock(); const { s } = open({ clock: c })
+  const r = s.file({ words: 'Job', byName: 'x' })
+  s.claim(r.n, { machine: 'm' }); s.report(r.n, { state: 'blocked', words: 'later', stop: { for: 'runner', why: 'later' }, onlyFrom: ['working'] })
+  assert.ok(s.get(r.n).stop.since)
+  c.hours(0.2); s.refile(r.n, { words: 'again' }); s.claim(r.n, { machine: 'm' })
+  s.report(r.n, { state: 'ready', words: 'done', commit: 'a'.repeat(40) })
+  assert.equal(s.get(r.n).stop?.since, undefined)
+  s.close()
+})
