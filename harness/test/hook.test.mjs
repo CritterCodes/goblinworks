@@ -695,13 +695,13 @@ test('R7 review 1: git options that take a value, and aliases given in the comma
 
 test('R7 review 1: a push run in another checkout must name a destination that is not protected', () => {
   const d = withOrigin('work/x'), o = otherCheckout(git(d, 'remote', 'get-url', 'origin'))
-  for (const t of ['cd O && git push', 'cd O && git push origin', 'cd O && git push origin HEAD', 'cd O && git push -u origin HEAD', 'git -C O push', 'git -C O push origin HEAD',
-    'git --git-dir=O/.git --work-tree=O push origin HEAD', 'GIT_DIR=O/.git git push origin', '(cd O; git push)', 'pushd O && git push', 'cd O; git push origin @',
-    'env -C O git push', 'cd O && git push origin HEAD:HEAD', 'cd O && git push origin HEAD:main'])
-    assert.equal(run(bash(d, t.replaceAll('O', o))).code, 2, t)
-  for (const t of ['cd O && git push origin HEAD:work/o', 'git -C O push origin main:work/o', 'cd . && git push', 'git -C . push origin HEAD:work/x', `cd ${d} && git push`,
+  for (const t of ['cd @O@ && git push', 'cd @O@ && git push origin', 'cd @O@ && git push origin HEAD', 'cd @O@ && git push -u origin HEAD', 'git -C @O@ push', 'git -C @O@ push origin HEAD',
+    'git --git-dir=@O@/.git --work-tree=@O@ push origin HEAD', 'GIT_DIR=@O@/.git git push origin', '(cd @O@; git push)', 'pushd @O@ && git push', 'cd @O@; git push origin @',
+    'env -C @O@ git push', 'cd @O@ && git push origin HEAD:HEAD', 'cd @O@ && git push origin HEAD:main'])
+    assert.equal(run(bash(d, t.replaceAll('@O@', o))).code, 2, t)
+  for (const t of ['cd @O@ && git push origin HEAD:work/o', 'git -C @O@ push origin main:work/o', 'cd . && git push', 'git -C . push origin HEAD:work/x', `cd ${d} && git push`,
     'mkdir -p sub && cd sub && cd .. && git push', 'cd .git && cd .. && git push -u origin work/x'])
-    assert.equal(run(bash(d, t.replaceAll('O', o))).code, 0, t)
+    assert.equal(run(bash(d, t.replaceAll('@O@', o))).code, 0, t)
 })
 
 test('R7 review 1: config written by other tools beside a push, $\'…\' and $"…" destinations, a branch made a link to main', () => {
@@ -764,4 +764,63 @@ test('R7 review 1: the hint does not claim origin has no main; it says to fetch 
   git(d, 'remote', 'add', 'origin', r); git(d, 'fetch', '-q', 'origin', 'feature:refs/remotes/origin/feature')
   const err = run(bash(d, 'git push origin HEAD:work/x')).err
   assert.doesNotMatch(err, /origin has branches but no main/); assert.match(err, /If origin has no main/); assert.match(err, /git fetch origin/)
+})
+
+// R7, review 3: the class closed, not a longer list — options read as the wrapper reads them, every later git or shell
+// word in a command that is not text, git's own command runners, substitutions wherever they are
+test('R7 review 3: wrappers\' option clusters, every later git word, any shell running a string, git running commands', () => {
+  const { d, fill } = review2()
+  const P = 'git push origin HEAD:main'
+  for (const t of [`env -iS "${P}"`, `env -vS"${P}"`, `env -i -uX -S "${P}"`, 'env -iC @O@ /usr/bin/git push', 'env -vC @O@ git push', 'env -vC@O@ git push', 'env --ch @O@ git push',
+    `strace -f -o git ${P}`, `/usr/bin/time -o git ${P}`, `ltrace -o git ${P}`, `nice -n1 /usr/bin/git ${P.slice(4)}`,
+    `strace -f -o /dev/null sh -c "${P}"`, `/usr/bin/time sh -c "${P}"`, `/usr/bin/nohup sh -c "${P}"`, `/usr/bin/nohup ${P}`, `systemd-run --user --pipe --wait sh -c "${P}"`,
+    `sg grp -c "${P}"`, `sg grp ${P}`, `sg $(id -gn) -c "${P}"`, 'sg `id -gn` -c "' + P + '"', `env -C $(echo @O@) git push`, `busybox sh -c "${P}"`, `busybox timeout 10 ${P}`, `busybox env ${P}`, `bash -c -- "${P}"`, `bash --norc --noprofile -c "${P}"`,
+    `sh -o errexit -c "${P}"`, `bash -lc "${P}"`, `strace -o sh sh -c "${P}"`, `ssh-agent bash -c "${P}"`, `foo /bin/dash -ec "${P}"`, `strace env -S "${P}"`,
+    'strace -f -o /dev/null -- bash -c "cd @O@ && git push"', `flock -c "${P}" /tmp/lk`, `flock /tmp/lk -c "${P}"`,
+    `git rebase -x "${P}" HEAD~1`, `git rebase --exec="${P}" HEAD~1`, `git rebase -x"${P}" HEAD~1`, `git -c sequence.editor=true rebase -i --exec "${P}" HEAD~1`,
+    'git rebase -x "cd @O@ && git push" HEAD~0', `git bisect run ${P}`, `git bisect run sh -c "${P}"`, `git submodule foreach "${P}"`, `git submodule foreach --recursive ${P}`,
+    `git filter-branch --tree-filter "${P}" HEAD`, `echo $(( $(${P}; echo 1) ))`, `echo "$(( $(${P}; echo 1) ))"`, `cat <<EOF\n$(${P})\nEOF`])
+    assert.equal(run(bash(d, fill(t))).code, 2, t)
+  for (const t of ['strace -f -o /dev/null git push -u origin work/x', 'git rebase -x "npm test" HEAD~0', 'git submodule foreach "git status"', 'echo $(( 1 + 2 )) && git push',
+    `cat <<'EOF'\n$(${P})\nEOF`, `bash -c 'cat > note.txt' <<'EOF'\n${P}\nEOF`, `echo "${P}" > note.txt`, 'timeout 60 git push', 'nohup git push -u origin work/x'])
+    assert.equal(run(bash(d, fill(t))).code, 0, t)
+  assert.equal(run(bash(d, `sh <<'X'\n${P}\nX`)).code, 2, 'a shell that reads its script from the heredoc')
+})
+
+test('R7 review 3: no false refusals — the checkout\'s top plus a folder, env -C for one command, git named as a package', () => {
+  const { d, fill } = review2()
+  for (const t of ['cd "$(git rev-parse --show-toplevel)/sub" && git push', 'cd "$(git rev-parse --show-toplevel)/sub" && cd .. && git push',
+    'env -C @O@ git status; git push', 'env -C @O@ git log -1 && git push -u origin work/x', 'sudo -D @O@ ls; git push',
+    'apt-get install -y git git-lfs && git config alias.st status', 'git push; git push; git push'])
+    assert.equal(run(bash(d, fill(t))).code, 0, t)
+  for (const t of ['cd "$(git rev-parse --show-toplevel)/../$(basename @O@)" && git push', 'env -C @O@ git push; git status', 'cd "$(git rev-parse --show-toplevel)/lnk" && cd -P .. && git push',
+    'strace git config alias.p push; git p origin HEAD:main'])
+    assert.equal(run(bash(d, fill(t))).code, 2, t)
+})
+
+test('R7 review 3: a thousand bare pushes are read once, in time', () => {
+  const d = withOrigin('work/x')
+  const t0 = Date.now(), r = run(bash(d, Array(1000).fill('git push').join('; ')))
+  assert.equal(r.code, 0, r.err); assert.ok(Date.now() - t0 < 4000, `${Date.now() - t0} ms`)
+})
+
+test('R7 review 3: a hung upload-pack is killed with its group by the hook itself, whatever timeout(1) there is or is not', async () => {
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  for (const kind of ['no-group-timeout', 'no-timeout']) {
+    const bin = mkdtempSync(join(tmpdir(), 'fakegit-')), pidFile = join(bin, 'pid')
+    // an upload-pack that leaves a child of its own behind, and waits
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" upload-pack "*) sleep 600 & echo $! > ${pidFile}; wait; exit 0;; esac\nexec ${realGit} "$@"\n`, { mode: 0o755 })
+    let PATH = `${bin}:${process.env.PATH}`
+    if (kind === 'no-group-timeout') writeFileSync(join(bin, 'timeout'), '#!/bin/sh\nwhile [ "$1" != git ]; do shift; done\nexec "$@"\n', { mode: 0o755 })
+    else { for (const t of ['sh', 'sleep']) symlinkSync(execFileSync('sh', ['-c', `command -v ${t}`], { encoding: 'utf8' }).trim(), join(bin, t)); PATH = bin }
+    const d = repo('main'); assert.equal(run(bash(d, 'git status')).code, 0)
+    git(d, 'remote', 'add', 'origin', bareRepo())
+    const t0 = Date.now(), r = run(bash(d, 'git push origin main'), { PATH })
+    assert.equal(r.code, 2, kind); assert.ok(Date.now() - t0 < 5500, `${kind}: ${Date.now() - t0} ms`)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    let alive = true
+    for (let n = 0; n < 40 && alive; n++) { try { process.kill(pid, 0); await new Promise(f => setTimeout(f, 50)) } catch { alive = false } }
+    if (alive) process.kill(pid, 'SIGKILL')
+    assert.equal(alive, false, `${kind}: the upload-pack's child was left running`)
+  }
 })

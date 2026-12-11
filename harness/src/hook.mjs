@@ -32,7 +32,7 @@ function reader(cwd) {
 
 /** { code: 0 } to allow, { code: 2, message } to refuse; an allowed one may carry `context` (for Claude) and `notice`
  *  (for the user). */
-export function decide(input) {
+export function decide(input, { runDetached = null } = {}) {
   if (process.env.GOBLIN_GUARD_TEST_THROW) throw new Error('test: a crash in the rules')
   if (process.env.GOBLIN_GUARD_TEST_STALL) for (;;) { /* test: a check that never ends */ }
   if (input === null || typeof input !== 'object') return refuse('the hook input is not an object; refusing to be safe.')
@@ -89,13 +89,21 @@ export function decide(input) {
       const local = /^file:\/\//i.test(url) || (!/^[A-Za-z][\w+.-]*:\/\//.test(url) && !/^[^/]*:/.test(url))
       const show = ['transfer', 'uploadpack'].flatMap(s => ['!refs', '!^refs'].map(v => `-c ${s}.hideRefs=${v}`)).join(' ')
       const uploadPack = local ? `git ${show} upload-pack` : 'git-upload-pack'
-      // run under timeout(1), in a process group of its own that it kills whole when the time is up: an upload-pack (and
-      // the shell starting it) that hangs does not outlive the guard, even when the guard itself is killed (R7 review 2)
+      // R7 review 3: run in a process group of its own, which the hook's main thread (bin/guard.mjs, runDetached) kills
+      // whole when the time is up, and when the hook exits for any reason it sees: an upload-pack (and what it started)
+      // that hangs does not outlive the guard, whatever timeout(1) this machine has, or none. timeout(1), when there is
+      // one, runs inside the group as well, so a GNU one still ends it if the hook itself is killed outright.
       const args = ['-c', 'protocol.ext.allow=never', 'ls-remote', `--upload-pack=${uploadPack}`, '--heads', '--tags', '--', url]
-      const opts = { cwd: repo.root ?? cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env }
-      let out
-      try { out = execFileSync('timeout', ['-k', '1', `${(left() / 1000).toFixed(2)}s`, 'git', ...args], { ...opts, timeout: left() + 1500 }) }
-      catch (e) { if (e.code !== 'ENOENT') throw e; out = execFileSync('git', args, { ...opts, timeout: left() }) }   // no timeout(1) here
+      const opts = { cwd: repo.root ?? cwd, env }
+      const timed = ['-k', '1', `${(left() / 1000).toFixed(2)}s`, 'git', ...args]
+      if (runDetached) {
+        let r = runDetached('timeout', timed, opts, left())
+        if (r.status === 'ENOENT') r = runDetached('git', args, opts, left())                     // no timeout(1) here
+        return r.status === 0 && r.out.trim() === ''
+      }
+      let out                                                                                      // decide() called directly
+      try { out = execFileSync('timeout', timed, { ...opts, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: left() + 1500 }) }
+      catch (e) { if (e.code !== 'ENOENT') throw e; out = execFileSync('git', args, { ...opts, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: left() }) }
       return out.trim() === ''
     } catch { return false }
   }
@@ -117,7 +125,11 @@ export function decide(input) {
     try {
       const out = execFileSync('git', ['config', '--get-regexp', '^(remote\\..*\\.(push|mirror)|push\\.default)$'], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env })
       return out.split('\n').some(l => /^remote\..*\.(push|mirror) /i.test(l) || /^push\.default (upstream|tracking|matching)$/i.test(l.trim()))
-    } catch (e) { return e.status !== 1 }                                  // cannot tell: as if it were
+    } catch (e) {
+      if (e.status === 1) return false
+      if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })   // refused as too large
+      return true                                                          // cannot tell: as if it were
+    }
   }
   // a folder a command moves to (cd, git -C) is the same checkout when git finds this one's own git folder there (R7 review 1)
   const seen = new Map()
@@ -134,7 +146,7 @@ export function decide(input) {
     }
     return seen.get(dir)
   }
-  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs, root: repo?.root ?? null })
+  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs, root: repo?.root ?? null, deadline })
   if (problem) return refuse(problem)
   // DECISIONS 39: with no remote the rules come from the local main itself; a session committing a settings change
   // there would change its own guard's rules at once. Only a person does that.

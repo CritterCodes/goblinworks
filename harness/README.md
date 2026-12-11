@@ -94,16 +94,36 @@ the push, or a word naming a git config file such as `.git/config` or `~/.gitcon
 origin HEAD:work/<topic>`) and make a config change in a command of its own. A push run in another checkout (`cd`,
 `pushd`, `git -C`, `--git-dir`, `GIT_DIR`, `env -C`, `sudo -D`) must name a `src:dst` whose destination is not
 protected: the guard does not read that checkout's branch or config. So must every push in a command that `cd`s into
-another checkout anywhere (a function or a loop may push after it). The guard follows `cd -`, `pushd`/`popd`, `cd -P`
-and `git -C` through links, and `cd "$(git rev-parse --show-toplevel)"`. A `CDPATH` set in the command, or in the
-environment the hook runs in, makes `cd <name>` unknown; one set only in your shell profile is invisible to the guard,
-so with one there, write `cd ./name`. Commands run through `env -S`, `exec -a`, `setsid`, `stdbuf`, `ionice`, `flock`,
-`taskset`, `chrt`, `coproc`, `find -exec`, `script -c` and `watch` are read as the commands they run; a `git` later in any
-other command that is not text (`echo`, `grep` …) is read as a git command too. A git alias given in the command itself (`git -c alias.…`) is
-refused; `$'…'` and `$"…"` are read as the shell reads them, and a destination known only when it runs is refused when
-its text names a protected branch. Making a local branch a symbolic ref to a protected one is refused too.
-Like the rest of the guard it stops careless sessions, not determined ones: a session runs as the same user and could
-change the machine's git setup by routes the guard does not see.
+another checkout anywhere (a function or a loop may push after it); `env -C <dir> <cmd>` and `sudo -D` move only the
+command they run. The guard follows `cd -`, `pushd`/`popd`, `cd -P` and `git -C` through links, and `cd "$(git rev-parse
+--show-toplevel)"` (with a folder after it too). A `CDPATH` set in the command, or in the environment the hook runs in,
+makes `cd <name>` unknown; one set only in your shell profile is invisible to the guard, so with one there, write
+`cd ./name`.
+
+**What runs a command.** The guard peels off what runs a command (`env`, `sudo`, `nice`, `time`, `nohup`, `timeout`,
+`xargs`, `setsid`, `stdbuf`, `ionice`, `flock`, `taskset`, `chrt`, `exec`, `watch`, `busybox`, `find -exec`, `script -c`,
+`sg`), reading their options as getopt does (a cluster like `env -iC <dir>` or `env -iS "<cmd>"`), and reads the commands
+they run: a shell's `-c` string (`bash -c -- "…"`, `sh -o errexit -c "…"`), `env -S`, `flock -c`, and what git runs itself
+(`git rebase -x`, `git bisect run`, `git submodule foreach`, `git filter-branch`'s filters). In any other command that is
+not text (`echo`, `grep` …), every later word that is `git`, a shell or one of those wrappers is read as the command it
+would start (`strace -o git git push …`, `/usr/bin/time sh -c "…"`, `systemd-run … sh -c "…"`), so a program the guard
+does not know cannot hide a push behind its own options. Commands in `$( … )` and backticks are read wherever they are,
+in `$(( … ))` and in an unquoted heredoc too; a heredoc or here-string is read as commands only when a shell reads its
+script from it (`bash <<EOF`, `… | sh`). A git alias given in the command itself (`git -c alias.…`) is refused; `$'…'`
+and `$"…"` are read as the shell reads them, and a destination known only when it runs is refused when its text names a
+protected branch. Making a local branch a symbolic ref to a protected one is refused too. A command too large to read
+within the guard's time is refused as such: split it.
+
+**Known limits.** Like the rest of the guard it stops careless sessions, not determined ones: a session runs as the same
+user and could change the machine's git setup by routes the guard does not see. Among those it does not read: a script
+file, `eval`, a variable holding a command; aliases and functions the shell has from elsewhere (`shopt -s
+expand_aliases` with an `alias` defined earlier in the command, a profile); process substitution into a shell (`tee
+>(sh)`); positional parameters in a `-c` string (`bash -c 'git push origin HEAD:$0' main`); a command printed and piped
+to a shell; git run under another name (a copy or link not called `git`), or commands git runs through its config
+(`core.sshCommand`, `core.pager`, `sequence.editor`, hooks) or `git difftool -x`/`mergetool`; a `case` pattern's `)` inside
+`$( … )`; a git alias set by an earlier command. The empty-repository check runs `git ls-remote` in a process group the
+hook kills when its time is up or it exits; if the hook is killed outright (by Claude Code's own timeout), only a GNU
+`timeout(1)` on the machine still ends it.
 
 ## Trusting a status command
 
