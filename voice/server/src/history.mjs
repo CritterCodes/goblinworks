@@ -32,7 +32,12 @@ function ownerText(r) {
 export function historyFrom(rows, limit = 60, imageUrl = () => null) {
   const items = []
   let claude = null
-  const flush = () => { if (claude && claude.text.trim()) items.push(claude); claude = null }
+  // A turn answered with the voice reply shows the reply only: the final message after it is the same answer written
+  // for the terminal, and showing both put every answer on the phone twice.
+  const flush = () => {
+    if (claude) { const text = (claude.replies.length ? claude.replies : claude.texts).join('\n\n'); if (text.trim()) items.push({ role: 'claude', text, ts: claude.ts }) }
+    claude = null
+  }
   for (const r of rows) {
     const owner = ownerText(r)
     if (owner) {
@@ -47,12 +52,11 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
     }
     if (r.type !== 'assistant') continue
     for (const b of r.message?.content || []) {
-      let t = ''
-      if (b.type === 'text') t = b.text
-      else if (b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')) t = b.input?.text || b.input?.speak || ''
+      const reply = b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
+      const t = b.type === 'text' ? b.text : reply ? b.input?.text || b.input?.speak || '' : ''
       if (!t?.trim()) continue
-      claude ??= { role: 'claude', text: '', ts: r.timestamp }
-      claude.text += (claude.text ? '\n\n' : '') + t.trim()
+      claude ??= { texts: [], replies: [], ts: r.timestamp }
+      ;(reply ? claude.replies : claude.texts).push(t.trim())
       claude.ts = r.timestamp || claude.ts
     }
   }

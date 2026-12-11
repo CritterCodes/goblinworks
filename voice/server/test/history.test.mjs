@@ -52,3 +52,16 @@ test('pictures sent through Goblinworks come back as addresses; pictures pasted 
   assert.deepEqual(items[0], { role: 'you', text: 'what is this', ts: '2026-12-09T20:00:00Z', via: 'voice', images: ['/upload/demo/1-0.jpg'] })
   assert.deepEqual([items[2].text, items[2].pasted], ['and this one', 1])
 })
+
+test('a turn answered with the voice reply shows that reply only, not the final message written for the terminal too', () => {
+  const rows = [
+    { type: 'user', isMeta: true, message: { content: '<channel source="goblin-voice" message_id="p-1">does the lab have machines</channel>' }, timestamp: '2026-12-11T02:59:44Z' },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__goblin-voice__reply', input: { speak: 'Maybe.', text: '**Maybe, but not tonight.**' } }] }, timestamp: '2026-12-11T02:59:53Z' },
+    { type: 'user', message: { content: [{ type: 'tool_result', content: 'sent' }] }, timestamp: '2026-12-11T02:59:53Z' },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Maybe, but it will not help much tonight.' }] }, timestamp: '2026-12-11T02:59:56Z' },
+    { type: 'user', message: { content: 'typed: and now?' }, timestamp: '2026-12-11T03:00:00Z' },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Now this.' }] }, timestamp: '2026-12-11T03:00:05Z' },
+  ]
+  const claude = historyFrom(rows).filter(i => i.role === 'claude').map(i => i.text)
+  assert.deepEqual(claude, ['**Maybe, but not tonight.**', 'Now this.'])
+})
