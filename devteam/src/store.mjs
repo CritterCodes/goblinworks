@@ -237,6 +237,19 @@ export class RequestStore {
     })
   }
 
+  /** S1e review 7: the row is back to the words its request was built on — the edit's mark cleared, saying so. */
+  clearEdited(ref, { words } = {}) {
+    const said = text(words, MAX_UPDATE_WORDS, 'The note')
+    return this.#transact(() => {
+      const r = this.#find(ref)
+      if (!r.editedOnMain) fail('conflict', `Request ${r.n} has no edit on record.`)
+      r.updates.push({ at: iso(this.now()), state: r.state, words: said })
+      if (r.updates.length > MAX_UPDATES) r.updates.splice(0, r.updates.length - MAX_UPDATES)
+      r.editedOnMain = null
+      return r
+    })
+  }
+
   /**
    * The hub stops a ready-list row's request on open questions it found on main (S1e review 2: before its session starts):
    * filed or working → blocked for the owner, with the hub's mark; the claim is over, so its session's token with it.

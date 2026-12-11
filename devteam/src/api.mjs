@@ -173,9 +173,14 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
           return [201, { request: r, replaced: held.n }]
         }
       }
+      let unedited = null
+      if (held.key === row.key && held.editedOnMain) { // edited back to the words it was built on (S1e review 7)
+        unedited = store.clearEdited(held.id, { words: `Its row ${row.id} is back to the words it was built on; the earlier note of an edit no longer holds.` })
+        log(`request #${unedited.n} in ${project}: ready-list row ${row.id} back to its built words — the edit's mark cleared`)
+      }
       // the question rules, by the row's words now on main (the new words, when they were noted: S1e review 6)
-      const cur = noted ?? held
-      const also = noted ? { noted: true } : {}
+      const cur = noted ?? unedited ?? held
+      const also = noted ? { noted: true } : unedited ? { unedited: true } : {}
       if (cur.state === 'blocked' && Array.isArray(cur.waitsOn) && cur.waitsOn.length && !row.needs.length) {
         const r = store.refile(cur.id, { words: `The questions row ${row.id} waited on (${cur.waitsOn.join(', ')}) are closed on main; it goes back to be built.`, questionClosed: true })
         log(`request #${r.n} in ${project}: ready-list row ${row.id}'s questions closed — refiled by the runner on ${who.machine}`)
@@ -187,6 +192,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
         return [200, { request: r, did: 'rewaited', ...also }]
       }
       if (noted) return [200, { request: noted, did: 'noted' }]
+      if (unedited) return [200, { request: unedited, did: 'unedited' }]
       no(409, held.key === row.key ? `It is filed already: request ${held.n}.` : `Row ${row.id} was edited on main; request ${held.n} has been told.`)
     }
     const r = store.file(rowArgs(row, ready, who))
@@ -217,6 +223,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       if (fresh.state !== 'working' || fresh.claim?.machine !== who.machine || fresh.claim?.k !== k) no(409, `It moved while main was read: it is ${fresh.state}${fresh.claim ? `, held by ${fresh.claim.machine}` : ''}.`)
       if (!row) return [200, { go: false, did: 'gone', request: store.report(ref, { state: 'blocked', words: `Row ${id} is no longer a ready row on main (${ready.file}); it is not built.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] }) }]
       let noted = false
+      if (row.key === fresh.key && fresh.editedOnMain) store.clearEdited(ref, { words: `Its row ${id} is back to the words it was built on; the earlier note of an edit no longer holds.` }) // S1e review 7
       if (row.key !== fresh.key && fresh.startedAt) { // a session ran on the old words: it goes on with them; the owner told once
         if (fresh.editedOnMain !== row.key) store.noteEdited(ref, { key: row.key, words: editedNote(row) })
         noted = true

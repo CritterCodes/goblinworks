@@ -99,7 +99,9 @@ DECISIONS 52, 2026-12-10, not the owner's ruling.)
    This needs no systemd scope, so it works on any Linux. A process that double-forked out of the tree before the stop
    is not found.
 4. Takes up orphans: a request this machine holds, working, with no session here and silent two hours, is read as a
-   session that ended (if it pushed and opened its pull request, it becomes ready; else it is handed back).
+   session that ended (if it pushed and opened its pull request, it becomes ready; else it is handed back). After any
+   session, the runner marks a request ready only from working: one the session stopped, for the owner or for another
+   job, stays stopped even with its pull request open.
 5. Starts nothing more if a session is running (one at a time unless `GOBLIN_RUNNER_MAX` says more), usage is paused,
    or the disk is short. Only when free disk is under 20 GB are the worktrees looked at, and the oldest finished ones
    removed. A worktree with uncommitted changes, unpushed commits or git-ignored files is never removed, except for files
@@ -174,7 +176,9 @@ keys hold the row.
   being built, ready or shipping): its branch or pull request may be out there. It is left as it is, and the owner is
   told on it, once for each new set of words: "its row was edited on main since this session ran; the open branch or
   pull request was built on the old words". The request's status says so too (`statusText`, `requestText`) until it
-  is shipped. If it is built again, it is built on the old words. The question rules still follow main: the new
+  is shipped. If it is built again, it is built on the old words, and its session is told so: it moves the row to
+  the list's in-progress state, not built, and says in its pull request that it builds the row's earlier words. A row
+  edited back to the words the request was built on clears the mark, with a note. The question rules still follow main: the new
   words' open questions stop it (with the hub's mark), and send it back once they close, as for any row. A request
   claimed but not yet started is left alone; the edit waits for it.
 - A row whose request was withdrawn or set aside is not filed again with the same words. To build it again, edit them.

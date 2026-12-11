@@ -298,3 +298,9 @@ test('S1e review 6: the runner names a noted row again when the hub\'s question 
   const noted = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', [], 'ready:R3:ffffffffffff')] }, list: [started({ state: 'ready', editedOnMain: 'ready:R3:ffffffffffff' })] })
   await noted.runner.pass(); assert.equal(noted.calls.filter((x) => x[0] === 'fileRow').length, 0)
 })
+
+test('S1e review 7: a row edited back to the words its request was built on is named, so the hub clears the mark', async () => {
+  const held = req(5, { state: 'ready', openKey: 'ready:R3', key: 'ready:R3:0123456789ab', startedAt: '2026-12-10T10:00:00.000Z', editedOnMain: 'ready:R3:ffffffffffff' })
+  const w = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [held], rowAnswers: { R3: { status: 200, did: 'unedited' } } })
+  await w.runner.pass(); assert.deepEqual(w.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+})

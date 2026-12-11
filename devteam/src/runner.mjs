@@ -202,11 +202,12 @@ export function createRunner(o) {
         const questionClosed = known && held.state === 'blocked' && marks.length > 0 && !row.needs.length
         const edited = !known && (held.state === 'blocked' || held.state === 'filed' || !!held.startedAt)
         const rewait = known && held.state === 'blocked' && marks.length > 0 && row.needs.length > 0 && !(marks.length === row.needs.length && marks.every((q) => row.needs.includes(q)))
-        if (!questionClosed && !edited && !rewait) continue
+        const unedited = held.key === row.key && !!held.editedOnMain // edited back to its built words: the hub clears the mark (S1e review 7)
+        if (!questionClosed && !edited && !rewait && !unedited) continue
       } else if (taken.has(row.key)) continue
       const f = await hub.fileRow(p.name, row.id)
       if (f.status === 409) { if (!held) taken.add(row.key); continue } // filed already, by this runner or another
-      if (f.status === 200) { log(`${p.name}: ready-list row ${row.id} (request ${f.request?.n}) — ${f.did === 'noted' ? 'edited on main after its session ran: left as it is, the owner told' : f.did === 'rewaited' ? `now waits on ${(f.request?.waitsOn ?? []).join(', ') || 'an open question'} (the hub's)` : 'its question is closed: back to be built'}`); continue }
+      if (f.status === 200) { log(`${p.name}: ready-list row ${row.id} (request ${f.request?.n}) — ${f.did === 'unedited' ? 'back to the words it was built on: the edit\'s mark cleared' : f.did === 'noted' ? 'edited on main after its session ran: left as it is, the owner told' : f.did === 'rewaited' ? `now waits on ${(f.request?.waitsOn ?? []).join(', ') || 'an open question'} (the hub's)` : 'its question is closed: back to be built'}`); continue }
       if (f.status !== 201) { log(`${p.name}: naming ready-list row ${row.id} answered ${f.status}${f.error ? ` (${f.error})` : ''}`); return null }
       log(`${p.name}: ready-list row ${row.id} filed as request ${f.request.n}${f.replaced ? ` (replacing ${f.replaced}, its words edited)` : ''}`)
       if (f.request.state !== 'filed') { log(`${p.name}: ready-list row ${row.id} (request ${f.request.n}) waits on ${(f.request.waitsOn ?? []).join(', ') || 'an open question'} (the hub's)`); continue }

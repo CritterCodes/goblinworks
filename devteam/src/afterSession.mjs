@@ -9,7 +9,8 @@
 //   cannot see, is a person's call, never rebuilt over.
 // - The session ended without saying where it got to: the request is stopped for the runner ("ended") — tried once
 //   more by the tidy, then set aside. A session that did report (ready, stuck) is left as it said: the hub refuses the
-//   stop with 409 (`onlyFrom: working`), which is the answer wanted.
+//   stop with 409 (`onlyFrom: working`), which is the answer wanted. The same for a session that opened its pull request
+//   and then stopped for the owner or for another job (S1e review 7): it stays stopped, never made ready over its question.
 // Everything outside — the hub, git, GitHub, the log — comes in `deps`, so each path is tested without them.
 import { usageLimitLine, usageWait } from './runnerRules.mjs'
 import { leftPullPlan, requestTitle } from './requests.mjs'
@@ -48,13 +49,13 @@ export async function afterSession(job, code, deps, o = {}) {
     const plan = leftPullPlan({ id: job.id, pushed: sha, pulls, body })
     if (plan.do === 'open') {
       const pr = await deps.openPull({ branch: job.branch, base: job.base, title: requestTitle(job.words), body })
-      await deps.hub.report(job.id, { state: 'ready', commit: sha, words: `The build session pushed its branch but did not open its pull request; the runner opened it from the body the session saved: #${pr.number}.`, onlyFrom: ['working', 'blocked'] })
+      await deps.hub.report(job.id, { state: 'ready', commit: sha, words: `The build session pushed its branch but did not open its pull request; the runner opened it from the body the session saved: #${pr.number}.`, onlyFrom: ['working'] })
       return { did: 'opened', pull: pr.number }
     }
     if (plan.do === 'nothing' && pulls > 0) { // it opened its own pull request and never said so
       const pr = await deps.newestPull(job.branch)
       if (pr && (pr.state === 'OPEN' || pr.state === 'MERGED') && Number.isSafeInteger(pr.number)) {
-        const r = await deps.hub.report(job.id, { state: 'ready', commit: sha, words: `The build session opened pull request #${pr.number} but did not report; the runner marks it ready.`, onlyFrom: ['working', 'blocked'] })
+        const r = await deps.hub.report(job.id, { state: 'ready', commit: sha, words: `The build session opened pull request #${pr.number} but did not report; the runner marks it ready.`, onlyFrom: ['working'] })
         return { did: r.status === 409 ? 'left' : 'ready', pull: pr.number }
       }
       const why = pr ? `its pull request #${pr.number} was closed without merging` : 'its pull request could not be read'

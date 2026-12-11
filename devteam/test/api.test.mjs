@@ -518,3 +518,19 @@ test('S1e review 6 (pL): a row edited while its request is being built, ready or
   const r = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
   assert.equal(r.updates.filter((u) => /edited on main/.test(u.words)).length, 3)
 })
+
+test('S1e review 7: a row edited back to the words its request was built on clears the edit note\'s mark', async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' }).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  mains.demo.readyText = READY_MD('**The runner, differently**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted')
+  mains.demo.readyText = READY_MD() // back to the words it was built on
+  const back = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(back.status, 200); assert.equal(back.body.did, 'unedited'); assert.equal(back.body.request.editedOnMain, null)
+  assert.match(back.body.request.updates.at(-1).words, /back to the words it was built on/)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409)
+})

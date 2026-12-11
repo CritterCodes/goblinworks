@@ -73,3 +73,23 @@ test('ended without a word: handed back for one more try; one that reported is l
   const adopted = deps()
   await afterSession(JOB, null, adopted); assert.doesNotMatch(adopted.sent[0].body.words, /exit code/)
 })
+
+test('S1e review 7 (pP): a session that stopped for the owner (or a job) and then ended with its pull request open stays stopped — never made ready', async () => {
+  const { RequestStore } = await import('../src/store.mjs')
+  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path')
+  const s = new RequestStore({ file: join(mkdtempSync(join(tmpdir(), 'as7-')), 'r.json') })
+  for (const stop of [{ for: 'owner', why: 'asked' }, { for: 'waiting', why: 'waiting', onRequest: 7 }]) {
+    for (const body of [null, 'Adds the picker.']) { // its own pull request open; or pushed, opened from its saved body
+      const r = s.file({ words: 'Add the colour picker', byName: 'Pat' })
+      s.claim(r.n, { machine: 'm1' }); s.report(r.n, { state: 'working', words: 'Picked up' })
+      s.report(r.n, { state: 'blocked', words: 'PR #12 is open, but which colour is the default? I need the owner.', stop })
+      const d = deps(body ? { sha: 'a'.repeat(40), pulls: 0, body } : { sha: 'a'.repeat(40), pulls: 1, newest: { number: 12, state: 'OPEN' } })
+      d.hub.report = async (id, b) => { d.sent.push({ id, body: b }); try { s.report(id, b); return { status: 200 } } catch (e) { return { status: e.code === 'conflict' ? 409 : 400 } } }
+      await afterSession({ ...JOB, id: r.id, n: r.n }, 0, d)
+      assert.ok(d.sent.every((x) => !x.body.onlyFrom || x.body.onlyFrom.length === 1 && x.body.onlyFrom[0] === 'working'))
+      const x = s.get(r.n)
+      assert.equal(x.state, 'blocked'); assert.deepEqual([x.stop.for, x.stop.why], [stop.for, stop.why])
+    }
+  }
+  s.close()
+})
