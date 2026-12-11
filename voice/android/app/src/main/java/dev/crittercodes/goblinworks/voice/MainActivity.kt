@@ -318,7 +318,8 @@ class MainActivity : ComponentActivity() {
         // Whether there is a board (the Questions tab) and its dot: read when the hub is reached, on each visit to the
         // page, and while the app is in front (onCreate: on each return, then every 15 minutes), so the tab appears once
         // a board does.
-        LaunchedEffect(AppState.connected.value) { if (AppState.connected.value && !AppState.boardLoading.value) refreshBoard() }
+        // on connect, always a fresh read (an older one still loading is dropped by boardReads when it lands)
+        LaunchedEffect(AppState.connected.value) { if (AppState.connected.value) refreshBoard() }
         // a board read: an "it may have been saved" warning clears once his answer shows in the list
         LaunchedEffect(AppState.boardView.value) {
             val v = AppState.boardView.value ?: return@LaunchedEffect
@@ -1382,7 +1383,12 @@ class MainActivity : ComponentActivity() {
             AppState.saves.remove(key)
         }
         // come back to after the app was made again: the board read for this project first
-        LaunchedEffect(project) { if (view == null) { AppState.boardProject.value = project; loadBoard(only = project) } }
+        // run again when a read elsewhere switches the shown project, so this page never stays on "Reading the board…"
+        LaunchedEffect(project, AppState.boardProject.value) {
+            // another project shown: this one again (the effect runs again on that change, and reads it once)
+            if (AppState.boardProject.value != project) { AppState.boardProject.value = project; return@LaunchedEffect }
+            if (view == null) loadBoard(only = project)
+        }
         if (view == null) {
             Text(if (AppState.boardLoading.value) "Reading the board…" else AppState.boardProblem.value?.message ?: "Reading the board…",
                 style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(20.dp))
@@ -1501,11 +1507,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** A save's key: the hub, the project and the question (a save on one hub is never judged on another). */
     /** The board to show for [project]: only one read from the current hub, of that project (Board.showable). */
     private fun shownBoard(project: String?): Board.View? =
         AppState.boardView.value?.takeIf { Board.showable(it, settings.server?.httpBase, project) }
 
+    /** A save's key: the hub, the project and the question (a save on one hub is never judged on another). */
     private fun saveKey(project: String, id: String) = SaveGuard.key(settings.server?.httpBase ?: "", project, id)
 
     /**
@@ -1518,6 +1524,11 @@ class MainActivity : ComponentActivity() {
         // the board on screen is the old hub's: gone, and read again from the new one (Board.afterPairing)
         if (Board.afterPairing(AppState.boardView.value, old, server?.httpBase) == null) {
             AppState.boardView.value = null; AppState.boardProblem.value = null
+            // the old hub's project list goes too, and a read still under way from it is dropped when it lands (it no
+            // longer the newest); the read on connect then starts afresh
+            AppState.boardProjects.clear()
+            boardReads++
+            AppState.boardLoading.value = false
         }
         val keep = SaveGuard.afterPairing(AppState.saves.toMap(), server?.httpBase).keys
         AppState.saves.keys.filter { it !in keep }.forEach { AppState.saves.remove(it) }

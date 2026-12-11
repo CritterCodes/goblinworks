@@ -52,6 +52,9 @@ handled specially: the hub's copy may differ from the app's, and the lookup afte
 A hub-side key on each answer would end most of this (docs/IDEAS.md 5).
 A hub is known by the address it was paired with: one hub reached by two addresses (say, its name and its IP) counts as
 two hubs, so a save or warning kept under one is not seen under the other.
+The hub keeps an answer by the question's id only: if the question's wording is changed on main while you are writing,
+the answer goes to the new wording, which the read-back does not show at Save. Whether that is acceptable is the
+owner's call, not decided (docs/IDEAS.md 6).
 
 ## Build
 
