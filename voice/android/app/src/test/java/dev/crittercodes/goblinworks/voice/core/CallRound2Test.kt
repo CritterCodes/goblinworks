@@ -131,6 +131,53 @@ class CallRound2Test {
         assertEquals(listOf(Action.StartListening), m.on(Input.TurnOver))   // the live turn is still his answer
     }
 
+    // Review of round 2: the turn ending around a barge must still give him the mic.
+    @Test fun `a lone stop on the last block, after the turn already ended, opens the mic`() {
+        val m = working()
+        m.on(Input.Incoming("All done.", more = true))
+        m.on(Input.TurnOver)                       // ended while the block is still spoken
+        m.on(Input.BargeIn)
+        assertEquals(listOf(Action.StopListening, Action.StartListening), m.on(Input.Heard("stop")))
+        m.on(Input.Incoming("Next answer."))       // no longer dropped: it waits behind the open mic
+        assertEquals(1, m.waitingToSpeak)
+    }
+
+    @Test fun `the turn ending while he answers a barge, then a stop, opens the mic`() {
+        val m = working()
+        m.on(Input.Incoming("Working.", more = true))
+        m.on(Input.BargeIn)
+        m.on(Input.TurnOver)
+        assertEquals(listOf(Action.StopListening, Action.StartListening), m.on(Input.Heard("wait")))
+    }
+
+    @Test fun `a noise between blocks while the turn ends does not bring the ended turn back`() {
+        val m = working()
+        m.on(Input.Incoming("Looking.", more = true)); m.on(Input.SpeechDone)
+        m.on(Input.BargeIn)
+        m.on(Input.TurnOver)
+        assertEquals(listOf(Action.Barge(false), Action.StopListening, Action.StartListening), m.on(Input.NotHeard("Didn't catch that")))
+        assertEquals(0, m.awaiting)
+        assertFalse(m.listensOver(working = false))
+    }
+
+    @Test fun `empty words after a barge between blocks put the turn back too`() {
+        val m = working()
+        m.on(Input.Incoming("Looking.", more = true)); m.on(Input.SpeechDone)
+        m.on(Input.BargeIn)
+        m.on(Input.Heard("  "))
+        assertEquals(1, m.awaiting)
+        assertEquals(listOf(Action.StartListening), m.on(Input.TurnOver))
+    }
+
+    @Test fun `behind a VPN the default network stays, but its transport changing means a new socket`() {
+        val n = DefaultNetwork()
+        assertFalse(n.transports(7, setOf(1)))         // VPN over Wi-Fi
+        assertFalse(n.transports(7, setOf(1)))
+        assertTrue(n.transports(7, setOf(0)))          // now over mobile data
+        assertFalse(n.transports(7, emptySet()))       // unknown: no change
+        assertFalse(n.transports(8, setOf(1)))         // another network: available() decides
+    }
+
     // ---- 5. a dead socket ----
 
     @Test fun `a say with no ack in time is overdue, an error naming it is an answer, and the words are kept`() {

@@ -217,6 +217,28 @@ test('a barge mutes the rest of the old turn at once; his words then lift it whe
   await srv.close()
 })
 
+// Review of round 2: the phone's new reconnects (a network change, no ack in 5 s) dropped the follow and its mute.
+test('the mute and the wait for his words survive the phone reconnecting', async () => {
+  const { srv, p, file, base } = await inCall()
+  appendFileSync(file, row('a1', text('Here is the plan.')))
+  await p.next(f => f.type === 'message' && f.src === 'a1')
+  p.send(JSON.stringify({ type: 'barge', session: 'demo' }))
+  p.send(JSON.stringify({ type: 'say', id: 'p-2', text: 'use the other branch' }))
+  await p.next(f => f.type === 'message' && f.id === 'p-2')
+  p.close()
+  await pause(50)
+  const q = await phone(base)
+  q.send(JSON.stringify({ type: 'call', on: true }))
+  await pause(50)
+  appendFileSync(file, row('a2', text('Step two of the old plan.')))
+  await pause(80)
+  appendFileSync(file, JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: '<channel source="goblin-voice" message_id="p-2" call="1">use the other branch</channel>' } }) + '\n')
+  appendFileSync(file, row('a3', text('Switching.')))
+  await q.next(f => f.type === 'message' && f.src === 'a3')
+  assert.equal(claudeSaid(q).some(m => m.src === 'a2'), false)
+  await srv.close()
+})
+
 test('a barge that heard nothing (on:false) lets the turn be heard again', async () => {
   const { srv, p, file } = await inCall()
   appendFileSync(file, row('a1', text('Looking.')))

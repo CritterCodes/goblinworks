@@ -65,11 +65,14 @@ class Speaker(
     }
 
     private fun resume() {
-        val id = current ?: run { pausedAt = -1; return }
+        if (current == null) { pausedAt = -1; return }
         if (pausedAt < 0) return
         val from = pausedAt
         pausedAt = -1
         main.removeCallbacks(pauseTooLong)
+        // A new id for the rest: a late callback from the stopped run can't end it.
+        val id = "u${++n}"
+        current = id
         for (i in from..parts.lastIndex) tts.speak(parts[i], if (i == from) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "$id-$i")
     }
     private fun focusFor(attrs: AudioAttributes) = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -111,6 +114,7 @@ class Speaker(
         val id = "u${++n}"
         current = id
         pausedAt = -1; main.removeCallbacks(pauseTooLong)
+        parts = emptyList(); partNow = 0   // a focus loss in the chime's wait has nothing to pause yet
         onSentence = sentence
         startedAt = SystemClock.elapsedRealtime()
         val call = overCall()

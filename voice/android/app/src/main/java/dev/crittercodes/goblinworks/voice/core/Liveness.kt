@@ -20,6 +20,22 @@ class DefaultNetwork {
     /** It went away: kept as the last one, so what comes next is compared with it. */
     @Suppress("UNUSED_PARAMETER")
     fun lost(id: Long) {}
+
+    private var capsOf: Long? = null
+    private var kinds: Set<Int> = emptySet()
+
+    /**
+     * The default network's transports (Wi-Fi, mobile data …) as its capabilities say. Behind a VPN (Tailscale) the
+     * default network stays the same when Wi-Fi gives way to mobile data; only its transports change: true then.
+     * An empty set (not known) changes nothing.
+     */
+    fun transports(id: Long, now: Set<Int>): Boolean {
+        if (capsOf != id) { capsOf = id; kinds = now; return false }
+        if (now.isEmpty()) return false
+        val changed = kinds.isNotEmpty() && kinds != now
+        kinds = now
+        return changed
+    }
 }
 
 /**

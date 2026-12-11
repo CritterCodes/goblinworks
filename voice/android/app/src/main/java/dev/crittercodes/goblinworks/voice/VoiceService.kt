@@ -92,6 +92,12 @@ class VoiceService : Service() {
             main.post { if (defaultNetwork.available(n.networkHandle)) connection.reconnect("the network changed") else connection.kick() }
         }
         override fun onLost(n: Network) { main.post { defaultNetwork.lost(n.networkHandle) } }
+        // Behind a VPN (Tailscale) the default network stays; Wi-Fi giving way to mobile data shows in its transports.
+        override fun onCapabilitiesChanged(n: Network, caps: android.net.NetworkCapabilities) {
+            val now = listOf(android.net.NetworkCapabilities.TRANSPORT_WIFI, android.net.NetworkCapabilities.TRANSPORT_CELLULAR,
+                android.net.NetworkCapabilities.TRANSPORT_ETHERNET).filter { caps.hasTransport(it) }.toSet()
+            main.post { if (defaultNetwork.transports(n.networkHandle, now)) connection.reconnect("the network changed") }
+        }
     }
     /** The chime and its wait: a turn's first words only, never over the held link (core/Liveness.kt). */
     private val chimeRule = dev.crittercodes.goblinworks.voice.core.ChimeRule()

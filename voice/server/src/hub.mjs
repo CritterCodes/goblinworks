@@ -38,6 +38,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   const inCall = new Set()    // phones in a call (conversation mode): {type:'call', on}
   const follows = new Map()   // session name → { tail, timer }: its transcript, followed while a call is on
   const spokenBy = new Map()  // session name → SpokenBlocks: what its current (or last) turn has had spoken
+  // session name → { muted, waitFor }: he talked over Claude in this turn (kept apart from the follow, which a phone
+  // reconnecting ends and starts again; review of round 2, 2026-12-11). A turn starting or ending clears it.
+  const hushed = new Map()
 
   const send = (ws, obj) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)) }
   const toPhones = obj => { for (const ws of phones) send(ws, obj) }
@@ -73,8 +76,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     states.set(name, state)
     idleSeen.delete(name)
     // A turn starts: nothing of it is spoken yet; in a call, Claude is heard as it writes. A turn ends: the last of it.
-    if (state === 'thinking') { stopFollow(name); spokenBy.delete(name); if (name === registry.active && inCall.size) follow(name) }
-    else stopFollow(name)
+    // (what he talked over stays unspoken in the old turn's last look, then the mute ends with it)
+    if (state === 'thinking') { stopFollow(name); hushed.delete(name); spokenBy.delete(name); if (name === registry.active && inCall.size) follow(name) }
+    else { stopFollow(name); hushed.delete(name) }
     // A turn's end clears what it was doing (but not "needs you": that comes after it); a new turn clears everything.
     if (state === 'thinking' || !/^needs_/.test(activities.get(name) || '')) activities.delete(name)
     if (name === registry.active) toPhones({ type: 'status', state }) // v1 phones: the active session's state
@@ -109,8 +113,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       // moment he started (`muted`, the phone's barge) until his new message shows in the transcript (queued, or a new
       // turn); what follows that answers him. Claude Code's queue-operation row (written ~40 ms after delivery, with the
       // channel text) is not that: Claude hasn't seen his words yet (round 2, 2026-12-11).
-      if (f.waitFor || f.muted) {
-        if (f.waitFor && r?.type !== 'assistant' && r?.type !== 'queue-operation' && JSON.stringify(r).includes(f.waitFor)) { f.waitFor = null; f.muted = false }
+      const h = hushed.get(name)
+      if (h && (h.waitFor || h.muted)) {
+        if (h.waitFor && r?.type !== 'assistant' && r?.type !== 'queue-operation' && JSON.stringify(r).includes(h.waitFor)) hushed.delete(name)
         else { for (const b of textBlocks([r])) spoken.add(b); continue }
       }
       blocks.push(...textBlocks([r]))
@@ -147,10 +152,10 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    * now the old turn's writing is not spoken, until his words show in the transcript (or the turn ends).
    */
   function barge(name, on) {
-    const f = follows.get(name)
-    if (!f) return
-    if (on) f.muted = true
-    else if (!f.waitFor) f.muted = false
+    if (!name || stateOf(name) !== 'thinking') return
+    const h = hushed.get(name) ?? {}
+    if (on) hushed.set(name, { ...h, muted: true })
+    else if (!h.waitFor) hushed.delete(name)
   }
 
   /** Already spoken in this session's turn (by row id or words): the Stop hook or a reply must not say it again. */
@@ -189,7 +194,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   /** A session removed: nothing waits for it any more (review 1). */
   function forgetSession(name) {
-    stopFollow(name); spokenBy.delete(name)
+    stopFollow(name); spokenBy.delete(name); hushed.delete(name)
     outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name)
   }
 
@@ -228,7 +233,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       // In a call he talked over Claude to say this: "Queued for demo." would only get in the way.
       if (busy && !call) announce(`Queued for ${name}.`, { kind: 'queued', session: name })
       // Mid-turn in a call: he talked over Claude. Catch up first, then wait for his words in the transcript.
-      if (call && busy && follows.has(name)) { readFollowed(name); follows.get(name).waitFor = msgId }
+      if (call && busy) { if (follows.has(name)) readFollowed(name); hushed.set(name, { ...hushed.get(name), waitFor: msgId }) }
       setState(name, 'thinking')
       if (call && name === registry.active) follow(name)
     }
