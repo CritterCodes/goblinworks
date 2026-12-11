@@ -37,3 +37,14 @@ test('each way of delivering says whether the message went in', async () => {
   const dropped = channelDelivery({ mcp: { notification: async () => { throw new Error('not connected') } } })
   assert.equal(await dropped({ id: 'd', text: 'w' }), false)
 })
+
+// A call (2026-12-11): the session is told, so it answers like a phone call and speaks before long work.
+test('in a call the message says so: call="1" on the channel, call=1 on a typed line', async () => {
+  assert.equal(typedLine({ id: 'm-1', text: 'hi', call: true }), '[goblin-voice message_id=m-1 call=1] hi')
+  let sent
+  const ch = channelDelivery({ mcp: { notification: async n => { sent = n } } })
+  await ch({ id: 'c', text: 'z', call: true })
+  assert.equal(sent.params.meta.call, '1')
+  await ch({ id: 'd', text: 'w' })
+  assert.equal(sent.params.meta.call, undefined)
+})

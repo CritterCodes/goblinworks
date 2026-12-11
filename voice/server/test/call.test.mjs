@@ -1,0 +1,166 @@
+// A call that feels like a conversation (2026-12-11): the hub knows a phone is in a call, tells the session
+// (call="1"), and speaks each text block as Claude writes it; the Stop hook and a later reply never repeat one.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import WebSocket from 'ws'
+import { mkdtempSync, writeFileSync, appendFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { MessageStore } from '../src/store.mjs'
+import { Registry } from '../src/sessions.mjs'
+import { createHub } from '../src/hub.mjs'
+import { startHttp } from '../src/http.mjs'
+
+const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
+
+async function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'call-'))
+  const file = join(dir, 'demo.jsonl')
+  writeFileSync(file, JSON.stringify({ type: 'assistant', uuid: 'before', message: { content: [{ type: 'text', text: 'An old answer.' }] } }) + '\n')
+  const store = new MessageStore()
+  const registry = new Registry(join(dir, 'sessions.json'))
+  registry.add({ name: 'demo', dir })
+  const hub = createHub({ store, registry, transcriptOf: name => name === 'demo' ? file : null, followEveryMs: 20 })
+  const srv = await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 })
+  return { store, hub, srv, base: `127.0.0.1:${srv.port}`, file }
+}
+
+function open(url, headers) {
+  const ws = new WebSocket(url, { headers })
+  const frames = [], waiters = []
+  ws.on('message', d => {
+    const f = JSON.parse(d); frames.push(f)
+    for (const w of [...waiters]) if (w.pred(f)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(f) }
+  })
+  ws.next = pred => { const hit = frames.find(pred); return hit ? Promise.resolve(hit) : new Promise(resolve => waiters.push({ pred, resolve })) }
+  ws.frames = frames
+  ws.opened = new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject) })
+  return ws
+}
+const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); return ws }
+/** A session's bridge that confirms each delivery and answers nothing by itself. */
+const bridge = async base => {
+  const ws = open(`ws://${base}/bridge`, { authorization: `Bearer ${TOKEN}`, 'x-goblin-session': 'demo', 'x-goblin-receipts': '1' })
+  ws.on('message', d => { const j = JSON.parse(d); if (j.type === 'deliver') ws.send(JSON.stringify({ type: 'delivered', id: j.id })) })
+  await ws.opened
+  return ws
+}
+const pause = ms => new Promise(r => setTimeout(r, ms))
+const row = (uuid, ...content) => JSON.stringify({ type: 'assistant', uuid, message: { content } }) + '\n'
+const text = t => ({ type: 'text', text: t })
+const claudeSaid = p => p.frames.filter(f => f.type === 'message' && f.from === 'claude')
+
+async function inCall() {
+  const s = await setup()
+  const b = await bridge(s.base)
+  const p = await phone(s.base)
+  p.send(JSON.stringify({ type: 'call', on: true }))
+  await pause(30)
+  p.send(JSON.stringify({ type: 'say', id: 'p-1', text: 'check the build' }))
+  await b.next(f => f.type === 'deliver')
+  return { ...s, b, p }
+}
+
+test('in a call the session is told so: its message carries call', async () => {
+  const { srv, b } = await inCall()
+  const d = await b.next(f => f.type === 'deliver')
+  assert.equal(d.call, true)
+  await srv.close()
+})
+
+test('out of a call nothing is followed and nothing says call', async () => {
+  const { srv, base, file } = await setup()
+  const b = await bridge(base)
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'say', id: 'p-1', text: 'hello' }))
+  const d = await b.next(f => f.type === 'deliver')
+  assert.equal(d.call, undefined)
+  appendFileSync(file, row('a1', text('Let me look.')))
+  await pause(100)
+  assert.deepEqual(claudeSaid(p), [])
+  await srv.close()
+})
+
+test('each text block is spoken as it lands; tool calls and what was there before are not', async () => {
+  const { srv, p, file } = await inCall()
+  appendFileSync(file, row('a1', text('Let me check the build.')))
+  const first = await p.next(f => f.type === 'message' && f.from === 'claude')
+  assert.equal(first.speak, 'Let me check the build.')
+  assert.equal(first.src, 'a1')
+  assert.equal(first.live, true)
+  appendFileSync(file, row('a2', { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }))
+  appendFileSync(file, row('a3', text('Forty tests pass.')))
+  await p.next(f => f.type === 'message' && f.src === 'a3')
+  assert.deepEqual(claudeSaid(p).map(m => m.src), ['a1', 'a3'])
+  await srv.close()
+})
+
+test('the Stop hook does not repeat a block already spoken (by row id, or by its words), and still ends the turn', async () => {
+  const { srv, p, file, hub, store } = await inCall()
+  appendFileSync(file, row('a1', text('The build is fixed.')))
+  await p.next(f => f.type === 'message' && f.src === 'a1')
+  const before = store.messages.length
+  hub.notice({ speak: 'The build is fixed.', text: 'The build is fixed.', from: 'claude', session: 'demo', src: 'a1' })
+  assert.equal(store.messages.length, before)
+  assert.equal(hub.stateOf('demo'), 'idle')
+  await srv.close()
+})
+
+test('the Stop hook running before the final block reaches the file: the block is not spoken after it', async () => {
+  const { srv, p, file, hub } = await inCall()
+  hub.notice({ speak: 'All done.', text: 'All done.', from: 'claude', session: 'demo', src: 'a0' })
+  appendFileSync(file, row('a9', text('All done.')))
+  await pause(100)
+  assert.deepEqual(claudeSaid(p).map(m => m.speak), ['All done.'])
+  await srv.close()
+})
+
+test('a final answer that is new is still spoken by the Stop hook', async () => {
+  const { srv, p, file, hub } = await inCall()
+  appendFileSync(file, row('a1', text('Looking now.')))
+  await p.next(f => f.type === 'message' && f.src === 'a1')
+  hub.notice({ speak: 'It was a typo.', text: 'It was a typo.', from: 'claude', session: 'demo', src: 'a2' })
+  const m = await p.next(f => f.type === 'message' && f.src === 'a2')
+  assert.equal(m.live, undefined)
+  await srv.close()
+})
+
+test('a reply that repeats what was just spoken is shown but marked said; a block repeating a reply is not spoken', async () => {
+  const { srv, p, file, b } = await inCall()
+  appendFileSync(file, row('a1', text('The deploy finished and the site is up.')))
+  await p.next(f => f.type === 'message' && f.src === 'a1')
+  b.send(JSON.stringify({ type: 'reply', call: 1, replyId: 'r-1', args: { speak: 'The deploy finished and the site is up.', in_reply_to: 'p-1' } }))
+  const r = await p.next(f => f.type === 'message' && f.src === 'r-1')
+  assert.equal(r.said, true)
+  b.send(JSON.stringify({ type: 'reply', call: 2, replyId: 'r-2', args: { speak: 'Want me to tag a release?' } }))
+  const r2 = await p.next(f => f.type === 'message' && f.src === 'r-2')
+  assert.equal(r2.said, undefined)
+  appendFileSync(file, row('a5', text('Want me to tag a release?')))
+  await pause(100)
+  assert.equal(claudeSaid(p).filter(m => m.src === 'a5').length, 0)
+  await srv.close()
+})
+
+test('the call ending stops the following', async () => {
+  const { srv, p, file } = await inCall()
+  p.send(JSON.stringify({ type: 'call', on: false }))
+  await pause(50)
+  appendFileSync(file, row('a1', text('Still working.')))
+  await pause(100)
+  assert.deepEqual(claudeSaid(p), [])
+  await srv.close()
+})
+
+test('a call that starts while the session works follows from then on', async () => {
+  const { srv, base, file, hub } = await setup()
+  await bridge(base)
+  const p = await phone(base)
+  hub.setState('demo', 'thinking')
+  appendFileSync(file, row('a0', text('Said before the call.')))
+  p.send(JSON.stringify({ type: 'call', on: true }))
+  await pause(50)
+  appendFileSync(file, row('a1', text('Said in the call.')))
+  await p.next(f => f.type === 'message' && f.src === 'a1')
+  assert.deepEqual(claudeSaid(p).map(m => m.src), ['a1'])
+  await srv.close()
+})

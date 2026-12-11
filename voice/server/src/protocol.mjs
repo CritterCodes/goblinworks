@@ -4,6 +4,9 @@
 //                  {type:"say", id:<string>, text, typed?}  something the owner said (or typed: typed:true is
 //                                                       never read as a voice command, so "back" reaches Claude)
 //                  {type:"interrupt", session?}         stop that session's turn (Escape; default: the active one)
+//                  {type:"call", on}                    a call (conversation mode) started / ended on this phone: in a
+//                                                       call his words reach the session with call="1", and each text
+//                                                       block Claude writes is spoken as it lands (src/follow.mjs)
 //                  {type:"switch", session} {type:"jump"} {type:"back"}       change the active session
 //                  {type:"create", name, dir, from?}  {type:"remove", session}  manage sessions
 //                  {type:"projects"} {type:"conversations", dir}            find old conversations to bring back
@@ -17,7 +20,9 @@
 //                  {type:"message", seq, from, text, speak?, replyTo?, unprompted, ts, id?, src?}
 //                                                       from: "you" | "claude" | "notice"; id: the owner's message id;
 //                                                       src: where Claude's answer is in the transcript (a row uuid or the
-//                                                       reply's tool-use id), so the phone can match it with the history
+//                                                       reply's tool-use id), so the phone can match it with the history;
+//                                                       live: a block spoken as Claude wrote it (a call; more may follow);
+//                                                       said: its words were heard already as Claude wrote them (shown only)
 //                  {type:"status", state}               "idle" | "thinking"
 //                  {type:"error", error}
 //                  {type:"sessions", active, previous, lastAnswered, list:[{name, dir, state, connected, rcUrl}]}
@@ -30,7 +35,7 @@
 // Every `say` with an id is answered {type:"ack", id} (words and commands); one whose id the hub already handled is
 // not run, stored or delivered again. The app re-sends what was not acked, with `session` (where it was spoken).
 // Announce kinds (2026-12-11): "switched", "conversation", "queued" (not running, or mid-turn), "compacting".
-// Bridge ↔ hub (/bridge, this machine): {type:"deliver", id, text, files?} → {type:"delivered", id} (header
+// Bridge ↔ hub (/bridge, this machine): {type:"deliver", id, text, files?, call?} → {type:"delivered", id} (header
 // x-goblin-receipts: 1); {type:"reply", call, replyId, args} → {type:"replied", call, replyId, seq, phones | error}.
 
 export const PROTOCOL_VERSION = 1
@@ -57,6 +62,8 @@ export function parseClientFrame(raw) {
       const session = typeof j.session === 'string' && /^[a-z0-9-]{1,24}$/.test(j.session) ? j.session : null
       return { type: 'say', id, text, ...(j.typed === true ? { typed: true } : {}), ...(session ? { session } : {}) }
     }
+    case 'call':
+      return { type: 'call', on: j.on === true }
     case 'interrupt':
       return { type: 'interrupt', session: typeof j.session === 'string' && j.session ? j.session : null }
     case 'history': {

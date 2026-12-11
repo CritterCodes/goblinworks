@@ -143,3 +143,8 @@ test('paging back reads the transcript once per version, more only as needed, an
   assert.equal(historyPage(file, opts).items.at(-1).text, 'q41 xxxxxxxxxx')
   assert.ok(reads.length > before, 'a changed file is read again')
 })
+
+test('a typed line from a call keeps its message id (call=1 is not part of it)', () => {
+  const items = historyFrom([user('[goblin-voice message_id=p-8 call=1] are you there')])
+  assert.deepEqual([items[0].id, items[0].text, items[0].via], ['p-8', 'are you there', 'voice'])
+})

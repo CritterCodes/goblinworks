@@ -23,7 +23,7 @@ function ownerText(r) {
     return { ...splitAttachments(channel[2].trim()), via: 'voice', ...(id ? { id } : {}) }
   }
   if (r.isMeta || t.startsWith('<')) return null
-  const typed = t.match(/^\[goblin-voice message_id=([^\]]*)\]\s*([\s\S]*)$/)
+  const typed = t.match(/^\[goblin-voice message_id=([^\]\s]*)(?: call=1)?\]\s*([\s\S]*)$/)
   if (typed) return { ...splitAttachments(typed[2].trim()), via: 'voice', id: typed[1] }
   if (pasted) return { text: t, images: [], pasted }
   if (t.startsWith('This session is being continued from a previous conversation')) return { note: 'continued' }

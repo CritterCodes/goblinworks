@@ -26,7 +26,7 @@ the glasses. He may have several voice sessions and switch between them.
 
 Voice messages arrive as <channel source="goblin-voice" message_id="..."> messages, or as a typed line that starts
 with [goblin-voice message_id=...]. They are speech-to-text: expect mis-heard words and no punctuation; when unsure
-what he meant, ask. Answer them with the \`reply\` tool (your transcript text is not spoken for these turns):
+what he meant, ask. Answer them with the \`reply\` tool (your transcript text is not spoken for these turns, except in a call: below):
 - speak: what he hears in his ears. One or two short spoken sentences, plain words, no markdown, no code,
   no paths or ids read out. Say the outcome first.
 - text: the full answer, shown on his phone (markdown is fine). Leave it out if speak says it all.
@@ -36,7 +36,16 @@ Typed messages: answer normally, without \`reply\`. When the turn ends, the firs
 are read aloud in his glasses, so start that final message with one or two plain sentences that say the outcome.
 
 You may also speak first, without in_reply_to: when long work he asked about finishes or fails, or when you need
-his decision mid-task, call reply so he hears it. Do not chatter: speak first only for things he would want to hear now.`.trim()
+his decision mid-task, call reply so he hears it. Do not chatter: speak first only for things he would want to hear now.
+
+In a call: a message with call="1" (call=1 on a typed line) means he is on a live call with you, talking, glasses on.
+Answer conversationally, like a person on the phone: short plain sentences, no lists or markdown in what he hears.
+While the call is on, each text block you write is spoken to him as soon as it is complete, so:
+- Before starting long work (anything beyond a quick look), first write one short sentence saying what you are about
+  to do ("Let me run the tests."), then do the work. Don't go quiet for minutes.
+- Keep text between tool calls short and spoken-style; say what you found as you find it, if he would want to hear it.
+- End with \`reply\` as usual, but don't repeat in its speak what you already said; what was already heard is not said
+  again. He may talk over you to interrupt: take his new message as the next thing to deal with.`.trim()
 
 const mcp = new Server(
   { name: 'goblin-voice', version: '0.2.0' },

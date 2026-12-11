@@ -21,14 +21,14 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
   const ack = (id, again = false) => { if (open()) ws.send(JSON.stringify({ type: 'delivered', id, ...(again ? { again: true } : {}) })) }
   const sendReply = (call, replyId, args) => ws.send(JSON.stringify({ type: 'reply', call, replyId, args }))
 
-  async function onDeliver({ id, text, files }) {
+  async function onDeliver({ id, text, files, call }) {
     const was = handled.get(id)
     if (was === 'done') return ack(id, true)
     if (was) { if (await was) ack(id, true); return }        // the same id while it is still going in: confirm it with the first
     let done
     handled.set(id, new Promise(r => { done = r }))
     let ok = false
-    try { ok = (await deliver({ id, text, files })) !== false } catch (e) { log(`could not deliver ${id}: ${e.message}`) }
+    try { ok = (await deliver({ id, text, files, ...(call ? { call: true } : {}) })) !== false } catch (e) { log(`could not deliver ${id}: ${e.message}`) }
     done(ok)
     if (!ok) { handled.delete(id); return }
     handled.set(id, 'done')

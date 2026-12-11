@@ -6,6 +6,7 @@ import { parseCommand } from './commands.mjs'
 import { withAttachments } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
 import { Outbox, payload } from './outbox.mjs'
+import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
 
 /** How long Claude Code must say a session is idle before a "thinking" the hub still shows is ended (item 3). */
 export const STUCK_MS = 15_000
@@ -15,12 +16,17 @@ export const MAX_TRIES = 3
 export const KEEP_MS = 60 * 60_000
 const SEEN_SAYS = 500
 
+/** In a call, the followed transcript is read this often (a stat, and the new bytes only). */
+export const FOLLOW_MS = 400
+
 /**
  * `outbox`: words waiting for a session's bridge to confirm them (src/outbox.mjs, on disk in the hub).
  * `liveStatus(name)`: Claude Code's own status for the session ('idle', 'busy', 'waiting' …, or null), for the watchdog.
+ * `transcriptOf(name)`: the session's transcript file (null: unknown), followed in a call so Claude is heard as it writes.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
-  outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000 }) {
+  outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
+  transcriptOf = () => null, followEveryMs = FOLLOW_MS }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
   const phones = new Set()
@@ -29,6 +35,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   const states = new Map()    // session name → 'idle' | 'thinking'
   const idleSeen = new Map()  // session name → when Claude Code was first seen idle while the hub shows it thinking
   let lastAnswered = null     // another session that answered since we left it
+  const inCall = new Set()    // phones in a call (conversation mode): {type:'call', on}
+  const follows = new Map()   // session name → { tail, timer }: its transcript, followed while a call is on
+  const spokenBy = new Map()  // session name → SpokenBlocks: what its current (or last) turn has had spoken
 
   const send = (ws, obj) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)) }
   const toPhones = obj => { for (const ws of phones) send(ws, obj) }
@@ -63,10 +72,68 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (!name || stateOf(name) === state) return
     states.set(name, state)
     idleSeen.delete(name)
+    // A turn starts: nothing of it is spoken yet; in a call, Claude is heard as it writes. A turn ends: the last of it.
+    if (state === 'thinking') { stopFollow(name); spokenBy.delete(name); if (name === registry.active && inCall.size) follow(name) }
+    else stopFollow(name)
     // A turn's end clears what it was doing (but not "needs you": that comes after it); a new turn clears everything.
     if (state === 'thinking' || !/^needs_/.test(activities.get(name) || '')) activities.delete(name)
     if (name === registry.active) toPhones({ type: 'status', state }) // v1 phones: the active session's state
     publishSessions()
+  }
+
+  // ---- in a call: speak as Claude writes (src/follow.mjs) ----
+
+  /** Follow a session's transcript from its end: each new text block is spoken as it lands. */
+  function follow(name) {
+    if (follows.has(name)) return
+    let file = null
+    try { file = transcriptOf(name) } catch {}
+    if (!file) return
+    if (!spokenBy.has(name)) spokenBy.set(name, new SpokenBlocks())
+    const f = { tail: new TranscriptTail(file), timer: setInterval(() => readFollowed(name), followEveryMs) }
+    f.timer.unref?.()
+    follows.set(name, f)
+    log(`following ${name} (a call)`)
+  }
+
+  /** What the followed transcript gained since the last look: each block not spoken yet goes to the phones. */
+  function readFollowed(name) {
+    const f = follows.get(name)
+    if (!f) return
+    let rows = []
+    try { rows = f.tail.read() } catch (e) { log(`following ${name}: ${e.message}`); return }
+    const spoken = spokenBy.get(name)
+    for (const b of textBlocks(rows)) {
+      if (spoken.has(b)) continue
+      spoken.add(b)
+      // `live`: said mid-turn, more may follow (the phone waits for the turn's end before it listens again)
+      const m = store.append({ ...normalizeReply({ text: b.text }), session: name, live: true, ...(b.id ? { src: b.id } : {}) })
+      recordAnswer(name, m)
+      log(`→ ${name} (as it wrote): ${m.speak.slice(0, 80)}`)
+    }
+  }
+
+  /** Stop following, after one last look (the turn's last block may have just landed). */
+  function stopFollow(name) {
+    const f = follows.get(name)
+    if (!f) return
+    readFollowed(name)
+    clearInterval(f.timer)
+    follows.delete(name)
+  }
+
+  /** A phone's call on or off: the first one on follows the active session if it is working; the last one off stops. */
+  function setCall(ws, on) {
+    const was = inCall.size > 0
+    if (on) inCall.add(ws); else inCall.delete(ws)
+    if (!was && inCall.size && stateOf(registry.active) === 'thinking') follow(registry.active)
+    if (was && !inCall.size) for (const name of [...follows.keys()]) { clearInterval(follows.get(name).timer); follows.delete(name) }
+  }
+
+  /** Already spoken in this session's turn (by row id or words): the Stop hook or a reply must not say it again. */
+  function alreadySpoken(name, { id = null, text = '' }) {
+    if (follows.has(name)) readFollowed(name)
+    return spokenBy.get(name)?.has({ id, text }) ?? false
   }
 
   /** Spoken by the phone, not stored: the hub's own short answers ("Switched to demo."). */
@@ -99,6 +166,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   /** A session removed: nothing waits for it any more (review 1). */
   function forgetSession(name) {
+    stopFollow(name); spokenBy.delete(name)
     outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name)
   }
 
@@ -109,16 +177,16 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    * An id already handled — stored words, or a command (never stored) — is not run, stored or delivered again (item 11,
    * review 1: a replayed "go back" switched his session).
    */
-  function say(text, id = null, images = [], { typed = false, session = null } = {}) {
+  function say(text, id = null, images = [], { typed = false, session = null, call = false } = {}) {
     if (id && seenSays.has(id)) return seenSays.get(id)
     const seen = id && store.messages.find(m => m.from === 'you' && m.id === id)
     if (seen) { toPhones(asWire(seen)); return seen }
-    const r = sayOnce(text, id, images, typed, session)
+    const r = sayOnce(text, id, images, typed, session, call)
     if (id) { seenSays.set(id, r); if (seenSays.size > SEEN_SAYS) seenSays.delete(seenSays.keys().next().value) }
     return r
   }
 
-  function sayOnce(text, id, images, typed, session) {
+  function sayOnce(text, id, images, typed, session, call) {
     const command = images.length || typed ? null : parseCommand(text, registry.names)
     if (command) return runCommand(command)
     const name = session && registry.get(session) ? session : registry.active
@@ -128,13 +196,16 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       ...(images.length ? { images: images.map(p => `/upload/${name}/${p.split('/').pop()}`) } : {}) })
     toPhones(asWire(m))
     const connected = bridges.get(name)?.readyState === 1, busy = stateOf(name) === 'thinking'
-    deliver(name, { id: msgId, text: withAttachments(text, images), ...(images.length ? { files: images } : {}) })
+    // In a call the session is told (call="1"): it answers like a phone call, a short sentence before long work.
+    deliver(name, { id: msgId, text: withAttachments(text, images), ...(images.length ? { files: images } : {}), ...(call ? { call: true } : {}) })
     // Never silent (item 2): a session that is not running, or mid-turn, is said at once.
     if (!connected) announce(now() - startedAt < startGraceMs ? `Reconnecting to ${name}; it gets this in a moment.`
       : `${name} isn't running; it gets this when it's back.`, { kind: 'queued', session: name })
     else {
-      if (busy) announce(`Queued for ${name}.`, { kind: 'queued', session: name })
+      // In a call he talked over Claude to say this: "Queued for demo." would only get in the way.
+      if (busy && !call) announce(`Queued for ${name}.`, { kind: 'queued', session: name })
       setState(name, 'thinking')
+      if (call && name === registry.active) follow(name)
     }
     log(`← you → ${name}: ${text.slice(0, 80)}`)
     return m
@@ -144,6 +215,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (!registry.switchTo(name)) { announce(`There is no session called ${name}.`); return false }
     const replaySeq = replay ? [...store.since(0)].reverse().find(m => m.session === name && m.from !== 'you')?.seq ?? null : null
     if (lastAnswered === name) lastAnswered = null
+    // Only the active session is heard as it writes: another's blocks would each say "demo has an answer".
+    for (const other of [...follows.keys()]) if (other !== name) stopFollow(other)
+    if (inCall.size && stateOf(name) === 'thinking') follow(name)
     publishSessions()
     announce(`Switched to ${name}.`, { kind: 'switched', session: name, replaySeq })
     toPhones({ type: 'status', state: stateOf(name) })
@@ -189,7 +263,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function reply(name, args, replyId = null) {
     const seen = replyId ? store.messages.find(m => m.src === replyId && m.session === name) : null
     if (seen) { log(`→ ${name}: a repeat of ${replyId}, ignored`); return seen }
-    const m = store.append({ ...normalizeReply(args), session: name, ...(replyId ? { src: replyId } : {}) })
+    const r = normalizeReply(args)
+    // In a call its words may have been heard already as Claude wrote them: shown, not said again (`said`).
+    const said = alreadySpoken(name, { text: r.speak })
+    spokenBy.get(name)?.add({ id: replyId, text: r.speak }); spokenBy.get(name)?.add({ text: r.text })
+    const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}) })
     recordAnswer(name, m)
     log(`→ ${name}: ${m.speak.slice(0, 80)}`)
     return m
@@ -201,6 +279,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const t = String(text || '').trim()
     if (!s && !t) throw new Error('notice needs speak or text')
     const name = session && registry.get(session) ? session : null
+    // The Stop hook's answer, all heard already as Claude wrote it (a call): the turn ends, nothing is said again.
+    if (from === 'claude' && name && alreadySpoken(name, { id: typeof src === 'string' ? src : null, text: t || s })) {
+      setState(name, 'idle')
+      log(`→ claude ${name}: the turn's end, already spoken`)
+      return { spoken: true }
+    }
     const m = store.append({ ...normalizeReply({ speak: s, text: t }), from: from === 'claude' ? 'claude' : 'notice', session: name,
       ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}) })
     if (m.from === 'claude') recordAnswer(name, m, { endsTurn: true })
@@ -236,7 +320,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     phones.add(ws)
     ws.alive = true
     ws.on('pong', () => { ws.alive = true })
-    ws.on('close', () => phones.delete(ws))
+    ws.on('close', () => { phones.delete(ws); setCall(ws, false) })
     ws.on('message', async raw => {
       const f = parseClientFrame(raw)
       if (f.error) return send(ws, { type: 'error', error: f.error })
@@ -251,7 +335,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             break
           // acked by id whatever it was (words, a command, typed), so the phone stops tracking it (review 1)
           case 'say':
-            try { say(f.text, f.id, [], { typed: f.typed === true, session: f.session ?? null }) }
+            try { say(f.text, f.id, [], { typed: f.typed === true, session: f.session ?? null, call: inCall.has(ws) }) }
             finally { if (f.id) send(ws, { type: 'ack', id: f.id }) }
             break
           case 'interrupt': {
@@ -266,6 +350,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             setState(name, 'idle'); setActivity(name, null); log(`stopped ${name}'s turn`)
             break
           }
+          case 'call': setCall(ws, f.on); break
           case 'switch': switchTo(f.session); break
           case 'jump': runCommand({ cmd: 'jump' }); break
           case 'back': runCommand({ cmd: 'back' }); break
@@ -351,5 +436,6 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     get state() { return stateOf(registry.active) },
     get clients() { return phones.size },
     get lastAnswered() { return lastAnswered },
+    get inCall() { return inCall.size > 0 },
   }
 }

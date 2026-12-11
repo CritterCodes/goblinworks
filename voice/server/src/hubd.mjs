@@ -109,6 +109,8 @@ const hub = createHub({
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
   // Claude Code's own word on whether the session is mid-turn, for the "thinking" watchdog (item 3)
   liveStatus: name => { const s = registry.get(name); return s ? liveSession(sessionId(s))?.status ?? null : null },
+  // in a call, the session's transcript is followed so each text block is spoken as Claude writes it (2026-12-11)
+  transcriptOf: name => { const s = registry.get(name); return s && sessionId(s) ? transcriptPath(workdirOf(s), sessionId(s)) : null },
   control: {
     async create({ name, dir, from }) {
       if (!validName(name)) throw new Error('A session name is 1–24 lowercase letters, digits or dashes')
