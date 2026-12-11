@@ -20,8 +20,10 @@ async function fakeHub(port = 0, answer = j => ({ type: 'replied', call: j.call,
   return closeAfter({ wss, got, conns, headers, connected, port: wss.address().port, close: () => new Promise(r => { for (const c of wss.clients) c.terminate(); wss.close(() => r()) }) })
 }
 
-const link = (port, deliver = async () => true) => hubLink({ url: `ws://127.0.0.1:${port}/bridge`, headers: { 'x-goblin-session': 'demo' },
-  deliver, backoff: new Backoff({ initialMs: 20, maxMs: 40 }), replyTimeoutMs: 150 })
+/** Stopped after its test, whatever happened in it (a running link keeps the test file alive). */
+const stopped = l => { closeAfter({ close: async () => l.stop() }); return l }
+const link = (port, deliver = async () => true) => stopped(hubLink({ url: `ws://127.0.0.1:${port}/bridge`, headers: { 'x-goblin-session': 'demo' },
+  deliver, backoff: new Backoff({ initialMs: 20, maxMs: 40 }), replyTimeoutMs: 150 }))
 
 test('each message goes into the session once and is confirmed; one sent again is confirmed, not put in again', async () => {
   const hub = await fakeHub()
@@ -68,7 +70,7 @@ test('a reply the hub was too slow to confirm is sent again after a reconnect, w
   let silent = true
   const hub = await fakeHub(0, j => silent ? null : { type: 'replied', call: j.call, replyId: j.replyId, seq: 9, phones: 0 })
   const l = link(hub.port)
-  l.connect(); await hub.connected()
+  l.connect(); await hub.connected(); await until(() => l.connected, 'the link up')
   const r = await l.reply({ speak: 'Deployed.' })
   assert.equal(r.queued, 'slow')
   silent = false
@@ -85,8 +87,8 @@ test('a reply the hub was too slow to confirm is sent again after a reconnect, w
 test('replaced by a newer bridge for the same session (close 4001), the link stops for good and says why', async () => {
   const hub = await fakeHub()
   const logged = []
-  const l = hubLink({ url: `ws://127.0.0.1:${hub.port}/bridge`, headers: { 'x-goblin-session': 'demo' }, deliver: async () => true,
-    backoff: new Backoff({ initialMs: 20, maxMs: 40 }), log: m => logged.push(m) })
+  const l = stopped(hubLink({ url: `ws://127.0.0.1:${hub.port}/bridge`, headers: { 'x-goblin-session': 'demo' }, deliver: async () => true,
+    backoff: new Backoff({ initialMs: 20, maxMs: 40 }), log: m => logged.push(m) }))
   l.connect(); await hub.connected()
   hub.conns[0].close(4001, 'replaced')
   await until(() => logged.some(m => /replaced/.test(m)), 'the link to say replaced')
