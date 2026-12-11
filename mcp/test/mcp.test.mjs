@@ -644,6 +644,9 @@ test('PR 1: a filer who has the owner\'s name has not answered what the owner an
     const q2 = (await c.call('list_questions', { project: 'demo' })).value.questions.find((q) => q.id === 'Q2')
     assert.equal(q2.answers, before + 1); assert.equal(q2.answeredByYou, false)
     assert.equal((await o.call('list_questions', { project: 'demo' })).value.questions.find((q) => q.id === 'Q2').answeredByYou, true)
-    await c.close(); await book.revoke('The owner')
-  } finally { await o.call('take_back_answer', { project: 'demo', answer_id: saved.answer.id }); await o.close() }
+    await c.close()
+  } finally {
+    await book.revoke('The owner').catch(() => {})
+    await o.call('take_back_answer', { project: 'demo', answer_id: saved.answer.id }); await o.close()
+  }
 })

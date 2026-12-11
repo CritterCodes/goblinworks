@@ -30,8 +30,9 @@
 // withdrawn: so a hub taken over between its steps has its step 3 refused — it never shows a token that is withdrawn —
 // and if its step 3 landed first, the takeover fails and the name stays its own. A clock far off, or a hub paused over a
 // minute between steps 1 and 3, can make an issue be refused; it never gives a name twice, never shows a dead token.
-// After step 3 any other live token of that name — one no reservation names, left by a refused issue whose clean-up
-// failed, never shown — is withdrawn (said in the log). Limit: whether a token is live is read from its own document,
+// After step 3 any other live token of that name that the name's reservation, read again for each, does not name — left
+// by a refused issue whose clean-up failed, never shown — is withdrawn by compare-and-set (said in the log); the one
+// it names is left, even when this issue's own token was withdrawn meanwhile and the name issued again. Limit: whether a token is live is read from its own document,
 // so a withdrawal landing a moment before another hub's write on a request is not seen by that write.
 //
 // Before S1f the book was a JSON file; `importTokens` copies it in once (the hub and the command line call it) and
@@ -149,27 +150,29 @@ export class TokenBook {
 
   /** Withdraws any other live token called `name` once `id` holds it: one no reservation names, never shown (best effort).
    *  Hubs share the storage, so this one may run late (its own token withdrawn, the name issued again meanwhile): each
-   *  candidate is read, then the name's reservation read again — the sweep stops when it no longer names `id`, and never
-   *  touches the token it names — and only then withdrawn, by compare-and-set on the version read first. A token is
-   *  stored only after its reservation (step 1), so one the reservation does not name then never holds the name later. */
+   *  candidate is read, then the name's reservation read again — a candidate it names is left alone (it holds the name)
+   *  — and only then withdrawn, by compare-and-set on the version read first. A token is stored only after its
+   *  reservation (step 1), so one the reservation does not name then never holds the name later: a real orphan. */
   async #sweep(tokens, names, name, id) {
     try {
       // an import's copy not counted in (held: false) is inert, and its user may still bring it in: left alone
       const orphans = (await tokens.find({ where: { revokedAt: null } })).filter((x) => x.id !== id && x.held !== false && typeof x.name === 'string' && x.name.toLowerCase() === name.toLowerCase())
       for (const o of orphans) {
         try {
-          for (let i = 0; i < 5; i++) {
+          let done = false
+          for (let i = 0; i < 5 && !done; i++) {
             const x = await tokens.get(o.id)
-            if (!x || x.revokedAt || x.held === false) break
+            if (!x || x.revokedAt || x.held === false) { done = true; break }
             const r = await names.get(nameKey(name))
-            if (r?.token !== id) return // this issue no longer holds the name: nothing here is its to sweep
+            if (r?.token === x.id) { done = true; break } // it holds the name (issued meanwhile): not an orphan
             const { v, ...body } = x
             if (await tokens.update(x.id, v, { ...body, revokedAt: this.now().toISOString() })) {
-              this.log(`withdrew the token ${x.id} (${x.name}): live, but its name is held by ${id} — left by an issue that was refused (never shown), or an old token imported by an earlier version`)
-              break
+              this.log(`withdrew the token ${x.id} (${x.name}): live, but no reservation names it — left by an issue that was refused (never shown), or an old token imported by an earlier version`)
+              done = true
             }
             // null: it changed meanwhile — read it again
           }
+          if (!done) this.log(`the token ${o.id} (${o.name}) is live without its name, but it kept changing while being withdrawn; withdraw it by its id`)
         } catch (e) { this.log(`the token ${o.id} (${o.name}) is live without its name, but withdrawing it failed: ${e.message}; withdraw it by its id`) }
       }
     } catch (e) { this.log(`looking for live tokens called ${name} without their name failed: ${e.message}`) }

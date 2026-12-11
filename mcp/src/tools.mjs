@@ -42,9 +42,9 @@ const requestOut = (r, { full = false } = {}) => ({
 
 /**
  * An McpServer for one caller: `hub` (hub.mjs), `token` (theirs, sent with every call), `via` (how answers and
- * requests came, e.g. mcp:<app>), `me` (the sign-in check's answer, GET /projects, when there is one), `log`.
+ * requests came, e.g. mcp:<app>), `log`.
  */
-export function buildServer({ hub, token, via = 'mcp', me = null, log = () => {} }) {
+export function buildServer({ hub, token, via = 'mcp', log = () => {} }) {
   const server = new McpServer({ name: 'goblinworks', version: '0.1.0' }, { instructions: INSTRUCTIONS })
   const call = (method, path, body) => hub.call(token, method, path, body)
   const tool = (name, config, fn) => server.registerTool(name, config, async (args) => {

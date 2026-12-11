@@ -1036,6 +1036,21 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     assert.equal((await real.collection('token_names').get('name_6369')).token, B.entry.id)
   })
 
+  test(`${kind}: PR 1 (S1f): an issue paused before its sweep and then withdrawn (the name freed) still withdraws a real orphan`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    await real.collection('tokens').insert({ ...oldToken('dddddddddddd').entry, n: 1 }) // live, no reservation names it
+    let paused, go; const atSweep = new Promise((r) => { paused = r }), resume = new Promise((r) => { go = r })
+    const slow = new TokenBook({ storage: hooked(real, { 'tokens.find': async (a, run) => { paused(); await resume; return run() } }), log: () => {} })
+    const owner = new TokenBook({ storage: real, log: () => {} })
+    const pA = slow.issue({ name: 'ci', role: 'filer' })
+    await atSweep
+    const A = (await real.collection('tokens').find({})).find((x) => x.id !== 'dddddddddddd')
+    await owner.revoke(A.id)
+    go(); await pA
+    assert.ok((await real.collection('tokens').get('dddddddddddd')).revokedAt, 'the orphan withdrawn')
+    assert.equal(await owner.check(oldToken('dddddddddddd').token), null)
+  })
+
   test(`${kind}: PR 1 (S1f): the sweep still withdraws a live token of the name that no reservation names`, async (t) => {
     const real = await openKind(); t.after(() => real.close({ drop: true }))
     const lines = []
