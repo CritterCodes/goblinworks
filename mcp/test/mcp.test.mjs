@@ -220,17 +220,17 @@ test('via: the app\'s name from its User-Agent, kept to what the hub takes', () 
 // ── review 1 ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** An MCP in front of a fake hub: `answer(token, method, path)` gives the hub's answer or throws a HubError. */
-async function fakeMcp(t, answer, opts = {}) {
+async function fakeMcp(t, answer, { listen = '127.0.0.1', ...opts } = {}) {
   const calls = [], logged = []
   const fake = { url: 'http://fake', call: async (token, method, path, body) => { calls.push([method, path]); return answer(token, method, path, body) } }
   let time = 0
   const handle = createMcpHandler({ hub: fake, log: (m) => logged.push(m), now: () => time, ...opts })
-  const s = createServer((req, res) => { handle(req, res) }); await new Promise((r) => s.listen(0, '127.0.0.1', r))
+  const s = createServer((req, res) => { handle(req, res) }); await new Promise((r) => s.listen(0, listen, r))
   t.after(() => { s.close(); s.closeAllConnections() })
   const port = s.address().port
   const send = (token, { headers = {}, body = INIT, method = 'POST' } = {}) => new Promise((resolve, reject) => {
     const data = JSON.stringify(body)
-    const r = request({ host: '127.0.0.1', port, path: '/mcp', method, headers: { host: `127.0.0.1:${port}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': Buffer.byteLength(data), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers } }, (res) => {
+    const r = request({ host: listen, port, path: '/mcp', method, headers: { host: `${listen}:${port}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': Buffer.byteLength(data), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers } }, (res) => {
       let text = ''; res.on('data', (c) => { text += c }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }))
     })
     r.on('error', reject); r.end(data)
@@ -285,18 +285,6 @@ test('review 1: a good sign-in is kept a few seconds per token, so a tool call c
   assert.equal((await f.send('tok-1234567890')).status, 401)
 })
 
-test('review 1: failed sign-ins are capped per minute, for everyone; a token already signed in carries on', async (t) => {
-  const f = await fakeMcp(t, (tok) => { if (tok !== 'good-token-123') throw new HubError(401, 'unknown'); return ME }, { failCap: 3 })
-  assert.equal((await f.send('good-token-123')).status, 200)
-  for (let i = 0; i < 3; i++) assert.equal((await f.send(`bad-token-${i}xxxx`)).status, 401)
-  const over = await f.send('bad-token-9xxxx')
-  assert.equal(over.status, 429); assert.ok(Number(over.headers['retry-after']) > 0)
-  assert.equal(f.calls.length, 4)                                        // past the cap the hub is not asked
-  assert.equal((await f.send('good-token-123')).status, 200)
-  f.tick(61_000)
-  assert.equal((await f.send('bad-token-10xxx')).status, 401)
-})
-
 test('review 1: Host and Origin are checked (DNS rebinding): this machine\'s names and the public address only', async (t) => {
   const f = await fakeMcp(t, () => ME, { publicUrl: 'https://mcp.example.com' })
   assert.equal((await f.send('tok-1234567890', { headers: { host: 'evil.example:' + f.port } })).status, 403)
@@ -329,4 +317,71 @@ test('review 1: a hub without GET /projects (not restarted, or no dev team piece
 test('review 1: an address that means every address is never listened on, however it is spelled', () => {
   for (const a of ['0.0.0.0', '::', '0:0:0:0:0:0:0:0', '::0', '::ffff:0.0.0.0', '::ffff:0:0', '0000::']) assert.equal(unspecified(a), true, a)
   for (const a of ['127.0.0.1', '::1', '100.64.0.1', 'fd7a:115c:a1e0::1']) assert.equal(unspecified(a), false, a)
+})
+
+// ── review 2 ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const good = (tok) => tok.startsWith('good-')
+const slowHub = () => {
+  let inflight = 0, peak = 0
+  const answer = async (tok) => {
+    inflight++; peak = Math.max(peak, inflight)
+    await new Promise((r) => setTimeout(r, 20))
+    inflight--
+    if (!good(tok)) throw new HubError(401, 'unknown')
+    return ME
+  }
+  return { answer, peak: () => peak }
+}
+
+test('review 2: junk tokens never lock real ones out: one unseen for over 5 s and one never seen both get in during a flood', async (t) => {
+  const h = slowHub()
+  const f = await fakeMcp(t, h.answer, { unknownMax: 2, unknownQueue: 1000 })
+  assert.equal((await f.send('good-token-seen')).status, 200)
+  f.tick(6_000)                                                           // its 5 s are over: it is asked about again
+  const flood = Array.from({ length: 200 }, (_, i) => f.send(`junk-token-${i}xxxx`))
+  const [seen, fresh] = await Promise.all([f.send('good-token-seen'), f.send('good-token-fresh'), ...flood])
+  assert.equal(seen.status, 200); assert.equal(fresh.status, 200)
+  assert.ok(h.peak() <= 2 + 1, `at most the slots for unknown tokens at the hub at once (and the known one): ${h.peak()}`)
+  for (let i = 0; i < 40; i++) await f.send(`junk-again-${i}xxxx`)      // a long run of failures, one after another
+  f.tick(6_000)
+  assert.equal((await f.send('good-token-seen')).status, 200)
+  assert.equal((await f.send('good-token-never-before')).status, 200)
+})
+
+test('review 2: a known token is still asked about every 5 s, so withdrawing it works; then it is unknown again', async (t) => {
+  let live = true
+  const f = await fakeMcp(t, (tok) => { if (!live) throw new HubError(401, 'withdrawn'); return ME })
+  assert.equal((await f.send('good-token-w')).status, 200)
+  f.tick(6_000); assert.equal((await f.send('good-token-w')).status, 200)
+  assert.equal(f.calls.length, 2)
+  live = false; f.tick(6_000)
+  assert.equal((await f.send('good-token-w')).status, 401)
+  f.tick(25 * 3600_000)                                                   // known lasts 24 h after the last good check
+  live = true
+  assert.equal((await f.send('good-token-w')).status, 200)
+})
+
+test('review 2: unknown tokens are checked a few at a time, the slot taken before the wait; past the queue, 429', async (t) => {
+  const h = slowHub()
+  const f = await fakeMcp(t, h.answer, { unknownMax: 3, unknownQueue: 10 })
+  const rs = await Promise.all(Array.from({ length: 60 }, (_, i) => f.send(`junk-burst-${i}xxxx`)))
+  assert.ok(h.peak() <= 3, `peak at the hub ${h.peak()}`)
+  const by = {}; for (const r of rs) by[r.status] = (by[r.status] ?? 0) + 1
+  // 3 checking and 10 waiting at a time; the rest refused at once, never reaching the hub (how many get a slot depends
+  // on how the 60 arrive)
+  assert.equal(by[401] + by[429], 60); assert.ok(by[429] >= 20, JSON.stringify(by))
+  assert.ok(rs.filter((r) => r.status === 429).every((r) => Number(r.headers['retry-after']) > 0))
+  assert.equal(f.calls.length, by[401])
+})
+
+test('review 2: Host may be the socket\'s own address and port (a proxy that rewrites it), and a default port is the same host', async (t) => {
+  const f = await fakeMcp(t, () => ME, { listen: '127.0.0.2', publicUrl: 'https://mcp.example.com' })
+  assert.equal((await f.send('tok-1234567890', { headers: { host: `127.0.0.2:${f.port}` } })).status, 200)
+  const other = await f.send('tok-1234567890', { headers: { host: `127.0.0.3:${f.port}` } })
+  assert.equal(other.status, 403); assert.match(other.text, /Host/)
+  assert.equal((await f.send('tok-1234567890', { headers: { host: 'mcp.example.com:443', origin: 'https://mcp.example.com:443' } })).status, 200)
+  assert.equal((await f.send('tok-1234567890', { headers: { host: 'mcp.example.com:8443' } })).status, 403)
+  const p = await fakeMcp(t, () => ME, { publicUrl: 'http://mcp.example.com' })
+  assert.equal((await p.send('tok-1234567890', { headers: { host: 'mcp.example.com:80' } })).status, 200)
 })

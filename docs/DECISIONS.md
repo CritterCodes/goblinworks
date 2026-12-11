@@ -256,7 +256,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     Leave the option open because this is open sourced and we want it to be easy for other people to set up. That is a
     common theme throughout everything that you're planning. You should be thinking about somebody pulling this off of
     GitHub and using it."* So, as a rule for every piece: set-up for someone who pulls it from GitHub comes first. That
-    means sensible defaults, no paid service needed, and each option said in the docs. Built as (Claude's proposal):
+    means sensible defaults, no paid service needed, and each option said in the docs. Built as (Claude's proposal;
+    superseded where it says the MCP serves from the hub, by the built-as line after it):
     the MCP serves from the hub, and a setting picks how apps reach it, either through a server one already has (a
     reverse proxy with HTTPS) or through a tunnel from the machine itself (such as Tailscale Funnel, free).
     Built as (Claude's choice, 2026-12-10, job R3): the MCP runs beside the hub as its own process (`mcp/`), a client of

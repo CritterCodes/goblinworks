@@ -87,16 +87,22 @@ key never** (below).
 
 ## Connect an app or an agent
 
-**Claude Code, or any agent that can send a header.** An agent on the MCP's own machine uses the local address, with
-the token from an environment variable rather than typed into the command. With `--scope project` the server goes into
-the project's `.mcp.json`, where Claude Code expands `${…}` when it starts, so the file holds no token:
+**Claude Code, or any agent that can send a header.** An agent on the MCP's own machine uses the local address. The
+token comes from an environment variable, not typed into the command, and the server is added for you alone
+(`--scope local`, this project on this machine; or `--scope user`, all your projects here), never `--scope project`,
+whose `.mcp.json` is shared with everyone who clones the repository:
 
 ```sh
-claude mcp add --scope project --transport http goblinworks http://127.0.0.1:8791/mcp --header 'Authorization: Bearer ${GOBLIN_MCP_TOKEN}'
+claude mcp add --scope local --transport http goblinworks http://127.0.0.1:8791/mcp --header 'Authorization: Bearer ${GOBLIN_MCP_TOKEN}'
 ```
 
-and `GOBLIN_MCP_TOKEN` set in that agent's environment. An agent on another machine uses `https://<your address>/mcp`
-the same way.
+- **The single quotes matter.** With double quotes your shell puts the token itself into Claude Code's settings file;
+  with single quotes the settings keep `${GOBLIN_MCP_TOKEN}`, which Claude Code fills in when it starts.
+  `claude mcp get goblinworks` should show the variable's name, not the token.
+- **Set the variable only for the session that needs it,** e.g. `GOBLIN_MCP_TOKEN=… claude` in that one terminal (read
+  from a private file), never in a shell profile such as `~/.bashrc`, where every program you run would have it.
+
+An agent on another machine uses `https://<your address>/mcp` the same way, with a filer token only (below).
 
 Which token:
 
@@ -151,14 +157,19 @@ PKCE verifier, a reused or expired code, a foreign redirect and a withdrawn toke
   spec allows.
 - **Every caller is checked with the hub first** (`GET /projects` with the caller's token). An unknown or withdrawn
   token is refused 401 before any tool runs. A good check is kept for 5 seconds per token, so a tool call costs one
-  hub read, not three; **a withdrawn token stops working within those 5 seconds**. Failed sign-ins are capped at 30 a
-  minute for everyone (429 past it; tokens already signed in carry on).
+  hub read, not three; **a withdrawn token stops working within those 5 seconds**.
+- **Junk tokens cannot lock anyone out, or flood the hub.** A token checked good in the last 24 hours is known: it is
+  still asked about every 5 seconds (so withdrawing it works), but straight away. A token not known waits for one of 4
+  slots checking with the hub at once, with 64 more waiting; past those it is answered 429 with `Retry-After` and the
+  hub is not asked. So a flood of junk can slow the first sign-in of a new token, but never refuses a known one.
 - **The hub's own trouble stays on this machine.** When the hub cannot be reached or fails (5xx), the caller gets 503
   "The hub can't serve just now", and the detail goes to this server's log: the hub's messages can name its files. A
   hub that does not know `GET /projects` (started before this piece, or without the dev team piece) is said as such.
   The hub's 429 is passed on as 429 with `Retry-After`.
 - **Host and Origin are checked** before anything else, here and in the SDK (DNS rebinding): a web page cannot use a
-  browser to reach this server under another name.
+  browser to reach this server under another name. Allowed: `localhost`, `127.0.0.1`, `[::1]` and the address the call
+  came in on, each with the port (an IP address cannot be rebound, so a proxy may name the MCP's private address), and
+  the host in `GOBLIN_MCP_PUBLIC_URL`, with or without its scheme's default port.
 
 ## Tests
 
@@ -167,7 +178,7 @@ cd mcp && npm test
 ```
 
 They run the hub's real API in the same process, with memory storage and a throwaway project repository. They cover
-sign-in refused (no token, a bad one, a withdrawn one, one withdrawn mid-conversation, one that is not plain text), the
-cap on failed sign-ins, the sign-in cache, the hub down or broken (its detail never reaching the caller), its 429 passed
+sign-in refused (no token, a bad one, a withdrawn one, one withdrawn mid-conversation, one that is not plain text), real
+tokens getting in while junk floods, the slots for unknown tokens, the sign-in cache, the hub down or broken (its detail never reaching the caller), its 429 passed
 on, Host and Origin, the hub's role checks passed on (a filer cannot answer, a runner cannot file, a token stays in its
 projects), and each tool's normal use through the SDK's own client.
