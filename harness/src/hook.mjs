@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, basename, dirname, relative, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { checkPin, peekPin, setPin, pinFile, LOCAL_SOURCE, tighterThanPinned } from './pins.mjs'
+import { peekPin, pinFile, LOCAL_SOURCE, tighterThanPinned, judgeRules } from './pins.mjs'
 import { trustFile } from './trust.mjs'
 import { commandProblem, commitShape, commitsHere, words, redirectTargets, gitSub } from './guard.mjs'
 import { loadConfig, parseConfig, repoAt, CONFIG_PATH, DEFAULTS } from './config.mjs'
@@ -101,30 +101,10 @@ export function decide(input) {
   }
   let unverifiedRemote = null, unverifiedNoMain = false
   if (repo) {
-    const local = LOCAL_SOURCE.test(cfg.source)
     let problem = null
     try {
-      if (local) {
-        const pin = checkPin(repo.commonDir, cfg.blob)
-        if (!pin.ok && pin.was !== undefined && tighterThanPinned(pin.was, cfg, repo.gitDir, deadline)) setPin(repo.commonDir, cfg.blob)
-        else if (!pin.ok) problem = `The guard's rules on main changed since a person last confirmed them on this machine (this project has no remote, so a commit, merge or script on main changes them).`
-      } else if (peekPin(repo.commonDir) !== undefined) {
-        // DECISIONS 54: a remote added since the rules were pinned; the pin stays, as a floor. Its main not here yet and
-        // the remote a new, empty repository: the rules pinned here still hold (the same, or a stricter change of them).
-        // Its main here with rules the same as, or stricter than, the pin: taken. Anything else: a person confirms.
-        const was = peekPin(repo.commonDir)
-        const sameOrStricter = c => (c.blob ?? 'none') === was || tighterThanPinned(was, c, repo.gitDir, deadline)
-        if (/^defaults \(origin's main is not fetched/.test(cfg.source)) {
-          const own = loadConfig(cwd, { deadline, repo, localOnly: true })
-          if (sameOrStricter(own)) {                                       // pushes: only a first push to an empty repository
-            cfg = own; unverifiedRemote = 'origin'
-            // origin's refs here, none of them a main: it has branches and no main (R7: the refusal says what works then)
-            unverifiedNoMain = !!gitIn(repo.gitDir)(['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes/origin/'])
-          }
-          else problem = `This project gained a remote, and its own main's rules loosened since a person last confirmed them on this machine.`
-        } else if (!sameOrStricter(cfg))
-          problem = `This project now takes the guard's rules from a remote (${cfg.source}), and they are looser than those pinned on this machine: a person confirms.`
-      }
+      // DECISIONS 39 and 54, judged in pins.mjs: the session-start summary uses the same judgement, read-only (R7)
+      ;({ problem, cfg, unverifiedRemote, unverifiedNoMain } = judgeRules(repo, cfg, { cwd, deadline, write: true }))
     } catch (e) { return refuse(`${e.message}. Until it can, every command is refused.`) }
     if (problem) return refuse(`${problem} Until a person confirms at a terminal — \`node ${join(HARNESS, 'bin', 'confirm-rules.mjs')} ${repo.root ?? cwd}\` — or undoes the change, every command is refused (DECISIONS 39).`)
   }
