@@ -93,6 +93,7 @@ class VoiceService : Service() {
             settings = { settings.server },
             // After an app restart the cards are empty: fetch the last messages again to fill them (not spoken).
             since = { if (AppState.answers.isEmpty()) maxOf(0, settings.lastSeq - 50) else settings.lastSeq },
+            log = { settings.logId },
             onFrame = ::onFrame,
             onUp = {
                 feed(Input.Connection(true))
@@ -254,6 +255,12 @@ class VoiceService : Service() {
         when (f) {
             is Protocol.Frame.Msg -> onMessage(f.message)
             is Protocol.Frame.Status -> {}
+            is Protocol.Frame.Log -> {
+                // A new log: its numbers start again, so forget the old ones (they'd hide every new answer).
+                val before = settings.marks
+                settings.marks = dev.crittercodes.goblinworks.voice.core.Seen.onLog(before, f.id)
+                if (before.log != null && before.log != f.id) { AppState.bySeq.clear(); AppState.answers.clear(); AppState.tick.intValue++ }
+            }
             is Protocol.Frame.Ready -> { catchingUp = false; Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
             is Protocol.Frame.Error -> { AppState.error.value = f.error; AppState.projectBusy.value = false }
             is Protocol.Frame.ProjectInfo -> AppState.projectInfo[f.dir] = f
@@ -293,9 +300,12 @@ class VoiceService : Service() {
 
         val session = m.session
         if (session != null) AppState.answers[session] = Answer(m.seq, m.speak, m.text, m.ts, heard = false)
-        val rcUrl = AppState.sessions.firstOrNull { it.name == session }?.rcUrl
-        Notifications.answer(this, session, m.speak, m.text, rcUrl)
-        settings.notifiedSeq = maxOf(settings.notifiedSeq, m.seq)
+        // The backup check may have notified this one already, while the service was away.
+        if (dev.crittercodes.goblinworks.voice.core.Seen.shouldNotify(m.seq, settings.notifiedSeq)) {
+            val rcUrl = AppState.sessions.firstOrNull { it.name == session }?.rcUrl
+            Notifications.answer(this, session, m.speak, m.text, rcUrl)
+            settings.notifiedSeq = m.seq
+        }
 
         val recent = !catchingUp || age(m) < SPEAK_MISSED_WITHIN_MS
         if (!recent || !canHear()) return  // off the face, in the case, or long ago: it waits as a notification

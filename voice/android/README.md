@@ -16,6 +16,16 @@ play/pause button works the same way: the glasses are just the phone's headset.
 | The backup: every 15 minutes, if the connection is down, fetch Claude's messages and notify | `CatchUpWorker.kt` |
 | Server address and token checks (plain `ws://` only to Tailscale/private addresses) | `core/Pairing.kt` |
 | Wire protocol | `core/Protocol.kt` (server side: `../server/src/protocol.mjs`) |
+| The chat's thread: Claude's record of the conversation, then the hub's messages it doesn't hold yet, matched by id; day dividers and times | `core/Chat.kt` |
+| What was seen and notified, shared by the service and the backup check, reset when the hub's message log is new | `core/Seen.kt` |
+
+**The chat** (2026-12-11). Each answer and each message of yours shows once: the hub's copy is matched with the
+record by id (your message id; the transcript row or `reply` call an answer came from), falling back to "the answer's
+text is part of a recent Claude item" only for an answer without an id. What the record doesn't have yet goes in its
+place by time. Your message stays on screen until the record has it, unless it is over 10 minutes older than the
+record's latest item (then it never arrived and is dropped); two "yes" in a row are two messages. Scrolled up to read, new messages don't pull you down: a "New messages ↓" button appears instead.
+Long-press a message to select and copy it; each day starts with a divider, and each message shows its time. An
+answer is notified once, even if the backup check saw it first.
 
 **The battery fix.** The earlier app (Glasses Claude v3) kept its media session "playing" a silent loop all day, so the
 glasses streamed audio nonstop and never slept. This app plays ~150 ms of silence once to own the button, then sits

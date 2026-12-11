@@ -19,6 +19,8 @@ import java.util.concurrent.TimeUnit
 class Connection(
     private val settings: () -> ServerSettings?,
     private val since: () -> Long,
+    /** The hub's message log the app last heard of (null: none yet). */
+    private val log: () -> String? = { null },
     private val onFrame: (Protocol.Frame) -> Unit,
     private val onUp: () -> Unit,
     private val onDown: (String) -> Unit,
@@ -68,7 +70,7 @@ class Connection(
         val req = Request.Builder().url(s.url).header("Authorization", s.authHeader).build()
         socket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(Protocol.hello(since()))
+                webSocket.send(Protocol.hello(since(), log()))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {

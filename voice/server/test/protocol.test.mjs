@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { parseClientFrame, firstSentences, normalizeReply, MAX_TEXT, MAX_SPEAK } from '../src/protocol.mjs'
 
 test('hello and say frames parse', () => {
-  assert.deepEqual(parseClientFrame('{"type":"hello","since":4}'), { type: 'hello', since: 4 })
-  assert.deepEqual(parseClientFrame('{"type":"hello"}'), { type: 'hello', since: 0 })
+  assert.deepEqual(parseClientFrame('{"type":"hello","since":4}'), { type: 'hello', since: 4, log: null })
+  assert.equal(parseClientFrame('{"type":"hello","since":4,"log":"log-ab12"}').log, 'log-ab12')
+  assert.deepEqual(parseClientFrame('{"type":"hello"}'), { type: 'hello', since: 0, log: null })
   assert.deepEqual(parseClientFrame('{"type":"say","id":"a-1","text":"  hi  "}'), { type: 'say', id: 'a-1', text: 'hi' })
 })
 

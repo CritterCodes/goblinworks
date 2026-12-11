@@ -21,6 +21,16 @@ class Settings(context: Context) {
         get() = p.getLong("lastSeq", 0)
         set(v) = p.edit().putLong("lastSeq", v).apply()
 
+    /** The hub's message log those numbers belong to (core/Seen.kt): a new one starts the counts again. */
+    var logId: String?
+        get() = p.getString("logId", null)
+        set(v) = p.edit().putString("logId", v).apply()
+
+    /** The marks as one value, read and written together. */
+    var marks: dev.crittercodes.goblinworks.voice.core.Seen.Marks
+        get() = dev.crittercodes.goblinworks.voice.core.Seen.Marks(logId, lastSeq, notifiedSeq)
+        set(v) { p.edit().putString("logId", v.log).putLong("lastSeq", v.lastSeq).putLong("notifiedSeq", v.notifiedSeq).apply() }
+
     /** The last message number a notification was posted for (by the service or the backup check). */
     var notifiedSeq: Long
         get() = p.getLong("notifiedSeq", 0)

@@ -40,3 +40,18 @@ test('the hook can run before the final message reaches the file: last_assistant
   assert.deepEqual(turnToSpeak([typed('q')], 'The answer.'), { text: 'The answer.' })
   assert.equal(turnToSpeak([channel('q'), tool('mcp__goblin-voice__reply'), result()], 'I replied.'), null)
 })
+
+// The shape of a real queued-message row (text replaced): a message that arrived while a turn was running.
+const queued = prompt => ({ parentUuid: 'p', isSidechain: false, type: 'attachment',
+  attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'channel', server: 'goblin-voice' }, isMeta: true },
+  uuid: 'q', timestamp: '2026-12-11T10:00:00Z' })
+
+test('a message queued mid-turn starts a new turn: its plain answer is spoken even after an earlier reply', () => {
+  const rows = [channel('hi'), tool('mcp__goblin-voice__reply'), result(), queued('<channel source="goblin-voice" message_id="p-2">and this</channel>'), said('This too.')]
+  assert.deepEqual(turnToSpeak(rows), { text: 'This too.' })
+})
+
+test('the spoken answer carries the id of the turn\'s last Claude row, for the phone to match', () => {
+  const rows = [typed('go'), { ...said('Done.'), uuid: 'u-9' }]
+  assert.deepEqual(turnToSpeak(rows, 'Done.'), { text: 'Done.', id: 'u-9' })
+})

@@ -6,7 +6,7 @@ import { readFileSync, appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { loadEnvFile } from './env.mjs'
-import { turnToSpeak, parseJsonl } from '../src/transcript.mjs'
+import { turnFromFile } from '../src/history.mjs'
 import { normalizeReply } from '../src/protocol.mjs'
 
 // One line per turn, so a silent skip can be explained: ~/.local/state/goblinworks-voice/speak-turn.log
@@ -30,10 +30,11 @@ try {
   loadEnvFile()
   const input = JSON.parse(readFileSync(0, 'utf8') || '{}')
   if (!input.transcript_path) { note('skip: no transcript_path'); process.exit(0) }
-  const turn = turnToSpeak(parseJsonl(readFileSync(input.transcript_path, 'utf8')), input.last_assistant_message)
+  // Only the end of the transcript (a long session's file is 100 MB or more), back as far as the turn's start.
+  const turn = turnFromFile(input.transcript_path, input.last_assistant_message)
   if (!turn) { await post('/state', { session, state: 'idle' }).catch(() => {}); note(`skip: nothing to speak (last_assistant_message ${input.last_assistant_message ? 'present' : 'absent'})`); process.exit(0) }
   const { speak, text } = normalizeReply({ text: turn.text })
-  const res = await post('/notify', { speak, text, from: 'claude', session })
+  const res = await post('/notify', { speak, text, from: 'claude', session, ...(turn.id ? { src: turn.id } : {}) })
   note(`spoke (${res.status}): ${speak.slice(0, 60)}`)
 } catch (e) {
   note(`error: ${e.message}`)

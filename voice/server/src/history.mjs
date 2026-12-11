@@ -4,35 +4,42 @@ import { statSync, openSync, readSync, closeSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECTS_DIR } from './projects.mjs'
 import { splitAttachments } from './uploads.mjs'
+import { queuedPrompt, startsTurn, turnToSpeak } from './transcript.mjs'
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 
 function ownerText(r) {
-  if (r.type !== 'user') return null
-  const c = r.message?.content
+  const queued = queuedPrompt(r)
+  if (r.type !== 'user' && queued == null) return null
+  const c = queued ?? r.message?.content
   if (Array.isArray(c) && c.every(b => b.type === 'tool_result')) return null
   // Pictures pasted in the Claude app or the terminal are image blocks: counted, not shown.
   const pasted = Array.isArray(c) ? c.filter(b => b.type === 'image').length : 0
   let t = textOf(c).trim()
   if (!t && !pasted) return null
-  const channel = t.match(/^<channel [^>]*>\s*([\s\S]*?)\s*<\/channel>$/)
-  if (channel) return { ...splitAttachments(channel[1].trim()), via: 'voice' }
+  const channel = t.match(/^<channel ([^>]*)>\s*([\s\S]*?)\s*<\/channel>$/)
+  if (channel) {
+    const id = channel[1].match(/\bmessage_id="([^"]*)"/)?.[1]
+    return { ...splitAttachments(channel[2].trim()), via: 'voice', ...(id ? { id } : {}) }
+  }
   if (r.isMeta || t.startsWith('<')) return null
-  const typed = t.match(/^\[goblin-voice message_id=[^\]]*\]\s*([\s\S]*)$/)
-  if (typed) return { ...splitAttachments(typed[1].trim()), via: 'voice' }
+  const typed = t.match(/^\[goblin-voice message_id=([^\]]*)\]\s*([\s\S]*)$/)
+  if (typed) return { ...splitAttachments(typed[2].trim()), via: 'voice', id: typed[1] }
   if (pasted) return { text: t, images: [], pasted }
   if (t.startsWith('This session is being continued from a previous conversation')) return { note: 'continued' }
   return { text: t }
 }
 
 /**
- * Items, oldest first: {role: 'you' | 'claude' | 'note', text, ts, via?, kind?, images?, pasted?}; the last `limit` only.
+ * Items, oldest first: {role: 'you' | 'claude' | 'note', text, ts, via?, kind?, images?, pasted?, id?, ids?}; the last
+ * `limit` only. `id`: the message id of what the owner sent through Goblinworks; `ids`: the transcript rows (uuids)
+ * and reply calls (tool-use ids) a Claude item was made from. The phone matches the hub's own copies by these.
  * `imageUrl` turns a saved picture's path into the address the phone fetches it from (null: not shown).
  */
 export function historyFrom(rows, limit = 60, imageUrl = () => null) {
   const items = []
-  let claude = null
-  const flush = () => { if (claude && claude.text.trim()) items.push(claude); claude = null }
+  let claude = null, ids = []
+  const flush = () => { if (claude && claude.text.trim()) items.push({ ...claude, ids }); claude = null; ids = [] }
   for (const r of rows) {
     const owner = ownerText(r)
     if (owner) {
@@ -40,16 +47,17 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
       if (owner.note) items.push({ role: 'note', kind: owner.note, text: 'Continued from an earlier conversation', ts: r.timestamp })
       else {
         const images = (owner.images || []).map(imageUrl).filter(Boolean)
-        items.push({ role: 'you', text: owner.text, ts: r.timestamp, ...(owner.via ? { via: owner.via } : {}),
+        items.push({ role: 'you', text: owner.text, ts: r.timestamp, ...(owner.via ? { via: owner.via } : {}), ...(owner.id ? { id: owner.id } : {}),
           ...(images.length ? { images } : {}), ...(owner.pasted ? { pasted: owner.pasted } : {}) })
       }
       continue
     }
     if (r.type !== 'assistant') continue
+    if (r.uuid) ids.push(r.uuid)
     for (const b of r.message?.content || []) {
       let t = ''
       if (b.type === 'text') t = b.text
-      else if (b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')) t = b.input?.text || b.input?.speak || ''
+      else if (b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')) { t = b.input?.text || b.input?.speak || ''; if (b.id) ids.push(b.id) }
       if (!t?.trim()) continue
       claude ??= { role: 'claude', text: '', ts: r.timestamp }
       claude.text += (claude.text ? '\n\n' : '') + t.trim()
@@ -62,6 +70,20 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
 
 export function transcriptPath(dir, id) {
   return join(PROJECTS_DIR, dir.replace(/[/.]/g, '-'), `${id}.jsonl`)
+}
+
+/**
+ * What to speak for the turn that just ended (see turnToSpeak), read from the end of the transcript: `bytes` first,
+ * then twice as much each time until the turn's start is in it, up to the whole file (a long turn is many MB).
+ */
+export function turnFromFile(file, lastText = '', bytes = 2 * 1024 * 1024) {
+  if (!existsSync(file)) return null
+  const size = statSync(file).size
+  for (;;) {
+    const rows = readTail(file, bytes)
+    if (bytes >= size || rows.some(startsTurn)) return turnToSpeak(rows, lastText)
+    bytes *= 2
+  }
 }
 
 /** The last part of a transcript (big ones are read from the end), as rows. */

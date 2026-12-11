@@ -116,21 +116,27 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     setState(name, 'idle')
   }
 
-  /** The `reply` tool, from session `name`'s bridge. */
-  function reply(name, args) {
-    const m = store.append({ ...normalizeReply(args), session: name })
+  /**
+   * The `reply` tool, from session `name`'s bridge. `replyId` names one call of the tool (its tool-use id when Claude
+   * Code gives it): the same call sent again (a slow ack, a retry) is not stored twice.
+   */
+  function reply(name, args, replyId = null) {
+    const seen = replyId ? store.messages.find(m => m.src === replyId && m.session === name) : null
+    if (seen) { log(`→ ${name}: a repeat of ${replyId}, ignored`); return seen }
+    const m = store.append({ ...normalizeReply(args), session: name, ...(replyId ? { src: replyId } : {}) })
     recordAnswer(name, m)
     log(`→ ${name}: ${m.speak.slice(0, 80)}`)
     return m
   }
 
   /** From a script, or a session's Stop hook (from: "claude", session: its name). */
-  function notice({ speak, text, from, session }) {
+  function notice({ speak, text, from, session, src }) {
     const s = String(speak || '').trim()
     const t = String(text || '').trim()
     if (!s && !t) throw new Error('notice needs speak or text')
     const name = session && registry.get(session) ? session : null
-    const m = store.append({ ...normalizeReply({ speak: s, text: t }), from: from === 'claude' ? 'claude' : 'notice', session: name })
+    const m = store.append({ ...normalizeReply({ speak: s, text: t }), from: from === 'claude' ? 'claude' : 'notice', session: name,
+      ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}) })
     if (m.from === 'claude') recordAnswer(name, m)
     else toPhones(asWire(m))
     log(`→ ${m.from}${name ? ` ${name}` : ''}: ${m.speak.slice(0, 80)}`)
@@ -146,9 +152,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       try {
         switch (f.type) {
           case 'hello':
-            for (const m of store.since(f.since)) send(ws, asWire(m))
+            // A phone that knew another log (the file was lost and numbering started again) gets the whole new log.
+            send(ws, { type: 'log', id: store.logId })
+            for (const m of store.since(f.log && f.log !== store.logId ? 0 : f.since)) send(ws, asWire(m))
             send(ws, sessionsFrame())
-            send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active })
+            send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
             break
           case 'say': say(f.text, f.id); break
           case 'switch': switchTo(f.session); break
@@ -194,7 +202,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       try { j = JSON.parse(String(raw)) } catch { return }
       if (j.type === 'reply') {
         try {
-          const m = reply(name, j.args || {})
+          const m = reply(name, j.args || {}, typeof j.replyId === 'string' && j.replyId ? j.replyId.slice(0, 80) : null)
           send(ws, { type: 'replied', call: j.call, seq: m.seq, phones: phones.size })
         } catch (e) {
           send(ws, { type: 'replied', call: j.call, error: e.message })

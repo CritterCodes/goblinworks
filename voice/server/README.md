@@ -91,8 +91,22 @@ npm run notify -- "The deploy is live." "Optional longer text for the screen."
 
 WebSocket `/ws`, header `Authorization: Bearer <token>`, JSON text frames — see `src/protocol.mjs`.
 HTTP: `GET /health` (open), `GET /messages?since=N`, `POST /say {text}`, `POST /notify {speak,text}` (token).
-Messages are numbered; a phone sends `hello {since}` and gets what it missed. The last 500 are kept in
+Messages are numbered; a phone sends `hello {since, log}` and gets what it missed. The last 500 are kept in
 `~/.local/state/goblinworks-voice/messages.json`.
+
+Since 2026-12-11:
+- **The log has an id**, made with the file. The hub sends it first after `hello` (`{type:"log", id}`) and in
+  `GET /messages`; if the file is lost and the numbers start again, a phone that knew another log gets the whole new
+  log and starts its count again, instead of hearing nothing until the numbers catch up.
+- **Ids that match the chat history.** A message of the owner's keeps its `id`; Claude's answers carry `src`: the
+  `reply` call's tool-use id (Claude Code passes it to the bridge as `_meta["claudecode/toolUseId"]`), or for an
+  answer the Stop hook spoke, the uuid of the turn's last Claude row. History items carry the same: `id` for the
+  owner's words, `ids` for the rows and `reply` calls behind Claude's. The app matches them, so nothing shows twice.
+- **One reply per call.** The bridge sends each `reply` with a `replyId`; the hub stores a repeat of one it has
+  (a slow ack, a resend) once, and answers with the first one's number.
+- **Messages sent while Claude is busy** (Claude Code records them as `queued_command`) show in the history and
+  start a turn, so the answer to one is spoken even after an earlier `reply` in the same turn.
+- The Stop hook reads only the end of the transcript (2 MB, doubled until the turn's start is in it), not the whole file.
 
 ## Tests
 
