@@ -161,6 +161,7 @@ async function requestsApi() {
   const { readBoard } = await import('../../../devteam/src/board.mjs')
   const { openStorage, storageFromEnv } = await import('../../../devteam/src/storage/index.mjs')
   const f = files.hubFiles()
+  const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting stops the hub's start (code settings)
   // the hub's storage (DECISIONS 47-48): GOBLIN_STORE / GOBLIN_MONGO_URI in its .env, else files beside the hub's own.
   // Opened when first needed, and again after a failure: a database that is down leaves the rest of the hub working.
   let opening = null
@@ -170,7 +171,7 @@ async function requestsApi() {
   let tokensIn = null
   const bookStorage = () => (tokensIn ??= storage()
     .then(async s => {
-      const r = await tokens.importTokens({ storage: s, file: f.tokens })
+      const r = await tokens.importTokens({ storage: s, file: f.tokens, importHoldMs })
       if (r?.imported !== undefined) log(`moved ${r.imported} token(s) from ${f.tokens} into the storage`)
       if (r?.skipped) log(`tokens: ${r.skipped}`)
       return s
@@ -209,7 +210,7 @@ async function requestsApi() {
 await startHttp({
   hub, store, token: config.token, hosts: config.hosts, port: config.port, appDir: config.appDir, uploadsDir, log,
   // the dev team's piece failing to start leaves the voice hub running without it, said in the log
-  requestsApi: await requestsApi().catch(e => { log(`request API off: ${e.message}`); return null }),
+  requestsApi: await requestsApi().catch(e => { if (e.code === 'settings') throw e; log(`request API off: ${e.message}`); return null }),
   sessions: () => ({ active: registry.active, sessions: registry.sessions }),
 })
 // Keep every session running: start them now, and every minute start any that stopped ("start" is a no-op for a

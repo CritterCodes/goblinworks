@@ -905,16 +905,15 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     assert.equal((await real.collection('tokens').get(old.entry.id)).revokedAt, null) // inert, left alone
   })
 
-  test(`${kind}: review 6 (S1f): the import hold is a setting (importHoldMs, or GOBLIN_TOKEN_IMPORT_HOLD_MINUTES)`, async (t) => {
+  test(`${kind}: review 6/7 (S1f): the import hold is the importing hub's setting, kept on its reservation: every hub respects it`, async (t) => {
     const real = await openKind(); t.after(() => real.close({ drop: true }))
     const old = oldToken('0123456789ab')
-    await cutOff(real, old)
-    const at = (ms, o = {}) => new TokenBook({ storage: real, now: () => new Date(Date.now() + ms), log: () => {}, ...o })
-    await assert.rejects(at(3 * 60_000, { importHoldMs: 4 * 60_000 }).issue({ name: 'ci', role: 'filer' }), /imported old token/)
-    const before = process.env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES
-    process.env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES = '2'
-    try { assert.ok(await at(3 * 60_000).issue({ name: 'ci', role: 'filer' })) } finally { if (before === undefined) delete process.env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES; else process.env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES = before }
-    const { readFileSync } = await import('node:fs')
+    const boom = () => { throw Object.assign(new Error('hub killed'), { code: 'down' }) }
+    await assert.rejects(importTokens({ importHoldMs: 4 * 60_000, storage: hooked(real, { 'token_names.update': async (a, run) => (a[2]?.stored ? boom() : run()) }), file: fileOf([old.entry]) }))
+    assert.equal((await real.collection('token_names').get('name_6369')).hold, 4 * 60_000)
+    const at = (ms) => new TokenBook({ storage: real, now: () => new Date(Date.now() + ms), log: () => {} })
+    await assert.rejects(at(3 * 60_000).issue({ name: 'ci', role: 'filer' }), /imported old token/)
+    assert.ok(await at(5 * 60_000).issue({ name: 'ci', role: 'filer' }))
     assert.match(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'), /GOBLIN_TOKEN_IMPORT_HOLD_MINUTES/)
   })
 
@@ -931,3 +930,59 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     assert.ok(X)
   })
 }
+
+// ---- S1f review 7 (2026-12-10): an import cut off before its copy; the hold setting checked at the start ----
+for (const [kind, openKind] of storageKinds(DIR)) {
+  const fileOf = (tokens) => { const dir = mkdtempSync(join(DIR, 'imp7-')), file = join(dir, 'tokens.json'); writeFileSync(file, JSON.stringify({ version: 1, tokens })); return file }
+  const cutAfterStep1 = async (real, old, file) => {
+    const boom = () => { throw Object.assign(new Error('hub killed'), { code: 'down' }) }
+    await assert.rejects(importTokens({ storage: hooked(real, { 'tokens.insert': async () => boom() }), file }))
+  }
+
+  test(`${kind}: review 7 (S1f): an import cut off before its copy: the refusal says to restart that hub; withdrawing the id withdraws the old token for good`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const old = oldToken('0123456789ab'), file = fileOf([old.entry])
+    await cutAfterStep1(real, old, file)
+    const book = new TokenBook({ storage: real, log: () => {} })
+    await assert.rejects(book.issue({ name: 'ci', role: 'filer' }), (e) => e.message.includes('0123456789ab') && /import was cut off before the old token was copied: restart that hub, or run `bin\/hub.mjs token list` on it, and the import finishes/.test(e.message))
+    const w = await book.revoke(old.entry.id)
+    assert.equal(w.id, old.entry.id); assert.ok(w.revokedAt)
+    assert.ok(await book.issue({ name: 'ci', role: 'filer' })) // the name free at once
+    const r = await importTokens({ storage: real, file })
+    assert.match(r.skipped, /0123456789ab\): withdrawn in the storage/)
+    assert.equal(await book.check(old.token), null)
+    assert.equal((await book.list()).find((x) => x.id === old.entry.id).revokedAt, w.revokedAt)
+  })
+
+  test(`${kind}: review 7 (S1f): withdrawing the id while the import copies it: one of the two lands first, the old token never in force after`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const old = oldToken('0123456789ab'), file = fileOf([old.entry])
+    await cutAfterStep1(real, old, file)
+    const book = new TokenBook({ storage: real, log: () => {} })
+    let once = true
+    const r = await importTokens({ file, storage: hooked(real, { 'tokens.insert': async (a, run) => { if (once && a[0].id === old.entry.id) { once = false; await book.revoke(old.entry.id) } return run() } }) })
+    assert.match(r.skipped, /withdrawn in the storage/)
+    assert.equal(await book.check(old.token), null)
+    // and the other order: the copy lands, then the withdrawal finds it
+    const real2 = await openKind(); t.after(() => real2.close({ drop: true }))
+    const file2 = fileOf([old.entry])
+    await cutAfterStep1(real2, old, file2)
+    const book2 = new TokenBook({ storage: real2, log: () => {} })
+    let w
+    const r2 = await importTokens({ file: file2, storage: hooked(real2, { 'tokens.insert': async (a, run) => { const out = await run(); if (a[0].id === old.entry.id) w = await book2.revoke(old.entry.id); return out } }) })
+    assert.ok(w.revokedAt); assert.match(r2.skipped, /withdrawn in the storage/)
+    assert.equal(await book2.check(old.token), null)
+  })
+}
+
+test('review 7 (S1f): GOBLIN_TOKEN_IMPORT_HOLD_MINUTES: whole minutes, else a settings error; bin/hub.mjs stops at the start', async () => {
+  const { importHoldFromEnv } = await import('../src/tokens.mjs')
+  assert.equal(importHoldFromEnv({}), 15 * 60_000)
+  assert.equal(importHoldFromEnv({ GOBLIN_TOKEN_IMPORT_HOLD_MINUTES: '20' }), 20 * 60_000)
+  for (const bad of ['15m', '0', '1.5', '-3', '99999999', 'x']) assert.throws(() => importHoldFromEnv({ GOBLIN_TOKEN_IMPORT_HOLD_MINUTES: bad }), (e) => e.code === 'settings' && /GOBLIN_TOKEN_IMPORT_HOLD_MINUTES/.test(e.message), bad)
+  const state = mkdtempSync(join(DIR, 'cli7-'))
+  const env = { PATH: process.env.PATH, HOME: state, GOBLIN_VOICE_ENV: join(state, 'no.env'), GOBLIN_VOICE_STATE_DIR: state, GOBLIN_TOKEN_IMPORT_HOLD_MINUTES: '15m' }
+  const out = await new Promise((res) => { const k = spawn(process.execPath, [fileURLToPath(new URL('../bin/hub.mjs', import.meta.url)), 'token', 'list'], { env }); let e = ''; k.stderr.on('data', (d) => { e += d }); k.on('close', (code) => res({ code, e })) })
+  assert.notEqual(out.code, 0); assert.match(out.e, /GOBLIN_TOKEN_IMPORT_HOLD_MINUTES/)
+  assert.equal(existsSync(join(state, 'devteam', 'store')), false) // stopped before the storage
+})

@@ -57,8 +57,11 @@ one by one, each live one the way a token is issued, so a name another live toke
 token is left out. A live token's copy is stored inert (no hub accepts it) and is in force only once its name's
 reservation is marked stored for it; the import never removes or withdraws a copy, so two hubs importing the same file
 at once never lose or withdraw a token another counted in. An import's reservation holds its name 15 minutes
-(`GOBLIN_TOKEN_IMPORT_HOLD_MINUTES`) where an issue's holds one: an import cut off blocks the name that long, and the
-file stays, so the next start finishes it. What can still happen: a hub whose clock is ahead by more than that, or an
+(`GOBLIN_TOKEN_IMPORT_HOLD_MINUTES`, the importing hub's setting, kept on the reservation so every hub respects it; a
+bad value stops the start) where an issue's holds one: an import cut off blocks the name that long, and the file
+stays, so the next start finishes it. An issue refused meanwhile names the old token; if the import was cut off before
+copying it, it says to restart that hub (or run `bin/hub.mjs token list` there), and withdrawing that id withdraws the
+old token for good. What can still happen: a hub whose clock is ahead by more than that, or an
 issue of the name after a cut-off import's hold ran out, takes the name; the old token then stops working (its user is
 refused) until the owner withdraws the new one and the import runs again, or issues a new one. The import says it: its
 result and the note ("another hub took its name meanwhile"), and `token list` shows the copy "not in force". A copy

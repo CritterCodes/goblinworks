@@ -13,7 +13,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve, join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { TokenBook, importTokens } from '../src/tokens.mjs'
+import { TokenBook, importTokens, importHoldFromEnv } from '../src/tokens.mjs'
 import { hubFiles, readProjects, addProject } from '../src/hubFiles.mjs'
 import { openStorage, storageFromEnv } from '../src/storage/index.mjs'
 
@@ -31,6 +31,9 @@ const f = hubFiles()
 const [what, verb, ...rest] = process.argv.slice(2)
 const say = (s) => console.log(s)
 const fail = (s, code = 1) => { console.error(`hub: ${s}`); process.exit(code) }
+// this hub's settings, checked at the start: a bad one stops here, said, never later as something else
+let importHoldMs
+try { importHoldMs = importHoldFromEnv(process.env) } catch (e) { fail(e.message) }
 const usage = () => fail('usage: hub.mjs project add <name> [<folder>] | project list | token issue <name> (--filer | --runner <machine>) [--project <p>]... | token list | token withdraw <name>', 2)
 
 // the token book on the hub's storage, the old token file imported first if it is still there
@@ -41,7 +44,7 @@ async function withBook(fn) {
     throw e
   }
   try {
-    const imp = await importTokens({ storage, file: f.tokens })
+    const imp = await importTokens({ storage, file: f.tokens, importHoldMs })
     if (imp?.imported) say(`(${imp.imported} token(s) moved from the old token file into the storage.)`)
     if (imp?.skipped) console.error(`hub: the old token file was not imported: ${imp.skipped}`)
     return await fn(new TokenBook({ storage }))
@@ -72,7 +75,7 @@ try {
   } else if (what === 'token' && verb === 'list' && !rest.length) {
     const [ts, note] = await withBook(async (book) => [await book.list(), await book.importNote()])
     if (note) console.error(`hub: ${note}`)
-    say(ts.length ? ts.map((t) => `${t.id}  ${t.name}  ${t.role}${t.machine ? ` on ${t.machine}` : ''}  ${t.projects.join(',')}  issued ${t.createdAt.slice(0, 10)}${t.revokedAt ? `  withdrawn ${t.revokedAt.slice(0, 10)}` : t.pending ? '  not in force (an import left it out: see the note)' : ''}`).join('\n') : 'No tokens issued.')
+    say(ts.length ? ts.map((t) => `${t.id}  ${t.name}  ${t.role ?? '(never copied)'}${t.machine ? ` on ${t.machine}` : ''}  ${t.projects.join(',')}  issued ${t.createdAt.slice(0, 10)}${t.revokedAt ? `  withdrawn ${t.revokedAt.slice(0, 10)}` : t.pending ? '  not in force (an import left it out: see the note)' : ''}`).join('\n') : 'No tokens issued.')
   } else if (what === 'token' && verb === 'withdraw' && rest.length === 1) {
     const t = await withBook((book) => book.revoke(rest[0]))
     say(`${t.name} is withdrawn; the hub refuses it from now.`)
