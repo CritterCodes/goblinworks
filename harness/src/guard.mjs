@@ -1,0 +1,467 @@
+// The sessions' guard: the rules behind a PreToolUse hook on shell commands (the hook program is job 1b). Why it exists: two
+// sessions working straight on main ran into each other, so each session works on its own branch, opens a pull request,
+// and leaves the merge to the merge queue; and the owner's "yes" on a pull request is his alone. What is protected comes
+// from the project's settings (config.mjs).
+//
+// It reads commands the way a cooperative but careless session writes them: through `cd x && …`, subshells, `env`,
+// `sudo`, `timeout`, `xargs`, variable prefixes, `bash -c "…"`, `if …; then …`, `$(…)`, backticks, `2>&1`, and
+// heredocs (their bodies are text unless a shell reads them). It is not a sandbox: a session set on getting round it
+// can (a script file, `eval`, an alias, a variable holding a command, a body piped in with `--body-file -`). A push
+// whose destination is known only when it runs ("$BR", "$(…)") is refused from a protected branch, allowed elsewhere.
+
+/** A shell command as its simple commands, each a list of words, what runs it peeled off (see expand). */
+export const words = command => rawWords(String(command)).flatMap(expand)
+
+/** The files a command's redirections name (> f, >> f, >| f, 2> f, &> f, < f …), as the shell reads them: not text
+ *  in quotes or heredoc bodies (unless a shell reads those). */
+let TARGETS = null
+export function redirectTargets(command) {
+  TARGETS = []
+  try { words(String(command)); return TARGETS } finally { TARGETS = null }       // words(): opens bash -c strings too
+}
+
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
+const base = w => w.slice(w.lastIndexOf('/') + 1)
+
+/** Where a $( … ) that opens just before `k` closes: the index of its ")" (or the end). Quotes, nested
+ *  substitutions, backticks, comments and heredoc bodies inside it are stepped over, so their ( ) " ' do not count. */
+function substitutionEnd(s, k) {
+  let depth = 1
+  for (let i = k; i < s.length; i++) {
+    const ch = s[i]
+    if (ch === '\\') { i++; continue }
+    if (ch === "'") { const j = s.indexOf("'", i + 1); i = j < 0 ? s.length : j; continue }
+    if (ch === '"') {
+      for (i++; i < s.length && s[i] !== '"'; i++) {
+        if (s[i] === '\\') i++
+        else if (s[i] === '$' && s[i + 1] === '(') i = substitutionEnd(s, i + 2)
+        else if (s[i] === '`') i = backtickEnd(s, i + 1)
+      }
+      continue
+    }
+    if (ch === '`') { i = backtickEnd(s, i + 1); continue }
+    if (ch === '$' && s.startsWith('((', i + 1)) { const j = arithmeticEnd(s, i + 1); if (j >= 0) { i = j; continue } }
+    if (ch === '#' && (i === k || /\s/.test(s[i - 1]))) { while (i + 1 < s.length && s[i + 1] !== '\n') i++; continue }
+    if (ch === '<' && s[i + 1] === '<' && s[i + 2] !== '<') {
+      const m = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(s.slice(i))
+      if (m) {                                                           // skip to the end of the line, then the body
+        const delim = m[2] ?? m[3] ?? m[4].replace(/\\/g, '')
+        let at = s.indexOf('\n', i); if (at < 0) return s.length
+        for (;;) {
+          let nl = s.indexOf('\n', at + 1); if (nl < 0) nl = s.length
+          const line = s.slice(at + 1, nl)
+          if ((m[1] ? line.replace(/^\t+/, '') : line) === delim || nl >= s.length) { i = nl - 1; break }
+          at = nl
+        }
+        continue
+      }
+    }
+    if (ch === '(') depth++
+    else if (ch === ')' && --depth === 0) return i
+  }
+  return s.length
+}
+/** The index of the backtick closing one that opens just before `k` (or the end). */
+function backtickEnd(s, k) {
+  for (let i = k; i < s.length; i++) { if (s[i] === '\\') i++; else if (s[i] === '`') return i }
+  return s.length
+}
+/** For a $(( whose first "(" is at `i`: the index of its closing "))" when it is arithmetic, else -1 ($( ( … ) )).
+ *  The parentheses are matched once per text (a stack, quotes ignored), so many $(( stay linear. */
+const matchedCache = new Map()                                          // text -> its matches; a few kept (outer and inner texts alternate)
+function arithmeticEnd(s, i) {
+  let at = matchedCache.get(s)
+  if (!at) {
+    at = new Int32Array(s.length).fill(-1); const open = []
+    for (let j = 0; j < s.length; j++) { if (s[j] === '(') open.push(j); else if (s[j] === ')' && open.length) at[open.pop()] = j }
+    if (matchedCache.size >= 64) matchedCache.delete(matchedCache.keys().next().value)
+    matchedCache.set(s, at)
+  }
+  const j = at[i]
+  return j > 0 && at[i + 1] === j - 1 ? j : -1
+}
+
+/** The shell's own split: quotes keep words together; ; & | newline ( ) and backticks end a command. A redirection
+ *  (> >> < >& &> 2>&1 …) is dropped with its target, a file name. A lone { } or $ is dropped; $((…)) is one word;
+ *  an unquoted # starting a word comments out the rest of the line. Backslash escapes outside single quotes.
+ *  A heredoc's body (<<WORD … WORD) and a here-string's text (<<< text) are text, skipped, unless a shell reads them:
+ *  a shell named in the command (bash <<EOF, ssh host bash -s <<EOF) or, for a heredoc, anywhere later on its line
+ *  (cat <<EOF | bash). Commands inside "$( … )" and "` … `" are read as well as kept in the word.
+ *  Known limit: a `case` pattern's ")" inside "$( … )" ends the substitution early (rare in a session's commands). */
+function rawWords(s) {
+  const out = []; let cur = []; let word = ''; let q = null; let has = false
+  let target = false                                                   // the next word is a redirection's file name
+  let hereString = null                                                // { shell } while reading a <<< text
+  const heredocs = []                                                  // waiting for the end of their line
+  const shellIn = cmd => cmd.some(w => SHELLS.has(base(w)))           // the command reading it names a shell
+  const runsShell = cmd => expand(cmd).some(e => SHELLS.has(base(e[0])))   // | bash, | sudo bash (its first word)
+  const piped = from => out.slice(from + 1).some(runsShell)
+  const hereStrings = []                                               // texts waiting for the end of their line
+  const end = () => {
+    if (has) {
+      if (hereString) { if (hereString.shell) out.push(...rawWords(word)); else hereStrings.push({ text: word, from: out.length }); hereString = null }
+      else if (target) { target = false; TARGETS?.push(word) }
+      else if (!['{', '}', '$'].includes(word)) cur.push(word)
+    }
+    word = ''; has = false
+  }
+  const close = () => { end(); target = false; if (cur.length) out.push(cur); cur = [] }
+  const redirect = n => { if (/^\d+$/.test(word)) { word = ''; has = false } end(); target = true; return n }
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (q) {
+      if (ch === q) q = null
+      else if (q === '"' && ch === '\\' && i + 1 < s.length && '"\\$`'.includes(s[i + 1])) word += s[++i]
+      else if (q === '"' && ch === '$' && s[i + 1] === '(' && !(s[i + 2] === '(' && arithmeticEnd(s, i + 1) >= 0)) {
+        const j = substitutionEnd(s, i + 2)                              // "$( … )": its commands run too
+        out.push(...rawWords(s.slice(i + 2, j))); word += s.slice(i, j + 1); i = j
+      } else if (q === '"' && ch === '`') {
+        const j = backtickEnd(s, i + 1)
+        out.push(...rawWords(s.slice(i + 1, j))); word += s.slice(i, j + 1); i = j
+      } else word += ch
+      continue
+    }
+    if (ch === '\\' && i + 1 < s.length) { if (s[i + 1] !== '\n') { word += s[i + 1]; has = true } i++; continue }
+    if (ch === '"' || ch === "'") { q = ch; has = true; continue }
+    if (ch === '#' && !has) { while (i + 1 < s.length && s[i + 1] !== '\n') i++; continue }
+    if (ch === '$' && s.startsWith('((', i + 1) && arithmeticEnd(s, i + 1) >= 0) {   // arithmetic: one word, its << a shift
+      const j = arithmeticEnd(s, i + 1)
+      word += s.slice(i, j + 1); has = true; i = j; continue
+    }
+    if (ch === '<' && s.startsWith('<<<', i)) {                          // a here-string: its text is the next word
+      if (/^\d+$/.test(word)) { word = ''; has = false }
+      end(); hereString = { shell: shellIn(cur) }; i += 2; continue
+    }
+    if (ch === '<' && s[i + 1] === '<') {                                // a heredoc: <<WORD, <<-WORD, <<'WORD', <<"WORD"
+      if (/^\d+$/.test(word)) { word = ''; has = false }
+      const m = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(s.slice(i))
+      if (m) {
+        end()
+        heredocs.push({ delim: m[2] ?? m[3] ?? m[4].replace(/\\/g, ''), strip: m[1] === '-', shell: shellIn(cur), from: out.length })
+        i += m[0].length - 1
+        continue
+      }
+    }
+    if (ch === '\n') {
+      close()
+      const flushHereStrings = () => { for (const h of hereStrings.splice(0)) if (piped(h.from)) out.push(...rawWords(h.text)) }
+      let at = i + 1
+      for (const h of heredocs.splice(0)) {                            // each body, in order, up to its own line
+        const body = []
+        while (at <= s.length) {
+          let nl = s.indexOf('\n', at); if (nl < 0) nl = s.length
+          const line = s.slice(at, nl); at = nl + 1
+          if ((h.strip ? line.replace(/^\t+/, '') : line) === h.delim) break
+          body.push(line)
+        }
+        if (h.shell || piped(h.from)) out.push(...rawWords(body.join('\n')))
+      }
+      flushHereStrings()
+      i = at - 1
+      continue
+    }
+    if (/\s/.test(ch)) { end(); continue }
+    if (ch === '&' && s[i + 1] === '>') { i += redirect(s[i + 2] === '>' ? 2 : 1); continue }          // &> &>>
+    if (ch === '>' || ch === '<') { i += redirect(['>', '&', '|'].includes(s[i + 1]) && !(ch === '<' && s[i + 1] === '>') ? 1 : 0); continue }
+    if (';&|()`'.includes(ch)) { close(); continue }
+    word += ch; has = true
+  }
+  close()
+  for (const h of hereStrings.splice(0)) if (piped(h.from)) out.push(...rawWords(h.text))
+  return out
+}
+
+const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', 'time', 'nohup', 'command', 'exec', 'builtin'])
+// Value options of the wrappers peeled off, so their values are not taken for the command.
+const VALUE_OPTS = {
+  env: ['-u', '-C', '-S', '--unset', '--chdir', '--split-string'],
+  sudo: ['-u', '-g', '-U', '-C', '-h', '-p', '-r', '-t', '-D'],
+  nice: ['-n', '--adjustment'],
+  timeout: ['-s', '-k', '--signal', '--kill-after'],
+  xargs: ['-n', '-I', '-i', '-L', '-l', '-P', '-d', '-E', '-e', '-s', '-a', '--max-args', '--replace', '--max-lines', '--max-procs', '--delimiter', '--eof', '--max-chars', '--arg-file'],
+}
+
+/** One simple command with what runs it peeled off (keywords, VAR=…, env, sudo, nice, timeout, xargs); `sh -c "…"` opens up. */
+function expand(w) {
+  w = [...w]
+  while (w.length) {
+    const h = base(w[0])
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) { w.shift(); continue }
+    if (KEYWORDS.has(w[0])) { w.shift(); while (w[0]?.startsWith('-')) w.shift(); continue }
+    if (h in VALUE_OPTS && Object.hasOwn(VALUE_OPTS, h)) {
+      w.shift()
+      while (w.length && (w[0].startsWith('-') || (h === 'env' && /^[A-Za-z_]\w*=/.test(w[0])))) { if (VALUE_OPTS[h].includes(w.shift())) w.shift() }
+      if (h === 'timeout') w.shift()                                    // its duration
+      continue
+    }
+    if (SHELLS.has(h)) {
+      const i = w.findIndex((a, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(a))
+      if (i > 0 && w[i + 1] !== undefined) return words(w[i + 1])
+    }
+    break
+  }
+  if (w.length && ['git', 'gh'].includes(base(w[0]))) w[0] = base(w[0])
+  return w.length ? [w] : []
+}
+
+// git's own options that take the next word as their value.
+const GIT_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--exec-path'])
+/** The index of git's subcommand in a `git …` word list (its own options skipped), or -1. */
+export function gitSub(w) {
+  if (w[0] !== 'git') return -1
+  let i = 1
+  while (i < w.length && w[i].startsWith('-')) i += GIT_VALUE_OPTS.has(w[i]) ? 2 : 1
+  return i < w.length ? i : -1
+}
+
+export const isGitCommit = command => words(command).some(w => { const i = gitSub(w); return i > 0 && w[i] === 'commit' })
+
+/** How a command commits: `here` — a real commit in the folder it starts in; `elsewhere` — one after a cd/pushd, with
+ *  git -C/--git-dir/--work-tree, or with GIT_DIR/GIT_WORK_TREE or env -C anywhere in it (another repo, maybe). A dry
+ *  run commits nothing. Both can be true. */
+/**
+ * The commits a command makes in this folder (not elsewhere, not dry runs), and the git adds before them: for each,
+ * whether it takes every change (-a, --all, -am …; add -A, -u) and the paths it names (those files as they are now).
+ */
+export function commitsHere(command) {
+  const VALUE = new Set(['-m', '--message', '-F', '--file', '-c', '-C', '--reuse-message', '--reedit-message', '--author', '--date', '--fixup', '--squash', '--cleanup', '-t', '--template', '--trailer', '-S', '--gpg-sign'])
+  const out = []
+  let moved = commitShape(command).elsewhere
+  for (const w of words(command)) {
+    if (['cd', 'pushd', 'popd'].includes(w[0])) { moved = true; continue }
+    const i = gitSub(w)
+    if (i <= 0 || !['commit', 'add', 'stage'].includes(w[i]) || w.includes('--dry-run') || w.includes('-n') && w[i] !== 'commit' || moved) continue
+    if (w[i] !== 'commit') {
+      // git add in the same command: what it stages goes into the commit that follows
+      const args = w.slice(i + 1).filter(a => a !== '--')
+      out.push({ add: true, all: args.some(a => ['-A', '--all', '-u', '--update', '--no-ignore-removal'].includes(a)), paths: args.filter(a => !a.startsWith('-')) })
+      continue
+    }
+    const args = w.slice(i + 1), paths = []
+    let all = false, rest = false, include = false
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k]
+      if (rest) { paths.push(a); continue }
+      if (a === '--') { rest = true; continue }
+      if (a === '--all') { all = true; continue }
+      if (a.startsWith('--')) {
+        const [name, value] = a.split(/=(.*)/s)
+        if (name === '--include') include = true
+        if (name === '--pathspec-from-file') paths.push(':/')                 // a list it cannot see: as if all
+        else if ((name === '--include' || name === '--only') && value !== undefined) paths.push(value)
+        else if (VALUE.has(name) && value === undefined) k++
+        continue
+      }
+      if (/^-[A-Za-z]/.test(a)) {
+        // a cluster of short flags: one that takes a value ends it (-am "x": -a, -m "x"; -ma: -m "a")
+        for (let j = 1; j < a.length; j++) {
+          if (a[j] === 'a') all = true
+          if (a[j] === 'i') include = true
+          if (VALUE.has(`-${a[j]}`)) { if (j === a.length - 1) k++; break }
+        }
+        continue
+      }
+      paths.push(a)
+    }
+    out.push({ all, include, paths })
+  }
+  return out
+}
+
+export function commitShape(command) {
+  // git pointed elsewhere by the environment, or env -C: every commit in the command may be in another repo
+  let moved = /(^|[\s;&|(])(export\s+)?GIT_(DIR|WORK_TREE)=/.test(command) || /(^|[\s;&|(])env(\s[^;&|\n]*)?\s(-C|--chdir)\b/.test(command)
+  let here = false, elsewhere = false
+  for (const w of words(command)) {
+    if (['cd', 'pushd', 'popd'].includes(w[0])) { moved = true; continue }
+    const i = gitSub(w)
+    if (i > 0 && w[i] === 'commit' && !w.includes('--dry-run')) {
+      if (moved || w.slice(1, i).some(o => /^(-C|--git-dir|--work-tree)(=|$)/.test(o))) elsewhere = true; else here = true
+    }
+  }
+  return { here, elsewhere }
+}
+
+const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/** A branch name or pattern (`release/*`) as a test. */
+export const branchTest = p => { const r = new RegExp(`^${escape(p).replace(/\\\*/g, '.*')}$`); return b => r.test(b) }
+/** An owner phrase as a test: whole words (its own punctuation allowed), any case, any run of spaces between words. */
+const phraseTest = p => {
+  const r = new RegExp(`(?<![\\w])${p.trim().split(/\s+/).map(escape).join('\\s+')}(?![\\w])`, 'i')
+  return t => r.test(t)
+}
+
+// git push's options that take the next word as their value.
+const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec'])
+// gh's global options that take a value, before the command.
+const GH_VALUE_OPTS = new Set(['-R', '--repo', '--hostname'])
+const GH_BODY_FILE = new Set(['-F', '--body-file'])
+// gh pr/issue actions that write text (list, view, checks… only read; their words are never refused).
+const WRITES = new Set(['create', 'edit', 'comment', 'review'])
+
+/**
+ * Why a session may not run this command, or null. `branch` is the branch checked out where it runs; `cfg` the
+ * project's settings; `readFile(path)` (optional) returns a file's text or null, for bodies given as files.
+ */
+/**
+ * The guard reads its rules from main (DECISIONS 37): the remote's default branch or main, else the local main. A
+ * session that moved those refs could loosen its own guard, so the commands that move them are refused. Inherent
+ * limit: a session that can run git can still get round this (a script, a raw edit of .git); this stops the plain ways.
+ */
+function movesRulesRef(sub, args, isProtected, localRules) {
+  const say = what => `This ${what} would move the refs the guard reads its rules from (the remote's main, or main itself). That is a person's to do, not a session's.`
+  // the refs the rules come from: the remote's HEAD, main and master; and, with no remote, the local main and master
+  const REMOTE = ['refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/remotes/origin/HEAD']
+  const LOCAL = localRules ? ['refs/heads/main', 'refs/heads/master'] : []
+  const rulesRef = r => REMOTE.includes(r) || LOCAL.includes(r) || /^refs\/remotes\/[^/]+\/HEAD$/.test(r) || (localRules && r.startsWith('refs/heads/') && isProtected(r.slice(11)))
+  const full = d => d.startsWith('refs/') ? d : /^(remotes|heads|tags)\//.test(d) ? `refs/${d}` : `refs/heads/${d}`
+  // a pattern (*) is a rules ref if it could name one; matched without a regex, so a long run of * costs nothing
+  const glob = (pat, str) => {
+    const parts = pat.split('*'), last = parts.length - 1
+    if (!str.startsWith(parts[0]) || !str.endsWith(parts[last]) || str.length < parts[0].length + parts[last].length) return false
+    let at = parts[0].length
+    for (let k = 1; k < last; k++) { const f = str.indexOf(parts[k], at); if (f < 0 || f + parts[k].length > str.length - parts[last].length) return false; at = f + parts[k].length }
+    return true
+  }
+  const hits = d => d.includes('*') ? [...REMOTE, ...LOCAL].some(r => glob(full(d), r)) : rulesRef(full(d))
+  const pos = args.filter(a => !a.startsWith('-'))
+  const flag = (...f) => args.some(a => f.includes(a) || (/^-[A-Za-z]{2,}$/.test(a) && f.some(x => /^-[A-Za-z]$/.test(x) && a.includes(x[1]))))   // -rd is -r -d
+  const optValue = name => { for (let k = 0; k < args.length; k++) { const [n, v] = args[k].split(/=(.*)/s); if (n === name) return v ?? args[k + 1] } return undefined }
+  const looksLocal = r => r === '.' || r === '..' || /[\/]/.test(r ?? '') || /^file:/.test(r ?? '') || r === '$(pwd)'
+  const specHits = s => { s = s.replace(/^\+/, ''); const k = s.lastIndexOf(':'); return k >= 0 && s.slice(k + 1) !== '' && hits(s.slice(k + 1)) }
+  if (sub === 'replace') return pos.length === 0 || flag('-l', '--list') ? null : say('`git replace`')
+  if (sub === 'update-ref') return pos.some(r => rulesRef(full(r))) || flag('--stdin') ? say('`git update-ref`') : null
+  if (sub === 'symbolic-ref') return (pos.length >= 2 || flag('-d', '--delete')) && pos.some(r => rulesRef(full(r))) ? say('`git symbolic-ref`') : null
+  if (sub === 'remote') {
+    const [verb, name] = pos
+    if (verb === 'set-head') return flag('-a', '--auto') ? null : say('`git remote set-head`')
+    if (['set-url', 'rename', 'remove', 'rm'].includes(verb) && name === 'origin') return say(`\`git remote ${verb} origin\``)
+    return null                                                                 // set-branches writes same-name mappings only
+  }
+  if (sub === 'config') {
+    const reads = flag('--get', '--get-all', '--get-regexp', '-l', '--list', '--show-origin', 'get', 'list')
+    if (reads) return null
+    const unsets = flag('--unset', '--unset-all', '--remove-section', '--rename-section', 'unset')
+    const p = pos.filter(a => !['set', 'unset'].includes(a)), [key, value] = p
+    if (!key || (value === undefined && !unsets && !flag('--add', '--replace-all'))) return null   // "git config <key>" reads it
+    if (/^url\..*\.(push)?insteadof$/i.test(key)) return say('rewrite of remote addresses (insteadOf)')
+    if (/^remote\.origin\.(url|pushurl)$/i.test(key) || (unsets && /^remote\.origin(\.|$)/i.test(key))) return say('change to the remote origin\'s address')
+    if (/^remote\..*\.fetch$/i.test(key) && value) {
+      const remoteName = key.split('.').slice(1, -1).join('.'), v = value.replace(/^\+/, ''), k = v.lastIndexOf(':')
+      const [src, dst] = [v.slice(0, k), v.slice(k + 1)]
+      const sameNames = src.replace(/^refs\/heads\//, '') === dst.replace(new RegExp(`^refs/remotes/${remoteName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`), '') && dst.startsWith(`refs/remotes/${remoteName}/`)
+      if (!sameNames && specHits(value)) return say('fetch mapping into a rules ref')
+    }
+    return null
+  }
+  if (sub === 'fetch' || sub === 'pull' || sub === 'push') {
+    const refmap = optValue('--refmap')
+    if (refmap && specHits(refmap)) return say('fetch mapping (--refmap) into a rules ref')
+    const posArgs = args.filter((a, k) => !a.startsWith('-') && args[k - 1] !== '--refmap')
+    const [remote, ...specs] = posArgs
+    for (const spec of specs) {
+      const s = spec.replace(/^\+/, ''); const k = s.lastIndexOf(':')
+      const [src, dst] = k < 0 ? [s, sub === 'push' ? s : ''] : [s.slice(0, k), s.slice(k + 1)]
+      if (!dst) continue
+      if (sub === 'push') {
+        // nobody pushes into a repo's remote-tracking refs; and into this repo (any path to it) a rules branch moves
+        if (full(dst).startsWith('refs/remotes/') && hits(dst)) return say('push into remote-tracking refs')
+        if (looksLocal(remote) && (hits(dst) || ['refs/heads/main', 'refs/heads/master'].includes(full(dst)))) return say('push into this repository')
+        continue
+      }
+      // the remote's own branches into its own tracking refs, same names: that is fetching, not moving
+      if (remote === 'origin' && src === 'refs/heads/*' && dst === 'refs/remotes/origin/*') continue
+      if (remote === 'origin' && full(dst) === `refs/remotes/origin/${src.replace(/^refs\/heads\//, '')}`) continue
+      if (!localRules && full(dst).startsWith('refs/heads/')) continue          // local branches are not the rules with a remote
+      if (hits(dst)) return say(`\`git ${sub}\` into a rules ref`)
+    }
+    return null
+  }
+  if (sub === 'branch') {
+    const remote = flag('-r', '--remotes')
+    const changes = flag('-f', '--force', '-M', '-m', '-D', '-d', '--delete', '--move', '-C', '-c', '--copy')
+    return changes && pos.some(b => rulesRef(remote ? `refs/remotes/${b}` : `refs/heads/${b}`)) ? say('`git branch` change to a rules branch') : null
+  }
+  if (sub === 'checkout' || sub === 'switch' || sub === 'worktree')
+    return args.some((a, k) => ['-B', '-C', '--force-create'].includes(a) && args[k + 1] && rulesRef(`refs/heads/${args[k + 1]}`)) ? say(`\`git ${sub}\` that resets a rules branch`) : null
+  return null
+}
+
+export const MAX_COMMAND = 200_000
+export function commandProblem(command, branch, cfg, { readFile = null, remoteIsEmpty = null, pushMapped = null, unverifiedRemote = null } = {}) {
+  if (String(command).length > MAX_COMMAND) return `This command is too long for the guard to check (over ${MAX_COMMAND} characters): put it in a script file, or split it.`
+  let parsed
+  try { parsed = words(command) } catch (e) {
+    if (e instanceof RangeError) return 'This command is nested too deep for the guard to check: write it more simply, or put it in a script file.'
+    throw e
+  }
+  const prot = (cfg.protectedBranches || []).map(branchTest)
+  const isProtected = b => b != null && prot.some(t => t(b))
+  const refuse = b => `A session never pushes to ${b}: push your own branch and open a pull request with \`gh pr create\`; the merge queue merges it.`
+  const phrases = (cfg.ownerPhrases || []).map(p => ({ p, test: phraseTest(p) }))
+  for (const w of parsed) {
+    if (w.some((a, n) => a === '--help' && n > 0 && !w[n - 1].startsWith('-'))) continue   // help changes nothing (not another option's value)
+    const i = gitSub(w)
+    // with a remote (the rules from origin), local branches are not the rules; unknown: as if no remote (strictest)
+    const localRules = !(typeof cfg.source === 'string' && /^origin\//.test(cfg.source))
+    if (i > 0) { const moved = movesRulesRef(w[i], w.slice(i + 1), isProtected, localRules); if (moved) return moved }
+    if (i > 0 && w[i] === 'push' && prot.length) {
+      const rest = w.slice(i + 1)
+      if (rest.some((a, k) => (a === '--dry-run' || a === '-n') && !PUSH_VALUE_OPTS.has(rest[k - 1] ?? ''))) continue   // changes nothing
+      // git takes any unique start of a long option (--mirr, --al): those that push every branch are refused however written
+      const longOpt = a => a.startsWith('--') && a.length > 3 ? a.split('=')[0] : null
+      if (rest.some(a => { const o = longOpt(a); return o && ['--all', '--mirror', '--branches'].some(x => x.startsWith(o)) })) return refuse((cfg.protectedBranches).join(' or '))
+      const pos = rest.filter((a, k) => !a.startsWith('-') && !PUSH_VALUE_OPTS.has(rest[k - 1] ?? ''))
+      const specs = pos.slice(1)                                                       // after the remote
+      const tagsOnly = rest.includes('--tags') && specs.length === 0
+      const anyProtected = cfg.protectedBranches[0]
+      const dest = s => {
+        let d = s.replace(/^\+/, ''); const mapped = d.includes(':'); if (mapped) d = d.slice(d.lastIndexOf(':') + 1)
+        if (mapped && d === '') return anyProtected                                   // ':' pushes every matching branch
+        if (d.includes('*') || d.includes('{')) return anyProtected                   // a pattern, or braces the shell expands
+        d = d.replace(/^refs\/heads\//, '').replace(/^heads\//, '')                  // git finds heads/main on the remote too
+        return d === 'HEAD' || d === '@' ? branch : d
+      }
+      if (isProtected(branch) && specs.some(sp => /[$`]/.test(sp.includes(':') ? sp.slice(sp.lastIndexOf(':') + 1) : sp)))
+        return `This push's destination is known only when it runs, so it cannot be checked, and you are on ${branch}: name your own branch, e.g. \`git push -u origin HEAD:work/<topic>\`.`
+      // the config may send a push elsewhere than its spec says (remote.<name>.push, push.default upstream): only a spec
+      // that names its destination (src:dst) is judged by its text then
+      if (!tagsOnly && (specs.length === 0 || specs.some(sp => !sp.includes(':'))) && pushMapped?.())
+        return 'This project\'s git config decides where a push goes (remote.<name>.push or .mirror, or push.default upstream, tracking or matching), so the guard cannot tell from the command: name the destination, e.g. `git push origin HEAD:work/<topic>`.'
+      const hit = specs.length === 0 ? (tagsOnly ? null : isProtected(branch) ? branch : null) : specs.map(dest).find(isProtected) ?? null
+      // a remote added since the rules were pinned whose main is not fetched here (DECISIONS 54): pushes to it only as the
+      // first push to a new, empty repository; anything else waits until its main is fetched
+      const toUnverified = unverifiedRemote && (pos[0] ?? 'origin') === unverifiedRemote
+      // DECISIONS 54: the first push to a new, empty repository (no branches, no tags) overwrites nothing. Only a plain,
+      // single `git push <remote> <spec>…` qualifies: no other command beside it (cd, a second push), no git options or
+      // settings before `push`, no force of any kind, a configured remote by name; the hook asks that remote's one
+      // address whether it is empty (remoteIsEmpty).
+      const plain = parsed.length === 1 && /^git\s+push\s/.test(command.trim()) && w[0] === 'git' && i === 1 && pos.length >= 2   // no VAR=… before it
+        && /^[A-Za-z0-9][\w.-]*$/.test(pos[0])
+        && rest.every(a => !a.startsWith('-') || ['-u', '--set-upstream', '-q', '--quiet', '-v', '--verbose', '--no-verify'].includes(a))   // these options only
+        && !specs.some(sp => sp.startsWith('+') || sp.startsWith(':'))
+        && !rest.some(a => a.startsWith('--recurse-submodules'))
+      const firstPush = () => plain && remoteIsEmpty?.(pos[0])
+      if (toUnverified && !firstPush()) return `${unverifiedRemote}'s main is not fetched here, so the guard does not know its rules yet: only a first push to it while it is a new, empty repository goes through. Fetch it first: \`git fetch ${unverifiedRemote} && git remote set-head ${unverifiedRemote} -a\`.`
+      if (hit && !toUnverified && !firstPush()) return refuse(hit)
+    }
+    if (w[0] === 'gh') {
+      let k = 1
+      while (k < w.length && w[k].startsWith('-')) k += GH_VALUE_OPTS.has(w[k]) ? 2 : 1
+      const [sub, action] = [w[k], w[k + 1]]
+      const method = (() => { for (let n = k; n < w.length; n++) {
+        const m = /^(?:-X|--method)=?(.*)$/.exec(w[n]); if (m) return (m[1] || w[n + 1] || '').toUpperCase() } return 'GET' })()
+      const merges = (sub === 'pr' && action === 'merge') ||
+        (sub === 'api' && ((method === 'PUT' && w.some(a => /\/pulls\/[^/\s]+\/merge\b/.test(a))) || w.some(a => /\bmergePullRequest\b/.test(a))))
+      if (merges && !cfg.sessionsMayMerge) return 'Merging is the merge queue\'s: open the pull request and leave it.'
+      if ((sub === 'pr' || sub === 'issue') && WRITES.has(action) && phrases.length) {
+        const texts = [...w.slice(k + 2)]
+        const read = f => { if (!readFile || f === '-') return; try { const t = readFile(f); if (t) texts.push(t) } catch { /* unreadable: not seen */ } }
+        w.forEach((a, n) => { if (GH_BODY_FILE.has(a)) read(w[n + 1]); else if (/^--body-file=/.test(a)) read(a.slice(12)) })
+        const said = phrases.find(({ test }) => texts.some(test))
+        if (said) return `"${cfg.ownerPhrases.join('" and "')}" are the owner's words, never a session's (this command says "${said.p}").`
+      }
+    }
+  }
+  return null
+}

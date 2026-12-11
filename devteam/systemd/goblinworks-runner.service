@@ -1,0 +1,23 @@
+# User service: the Goblinworks runner on this machine (DECISIONS 44). It claims build requests from the hub and runs a
+# build session for each. Settings in the repository's .env (GOBLIN_RUNNER_HUB, GOBLIN_RUNNER_TOKEN, GOBLIN_RUNNER_PROJECTS;
+# see .env.example).
+# Install:  cp devteam/systemd/goblinworks-runner.service ~/.config/systemd/user/
+#           (edit the paths below if the repo is not in ~/goblinworks)
+#           systemctl --user daemon-reload && systemctl --user enable --now goblinworks-runner
+# Its log:  journalctl --user -u goblinworks-runner -f
+[Unit]
+Description=Goblinworks runner: builds the hub's requests on this machine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-%h/goblinworks/.env
+# A login shell, so nvm's node, claude, git and gh are on PATH.
+ExecStart=/bin/bash -lc "source ~/.nvm/nvm.sh >/dev/null 2>&1; exec node %h/goblinworks/devteam/bin/runner.mjs"
+Restart=always
+RestartSec=30
+# Stopping or restarting the runner must not stop its build sessions: the next runner adopts them.
+KillMode=process
+
+[Install]
+WantedBy=default.target

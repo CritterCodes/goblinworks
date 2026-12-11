@@ -1,0 +1,56 @@
+// Job 2g: what the runner does when a build session ends.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { afterSession } from '../src/afterSession.mjs'
+
+const JOB = { id: 'req_0123456789ab', n: 7, branch: 'work/2026-12-10-request-7', base: 'main', words: 'Add a dark mode to the settings page' }
+const NOW = new Date('2026-12-10T18:00:00Z')
+function deps(o = {}) {
+  const sent = [], paused = [], opened = []
+  return {
+    sent, paused, opened,
+    hub: { report: async (id, body) => { sent.push({ id, body }); return { status: o.status ?? 200 } } },
+    tail: async () => o.tail ?? 'working…\nDone.',
+    pushedSha: async () => o.sha ?? null,
+    pullCount: async () => o.pulls ?? 0,
+    savedBody: async () => o.body ?? null,
+    openPull: async (x) => { opened.push(x); return { number: 42, url: 'https://example.invalid/pull/42' } },
+    pause: async (until) => { paused.push(until) },
+    now: () => NOW,
+  }
+}
+
+test('usage ran out: every session paused until it resets, the request stopped for usage', async () => {
+  const d = deps({ tail: "work\nYou've hit your 5-hour limit · resets 3pm (America/Chicago)" })
+  const r = await afterSession(JOB, 1, d)
+  assert.equal(r.did, 'usage'); assert.equal(d.paused[0].toISOString(), '2026-12-10T21:01:00.000Z')
+  assert.deepEqual(d.sent[0].body.stop, { for: 'runner', why: 'usage' }); assert.deepEqual(d.sent[0].body.onlyFrom, ['working'])
+})
+
+test('pushed without a pull request: opened from the saved body, the request ready', async () => {
+  const d = deps({ sha: 'abc1234', pulls: 0, body: `Adds a dark mode.\n\nRequest: ${JOB.id}\n` })
+  const r = await afterSession(JOB, 0, d)
+  assert.deepEqual(r, { did: 'opened', pull: 42 })
+  assert.equal(d.opened[0].branch, JOB.branch); assert.equal(d.opened[0].base, 'main'); assert.match(d.opened[0].title, /dark mode/)
+  assert.equal(d.sent[0].body.state, 'ready'); assert.equal(d.sent[0].body.commit, 'abc1234')
+})
+
+test('pushed, but no usable body or the count failed: a person opens it; never a second pull request', async () => {
+  for (const o of [{ body: null }, { body: 'Request: req_ffffffffffff' }, { pulls: null }]) {
+    const d = deps({ sha: 'abc1234', pulls: 0, ...o })
+    const r = await afterSession(JOB, 0, d)
+    assert.equal(r.did, 'cannot'); assert.equal(d.opened.length, 0); assert.equal(d.sent[0].body.stop.for, 'owner')
+  }
+  const has = deps({ sha: 'abc1234', pulls: 1 }) // it opened its own: nothing to open; then as any end
+  assert.equal((await afterSession(JOB, 0, has)).did, 'handedBack'); assert.equal(has.opened.length, 0)
+})
+
+test('ended without a word: handed back for one more try; one that reported is left as it said', async () => {
+  const d = deps()
+  assert.equal((await afterSession(JOB, 137, d)).did, 'handedBack')
+  assert.deepEqual(d.sent[0].body.stop, { for: 'runner', why: 'ended' }); assert.match(d.sent[0].body.words, /exit code 137/)
+  const said = deps({ status: 409 })
+  assert.equal((await afterSession(JOB, 0, said)).did, 'left')
+  const adopted = deps()
+  await afterSession(JOB, null, adopted); assert.doesNotMatch(adopted.sent[0].body.words, /exit code/)
+})

@@ -1,0 +1,76 @@
+package dev.crittercodes.goblinworks.voice
+
+import android.content.Context
+import dev.crittercodes.goblinworks.voice.core.Pairing
+import dev.crittercodes.goblinworks.voice.core.ServerSettings
+
+/** What the app remembers, in app-private storage. */
+class Settings(context: Context) {
+    private val p = context.getSharedPreferences("goblinworks-voice", Context.MODE_PRIVATE)
+
+    var server: ServerSettings?
+        get() {
+            val url = p.getString("url", "") ?: ""
+            val token = p.getString("token", "") ?: ""
+            return (Pairing.check(url, token) as? Pairing.Result.Ok)?.settings
+        }
+        set(v) { p.edit().putString("url", v?.url ?: "").putString("token", v?.token ?: "").apply() }
+
+    /** The last message number the app has shown; the server sends what came after. */
+    var lastSeq: Long
+        get() = p.getLong("lastSeq", 0)
+        set(v) = p.edit().putLong("lastSeq", v).apply()
+
+    /** The last message number a notification was posted for (by the service or the backup check). */
+    var notifiedSeq: Long
+        get() = p.getLong("notifiedSeq", 0)
+        set(v) = p.edit().putLong("notifiedSeq", v).apply()
+
+    /** Off: with no glasses (or headphones) connected, a message waits on the phone silently. */
+    var speakWithoutGlasses: Boolean
+        get() = p.getBoolean("speakWithoutGlasses", false)
+        set(v) = p.edit().putBoolean("speakWithoutGlasses", v).apply()
+
+    /** How long the mic stays open after a pause for more of the same message (0 = send at the first pause). */
+    var graceMs: Long
+        get() = p.getLong("graceMs", 1_500)
+        set(v) = p.edit().putLong("graceMs", v).apply()
+
+    /** "system", "light" or "dark" (BARF's Light mode toggle). */
+    var themeMode: String
+        get() = p.getString("themeMode", "system") ?: "system"
+        set(v) = p.edit().putString("themeMode", v).apply()
+
+    /** Read aloud: false = the short summary (default), true = the whole answer made speakable (core/Spoken.kt). */
+    var readWhole: Boolean
+        get() = p.getBoolean("readWhole", false)
+        set(v) = p.edit().putBoolean("readWhole", v).apply()
+
+    /** A notification for each answer (BARF's Notifications toggle). */
+    var notifyAnswers: Boolean
+        get() = p.getBoolean("notifyAnswers", true)
+        set(v) = p.edit().putBoolean("notifyAnswers", v).apply()
+
+    var lastUpdateCheck: Long
+        get() = p.getLong("lastUpdateCheck", 0)
+        set(v) = p.edit().putLong("lastUpdateCheck", v).apply()
+
+    // ---- the battery test: how long this app kept the glasses' links busy ----
+    var micOpenMs: Long
+        get() = p.getLong("micOpenMs", 0)
+        set(v) = p.edit().putLong("micOpenMs", v).apply()
+    var speakingMs: Long
+        get() = p.getLong("speakingMs", 0)
+        set(v) = p.edit().putLong("speakingMs", v).apply()
+    var claims: Long
+        get() = p.getLong("claims", 0)
+        set(v) = p.edit().putLong("claims", v).apply()
+    var countersSince: Long
+        get() = p.getLong("countersSince", 0).let { if (it == 0L) System.currentTimeMillis().also { now -> countersSince = now } else it }
+        set(v) = p.edit().putLong("countersSince", v).apply()
+
+    fun resetCounters() {
+        p.edit().putLong("micOpenMs", 0).putLong("speakingMs", 0).putLong("claims", 0)
+            .putLong("countersSince", System.currentTimeMillis()).apply()
+    }
+}

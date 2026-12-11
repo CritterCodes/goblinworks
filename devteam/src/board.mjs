@@ -1,0 +1,134 @@
+// The questions board (S1b, DECISIONS 46): a project's open-questions register as the last commit on its main has it —
+// the docs are the truth, the hub only shows them — and which answers the docs already record. An answer given on the
+// board is recorded once a records session writes it into the owning document with its marker, `<!-- answer:ans_… -->`,
+// and that reaches main: the hub never edits a project's docs itself.
+//
+// Read from main as the harness reads its settings (harness/src/config.mjs): origin's main when the project has a remote
+// named origin — never a local main a session can move — else the local main. Never the working folder or a branch, so
+// what a session has not merged is not yet on the board. A marker counts only in the docs (under the docs root, a
+// Markdown file, outside code fences and comments): one in code, a log or an example is not a record. A register that
+// cannot be read is said (code missing or broken), never shown as an empty board. Git runs off the event loop, and what
+// one commit says is kept (keyed by the commit), so reading the board again costs one ref lookup.
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
+import { parseRegister, parseClosed, parseDocsSettings, proseOf, globTest, GIT_ENV, DOCS_DEFAULTS, DOCS_SETTINGS } from '../../harness/src/docs.mjs'
+import { MAIN_REFS } from '../../harness/src/config.mjs'
+import { RequestError } from './store.mjs'
+
+const fail = (code, message) => { throw new RequestError(code, message) }
+const MARK = /<!-- answer:(ans_[0-9a-f]{12}) -->/g
+const MAX_DOCS = 5000, MAX_DOCS_BYTES = 32 << 20
+
+/** The marker a records session writes beside an answer in the docs. */
+export const answerMarker = (id) => `<!-- answer:${id} -->`
+
+/** git in `dir`, read-only: its stdout, or null for an exit code in `no`; anything else fails (broken). */
+function git(dir, args, { no = [], input = null, maxBuffer = 8 << 20 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = execFile('git', ['--no-optional-locks', '--no-replace-objects', '--literal-pathspecs', ...args], {
+      cwd: dir, encoding: 'buffer', timeout: 10_000, maxBuffer,
+      env: { ...GIT_ENV(), GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+    }, (e, stdout, stderr) => {
+      if (!e) return resolve(stdout)
+      if (typeof e.code === 'number' && !e.killed && !e.signal && no.includes(e.code) && !/dubious ownership/.test(String(stderr))) return resolve(null)
+      reject(new RequestError('broken', `git could not read the project's docs (${String(stderr || e.message).trim().split('\n')[0] || 'timed out'})`))
+    })
+    if (input !== null) child.stdin.end(input); else child.stdin.end()
+  })
+}
+
+/** main's ref and commit, by the harness's rule; null when there is none to trust. */
+async function mainOf(dir) {
+  const listed = (await git(dir, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(*objectname)', ...MAIN_REFS])).toString('utf8')
+  const refs = new Map(listed.split('\n').filter(Boolean).map((l) => { const [r, sha, peeled] = l.split('\0'); return [r, peeled || sha] }))
+  const ref = MAIN_REFS.find((r) => refs.get(r))
+  if (!ref) fail('missing', `The project has no main branch yet (${MAIN_REFS.join(', ')}).`)
+  if (ref.startsWith('refs/heads/') && (await git(dir, ['config', '--get', 'remote.origin.url'], { no: [1] })) !== null)
+    fail('missing', 'The project has a remote (origin) whose main is not fetched here: run `git fetch origin && git remote set-head origin -a` in its folder.')
+  return { ref, commit: refs.get(ref) }
+}
+
+/** The entries of `commit` at `paths`: Map path → { mode, type, sha }. */
+async function entries(dir, commit, paths) {
+  const out = (await git(dir, ['ls-tree', '-z', '--full-tree', commit, '--', ...paths])).toString('utf8')
+  return new Map(out.split('\0').filter(Boolean).map((l) => { const t = l.indexOf('\t'), meta = l.slice(0, t), path = l.slice(t + 1); const [mode, type, sha] = meta.split(' '); return [path, { mode, type, sha }] }))
+}
+
+/** Blobs by sha, in one git call: Map sha → text. */
+async function blobs(dir, shas) {
+  if (!shas.length) return new Map()
+  const raw = await git(dir, ['cat-file', '--batch'], { input: shas.join('\n') + '\n', maxBuffer: MAX_DOCS_BYTES + shas.length * 64 + (1 << 20) })
+  const out = new Map()
+  let at = 0
+  for (const sha of shas) {
+    const nl = raw.indexOf(10, at)
+    const head = raw.subarray(at, nl).toString('utf8').split(' ')
+    if (head[1] !== 'blob') { at = nl + 1; continue }
+    const size = Number(head[2])
+    out.set(sha, raw.subarray(nl + 1, nl + 1 + size).toString('utf8'))
+    at = nl + 1 + size + 1
+  }
+  return out
+}
+
+const isFile = (e) => e && e.type === 'blob' && (e.mode === '100644' || e.mode === '100755')
+const cache = new Map()      // dir → { commit, board, at }
+const reading = new Map()    // dir → the read in flight, shared by everyone who asks meanwhile
+
+/**
+ * The board of the project checked out at `dir`: { ref, commit, settings, questions (open and parked), closed,
+ * recorded (a Set of answer ids whose marker is in the docs on main), problems (the register's own) }. Reads of one
+ * folder at once share one read; `fresh`: give a board read this many ms ago again.
+ */
+export async function readBoard(dir, { fresh = 0, now = Date.now } = {}) {
+  const kept = cache.get(dir)
+  if (kept && now() - kept.at < fresh) return kept.board      // `fresh` ms: the hub's polling costs no git at all
+  if (reading.has(dir)) return reading.get(dir)
+  const p = (async () => {
+    if (!dir || !existsSync(dir)) fail('missing', `The project's folder (${dir}) is not on this machine.`)
+    const top = await git(dir, ['rev-parse', '--show-toplevel'], { no: [128] })
+    if (top === null || realpathSync(top.toString('utf8').trim()) !== realpathSync(dir)) fail('missing', `${dir} is not a git repository of its own.`)
+    const { ref, commit } = await mainOf(dir)
+    const board = kept?.commit === commit ? kept.board : await boardAt(dir, ref, commit)
+    cache.set(dir, { commit, board, at: now() })
+    return board
+  })()
+  reading.set(dir, p)
+  try { return await p } finally { reading.delete(dir) }
+}
+
+async function boardAt(dir, ref, commit) {
+  const fileAt = async (path, what) => {
+    const e = (await entries(dir, commit, [path])).get(path)
+    if (!e) return null
+    if (!isFile(e)) fail('broken', `${path} on main is ${e.type === 'tree' ? 'a folder' : e.mode === '120000' ? 'a link' : 'not a plain file'}, not ${what}.`)
+    return (await blobs(dir, [e.sha])).get(e.sha) ?? fail('broken', `${path} could not be read from main.`)
+  }
+  let settings = { ...DOCS_DEFAULTS }
+  const st = await fileAt(DOCS_SETTINGS, 'the docs settings')
+  if (st !== null) { try { settings = parseDocsSettings(st) } catch (e) { fail('broken', `${e.message} (on ${ref})`) } }
+  const reg = await fileAt(settings.register, 'the questions register')
+  if (reg === null) fail('missing', `The project keeps no questions register on main: ${settings.register} is not there (the docs kit's \`docs init\` makes one).`)
+  const open = parseRegister(reg)
+  const closedText = await fileAt(settings.closed, 'the closed questions')
+  const closed = closedText === null ? { questions: [], problems: [{ line: 1, message: `${settings.closed} is not on main` }] } : parseClosed(closedText)
+
+  // the markers in the docs: Markdown files under the docs root, read as prose
+  const excluded = settings.exclude.map(globTest)
+  const skip = (path) => { const parts = path.split('/'); for (let k = 1; k <= parts.length; k++) { const p = parts.slice(0, k).join('/'); if (excluded.some((t) => t(p))) return true } return false }
+  const listed = (await git(dir, ['ls-tree', '-r', '-z', '--full-tree', commit, '--', settings.root === '.' ? '.' : settings.root], { maxBuffer: 64 << 20 })).toString('utf8')
+  const docs = listed.split('\0').filter(Boolean).map((l) => { const t = l.indexOf('\t'), meta = l.slice(0, t), path = l.slice(t + 1); const [mode, type, sha] = meta.split(' '); return { path, mode, type, sha } })
+    .filter((e) => isFile(e) && e.path.endsWith('.md') && !skip(e.path))
+  if (docs.length > MAX_DOCS) fail('broken', `${docs.length} documents under ${settings.root} on main, more than the board reads (${MAX_DOCS}): narrow "root" or "exclude" in ${DOCS_SETTINGS}.`)
+  const recorded = new Set()
+  const texts = await blobs(dir, [...new Set(docs.map((e) => e.sha))])
+  for (const text of texts.values()) for (const m of proseOf(text).matchAll(MARK)) recorded.add(m[1])
+  const qid = (q) => /^Q[1-9]\d*$/.test(q.id)
+  return {
+    ref, commit, settings, recorded,
+    questions: open.questions.filter(qid),
+    closed: closed.questions.filter(qid),
+    problems: [...open.problems.map((p) => ({ file: settings.register, ...p })), ...closed.problems.map((p) => ({ file: settings.closed, ...p }))],
+  }
+}

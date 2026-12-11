@@ -1,0 +1,139 @@
+package dev.crittercodes.goblinworks.voice.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The hub's wire protocol (see voice/server/src/protocol.mjs). */
+object Protocol {
+    data class Message(
+        val seq: Long,
+        val from: String,
+        val text: String,
+        val speak: String,
+        val replyTo: String?,
+        val unprompted: Boolean,
+        val ts: String,
+        /** Which voice session it came from (null: a script's notice). */
+        val session: String? = null,
+        /** Pictures sent with it, as addresses on the hub (/upload/<session>/<file>). */
+        val images: List<String> = emptyList(),
+    ) {
+        val fromClaude: Boolean get() = from == "claude" || from == "notice"
+    }
+
+    data class Session(val name: String, val dir: String, val working: Boolean, val connected: Boolean, val rcUrl: String?,
+                       /** What it's doing, from its hooks (coding, testing, needs_approval …), for Bolin. */
+                       val activity: String? = null)
+    data class Project(val dir: String, val conversations: Int, val lastActive: String)
+    /** One item of a session's real conversation: role "you", "claude" or "note". */
+    data class HistoryItem(
+        val role: String, val text: String, val ts: String, val viaVoice: Boolean,
+        /** Pictures sent through Goblinworks (hub addresses), and how many were pasted elsewhere (not shown). */
+        val images: List<String> = emptyList(), val pasted: Int = 0,
+    )
+    data class Conversation(val id: String, val title: String, val lastPrompt: String, val lastActive: String, val sizeKb: Int)
+
+    data class Commit(val sha: String, val subject: String, val ts: String)
+
+    sealed interface Frame {
+        data class Msg(val message: Message) : Frame
+        data class Status(val thinking: Boolean) : Frame
+        data class Ready(val lastSeq: Long, val thinking: Boolean) : Frame
+        data class Error(val error: String) : Frame
+        data class Sessions(val list: List<Session>, val active: String?, val previous: String?, val lastAnswered: String?) : Frame
+        /** The hub's own short spoken answer ("Switched to demo."), maybe with an answer to replay after it. */
+        data class Announce(val said: String, val switchedTo: String?, val replaySeq: Long?, val conversation: Boolean? = null) : Frame
+        data class Projects(val list: List<Project>) : Frame
+        data class Conversations(val dir: String, val list: List<Conversation>) : Frame
+        data class History(val session: String, val items: List<HistoryItem>) : Frame
+        /** A project's dashboard facts (DECISIONS 27): its git state; more as the dev team is ported. */
+        data class ProjectInfo(val dir: String, val git: Boolean, val branch: String?, val changes: Int, val commits: List<Commit>, val github: String?) : Frame
+        /** A project made or brought in (DECISIONS 27); its session is started and active. */
+        data class ProjectReady(val dir: String, val session: String?, val github: String?) : Frame
+    }
+
+    private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifEmpty { null }
+    private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).mapNotNull { optString(it).ifEmpty { null } }
+    private fun <T> JSONArray?.items(f: (JSONObject) -> T?): List<T> =
+        if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it)?.let(f) }
+
+    fun parse(raw: String): Frame? {
+        val j = try { JSONObject(raw) } catch (_: Exception) { return null }
+        return when (j.optString("type")) {
+            "message" -> parseMessage(j)?.let { Frame.Msg(it) }
+            "status" -> Frame.Status(j.optString("state") == "thinking")
+            "ready" -> Frame.Ready(j.optLong("lastSeq", 0), j.optString("state") == "thinking")
+            "error" -> Frame.Error(j.optString("error", "unknown error"))
+            "sessions" -> Frame.Sessions(
+                j.optJSONArray("list").items { s ->
+                    val name = s.optString("name").ifEmpty { return@items null }
+                    Session(name, s.optString("dir"), s.optString("state") == "thinking", s.optBoolean("connected"), s.str("rcUrl"), s.str("activity"))
+                },
+                j.str("active"), j.str("previous"), j.str("lastAnswered"),
+            )
+            "announce" -> {
+                val said = j.optString("said").ifEmpty { return null }
+                Frame.Announce(said, if (j.optString("kind") == "switched") j.str("session") else null,
+                    if (j.isNull("replaySeq") || !j.has("replaySeq")) null else j.optLong("replaySeq"),
+                    if (j.optString("kind") == "conversation") j.optBoolean("on") else null)
+            }
+            "projects" -> Frame.Projects(j.optJSONArray("list").items { p ->
+                Project(p.optString("dir").ifEmpty { return@items null }, p.optInt("conversations"), p.optString("lastActive"))
+            })
+            "conversations" -> Frame.Conversations(j.optString("dir"), j.optJSONArray("list").items { c ->
+                Conversation(c.optString("id").ifEmpty { return@items null }, c.optString("title"), c.optString("lastPrompt"), c.optString("lastActive"), c.optInt("sizeKb"))
+            })
+            "history" -> Frame.History(j.optString("session"), j.optJSONArray("items").items { h ->
+                val role = h.optString("role").takeIf { it in setOf("you", "claude", "note") } ?: return@items null
+                HistoryItem(role, h.optString("text"), h.optString("ts"), h.optString("via") == "voice",
+                    h.optJSONArray("images").strings(), h.optInt("pasted", 0))
+            })
+            "project" -> Frame.ProjectInfo(j.optString("dir"), j.optBoolean("git"), j.str("branch"), j.optInt("changes"),
+                j.optJSONArray("commits").items { c -> Commit(c.optString("sha"), c.optString("subject"), c.optString("ts")) }, j.str("github"))
+            "projectReady" -> Frame.ProjectReady(j.optString("dir"), j.str("session"), j.str("github"))
+            else -> null
+        }
+    }
+
+    fun parseMessage(j: JSONObject): Message? {
+        val seq = j.optLong("seq", -1)
+        val from = j.optString("from")
+        if (seq < 0 || from.isEmpty()) return null
+        val text = j.optString("text")
+        val speak = j.optString("speak").ifEmpty { text }
+        return Message(
+            seq = seq,
+            from = from,
+            text = text.ifEmpty { speak },
+            speak = speak,
+            replyTo = j.str("replyTo"),
+            unprompted = j.optBoolean("unprompted", false),
+            ts = j.optString("ts"),
+            session = j.str("session"),
+            images = j.optJSONArray("images").strings(),
+        )
+    }
+
+    /** The body of GET /messages (the backup check). */
+    fun parseMessages(raw: String): List<Message> {
+        val arr = try { JSONObject(raw).optJSONArray("messages") } catch (_: Exception) { null } ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseMessage) }
+    }
+
+    private fun frame(type: String, vararg kv: Pair<String, Any?>) =
+        JSONObject().put("type", type).apply { for ((k, v) in kv) if (v != null) put(k, v) }.toString()
+
+    fun hello(since: Long) = frame("hello", "since" to since)
+    fun say(id: String, text: String) = frame("say", "id" to id, "text" to text)
+    fun switchTo(session: String) = frame("switch", "session" to session)
+    fun jump() = frame("jump")
+    fun back() = frame("back")
+    fun create(name: String, dir: String, from: String?) = frame("create", "name" to name, "dir" to dir, "from" to from)
+    fun remove(session: String) = frame("remove", "session" to session)
+    fun projects() = frame("projects")
+    fun project(dir: String) = frame("project", "dir" to dir)
+    fun newProject(name: String, github: Boolean) = frame("newProject", "name" to name, "github" to github)
+    fun importRepo(url: String) = frame("importRepo", "url" to url)
+    fun conversations(dir: String) = frame("conversations", "dir" to dir)
+    fun history(session: String) = frame("history", "session" to session)
+}

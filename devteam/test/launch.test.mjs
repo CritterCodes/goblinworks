@@ -1,0 +1,85 @@
+// Job 2f: starting a build session — the project's settings (DECISIONS 41), its worktree, the session.
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { runnerSettings, worktreeFor, startSession, sessionArgs } from '../src/launch.mjs'
+
+const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-launch-')))
+after(() => rmSync(TOP, { recursive: true, force: true }))
+const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: join(TOP, 'xdg') }
+process.env.GIT_CONFIG_GLOBAL = '/dev/null'; process.env.GIT_CONFIG_NOSYSTEM = '1'
+const git = (d, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: d, env: ENV, encoding: 'utf8' }).trim()
+let n = 0
+function repo() {
+  const d = join(TOP, `p${n++}`); mkdirSync(d)
+  git(d, 'init', '-q', '-b', 'main'); writeFileSync(join(d, 'a.txt'), 'a'); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'one')
+  return d
+}
+const settingsIn = (d, v) => { mkdirSync(join(d, '.goblinworks'), { recursive: true }); writeFileSync(join(d, '.goblinworks', 'runner.json'), typeof v === 'string' ? v : JSON.stringify(v)) }
+
+test('settings: the project\'s user picks the permission mode; no silent default', () => {
+  const d = repo()
+  assert.match(runnerSettings(d).problem, /missing: the project's user picks/)
+  settingsIn(d, '{oops'); assert.match(runnerSettings(d).problem, /not valid JSON/)
+  settingsIn(d, {}); assert.match(runnerSettings(d).problem, /permissionMode/)
+  settingsIn(d, { permissionMode: 'yolo' }); assert.match(runnerSettings(d).problem, /permissionMode/)
+  settingsIn(d, { permissionMode: 'plan', model: 'a b' }); assert.match(runnerSettings(d).problem, /model/)
+  settingsIn(d, { permissionMode: 'plan', base: '../x' }); assert.match(runnerSettings(d).problem, /base/)
+  settingsIn(d, { permissionMode: 'acceptEdits' })
+  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'acceptEdits', model: null, base: 'main' })
+  settingsIn(d, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop' })
+  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop' })
+  assert.deepEqual(sessionArgs('go', runnerSettings(d).settings), ['-p', 'go', '--permission-mode', 'bypassPermissions', '--model', 'opus'])
+  assert.deepEqual(sessionArgs('go', { permissionMode: 'plan', model: null }), ['-p', 'go', '--permission-mode', 'plan'])
+})
+
+test('a worktree from the local base; built again, it keeps its branch; a dirty leftover is left for a person', () => {
+  const d = repo(), root = join(TOP, 'wt0')
+  const w = worktreeFor({ repo: d, n: 3, branch: 'work/2026-12-10-request-3', base: 'main', root })
+  assert.equal(w.from, 'main'); assert.equal(w.guarded, false)
+  assert.equal(git(w.dir, 'branch', '--show-current'), 'work/2026-12-10-request-3')
+  writeFileSync(join(w.dir, 'b.txt'), 'b'); git(w.dir, 'add', '-A'); git(w.dir, 'commit', '-qm', 'work')
+  const again = worktreeFor({ repo: d, n: 3, branch: 'work/2026-12-10-request-3', base: 'main', root })
+  assert.equal(again.from, 'work/2026-12-10-request-3'); assert.ok(existsSync(join(again.dir, 'b.txt')))
+  writeFileSync(join(again.dir, 'c.txt'), 'unsaved')
+  assert.throws(() => worktreeFor({ repo: d, n: 3, branch: 'work/2026-12-10-request-3', base: 'main', root }), /uncommitted changes; a person looks/)
+  assert.ok(existsSync(join(again.dir, 'c.txt')))
+  assert.throws(() => worktreeFor({ repo: d, n: 4, branch: 'work/x', base: 'nope', root }), /base nope is not/)
+  mkdirSync(join(root, 'request-5')); writeFileSync(join(root, 'request-5', 'x'), 'x')
+  assert.throws(() => worktreeFor({ repo: d, n: 5, branch: 'work/y', base: 'main', root }), /not a worktree of this project/)
+})
+
+test('with a remote, the base is origin\'s, fetched first', () => {
+  const origin = repo(), d = join(TOP, `clone${n++}`)
+  execFileSync('git', ['clone', '-q', origin, d], { env: ENV })
+  writeFileSync(join(origin, 'new.txt'), 'n'); git(origin, 'add', '-A'); git(origin, 'commit', '-qm', 'two')
+  const w = worktreeFor({ repo: d, n: 1, branch: 'work/z', base: 'main', root: join(TOP, 'wt1') })
+  assert.equal(w.from, 'origin/main'); assert.ok(existsSync(join(w.dir, 'new.txt')))
+})
+
+test('a project under the harness gets it in the worktree, or no worktree', () => {
+  const d = repo()
+  const fake = join(TOP, 'fakeharness', 'bin'); mkdirSync(fake, { recursive: true })
+  writeFileSync(join(fake, 'guard.mjs'), '')
+  writeFileSync(join(fake, 'install-hooks.mjs'), `import { writeFileSync, mkdirSync } from 'node:fs'; const d = process.argv[2]; if (d.endsWith('request-2')) { console.error('cannot'); process.exit(1) } mkdirSync(d + '/.claude', { recursive: true }); writeFileSync(d + '/.claude/settings.local.json', '{}')`)
+  mkdirSync(join(d, '.claude')); writeFileSync(join(d, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: process.execPath, args: [join(fake, 'guard.mjs'), '--goblinworks-harness'] }] }] } }))
+  const root = join(TOP, 'wt2')
+  const w = worktreeFor({ repo: d, n: 1, branch: 'work/g1', base: 'main', root })
+  assert.equal(w.guarded, true); assert.ok(existsSync(join(w.dir, '.claude', 'settings.local.json')))
+  assert.throws(() => worktreeFor({ repo: d, n: 2, branch: 'work/g2', base: 'main', root }), /cannot\); no session starts there unguarded/)
+  assert.equal(existsSync(join(root, 'request-2')), false)
+})
+
+test('the session: detached, in its worktree, its mode and model, everything it says in its log', async () => {
+  const bin = join(TOP, 'fake-claude'); writeFileSync(bin, '#!/bin/sh\necho "args: $*"\necho "cwd: $(pwd)"\necho "req: $GOBLIN_REQUEST_ID"\necho oops >&2\nexit 3\n'); chmodSync(bin, 0o755)
+  const cwd = repo(), log = join(TOP, 'session.log')
+  const child = startSession({ cwd, prompt: 'build it', settings: { permissionMode: 'acceptEdits', model: 'sonnet' }, env: { PATH: process.env.PATH, GOBLIN_REQUEST_ID: 'req_0123456789ab' }, log, bin })
+  const code = await new Promise((r) => child.on('close', r))
+  assert.equal(code, 3)
+  const out = readFileSync(log, 'utf8')
+  assert.match(out, /args: -p build it --permission-mode acceptEdits --model sonnet/)
+  assert.match(out, new RegExp(`cwd: ${cwd}`)); assert.match(out, /req: req_0123456789ab/); assert.match(out, /oops/)
+})

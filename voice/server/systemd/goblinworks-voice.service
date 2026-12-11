@@ -1,0 +1,21 @@
+# User service: the Goblinworks voice hub. It holds the phone connection and keeps every voice session running
+# (each a tmux session gv-<name> with Claude Code, Remote Control and its bridge).
+# Install:  cp systemd/goblinworks-voice.service ~/.config/systemd/user/
+#           (edit the path below if the repo is not in ~/goblinworks)
+#           systemctl --user daemon-reload && systemctl --user enable --now goblinworks-voice
+# Watch a session: voice/server/bin/voice-session.sh attach <name>   (detach with Ctrl-b d)
+[Unit]
+Description=Goblinworks voice hub: the phone's link to your Claude Code voice sessions
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+# A login shell, so nvm's node and claude are on PATH.
+ExecStart=/bin/bash -lc "source ~/.nvm/nvm.sh >/dev/null 2>&1; exec node %h/goblinworks/voice/server/src/hubd.mjs"
+Restart=always
+RestartSec=5
+# Restarting the hub must not stop the sessions: they live in tmux and reconnect to the new hub.
+KillMode=process
+
+[Install]
+WantedBy=default.target

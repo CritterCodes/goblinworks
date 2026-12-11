@@ -1,0 +1,240 @@
+// The request rules (job 2a): pure — states, who may move a request where, whom a stop is for, what the runner does with
+// its own stops, and the words a request is said in. The store (2b), the hub (2c) and the runner (2f–2i) build on these.
+// Generalised from the build system this port comes from, with its tests: each rule records a failure it had.
+//
+// A request: filed → working → blocked/ready → shipping → shipped, or withdrawn.
+// - `ready → shipping` is the owner's "ship it", never the runner's.
+// - `ready → shipped` is the merge queue's, once it merged a change that needed no "ship it".
+// - `blocked → ready` is the queue's too: a check green again after a red one (else nothing is left for anyone to press).
+
+export const STATES = Object.freeze(['filed', 'working', 'blocked', 'ready', 'shipping', 'shipped', 'withdrawn'])
+/** Each state as said — on a screen and out loud. */
+export const STATE_WORD = Object.freeze({ filed: 'waiting to be picked up', working: 'being built', blocked: 'stuck — it needs an answer', ready: 'ready to ship', shipping: 'shipping', shipped: 'shipped', withdrawn: 'withdrawn' })
+const NEXT = Object.freeze({ filed: ['working'], working: ['working', 'blocked', 'ready'], blocked: ['working', 'blocked', 'ready'], ready: ['working', 'blocked', 'ready', 'shipped'], shipping: ['shipping', 'shipped', 'blocked'], shipped: [], withdrawn: [] })
+const isState = (s) => typeof s === 'string' && Object.hasOwn(NEXT, s)
+
+/** Why a request may not be reported moving from `from` to `to` — null when it may. */
+export function reportProblem(from, to) {
+  const said = (v) => (typeof v === 'string' ? `"${v.slice(0, 40)}"` : `A ${typeof v}`)
+  if (!isState(from)) return `${said(from)} is not a state.`
+  if (!isState(to)) return `${said(to)} is not a state; one of: ${STATES.join(', ')}.`
+  if (NEXT[from].includes(to)) return null
+  if (from === 'withdrawn') return 'That request was withdrawn.'
+  if (from === 'shipped') return 'That request has shipped; file a new one.'
+  if (to === 'shipped' || to === 'shipping') return 'Only the owner\'s "ship it" sends a change; it is not shipping yet.'
+  if (from === 'filed') return 'It has not been picked up yet: report working first.'
+  return `A request ${STATE_WORD[from]} cannot be reported ${STATE_WORD[to]}.`
+}
+
+// Whom a stop is for. What needs the owner is on his list, and nothing else is: stored by whoever stops it — the build
+// session (a question, a decision, a credential only he has: owner; a job it waits on: waiting), the merge queue (a
+// conflict, a red check: runner) or the runner (a session that ended early, a full disk, usage out: runner). Screens read
+// this field, never the wording.
+export const STOP_FOR = Object.freeze(['owner', 'runner', 'waiting'])
+/** Why it stopped — what the runner does with its own (`stopsToTidy`). */
+export const STOP_WHY = Object.freeze(['asked', 'conflict', 'red', 'ended', 'waiting', 'usage', 'other'])
+const DEFAULT_WHY = Object.freeze({ owner: 'asked', runner: 'other', waiting: 'waiting' })
+const posInt = (v) => (Number.isSafeInteger(v) && v > 0 ? v : null)
+/** A request or pull number from the wire: a positive integer, or its digits as text ("128", "#7"). */
+const numberOf = (v) => (typeof v === 'string' && /^#?\d{1,15}$/.test(v.trim()) ? posInt(Number(v.trim().replace('#', ''))) : posInt(v))
+const time = (d) => { const t = d instanceof Date ? d.getTime() : typeof d === 'string' || typeof d === 'number' ? new Date(d).getTime() : NaN; return Number.isFinite(t) ? t : NaN }
+
+/** A stop from the wire (the report command, the queue, the runner); null when there is none or it is not one. */
+export function stopGivenFrom(v) {
+  if (!v || typeof v !== 'object') return null
+  if (!STOP_FOR.includes(v.for)) return null
+  const why = STOP_WHY.includes(v.why) ? v.why : DEFAULT_WHY[v.for]
+  return { for: v.for, why, onRequest: numberOf(v.onRequest), onPull: numberOf(v.onPull) }
+}
+
+/** A stored stop, read safely: null when it says no valid whom-for (then it is read from the words, as one stored without). */
+function storedStop(s) {
+  const g = stopGivenFrom(s)
+  if (!g) return null
+  return { ...g, retried: Number.isSafeInteger(s.retried) && s.retried > 0 ? s.retried : 0 }
+}
+
+/** Whether words ask something — how a stop stored without the field is read. */
+const asks = (words) => /\?|\bdecision\b|\bon the (?:questions )?board\b/i.test(String(words ?? ''))
+
+/**
+ * The stop to store. With none given, it is read as stored ones are: the owner's when the words ask, else the runner's.
+ * The same stop again counts one more (`retried`) — an early end or a red check the runner already had a go at.
+ */
+export function stopWhen(prev, given, words, now) {
+  const g = stopGivenFrom(given)
+  const p = storedStop(prev)
+  const f = g?.for ?? (asks(words) ? 'owner' : 'runner')
+  const why = g?.why ?? DEFAULT_WHY[f]
+  const again = p && p.why === why && (why === 'ended' || why === 'red')
+  return { for: f, why, onRequest: g?.onRequest ?? null, onPull: g?.onPull ?? null, retried: again ? p.retried + 1 : 0, at: now }
+}
+
+/** Whom a request's stop is for — null when it is not stopped. */
+export function stopFor(r) {
+  if (r.state !== 'blocked') return null
+  const s = storedStop(r.stop)
+  if (s) return s.for
+  const last = [...(Array.isArray(r.updates) ? r.updates : [])].reverse().find((u) => u?.state === 'blocked')
+  return last && asks(last.words) ? 'owner' : 'runner'
+}
+
+const WEEK_MS = 7 * 86_400_000
+/**
+ * What the runner does with the stops that are not the owner's, each time it looks: a session that ended without a report
+ * is tried once more, then set aside; a job waiting on another goes back to be built when that one merges; a red check
+ * gets one rebuild, then is set aside; conflicts keep being rebuilt; a job stopped because usage ran out waits while the
+ * pause is on and goes back once usage returns (else a night of them is set aside at once and filed again); any of them
+ * untouched a week is set aside — never left on screen. The owner's are never touched.
+ * `merged`: the request numbers and pull requests merged since. Each action: { id, n, do: 'refile' | 'setAside', words }.
+ */
+export function stopsToTidy(rs, merged, now, o = {}) {
+  const mergedRequests = Array.isArray(merged?.requests) ? merged.requests : []
+  const mergedPulls = Array.isArray(merged?.pulls) ? merged.pulls : []
+  const out = []
+  const act = (r, d, words) => out.push({ id: String(r.id), n: r.n, do: d, words })
+  for (const r of rs) {
+    const f = stopFor(r)
+    if (!f || f === 'owner') continue
+    const s = storedStop(r.stop)
+    if (s?.why === 'usage') { if (!o.usagePaused) act(r, 'refile', 'Usage is back; this goes back to be built.'); continue }
+    if (s?.why === 'ended') {
+      if (s.retried < 1) act(r, 'refile', 'The build session ended early; the runner tries it once more.')
+      else act(r, 'setAside', 'Set aside: the build session ended early twice. Its logs are on the runner.')
+      continue
+    }
+    if (s?.why === 'red' && s.retried > 0) { act(r, 'setAside', 'Set aside: the check stayed red after the runner\'s rebuild.'); continue }
+    if (s && f === 'waiting' && ((s.onRequest !== null && mergedRequests.includes(s.onRequest)) || (s.onPull !== null && mergedPulls.includes(s.onPull)))) {
+      act(r, 'refile', `${s.onRequest !== null ? `Request ${s.onRequest}` : `Pull request #${s.onPull}`} has merged; this goes back to be built.`)
+      continue
+    }
+    if (now.getTime() - time(r.updatedAt) >= WEEK_MS) act(r, 'setAside', 'Set aside: stopped a week with nothing for the owner to do; back on its list.')
+  }
+  return out
+}
+
+/**
+ * A stopped request whose pull request is open moves on (a pull request opened by hand left one "stopped"): only a stop
+ * that is the runner's — the owner's question stays his, a wait goes back when its job merges, and the queue's own red
+ * check or conflict on this pull request stays until the queue says it is green.
+ */
+export function movesOnWithPull(r, pull) {
+  if (stopFor(r) !== 'runner') return false
+  const s = storedStop(r.stop)
+  return !(s && (s.why === 'red' || s.why === 'conflict') && (s.onPull === null || s.onPull === pull))
+}
+
+/** How long a request said ready stands before the runner's sweep reads it as finished with no pull request. */
+export const NO_PULL_SETTLE_MS = 2 * 3_600_000
+const PULL_NAMED = /github\.com\/\S+\/pull\/\d+|\bpull request #\d+/i
+/**
+ * A request that finished with no pull request closes itself (jobs found already built, routines that found nothing — else
+ * "ready" for ever): ready, named by no pull request (`pulled`: request ids and numbers named by any pull request), its
+ * words naming none. The closing words, or null when it stays. At its session's end (`ended`) at once; by the sweep only
+ * once it has stood ready NO_PULL_SETTLE_MS.
+ */
+export function closesWithoutPull(r, pulled, now, o = {}) {
+  if (r.state !== 'ready') return null
+  if (!Array.isArray(pulled?.ids) || !Array.isArray(pulled?.ns)) return null // which pull requests exist is not known: it stays
+  if (pulled.ids.includes(r.id) || pulled.ns.includes(r.n)) return null
+  const updates = Array.isArray(r.updates) ? r.updates : []
+  if (updates.some((u) => PULL_NAMED.test(String(u?.words ?? '')))) return null
+  if (!o.ended && !(now.getTime() - time(r.updatedAt) >= NO_PULL_SETTLE_MS)) return null // a date it cannot read never counts as settled
+  const last = String([...updates].reverse().find((u) => u?.state === 'ready')?.words ?? '').trim() || 'it said it was done'
+  return cutAtWord(`Closed — it finished with nothing to release: ${last}`, 2_000)
+}
+
+/** Who handles a stopped build, as a short badge — the owner's says so. */
+export function stopBadge(r) {
+  const f = stopFor(r)
+  if (f === 'owner') return 'Stopped · it needs your answer'
+  const s = storedStop(r.stop)
+  if (f === 'waiting') return s?.onRequest ? `Waiting on request ${s.onRequest}` : s?.onPull ? `Waiting on #${s.onPull}` : 'Waiting on another job'
+  if (s?.why === 'conflict') return 'Conflict · runner rebuilds it'
+  if (s?.why === 'red') return 'Red check · runner fixes it'
+  if (s?.why === 'ended') return 'Ended early · runner tries again'
+  if (s?.why === 'usage') return 'Usage out · back when it returns'
+  return 'Stopped · the runner handles it'
+}
+
+const isoOf = (d) => { const t = time(d); return Number.isFinite(t) ? new Date(t).toISOString() : null }
+const day = (d) => isoOf(d)?.slice(0, 10) ?? 'an unknown day'
+const quoted = (v, max = 120) => { const w = String(v ?? ''); return `“${w.length > max ? `${w.slice(0, max - 1)}…` : w}”` }
+const updatesOf = (r) => (Array.isArray(r.updates) ? r.updates.filter((u) => u && typeof u === 'object') : [])
+const where = (r) => `${r.state === 'blocked' && stopFor(r) !== 'owner' ? `stopped — ${stopBadge(r).toLowerCase()}` : STATE_WORD[r.state] ?? String(r.state)}${typeof r.commit === 'string' && r.commit && ['ready', 'shipping', 'shipped'].includes(r.state) ? ` (${r.commit.slice(0, 8)})` : ''}`
+
+/** The requests given, each with where it stands and its latest word. */
+export function statusText(rs) {
+  const list = Array.isArray(rs) ? rs.filter((r) => r && typeof r === 'object') : []
+  if (!list.length) return 'No build requests.'
+  return list.map((r) => { const last = updatesOf(r).at(-1); return `Request ${r.n} — ${quoted(r.words)} — ${where(r)}${last ? `: ${String(last.words ?? '')}` : ''}` }).join('\n')
+}
+
+/** One request in full: what was asked, by whom, and every update in order. */
+export function requestText(r) {
+  return [
+    `Request ${r.n}, asked by ${r.byName} on ${day(r.createdAt)}: ${quoted(r.words, 2_000)}`,
+    `Now: ${where(r)}.`,
+    ...(updatesOf(r).length
+      ? ['What the build session said:', ...updatesOf(r).map((u) => { const t = isoOf(u.at); return `- ${t ? `${t.slice(0, 10)} ${t.slice(11, 16)} UTC` : 'at an unknown time'}, ${STATE_WORD[u.state] ?? String(u.state)}: ${String(u.words ?? '')}` })]
+      : ['The build session has not picked it up yet.']),
+  ].join('\n')
+}
+
+/** A request's branch, `work/<date>-request-<n>`: the runner makes it in its own worktree, and the session stays on it. */
+export function branchOf(n, today) {
+  if (!posInt(n)) throw new Error(`Not a request number: ${n}`)
+  return `work/${day(today)}-request-${n}`
+}
+
+/** Words cut at a word, with "…", no longer than `max`. */
+export function cutAtWord(s, max) {
+  const t = String(s ?? '').trim()
+  if (t.length <= max) return t
+  if (max < 2) return '…'
+  const cut = t.slice(0, max - 1)
+  const space = cut.lastIndexOf(' ')
+  return `${(space > max / 3 ? cut.slice(0, space) : cut).replace(/[\s,;:.—-]+$/, '')}…`
+}
+
+/**
+ * A request's title: its first sentence or line, without a leading quotation of who said it (`The owner, 2026-12-01:
+ * "…"`), cut at a word by 80 characters. The whole request is one tap away.
+ */
+export function requestTitle(v) {
+  const words = String(v ?? '')
+  const rest = words.trim().replace(/^the owner[^:]{0,40}:\s*["“][^"”]*["”]\s*/i, '') || words.trim()
+  const first = (rest.split(/\n|(?<=[a-z0-9)])\.\s/)[0] ?? '').trim().replace(/\.$/, '')
+  return cutAtWord(first, 80)
+}
+
+/** The machine that took a request last — its latest "Picked up by the runner/builder on <host>"; null before any. */
+export function pickedUpOn(updates) {
+  const said = (Array.isArray(updates) ? updates : []).map((x) => String(x?.words ?? ''))
+  const u = said.reverse().find((w) => /^Picked up by the (?:runner|builder) on /.test(w))
+  return u ? /^Picked up by the (?:runner|builder) on ([\w-]+(?:\.[\w-]+)*)/.exec(u)?.[1] ?? null : null
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/**
+ * A build session has ended: its branch pushed (`pushed`, the sha) with no pull request of any state (`pulls`, how many),
+ * and its saved body naming its request, is opened by the runner — as if the session had (pushed branches were lost when
+ * a session's GitHub sign-in failed). Not pushed, or a pull request already there: nothing. No usable body: cannot.
+ */
+export function leftPullPlan(x) {
+  if (typeof x.id !== 'string' || !x.id) return { do: 'cannot', why: 'it has no request id' }
+  if (!x.pushed) return { do: 'nothing', why: 'its branch is not pushed' }
+  if (!Number.isSafeInteger(x.pulls) || x.pulls < 0) return { do: 'cannot', why: 'its pull requests could not be counted' } // never a second one on a failed look
+  if (x.pulls > 0) return { do: 'nothing', why: 'it has a pull request' }
+  if (typeof x.body !== 'string') return { do: 'cannot', why: 'no saved body' }
+  if (!new RegExp(`^Request: ${escapeRe(x.id)}\\s*$`, 'm').test(x.body)) return { do: 'cannot', why: 'its saved body names another request' }
+  return { do: 'open' }
+}
+
+/** One line for every pushed branch the runner could not open (once, not as many silent stopped requests); null when none. */
+export function leftPullNote(cannot) {
+  if (!cannot.size) return null
+  const ns = [...cannot.keys()].sort((a, b) => a - b)
+  const names = ns.length === 1 ? `request ${ns[0]} — its branch is` : `requests ${ns.slice(0, -1).join(', ')} and ${ns.at(-1)} — their branches are`
+  return `The runner could not open the pull request of ${names} pushed. ${ns.map((n) => `Request ${n}: ${cannot.get(n)}.`).join(' ')}`
+}

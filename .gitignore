@@ -1,0 +1,13 @@
+.env
+.env.*
+node_modules/
+*.apk
+build/
+.gradle/
+local.properties
+out/
+!.env.example
+art/models/incoming/
+.kotlin/
+CLAUDE.local.md
+*.blend1

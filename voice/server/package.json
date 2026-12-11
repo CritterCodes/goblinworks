@@ -1,0 +1,24 @@
+{
+  "name": "goblinworks-voice-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Channel server: lets a phone talk to a live Claude Code session (Goblinworks voice, v1).",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/hubd.mjs",
+    "test": "node --test --test-timeout=10000 test/*.test.mjs",
+    "new-token": "node bin/new-token.mjs",
+    "pair": "node bin/pair.mjs",
+    "test-client": "node bin/test-client.mjs",
+    "notify": "node bin/notify.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.23.2"
+  }
+}

@@ -1,0 +1,289 @@
+# Decisions — the owner's words, with dates
+
+**Kind:** decided — the owner's rulings, his words and dates, from 2026-12-09. The rules every document here keeps: [README](README.md).
+
+All from a Claude Code session in the owner's other project, 2026-12-09, unless marked.
+
+0. **This is a CritterCodes open-source project, not part of the owner's other project** (2026-12-09, correcting Claude, who had
+   named it after that project): *"What we're building right now is outside of [another project] … for all my development outside,
+   [another project] included, but this is not a [another project] project … something that we can release open source on GitHub for
+   other people to use: from the glasses to the dev team workers … all of it optional … it needs to be separated, with it not related
+   to [another project] at all. This would be like a Critter Codes project, so yeah, open source."* The project's name: **Goblinworks** — *"I like Goblin Works. Let's do that."* (2026-12-09; free on GitHub as CritterCodes/goblinworks and on npm that day). Item 1 below is about
+   the owner's other project, which may later use this; kept for the record.
+1. **(The owner's other project) A product name there.** About the other project's own use of the glasses; not a Goblinworks
+   decision, kept so the numbering holds.
+2. **(As first said) Start fresh, outside the other project.** *"I basically want to start over … The reason I never used the Barf
+   app was because it just didn't work right so I almost think that starting fresh would be a good idea … maybe we could work on this
+   outside of the whole [another project] system …"*
+3. **Not urgent, but wanted now for himself.** *"I'd like to start using my glasses to manage this conversation."*
+4. **Camera (v2) is optional.** *"I'm really not even worried about the version 2 stuff. I guess we can have it anyways but it's not
+   super super important to me. I guess just keep it."*
+5. **How a turn starts: the tap he remembers.** *"I tap on my glasses and reply. It was also like a phone call, like it was always open.
+   It seemed to drain my battery fast but it did work."* — that is Glasses Claude v3 (the review). Claude proposed: the glasses' tap as
+   the main way, a wake word as an option later.
+6. **It was the glasses' battery, not the phone's.** *"To be clear it wasn't draining my phone battery. It was draining my glasses
+   battery."*
+7. **Claude must always be able to speak to him.** *"I just want to make sure that Claude reading responses back works even with the
+   battery fixes … that Claude can still reach me and tell me something or respond to me even after, if we're not having that active
+   phone call type style."*
+8. **Go.** *"Okay this all sounds good. I think I want to get started on it in a new conversation."*
+
+## Voice, after first use (2026-12-09, in the build session's chat)
+
+9. **The app is the management point; the conversations live in Claude (Remote Control).** *"I think that the app
+   should be the management point … Since we're having the conversations in Claude, trying not to reinvent the wheel,
+   we're working hand in hand with Remote Control."* He questioned whether the app needs the conversation at all
+   (*"Do we even really need the conversation in the Goblin Works app or should it be mainly focused around"*):
+   connecting to the server; managing sessions; creating new sessions; switching between sessions with the glasses;
+   voice switching; notifications so you don't miss responses.
+10. **Several sessions, and an easy jump to the one that answered.** *"I'm really interested in how exactly, if you have
+    two sessions running and you're switching back and forth and one session replies but you're in a different
+    session, it makes it easy to switch to that session."* How (Claude's proposal, **approved 2026-12-09**: *"I approve
+    your double tap and triple tap."*): another session's answer plays a short chime and its name ("Demo has an
+    answer"); a double tap on the glasses jumps to the session that last answered and plays it; a triple tap goes back;
+    "switch to demo" by voice too.
+11. **Beeps that say when it is listening, and a grace period.** *"I think there we need a beep to say whenever you can
+    start talking … Part of it gets cut off because you don't know when it's listening. A beep whenever you stop
+    talking and it stopped recording, and maybe a small grace period for when you stop talking to start talking again
+    before it sends your response. I don't know, just thinking ahead."* The beeps are asked for; the grace period is
+    a "maybe".
+12. **Earlier the same evening:** the voice session is also a Remote Control session, and answers to typed turns are read
+    in the glasses (*"I just wanted the responses to be read in my glasses when I'm working in sessions"*). Channels
+    are on (*"Okay, channels is set up. I gave it permission."*).
+13. **Claude Swap, as an option, working seamlessly; every session in the main account.** *"we need to make sure that we
+    have all of this working seamlessly with Claude Swap … I want all my sessions to be in my main account … and I don't
+    really want to manage stuff. I don't want to manage any remote control sessions through my other account … I should
+    have all my sessions in my main account, my account one on Claude Swap, and then any other, like my other account,
+    is just extra usage from that point on … If someone only has one account, so be it. They don't need Claude Swap."*
+    The trouble that led to it: a Remote Control session was lost from the main account after Claude Swap switched
+    accounts, and a new one had to be started in the backup account. He has a good session in the backup account he
+    would like in the main one, *"Though it's probably getting lengthy and it's probably best that I start a new
+    session"*. How it fits: a proposal (chat 2026-12-09), not decided.
+14. **Order, recovering sessions, updates, look** (2026-12-09): *"Start on whatever makes the most sense to get working. I
+    want to recover all my old sessions into goblin works so whatever makes the most sense do in that order. I also want
+    auto updates for the phone app, I dont want to have to download it through tailscale everything it updates. I also
+    think we should adopt the barf theme and ui/ux it was based off a vercel template"*.
+15. **The app's UI, after first use of 0.4.0** (2026-12-09): *"We're moving in the right direction. The UI is not quite
+    there yet … Settings is just the word Settings. You're not using a cog. You're not using icons and stuff. I feel like
+    we probably need projects. Projects would own sessions … I feel like a sidebar that opens up as a drawer would be
+    better for navigating in your sessions list … The new session thing would be in the sidebar with the projects, like
+    a New Projects button. I'm pretty sure that Barf had all of this … The repository was called Barf-App."* Also:
+    conversations all show "(no title)" (*"I can't tell which one is which"*); builder worktrees and their sessions
+    should be hidden (*"I don't need to see any of those … We need some sort of filtering for that because eventually
+    we're going to bring over the dev team into this repository as a feature for building. Maybe dive into [another project]
+    and figure out a way to hide all of these extra conversations"*). Open to suggestions on what a session screen is for.
+16. **Parity with BARF, taken seriously** (2026-12-09, after 0.5.0): *"Looking pretty good. I still don't think it quite
+    exactly matches what we had in Barf and I don't think you're taking parody [parity] as seriously as I am."* So: the
+    app matches BARF item by item, from BARF's real screens, with a written checklist, each item checked side by side.
+17. **Navigation: projects own sessions in the sidebar; the bottom bar for overviews** (2026-12-09, confirming Claude's
+    proposal): *"Yes, thats what im envisioning. We can keep the bottom nav for dashboard waiting and anything we add for
+    the dev team features were planning on from [another project]. Im sure this will change a lot as we go."* The sidebar lists the
+    projects, each with its sessions, "+ New session" under each project and "+ New project"; the bottom bar keeps
+    Dashboard and Waiting (and later the dev team's pages). Chat shows the session's real conversation (Claude's
+    record of it), not only what went through Goblinworks (owner's question: *"When i click on the chat I dont see that
+    chats cono history so im not really sure what it is"*).
+18. **Images, like the Claude app** (2026-12-09, after using 0.7.0): *"Goblinworks doesnt support images like claude app"*.
+    Read as: attach photos in the app's composer and send them to the session, and show images in the conversation.
+19. **Read the whole answer aloud, as a setting** (2026-12-09, by voice, answering Claude's offer): *"add the setting."*
+    Read aloud: summary (as now) or the whole answer (code blocks and file paths left out of the speech).
+20. **A conversation mode, like a phone call** (2026-12-09, by voice): *"I also want a conversation setting where we can
+    talk conversationally like a phone call"*. How (Claude's proposal, not decided): after Claude answers, the mic opens
+    again by itself for the reply, without a tap; it ends on "end the conversation", a tap, or silence. It keeps the
+    glasses' call link busier, which is the battery cost decision 6 is about, so it is something he turns on.
+21. **A thinking animation** (2026-12-09, by voice): *"let's also add animation to the thinking. claude has a cool rotating
+    funny words that pretty much all mean thinking. it just helps with us knowing its not hung."*
+22. **The glasses camera, for pictures to Claude** (2026-12-09, by voice): *"now that we have images I guess we can also use
+    the glasses camera to take a picture for claude?"* (decision 4: the camera was "optional … I guess just keep it").
+    To find out first: what Meta's toolkit allows on Android.
+23. **Pause, resume and repeat long spoken messages; clickable links; a goblin mascot and logo** (2026-12-09, by voice):
+    *"we need to be able to pause, resume, and repeat long messages. we need a goblin mascot and logo, maybe you can make
+    one in blender?. like muse has the little pet. links need to be clickable."* How pause/resume works on the glasses
+    (Claude's proposal): a tap while Claude talks pauses it and opens the mic; "continue" resumes, "repeat that" starts over.
+24. **The mascot: the owner's own character sheet, made 3D with a free tool** (2026-12-09). He supplied a character sheet
+    (`art/reference/goblin-character-sheet.png`: the goblin with goggles, ear rings, gear apron, five expressions, and the
+    "GOBLIN WORKS" gear wordmark) in place of Claude's first Blender goblin. Asked how to bring it to life smoothly:
+    *"I want it to be really smooth so I'm just trying to figure out the best path"*. Chosen path (Claude's proposal):
+    image-to-3D once, then rig, animate and render looping clips in Blender. Higgsfield had no credits; he chose the
+    free route, by voice: *"let's go with option 2 for free"*: Meshy's or Tripo's free tier, with pictures Claude
+    prepares from the sheet.
+25. **One working copy (git worktree) per session; clean up the duplicates** (2026-12-09): asked which Goblinworks
+    session to keep: *"Goblinworks"*. Asked whether there can never be more than one session per project, and offered
+    worktrees: *"Do what you need to do, archive, delete etc use worktrees per session"*. So: the voice session
+    `goblinworks-2` is removed and this conversation's original (still open in the Claude app) is closed; every new
+    voice session in a git project gets its own worktree on its own branch.
+26. **A lime theme from the owner's mockup, and the goblin pet in the app** (2026-12-09). He sent a mockup of the Chat
+    page (kept private): a lime accent (call, send, selected tab, the answer avatar's border,
+    the caret), round outlined header buttons with the call button in the header, a one-line typing pill with a round
+    + on the left and a round lime send button, "Ask GoblinWorks anything…". Corrected Claude, who first took it for
+    the current app: *"No my first screenshot is very different"*. Asked whether to build it with the pet in the empty
+    chat (concept C) and as the answer avatar (D), then the header companion (A, he peeks over the header's line):
+    *"Yes to all that plus a once you have the animations done."* This replaces exact BARF parity (DECISIONS 13) for
+    colour and layout. He also sent expressions to aim for (`art/reference/goblin-expressions-turnaround.png`:
+    neutral, happy, wink, surprised, focused) and passed on, without ruling on it, ChatGPT's idea of the goblin
+    living just above the input on the right: sitting there idle, tools out while working, thoughtful while
+    processing, waving or celebrating when done, asleep after a long quiet, tap to hide.
+27. **Every page in the new theme; projects made and imported in the app; a dashboard per project; the dev team and
+    harness ported from the owner's other project** (2026-12-10). The owner, after 0.11.0: *"We also need to get all the pages updated to
+    the new theme"* and *"Additional upgrades: Start a new project that doesnt exist. Import repo from github as a
+    project. Look at how barf used to do this, it had both features. Starting a new project also made a git … We also
+    need to port over the dev team and harness from [another project]. Dashboard is per project. Not for all sessions.
+    Dashboard will fill out with things as we port over from [another project]. You'll likely need to add more pages as we
+    port from [another project]."*
+28. **The goblin's home is the header; his head, not his whole body, when small** (2026-12-10). After 0.11.0, with a
+    screenshot of the tiny full-body goblin on the thinking line: *"He's too small as a little icon the head was
+    better, his true home should be in the header I think thats the best place"*, and *"Dont stop working on the pet
+    updates, do it all simultaneously."*
+29. **A chat header made for the goblin, like Dot's and Muse's; keep working through everything** (2026-12-10).
+    With screenshots of 0.12.0's header and of the Dot and Muse apps (a centred pet over the top of the page, its
+    name in a pill below, round floating buttons either side): *"Its not quite working. We might need to adjust the
+    chat page more to really accommodate him maybe move open claude to the three dot menu."* By voice: *"when usage
+    comes back, continuously work on all the updates"*.
+30. **No floating head; he waves when he needs you** (2026-12-10). After 0.15.0: *"He needs a name, he needs to be
+    bigger, his name tag thin needs lower"*, then *"I dont like the floating head look either. We dont have to have
+    his full body but id like the ability to have him wave when he needs something"*. A first wave, arm raised high,
+    was refused: *"Your wave in those frames looks like a national salute"*; the wave now keeps his open hand beside
+    his ear, out from his face. His name: open (the owner's to choose).
+31. **The goblin's name is Bolin; the cartoon wave is accepted** (2026-12-10). After the stretchy wave with his palm to
+    the camera: *"That'll work i guess"*, and *"His name is Bolin"*. (Before that: *"Make it more cartoony, like he leans
+    way to the side and sticking his arm as high as he can with big dramatic waves. He feels like an animation right
+    now"* and *"His palm isnt facing the camera the whole time"*.)
+32. **Bolin's animation library: three layers, named Blender Actions exported as GLB clips, driven by real session
+    events** (2026-12-10). The owner pasted a full library (core session states, task outcomes, facial animations, user
+    interactions, voice and call, personality, app-specific), now in `docs/BOLIN.md`, with phases (Essential →
+    Interactive → Personality) and: *"I'd have Claude store the animations as named Blender Actions and export them as
+    named GLB animation clips"*; *"Bolin's functional animations should be driven by actual session events, not
+    arbitrary timers. If Claude is working for 20 minutes without responding, Bolin should still be working. If the
+    connection drops, his animation should reflect that. Bolin should be the living embodiment of whatever GoblinWorks
+    is doing."*
+33. **Port the dev team now; Bolin later** (2026-12-10). Asked whether to start the port in `docs/GOAL-DEVTEAM.md`
+    (steps 1 and 2 first: the harness kit, then requests and the runner, Goblinworks as the first project): *"Start the
+    dev team port right now and we'll come back to Bolin later."* The other project's own engine stays untouched (IDEAS 1).
+34. **How the port is built: small jobs, each reviewed with fresh eyes until clean** (2026-12-10). Pausing the port:
+    *"make sure that you are super thorough and careful … split this into smaller jobs and maybe pass off each job, as
+    you complete it, to an agent to verify it with fresh context … to look it over and make sure that you're not
+    missing anything. Then come back and just loop back and forth that way until you've got each piece built and
+    integrated into Goblin Works."* The job list and each job's review outcome are in `docs/GOAL-DEVTEAM.md`.
+35. **The harness's default owner phrase is just "ship it"** (2026-12-10). Asked which phrases a session may never write
+    on a pull request or issue, by default, in the version others download — just "ship it", or also an override
+    phrase the earlier system used: *"just ship it"*. A project lists its own in its settings (`ownerPhrases`).
+36. **Commits keep the same author identity as the owner's other project** (2026-12-10). Asked whether, before the repo
+    is public, commits should switch to a GitHub no-reply email: *"Keep it the way it is in [another project]."* Commits stay as the
+    machine's CritterCodes identity with the email it already has; no history rewrite.
+37. **The guard reads its rules from the last commit on main, not the working folder** (2026-12-10). Asked whether
+    the guard should read `.goblinworks/harness.json` from the last commit on main rather than from the session's
+    working folder (which a session can edit, switching its own guard off), with
+    Claude's recommendation (yes: a session's edit does nothing until merged through a pull request; a project with
+    no main yet uses the safe defaults): *"Yes."*
+38. **A project's status command runs only once a person has trusted it on that machine** (2026-12-10). Asked
+    whether to keep "trust it first" for the command a project names to run at every session start (it is code from
+    the repo; in headless mode Claude Code trusts every folder), with three improvements — trust a project once, not
+    each working copy (so the runner's builders get it); one trust command, no hand-edited file; the guard stops
+    sessions writing the trust list — and Claude's recommendation (yes): *"Yes."* Trusting it trusts the project:
+    its own code decides what the command does.
+39. **In a project with no remote, a session may not commit a change to the harness settings on the branch the rules
+    come from** (2026-12-10). Asked about projects with no remote, where "main" is the local main branch, so a session
+    committing a settings change on main would change its own guard's rules at once. The options were A (the guard
+    refuses such a commit; changing a project's rules stays a person's job, as with a remote) and B (leave it,
+    written down as a known limit), with Claude's recommendation (A). The owner left it to Claude: *"you pick just go
+    ahead and keep going"*. Claude picked A. Built as: the commit is refused when the guard can see it coming, and the
+    settings main has are pinned on the machine, so a change by any other route (a merge, a script) stops the guard
+    until a person confirms the new rules at a terminal. A change that only makes the rules stricter needs no confirmation;
+    the project gaining a remote needs one. It stops careless sessions; it is not a lock (a session set on it runs as the
+    same user and can get round it).
+40. **Who may file build requests: the owner, his teammates, and automation** (2026-12-10). Asked by voice whether
+    only he may file, or anyone holding a token he issues, the owner said: *"Yeah I guess we can support Teams"*, and
+    of programs filing on their own (the night shift, failing checks): *"Yeah I feel like they should be able to file
+    those … The automation is one of the best parts about this orchestrator framework."* He asked whether letting
+    other machines hold tokens is insecure. Claude's proposal, not yet his ruling: every filer — a person or a program —
+    holds its own token, which he issues and can withdraw; the hub records who filed each request; filing only starts
+    a build, and shipping still waits on his "ship it" (DECISIONS: "ship it" is the owner's to say). Job 2c builds it.
+41. **Build sessions run in the permission mode the project's user picks** (2026-12-10). Asked by voice whether runner
+    sessions should run with every permission granted (as the system this generalises did, with the harness guard
+    refusing pushes to main, merges and "ship it") or let each project choose, the owner said: *"Let the user pick what
+    permission they want to run it in."* Built as (Claude's reading, job 2f): a project's runner settings name the
+    mode; there is no silent default — a project that names none is not built until its user picks one.
+42. **The model build sessions use is the project's user's choice too** (2026-12-10). Asked by voice whether each
+    project picks the model or one is set for everything, the owner said: *"Full customizable settings. If they want
+    the builders to build on Sonnet, it builds on Sonnet. If they want Opus, whatever they want."* Built as: `"model"`
+    in the project's `.goblinworks/runner.json`, any model name or alias Claude Code takes; left out, Claude Code's own
+    default.
+43. **Where the runner keeps build logs and worktrees, and their disk budget** (2026-12-10). Claude proposed by voice:
+    a folder per machine, `~/.local/state/goblinworks-runner`; when free disk drops below 20 GB, the oldest finished
+    worktrees are removed first. The owner said: *"Go with your proposal."* (Job 2i builds the clean-up; a worktree with
+    uncommitted changes or unpushed commits is never removed by it — Claude's reading of "finished".)
+44. **The runner is kept alive by a systemd user service on each machine** (2026-12-10). Asked by voice — a systemd
+    user service, as the voice hub runs, or a cron job — the owner said: *"Your recommendation"* (Claude recommended the
+    service: restarted when it crashes or exits on a stall, started at boot). He also said to finish the runner before
+    the app and Dashboard pages: *"Nope just continue on building the runner."*
+45. **One Goblinworks MCP serves every project** (2026-12-10). On Claude's proposal of a questions board per project, the
+    owner said by voice: *"I don't think we need a new MCP for every single project. We just need a Goblin Works MCP that
+    works with all the projects."* Built as (Claude's reading): one MCP server; each tool names its project, or lists across
+    the projects the person belongs to. Each project keeps its own board (its register lives in its own repo). The revised
+    order in GOAL-DEVTEAM is still a proposal.
+46. **The dev team is built in four sections, each usable to build the next** (2026-12-10). After the research into how the
+    earlier system was built (docs/research/DEVTEAM-BACKBONE-2026-12-10.md: docs, the questions register and fail-first tests
+    first, the runner two months later), the owner asked: *"Would you say your build order is optimized for the biggest use
+    cases first? If you had to put it into sections that we had to get these built so that we can start using them to build
+    the rest of it, is that your proposed order?"* Claude said no — that order copied the history — and proposed four
+    sections: (1) the team can build itself: a minimal docs kit, the questions board, the Goblinworks MCP, the board on the
+    phone, the runner ready; (2) safe while it builds itself: the checks kit and the merge queue; (3) steering: goals,
+    milestone gates, Focus, Release; (4) the team improves itself: night shift, critics, proposals, several machines. The
+    owner: *"Approved."* GOAL-DEVTEAM holds the sections; jobs are split from them.
+47. **The hub keeps the dev team's data in a database: for Goblinworks, its own database on the owner's server**
+    (2026-12-10). Claude had recommended keeping the hub's files and not using the server. The owner, by voice: *"There are
+    multiple machines writing to this at the same time: there's the laptop, there's my runner, and I have a shop computer
+    that I'm going to be linking into this … get in there, make yourself up a login just for Goblin Works. Create a Goblin
+    Works database inside of that Mongo cluster and start building collections. Build this the right way so I don't have to
+    build it twice."* He added that the server is his own and that what lives there now will move out of it later. Done
+    2026-12-10: a database user `goblinworks` that can read and write only the `goblinworks` database (tried: it cannot
+    see or read any other), reached over Tailscale; its address in the git-ignored `.env` as `GOBLIN_MONGO_URI`, never in
+    the repo or in chat. How it is built (Claude's reading): machines never get database passwords. Every machine talks to
+    the hub with its own token, and only the hub talks to the database.
+48. **The storage is database-agnostic** (2026-12-10). The owner, by voice: *"When you write the code make it
+    database-agnostic so people can choose to use whatever database they want. If they want to use MySQL or Maria or
+    Postgres, whatever, make it agnostic."* Built as (Claude's proposal): the hub's stores sit on one small storage
+    interface, with an adapter per database. The core never imports a driver; an adapter brings its own.
+49. **The Goblinworks MCP is for AI apps and agents: the Claude app's live conversations, other AI apps, and the dev
+    team's own agents** (2026-12-10). The owner, by voice: *"I'm going to answer questions through another AI, like the
+    Claude app or … whatever, but eventually this will become a solid app. Right now I tried the phone call conversation
+    and it was garbage … that's where I like to answer my question board questions (though sometimes I do answer them in
+    chat as well). The MCP would be of use to you, right, and to any of the other agents that I decide to use."* So it
+    needs a sign-in such apps can use (OAuth, as remote MCP connectors do; Claude's reading) and, for the apps, an address
+    their servers can reach. Where that public address lives is not decided: asked before anything is exposed.
+50. **The MCP's public address is either a server of one's own or none at all; for Goblinworks, Claude chooses**
+    (2026-12-10). The owner, by voice: *"Dealer's choice. Maybe set it up for either/or because whenever we open source it,
+    maybe they don't have a server. Maybe they don't want to pay somewhere to host their own MCP server for their app.
+    Leave the option open because this is open sourced and we want it to be easy for other people to set up. That is a
+    common theme throughout everything that you're planning. You should be thinking about somebody pulling this off of
+    GitHub and using it."* So, as a rule for every piece: set-up for someone who pulls it from GitHub comes first. That
+    means sensible defaults, no paid service needed, and each option said in the docs. Built as (Claude's proposal):
+    the MCP serves from the hub, and a setting picks how apps reach it, either through a server one already has (a
+    reverse proxy with HTTPS) or through a tunnel from the machine itself (such as Tailscale Funnel, free).
+51. **MIT licence; the repository goes public on GitHub; documentation for people using it is kept up to date** (2026-12-10;
+    closes Q1). The owner, by voice: *"we probably need to make sure we have documentation about how to use the app, a
+    proper README, etc., and those need to be kept up to date as we develop. You can also go ahead and take the liberty of
+    creating this with an open-source MIT license, whatever, and making it public on GitHub."* So a job is not done until
+    the docs for its users are up to date. Before publishing (Claude's rule): a scan of every file and the whole history
+    for anything private, and anything found goes to the owner first.
+52. **Builds commit as each project needs, so its deploys accept them** (2026-12-10). The owner, by voice, on using
+    GitHub's no-reply address: *"I think vercel requires my email address signed to merge … if we commit code to a project
+    using vercel it needs that email to build or vercel denys"*, and then *"its not about goblin works being on vercel.
+    its about the projects were build in goblin works that get pushed to vercel"*. So a runner commits in a project with
+    the git identity that project is set up with (its own git config, the owner's email for his own projects), never a Goblinworks
+    default that a host such as Vercel would refuse. Whether Goblinworks' own public history uses the no-reply address
+    is still asked (2026-12-10).
+53. **Going public: clean the files, publish one fresh first commit, and use GitHub's no-reply address for this
+    repository** (2026-12-10). The owner, by voice: *"approved"*, answering Claude's proposal after the privacy scan. The
+    proposal: take the details of his other project and people's names out of the files; drop images that show them;
+    publish one first commit, keeping the full history on BenchGoblin only; author this repository's commits as
+    CritterCodes with GitHub's no-reply address. His other projects keep their own identities (decision 52). Where a
+    quote of his named his other project, the public text puts "[another project]" in its place (Claude's editorial
+    rule). The original wording stays in the private history.
+54. **Creating a repository is a standard operation for a session** (2026-12-10). The owner, by voice, when the guard
+    stopped Claude publishing Goblinworks: *"you need to do it yourself. goblin works creating repos is a standard
+    operation"*. Then, to Claude's proposal, *"do it"*. The proposal: a session may push `main` only to a remote that has
+    no branches at all (a brand-new, empty repository; nothing can be overwritten), and adding a remote needs no
+    confirmation at a terminal when the rules it would read are the same as those pinned on the machine (or stricter:
+    the pin stays as a floor, and a remote's rules looser than it need a person). Built after a review found holes in the
+    first version: only a plain `git push <remote> <spec>` with no force, the remote's one address asked. Pushing to a
+    main that exists, merging, and changing the rules stay as they were.

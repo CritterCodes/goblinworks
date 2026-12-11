@@ -1,0 +1,247 @@
+// Job 2c: the hub's request API — who may do what (DECISIONS 40), and how it answers.
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequestsApi } from '../src/api.mjs'
+import { TokenBook, hubSecret, sessionToken, checkSessionToken } from '../src/tokens.mjs'
+import { RequestStore, RequestError } from '../src/store.mjs'
+
+const DIR = mkdtempSync(join(tmpdir(), 'gw-api-'))
+after(() => rmSync(DIR, { recursive: true, force: true }))
+const OWNER = 'o'.repeat(20) + 'wner-token-for-tests-0123456789'
+const REPORT = fileURLToPath(new URL('../bin/report.mjs', import.meta.url))
+
+async function hub({ projects = ['demo', 'other'], storeFor = null, now } = {}) {
+  const dir = mkdtempSync(join(DIR, 'h-'))
+  const book = new TokenBook({ file: join(dir, 'tokens.json') })
+  const secret = hubSecret(join(dir, 'secret'))
+  const stores = new Map()
+  const open = storeFor ?? ((p) => {
+    if (!projects.includes(p)) return null
+    if (!stores.has(p)) stores.set(p, new RequestStore({ file: join(dir, p, 'requests.json') }))
+    return stores.get(p)
+  })
+  const handle = createRequestsApi({ book, storeFor: open, owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}) })
+  const server = createServer(async (req, res) => { if (!(await handle(req, res, new URL(req.url, 'http://x')))) { res.writeHead(418); res.end() } })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const call = async (method, path, token, body, headers = {}) => {
+    const r = await fetch(`${base}${path}`, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body) })
+    return { status: r.status, body: await r.json().catch(() => null) }
+  }
+  return { book, secret, base, call, dir, stores, close: () => { server.close(); for (const s of stores.values()) s.close() } }
+}
+
+test('nobody without a token; a withdrawn or unknown token refused; a token kept to its projects', async (t) => {
+  const h = await hub(); t.after(h.close)
+  assert.equal((await h.call('GET', '/projects/demo/requests')).status, 401)
+  assert.equal((await h.call('GET', '/projects/demo/requests', 'gw_000000000000_' + 'a'.repeat(32))).status, 401)
+  const { token } = h.book.issue({ name: 'night shift', role: 'filer', projects: ['demo'] })
+  assert.equal((await h.call('GET', '/projects/demo/requests', token)).status, 200)
+  assert.equal((await h.call('GET', '/projects/other/requests', token)).status, 403)
+  h.book.revoke('night shift')
+  assert.equal((await h.call('GET', '/projects/demo/requests', token)).status, 401)
+  assert.equal((await h.call('GET', '/projects/nope/requests', OWNER)).status, 404)
+  assert.equal((await h.call('GET', '/projects/Bad..Name/requests', OWNER)).status, 404)
+  assert.equal((await h.call('GET', '/elsewhere', OWNER)).status, 418) // not the API's: left to the hub
+  assert.equal(statSync(join(h.dir, 'tokens.json')).mode & 0o077, 0) // only the hashes, and private
+})
+
+test('filing: the owner as anyone he says, a filer only as itself; a runner or a session does not file', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const filer = h.book.issue({ name: 'Sam', role: 'filer' }).token
+  const runner = h.book.issue({ name: 'bench runner', role: 'runner', machine: 'bench' }).token
+  const a = await h.call('POST', '/projects/demo/requests', OWNER, { words: 'Add a dark mode', via: 'voice' })
+  assert.equal(a.status, 201); assert.equal(a.body.request.byName, 'The owner'); assert.equal(a.body.request.via, 'voice')
+  const b = await h.call('POST', '/projects/demo/requests', filer, { words: 'Fix the login page', byName: 'The owner' })
+  assert.equal(b.status, 201); assert.equal(b.body.request.byName, 'Sam')
+  assert.equal((await h.call('POST', '/projects/demo/requests', runner, { words: 'x' })).status, 403)
+  assert.equal((await h.call('POST', '/projects/demo/requests', OWNER, { words: '  ' })).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/requests', OWNER, '[1]')).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/requests', OWNER, '{oops')).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/requests', OWNER, { words: 'x'.repeat(70 * 1024) })).status, 413)
+  const list = await h.call('GET', '/projects/demo/requests', filer)
+  assert.deepEqual(list.body.requests.map((r) => r.n), [2, 1])
+})
+
+test('a claim: only a runner, only as its own machine; the one that lost gets 409; its session reports on its request only', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const one = h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' }).token
+  const two = h.book.issue({ name: 'r2', role: 'runner', machine: 'laptop' }).token
+  const filer = h.book.issue({ name: 'Sam', role: 'filer' }).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'first' })
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'second' })
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/claim', filer)).status, 403)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/claim', one, { machine: 'laptop' })).status, 403)
+  const [x, y] = await Promise.all([h.call('POST', '/projects/demo/requests/1/claim', one), h.call('POST', '/projects/demo/requests/1/claim', two)])
+  assert.deepEqual([x.status, y.status].sort(), [200, 409])
+  const won = x.status === 200 ? x : y
+  assert.match(won.body.request.updates.at(-1).words, /runner on (bench|laptop)/)
+  const st = won.body.sessionToken
+  assert.deepEqual({ ...checkSessionToken(h.secret, st), by: undefined }, { project: 'demo', id: won.body.request.id, k: 1, by: undefined })
+  const second = (await h.call('GET', '/projects/demo/requests/2', OWNER)).body.request
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/report', st, { state: 'working', words: 'tests first' })).status, 200)
+  assert.equal((await h.call('POST', `/projects/demo/requests/${second.id}/report`, st, { state: 'working', words: 'not mine' })).status, 403)
+  assert.equal((await h.call('GET', `/projects/demo/requests/${second.id}`, st)).status, 403)
+  assert.equal((await h.call('GET', '/projects/demo/requests', st)).status, 403)
+  assert.equal((await h.call('POST', '/projects/other/requests/1/report', st, { state: 'working', words: 'x' })).status, 403) // another project's
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/report', st, { state: 'shipped', words: 'x', commit: 'abc1234' })).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/report', sessionToken('f'.repeat(64), { project: 'demo', id: won.body.request.id, k: 1, by: '0'.repeat(12) }), { state: 'working', words: 'x' })).status, 401) // another hub's
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', st)).status, 403)
+})
+
+test('ship it is the owner\'s alone; a filer withdraws only its own', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const runner = h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' }).token
+  const sam = h.book.issue({ name: 'Sam', role: 'filer' }).token
+  const kim = h.book.issue({ name: 'Kim', role: 'filer' }).token
+  await h.call('POST', '/projects/demo/requests', sam, { words: 'one' })
+  await h.call('POST', '/projects/demo/requests', sam, { words: 'two' })
+  const { sessionToken: st } = (await h.call('POST', '/projects/demo/requests/1/claim', runner)).body
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/report', st, { state: 'ready', words: 'done', commit: 'abc1234' })).status, 200)
+  for (const tok of [sam, runner, st]) assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', tok)).status, 403)
+  const shipped = await h.call('POST', '/projects/demo/requests/1/ship', OWNER)
+  assert.equal(shipped.status, 200); assert.equal(shipped.body.request.state, 'shipping'); assert.equal(shipped.body.request.shipBy, 'The owner')
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER)).status, 409)
+  assert.equal((await h.call('POST', '/projects/demo/requests/2/withdraw', kim)).status, 403)
+  const w = await h.call('POST', '/projects/demo/requests/2/withdraw', sam, { words: 'not needed' })
+  assert.equal(w.status, 200); assert.equal(w.body.request.withdrawnBy, 'Sam')
+  assert.equal((await h.call('POST', '/projects/demo/requests/99/withdraw', OWNER)).status, 404)
+  assert.equal((await h.call('POST', '/projects/demo/requests/abc/withdraw', OWNER)).status, 400)
+})
+
+test('a report sent again with the same x-report-id is saved once; a new id is a new report', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const runner = h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' }).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'one' })
+  const { sessionToken: st } = (await h.call('POST', '/projects/demo/requests/1/claim', runner)).body
+  const send = (id) => h.call('POST', '/projects/demo/requests/1/report', st, { state: 'working', words: 'halfway' }, { 'x-report-id': id })
+  const a = await send('aaaaaaaaaaaaaaaa'), b = await send('aaaaaaaaaaaaaaaa'), c = await send('bbbbbbbbbbbbbbbb')
+  assert.deepEqual([a.status, b.status, c.status], [200, 200, 200])
+  assert.equal(b.body.request.id, a.body.request.id)
+  const r = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(r.updates.filter((u) => u.words === 'halfway').length, 2)
+})
+
+test('the runner\'s moves are the runner\'s; a store that cannot serve answers 503', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const runner = h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' }).token
+  const sam = h.book.issue({ name: 'Sam', role: 'filer' }).token
+  assert.equal((await h.call('POST', '/projects/demo/runner/tidy', sam, {})).status, 403)
+  assert.deepEqual((await h.call('POST', '/projects/demo/runner/tidy', runner, {})).body, { done: [] })
+  assert.equal((await h.call('POST', '/projects/demo/runner/close-finished', runner, {})).status, 400)
+  assert.deepEqual((await h.call('POST', '/projects/demo/runner/close-finished', runner, { pulled: { ids: [], ns: [] } })).body, { closed: [] })
+  assert.equal((await h.call('GET', '/projects/demo/requests/queue', sam)).status, 403)
+  assert.equal((await h.call('GET', '/projects/demo/requests/queue', runner)).status, 200)
+  const locked = await hub({ storeFor: () => { throw new RequestError('locked', 'Another process has it open.') } }); t.after(locked.close)
+  assert.equal((await locked.call('GET', '/projects/demo/requests', OWNER)).status, 503)
+  writeFileSync(join(h.dir, 'tokens.json'), '{not json') // a token book a person broke: nothing accepted, said plainly
+  const r = await h.call('GET', '/projects/demo/requests', runner)
+  assert.equal(r.status, 503); assert.match(r.body.error, /broken/)
+  assert.equal((await h.call('GET', '/projects/demo/requests', OWNER)).status, 200) // the owner still gets in
+})
+
+test('a filer files thirty an hour; then it waits', async (t) => {
+  let clock = 1_000_000
+  const h = await hub({ now: () => clock }); t.after(h.close)
+  const bot = h.book.issue({ name: 'bot', role: 'filer' }).token
+  for (let i = 0; i < 30; i++) assert.equal((await h.call('POST', '/projects/demo/requests', bot, { words: `job ${i}` })).status, 201)
+  assert.equal((await h.call('POST', '/projects/demo/requests', bot, { words: 'one more' })).status, 429)
+  assert.equal((await h.call('POST', '/projects/demo/requests', OWNER, { words: 'the owner is not held' })).status, 201)
+  clock += 3_600_001
+  assert.equal((await h.call('POST', '/projects/demo/requests', bot, { words: 'an hour on' })).status, 201)
+})
+
+test('the report command, end to end, with the token the claim gave', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const runner = h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' }).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'one' })
+  const { request, sessionToken: st } = (await h.call('POST', '/projects/demo/requests/1/claim', runner)).body
+  const env = { ...process.env, GOBLIN_HUB_URL: `${h.base}/projects/demo`, GOBLIN_HUB_TOKEN: st, GOBLIN_REQUEST_ID: request.id }
+  const code = await new Promise((r) => spawn(process.execPath, [REPORT, request.id, 'ready', 'Done; pull request #4', 'abc1234'], { env, stdio: 'ignore' }).on('close', r))
+  assert.equal(code, 0)
+  const after = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(after.state, 'ready'); assert.equal(after.commit, 'abc1234')
+})
+
+test('tokens: issued once, kept as hashes, names unique among the live ones', () => {
+  const dir = mkdtempSync(join(DIR, 'b-'))
+  const book = new TokenBook({ file: join(dir, 'tokens.json') })
+  const { token, entry } = book.issue({ name: 'Sam', role: 'filer' })
+  assert.match(token, /^gw_[0-9a-f]{12}_[\w-]{32}$/); assert.equal(entry.hash, undefined)
+  assert.equal(new TokenBook({ file: join(dir, 'tokens.json') }).check(token).name, 'Sam') // another reader (the hub) sees it
+  assert.throws(() => book.issue({ name: 'sam', role: 'filer' }), /already/)
+  assert.throws(() => book.issue({ name: 'r', role: 'runner' }), /machine/)
+  assert.throws(() => book.issue({ name: 'f', role: 'filer', machine: 'x' }), /Only a runner/)
+  assert.throws(() => book.issue({ name: 'x', role: 'owner' }), /role/)
+  assert.throws(() => book.issue({ name: '../x', role: 'filer' }), /name/)
+  book.revoke('Sam')
+  assert.equal(book.check(token), null)
+  assert.equal(book.issue({ name: 'Sam', role: 'filer' }).entry.name, 'Sam') // a new one, after the old was withdrawn
+  assert.equal(hubSecret(join(dir, 's')), hubSecret(join(dir, 's')))
+})
+
+test('review 1: a session token lasts as long as its claim and its runner; a runner keeps to its own machine\'s claims', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const a = h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' }).token
+  const b = h.book.issue({ name: 'rb', role: 'runner', machine: 'laptop' }).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'one' })
+  const first = (await h.call('POST', '/projects/demo/requests/1/claim', a)).body.sessionToken
+  // another machine's runner leaves it alone
+  for (const [path, body] of [['report', { state: 'blocked', words: 'x' }], ['refile', { words: 'x' }], ['move-on', { pull: 3, commit: 'abc1234' }]])
+    assert.equal((await h.call('POST', `/projects/demo/requests/1/${path}`, b, body)).status, 403, path)
+  // handed back and claimed again: the first session's token is over
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/report', a, { state: 'blocked', words: 'stuck', stop: { for: 'runner', why: 'ended' } })).status, 200)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/refile', a, { words: 'again' })).status, 200)
+  const second = (await h.call('POST', '/projects/demo/requests/1/claim', b)).body.sessionToken
+  assert.notEqual(second, first)
+  const late = await h.call('POST', '/projects/demo/requests/1/report', first, { state: 'ready', words: 'x', commit: 'deadbeef' })
+  assert.equal(late.status, 401); assert.match(late.body.error, /claim is over/)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/report', second, { state: 'working', words: 'ok' })).status, 200)
+  // its runner withdrawn: the session stops too
+  h.book.revoke('rb')
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/report', second, { state: 'working', words: 'x' })).status, 401)
+  // the owner's via cannot name a token
+  assert.equal((await h.call('POST', '/projects/demo/requests', OWNER, { words: 'x', via: 'token:0123456789ab' })).status, 400)
+})
+
+test('review 1: the same x-report-id with other words is a new report', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const runner = h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' }).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'one' })
+  const { sessionToken: st } = (await h.call('POST', '/projects/demo/requests/1/claim', runner)).body
+  const id = { 'x-report-id': 'cccccccccccccccc' }
+  await h.call('POST', '/projects/demo/requests/1/report', st, { state: 'blocked', words: 'which tab?' }, id)
+  const w = await h.call('POST', '/projects/demo/requests/1/report', st, { state: 'working', words: 'answered' }, id)
+  assert.equal(w.body.request.state, 'working')
+})
+
+test('review 1: a bad secret file is said, not looped on; two changes to the book at once both stay', async () => {
+  const dir = mkdtempSync(join(DIR, 's-'))
+  writeFileSync(join(dir, 'secret'), '')
+  assert.throws(() => hubSecret(join(dir, 'secret')), /not the hub's secret/)
+  const file = join(dir, 'tokens.json')
+  const kids = Array.from({ length: 6 }, (_, i) => new Promise((r) => spawn(process.execPath, ['--input-type=module', '-e', `import { TokenBook } from ${JSON.stringify(new URL('../src/tokens.mjs', import.meta.url).href)}; new TokenBook({ file: ${JSON.stringify(file)} }).issue({ name: 'p${i}', role: 'filer' })`], { stdio: 'inherit' }).on('close', r)))
+  assert.deepEqual(await Promise.all(kids), [0, 0, 0, 0, 0, 0])
+  assert.equal(new TokenBook({ file }).list().length, 6)
+})
+
+test('review 2: a withdrawn runner\'s claim is anyone\'s to clear; reading is any runner\'s; a slow or huge body is answered', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const a = h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' }).token
+  const b = h.book.issue({ name: 'rb', role: 'runner', machine: 'laptop' }).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'one' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  assert.equal((await h.call('GET', '/projects/demo/requests/1', b)).status, 200)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/report', b, { state: 'blocked', words: 'x' })).status, 403)
+  h.book.revoke('ra')
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/report', b, { state: 'blocked', words: 'its runner was withdrawn', stop: { for: 'runner', why: 'ended' } })).status, 200)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/refile', b, { words: 'again' })).status, 200)
+  const big = await fetch(`${h.base}/projects/demo/requests`, { method: 'POST', headers: { authorization: `Bearer ${OWNER}` }, body: 'x'.repeat(2 * 1024 * 1024) }).then((r) => r.status, (e) => e.cause?.code ?? 'cut')
+  assert.equal(big, 413)
+})

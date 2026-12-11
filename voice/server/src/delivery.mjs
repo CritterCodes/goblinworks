@@ -1,0 +1,40 @@
+// How the owner's words reach the live Claude Code session. Two ways:
+//  - "channel": an MCP channel notification (Claude Code's research-preview channels). Cleanest, but on a
+//    claude.ai Team/Enterprise plan an admin must set channelsEnabled: true in managed settings first.
+//  - "tmux": typed into the session's tmux pane, one line, then Enter. Works everywhere; the session sees it
+//    as typed input (if a turn is running, Claude Code queues it). Don't type in the session at the same time.
+import { execFile } from 'node:child_process'
+
+export const DELIVERY_MODES = ['tmux', 'channel']
+
+/** One safe line for typing into the session. */
+export function typedLine({ id, text }) {
+  const clean = String(text).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return `[goblin-voice message_id=${id}] ${clean}`
+}
+
+const run = (bin, args) => new Promise((resolve, reject) =>
+  execFile(bin, args, { timeout: 5000 }, (err, _out, stderr) => err ? reject(new Error(stderr || err.message)) : resolve()))
+
+export function tmuxDelivery({ tmuxBin = 'tmux', target, exec = run, enterDelayMs = 400, log = () => {} }) {
+  if (!target) throw new Error('tmux delivery needs the tmux session name')
+  // Exactly this session: tmux falls back to a prefix match (gv-goblinworks would find gv-goblinworks-2).
+  const pane = target.startsWith('=') ? target : `=${target}:`
+  let chain = Promise.resolve()
+  return msg => {
+    // One at a time, so two quick messages never interleave.
+    chain = chain.then(async () => {
+      await exec(tmuxBin, ['send-keys', '-t', pane, '-l', '--', typedLine(msg)])
+      await new Promise(r => setTimeout(r, enterDelayMs))
+      await exec(tmuxBin, ['send-keys', '-t', pane, 'Enter'])
+    }).catch(e => log(`could not type into tmux session ${target}: ${e.message}`))
+    return chain
+  }
+}
+
+export function channelDelivery({ mcp, log = () => {} }) {
+  return ({ id, text, files }) => mcp.notification({
+    method: 'notifications/claude/channel',
+    params: { content: text, meta: { message_id: id, source: 'phone', ts: new Date().toISOString(), ...(files?.length ? { file_path: files[0] } : {}) } },
+  }).catch(e => log(`could not deliver to the session: ${e.message}`))
+}

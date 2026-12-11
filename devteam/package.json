@@ -1,0 +1,17 @@
+{
+  "name": "goblinworks-devteam",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Goblinworks dev team: requests, the questions board, the runner. Storage adapters bring their own drivers.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "optionalDependencies": {
+    "mongodb": "^6.21.0"
+  }
+}

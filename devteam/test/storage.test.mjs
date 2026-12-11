@@ -1,0 +1,152 @@
+// S1f (DECISIONS 47–48): the storage contract every adapter keeps. The same tests run on each adapter: memory and files
+// always; MongoDB when GOBLIN_MONGO_TEST_URI names a database to test in (each run uses its own collections and drops them).
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { openStorage, StorageError, mutate } from '../src/storage/index.mjs'
+
+const TOP = mkdtempSync(join(tmpdir(), 'gw-storage-'))
+after(() => rmSync(TOP, { recursive: true, force: true }))
+let n = 0
+const KINDS = [
+  ['memory', () => ({ kind: 'memory' })],
+  ['files', () => ({ kind: 'files', dir: join(TOP, `f${n++}`) })],
+]
+// a database to test in: GOBLIN_MONGO_TEST_URI, or GOBLIN_MONGO_URI read from the .env file GOBLIN_TEST_ENV_FILE names (read
+// in code, never through a shell)
+const mongoUri = process.env.GOBLIN_MONGO_TEST_URI || (process.env.GOBLIN_TEST_ENV_FILE
+  ? readFileSync(process.env.GOBLIN_TEST_ENV_FILE, 'utf8').split('\n').find((l) => l.startsWith('GOBLIN_MONGO_URI='))?.slice('GOBLIN_MONGO_URI='.length).trim() : null)
+if (mongoUri) process.env.GOBLIN_MONGO_TEST_URI = mongoUri
+if (process.env.GOBLIN_MONGO_TEST_URI) KINDS.push(['mongo', () => ({ kind: 'mongo', uri: process.env.GOBLIN_MONGO_TEST_URI, prefix: `test_${randomBytes(4).toString('hex')}_` })])
+
+for (const [kind, settings] of KINDS) {
+  const open = async () => { const s = await openStorage(settings()); return s }
+
+  test(`${kind}: insert and get; a second insert of the same id is a duplicate; documents come back as copies`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    const c = s.collection('things')
+    const d = await c.insert({ id: 'a1', name: 'first', tags: ['x'], nested: { k: 1 } })
+    assert.equal(d.v, 1); assert.equal(d.id, 'a1')
+    assert.deepEqual(await c.get('a1'), { id: 'a1', v: 1, name: 'first', tags: ['x'], nested: { k: 1 } })
+    await assert.rejects(c.insert({ id: 'a1', name: 'again' }), (e) => e instanceof StorageError && e.code === 'duplicate')
+    assert.equal(await c.get('nope'), null)
+    const got = await c.get('a1'); got.name = 'changed in memory'
+    assert.equal((await c.get('a1')).name, 'first')
+  })
+
+  test(`${kind}: update is compare-and-set on the version; a stale version changes nothing`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    const c = s.collection('things')
+    await c.insert({ id: 'a', n: 1 })
+    const u = await c.update('a', 1, { id: 'a', n: 2 })
+    assert.equal(u.v, 2); assert.equal(u.n, 2)
+    assert.equal(await c.update('a', 1, { id: 'a', n: 99 }), null)
+    assert.equal((await c.get('a')).n, 2)
+    assert.equal(await c.update('missing', 1, { id: 'missing' }), null)
+    await assert.rejects(c.update('a', 2, { id: 'b', n: 3 }), (e) => e.code === 'invalid')   // the id never changes
+  })
+
+  test(`${kind}: find by equality and lists of values, sorted, limited`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    const c = s.collection('reqs')
+    for (const [id, state, at] of [['r1', 'filed', 3], ['r2', 'working', 1], ['r3', 'filed', 2], ['r4', 'shipped', 4]]) await c.insert({ id, state, at, project: 'demo' })
+    await c.insert({ id: 'x1', state: 'filed', at: 0, project: 'other' })
+    assert.deepEqual((await c.find({ where: { project: 'demo', state: 'filed' }, sort: [['at', 1]] })).map((d) => d.id), ['r3', 'r1'])
+    assert.deepEqual((await c.find({ where: { project: 'demo', state: { in: ['filed', 'working'] } }, sort: [['at', -1]], limit: 2 })).map((d) => d.id), ['r1', 'r3'])
+    assert.equal((await c.find({})).length, 5)
+    assert.deepEqual(await c.find({ where: { state: 'gone' } }), [])
+    await assert.rejects(c.find({ where: { 'nested.k': 1 } }), (e) => e.code === 'invalid')
+  })
+
+  test(`${kind}: remove on the version`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    const c = s.collection('things')
+    await c.insert({ id: 'a' })
+    assert.equal(await c.remove('a', 2), false)
+    assert.equal(await c.remove('a', 1), true)
+    assert.equal(await c.get('a'), null)
+  })
+
+  test(`${kind}: counters count up once each, even when asked at once`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    const got = await Promise.all(Array.from({ length: 20 }, () => s.next('requests:demo')))
+    assert.deepEqual(got.sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => i + 1))
+    assert.equal(await s.next('requests:other'), 1)
+  })
+
+  test(`${kind}: mutate retries a lost race; twenty changes at once all land`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    const c = s.collection('counts')
+    await c.insert({ id: 'k', n: 0, seen: [] })
+    await Promise.all(Array.from({ length: 20 }, (_, i) => mutate(c, 'k', (d) => ({ ...d, n: d.n + 1, seen: [...d.seen, i] }))))
+    const d = await c.get('k')
+    assert.equal(d.n, 20); assert.equal(d.seen.length, 20)
+    assert.equal(await mutate(c, 'none', (d) => d), null)
+    await assert.rejects(mutate(c, 'k', () => { throw new StorageError('invalid', 'no') }), (e) => e.code === 'invalid')
+    assert.equal((await c.get('k')).n, 20)                                      // a change that threw wrote nothing
+  })
+
+  test(`${kind}: names and documents are checked`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    assert.throws(() => s.collection('bad name!'), (e) => e.code === 'invalid')
+    const c = s.collection('things')
+    await assert.rejects(c.insert({ name: 'no id' }), (e) => e.code === 'invalid')
+    await assert.rejects(c.insert({ id: 'a', v: 5 }), (e) => e.code === 'invalid')
+    await assert.rejects(c.insert({ id: 'a', $bad: 1 }), (e) => e.code === 'invalid')
+    await assert.rejects(c.insert({ id: 'a', when: new Date() }), (e) => e.code === 'invalid')   // plain JSON only, the same in every database
+  })
+}
+
+test('files: private files, written whole; a broken file is said, never read as empty; one hub at a time', async () => {
+  const dir = join(TOP, `f${n++}`)
+  const s = await openStorage({ kind: 'files', dir })
+  await s.collection('things').insert({ id: 'a' })
+  assert.equal(statSync(join(dir, 'things.json')).mode & 0o077, 0)
+  await assert.rejects(openStorage({ kind: 'files', dir }), (e) => e.code === 'locked')
+  await s.close()
+  writeFileSync(join(dir, 'things.json'), '{"broken')
+  const t = await openStorage({ kind: 'files', dir })
+  await assert.rejects(t.collection('things').get('a'), (e) => e.code === 'broken')
+  await t.close()
+})
+
+test('settings: an unknown kind, or mongo without its address, is refused with the reason', async () => {
+  await assert.rejects(openStorage({ kind: 'oracle' }), /kind: memory, files or mongo/)
+  await assert.rejects(openStorage({ kind: 'mongo' }), /needs its address/)
+  await assert.rejects(openStorage({ kind: 'files' }), /needs a folder/)
+})
+
+for (const [kind, settings] of KINDS) {
+  test(`${kind} (review 2): null matches a missing field; mixed types sort as MongoDB does; NUL keys and odd counter names refused`, async (t) => {
+    const s = await openStorage(settings()); t.after(() => s.close({ drop: true }))
+    const c = s.collection('mixed')
+    await c.insert({ id: 'has_null', f: null, k: null }); await c.insert({ id: 'missing_f', k: 1 })
+    assert.deepEqual((await c.find({ where: { f: null }, sort: [['id', 1]] })).map((d) => d.id), ['has_null', 'missing_f'])
+    for (const [id, k] of [['s', 'b'], ['t', 'c'], ['n', 1], ['n2', 2], ['b', true]]) await c.insert({ id: `x_${id}`, k })
+    assert.deepEqual((await c.find({ where: { id: { in: ['x_s', 'x_t', 'x_n', 'x_n2', 'x_b'] } }, sort: [['k', 1]] })).map((d) => d.id), ['x_n', 'x_n2', 'x_s', 'x_t', 'x_b'])
+    await assert.rejects(c.insert({ id: 'z', ['a\u0000b']: 1 }), (e) => e.code === 'invalid')
+    await assert.rejects(s.next('answers:a/b'), (e) => e.code === 'invalid')
+  })
+}
+
+test('files (review 3): writes at once while the disk refuses them leave nothing behind', async () => {
+  if (process.getuid?.() === 0) return
+  const { chmodSync } = await import('node:fs')
+  const dir = join(TOP, `f${n++}`)
+  const s = await openStorage({ kind: 'files', dir }); const c = s.collection('things')
+  await c.insert({ id: 'seed' })
+  chmodSync(dir, 0o500)
+  try { await Promise.allSettled([c.insert({ id: 'A' }), c.insert({ id: 'B' })]) } finally { chmodSync(dir, 0o700) }
+  await c.insert({ id: 'C' })
+  assert.deepEqual((await c.find({ sort: [['id', 1]] })).map((d) => d.id), ['C', 'seed'])
+  await s.close()
+})
+
+test('review 4: a storage that cannot even open says so as a StorageError', async () => {
+  const file = join(TOP, `plainfile${n++}`); writeFileSync(file, 'x')
+  await assert.rejects(openStorage({ kind: 'files', dir: join(file, 'store') }), (e) => e instanceof StorageError && e.code === 'broken')
+  await assert.rejects(openStorage({ kind: 'mongo', uri: 'not-a-mongo-address' }), (e) => e instanceof StorageError && e.code === 'down')
+})

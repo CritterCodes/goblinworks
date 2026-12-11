@@ -1,0 +1,54 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { historyFrom } from '../src/history.mjs'
+
+const user = (content, extra = {}) => ({ type: 'user', timestamp: '2026-12-09T20:00:00Z', message: { role: 'user', content }, ...extra })
+const said = (text) => ({ type: 'assistant', timestamp: '2026-12-09T20:00:05Z', message: { content: [{ type: 'text', text }] } })
+const tool = (name) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input: {} }] } })
+const result = () => ({ type: 'user', message: { content: [{ type: 'tool_result', content: 'ok' }] } })
+
+test('a turn: what the owner said, then Claude\'s words joined (tool calls and results left out)', () => {
+  const items = historyFrom([user('run the tests'), said('Running them.'), tool('Bash'), result(), said('All 22 pass.')])
+  assert.deepEqual(items.map(i => [i.role, i.text]), [['you', 'run the tests'], ['claude', 'Running them.\n\nAll 22 pass.']])
+})
+
+test('voice messages lose their wrapping; the reply tool\'s words count as Claude\'s', () => {
+  const items = historyFrom([
+    user('<channel source="goblin-voice" message_id="p-1" source="phone" ts="x">\nwhat is the status\n</channel>', { isMeta: true, origin: { kind: 'channel' } }),
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__goblin-voice__reply', input: { speak: 'All green.', text: 'All green. 214 tests pass.' } }] } },
+    result(),
+    user('[goblin-voice message_id=p-2] and the deploy'),
+    said('Deploy is live.'),
+  ])
+  assert.deepEqual(items.map(i => [i.role, i.text, i.via]), [
+    ['you', 'what is the status', 'voice'], ['claude', 'All green. 214 tests pass.', undefined],
+    ['you', 'and the deploy', 'voice'], ['claude', 'Deploy is live.', undefined],
+  ])
+})
+
+test('meta rows, commands and reminders are not shown; a continuation summary is marked', () => {
+  const items = historyFrom([
+    user('<command-name>/compact</command-name>', { isMeta: true }),
+    user('<system-reminder>x</system-reminder>', { isMeta: true }),
+    user('This session is being continued from a previous conversation that ran out of context. Summary: …'),
+    said('Picking up where we left off.'),
+  ])
+  assert.deepEqual(items.map(i => [i.role, i.kind]), [['note', 'continued'], ['claude', undefined]])
+})
+
+test('only the last N items are kept', () => {
+  const rows = []
+  for (let i = 0; i < 10; i++) rows.push(user(`q${i}`), said(`a${i}`))
+  const items = historyFrom(rows, 4)
+  assert.deepEqual(items.map(i => i.text), ['q8', 'a8', 'q9', 'a9'])
+})
+
+test('pictures sent through Goblinworks come back as addresses; pictures pasted elsewhere are counted', () => {
+  const items = historyFrom([
+    user('<channel source="goblin-voice" message_id="p-1">\nwhat is this\n\n[Images attached — open them with the Read tool: /st/uploads/demo/1-0.jpg]\n</channel>', { isMeta: true, origin: { kind: 'channel' } }),
+    said('A ring.'),
+    user([{ type: 'image', source: {} }, { type: 'text', text: 'and this one' }]),
+  ], 60, p => p.startsWith('/st/uploads/') ? '/upload/' + p.slice('/st/uploads/'.length) : null)
+  assert.deepEqual(items[0], { role: 'you', text: 'what is this', ts: '2026-12-09T20:00:00Z', via: 'voice', images: ['/upload/demo/1-0.jpg'] })
+  assert.deepEqual([items[2].text, items[2].pasted], ['and this one', 1])
+})

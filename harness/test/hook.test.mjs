@@ -1,0 +1,593 @@
+// The guard hook end to end: Claude Code's PreToolUse input on stdin, a real git repo, the exit code and message.
+// Exit 2 refuses (stderr goes to the session); 0 lets the command run. Anything that goes wrong refuses.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, dirname, basename } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'guard.mjs')
+const CONFIRM = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'confirm-rules.mjs')
+const PINS = join(mkdtempSync(join(tmpdir(), 'pins-')), 'rules-pins.json')
+const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+function repo(branch = 'work/x', settings) {
+  const d = mkdtempSync(join(tmpdir(), 'hook-'))
+  git(d, 'init', '-q', '-b', 'main'); git(d, 'config', 'user.email', 't@t'); git(d, 'config', 'user.name', 't')
+  writeFileSync(join(d, 'gen.json'), '{"v":1}\n'); writeFileSync(join(d, 'a.txt'), 'a\n')
+  if (settings !== undefined) { mkdirSync(join(d, '.goblinworks')); writeFileSync(join(d, '.goblinworks', 'harness.json'), settings) }
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'start')
+  if (branch !== 'main') git(d, 'checkout', '-qb', branch)
+  return d
+}
+const run = (input, env = {}) => {
+  const r = spawnSync(process.execPath, [BIN], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: { ...process.env, GOBLIN_HARNESS_PIN_FILE: PINS, ...env }, timeout: 20000 })
+  return { code: r.status, err: r.stderr, out: r.stdout }
+}
+const bash = (cwd, command) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd })
+
+test('a push to main is refused with the reason; ordinary commands run', () => {
+  const d = repo()
+  const r = run(bash(d, 'git push origin main'))
+  assert.equal(r.code, 2); assert.match(r.err, /never pushes to main/)
+  assert.equal(run(bash(d, 'git status && npm test')).code, 0)
+  assert.equal(run(bash(d, 'git push -u origin HEAD')).code, 0)
+})
+
+test('the branch comes from the repo: a bare push from main is refused', () => {
+  const d = repo('main')
+  assert.equal(run(bash(d, 'git push')).code, 2)
+  assert.equal(run(bash(d, 'git push -u origin HEAD:work/y')).code, 0)
+})
+
+test('other tools are not its business', () => {
+  assert.equal(run({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: '/x' }, cwd: '/' }).code, 0)
+})
+
+test('the project\'s settings are used; a broken settings file refuses, saying why', () => {
+  const d = repo('work/x', '{"protectedBranches":["main","staging"]}')
+  assert.equal(run(bash(d, 'git push origin staging')).code, 2)
+  const b = repo('work/x', '{"protectedBranches":"main"}')
+  const r = run(bash(b, 'git status'))
+  assert.equal(r.code, 2); assert.match(r.err, /harness\.json.*protectedBranches/)
+})
+
+test('settings are read from the repo root, from a subfolder too', () => {
+  const d = repo('work/x', '{"protectedBranches":["main","staging"]}')
+  mkdirSync(join(d, 'sub'))
+  assert.equal(run(bash(join(d, 'sub'), 'git push origin staging')).code, 2)
+})
+
+test('outside a git repo: explicit pushes to main still refused, nothing else', () => {
+  const d = mkdtempSync(join(tmpdir(), 'plain-'))
+  assert.equal(run(bash(d, 'git push origin main')).code, 2)
+  assert.equal(run(bash(d, 'ls -la')).code, 0)
+})
+
+test('input it cannot read refuses, saying why', () => {
+  for (const bad of ['not json', '', '{"tool_name":"Bash","tool_input":{"command":5}}']) {
+    const r = run(bad)
+    assert.equal(r.code, 2, bad); assert.match(r.err, /guard/i, bad)
+  }
+})
+
+test('body files are read from the session\'s folder', () => {
+  const d = repo()
+  writeFileSync(join(d, 'msg.md'), 'All green.\n\nShip it')
+  assert.equal(run(bash(d, 'gh pr comment 4 --body-file msg.md')).code, 2)
+  assert.equal(run(bash(d, 'gh pr comment 4 --body-file missing.md')).code, 0)
+})
+
+test('a commit leaves the queue\'s files out: put back as HEAD has them, said on stderr, the commit runs', () => {
+  const d = repo('work/x', '{"leaveOut":["gen.json"]}')
+  writeFileSync(join(d, 'gen.json'), '{"v":2}\n'); writeFileSync(join(d, 'a.txt'), 'b\n')
+  git(d, 'add', 'gen.json')                                                         // staged too
+  const r = run(bash(d, 'git add -A && git commit -m x'))
+  assert.equal(r.code, 0)
+  const said = JSON.parse(r.out)                                                    // for Claude and for the user
+  assert.equal(said.hookSpecificOutput.hookEventName, 'PreToolUse')
+  assert.match(said.hookSpecificOutput.additionalContext, /gen\.json/); assert.match(said.systemMessage, /gen\.json/)
+  assert.equal(readFileSync(join(d, 'gen.json'), 'utf8'), '{"v":1}\n')
+  assert.equal(readFileSync(join(d, 'a.txt'), 'utf8'), 'b\n')                       // the session's own work untouched
+  assert.equal(git(d, 'diff', '--cached', '--name-only'), '')
+})
+
+test('a check that takes too long refuses instead of letting the command run', () => {
+  const d = repo()
+  const r = run(bash(d, 'git status'), { GOBLIN_GUARD_TEST_STALL: '1', GOBLIN_GUARD_BUDGET_MS: '300' })
+  assert.equal(r.code, 2); assert.match(r.err, /too long|time/i)
+})
+
+test('a crash in the rules refuses, saying so', () => {
+  const d = repo()
+  const r = run(bash(d, 'git status'), { GOBLIN_GUARD_TEST_THROW: '1' })
+  assert.equal(r.code, 2); assert.match(r.err, /guard/i)
+})
+
+test('a commit from a subfolder still leaves the queue\'s files out', () => {
+  const d = repo('work/x', '{"leaveOut":["gen.json"]}')
+  mkdirSync(join(d, 'sub')); writeFileSync(join(d, 'gen.json'), '{"v":2}\n')
+  assert.equal(run(bash(join(d, 'sub'), 'git add -A && git commit -m x')).code, 0)
+  assert.equal(readFileSync(join(d, 'gen.json'), 'utf8'), '{"v":1}\n')
+})
+
+test('names git quotes (non-ASCII, spaces) are put back too', () => {
+  const d = repo('work/x', '{"leaveOut":["é.json","a b.json"]}')
+  writeFileSync(join(d, 'é.json'), '1'); writeFileSync(join(d, 'a b.json'), '1'); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'gen')
+  writeFileSync(join(d, 'é.json'), '2'); writeFileSync(join(d, 'a b.json'), '2')
+  assert.equal(run(bash(d, 'git commit -am x')).code, 0)
+  assert.equal(readFileSync(join(d, 'é.json'), 'utf8'), '1'); assert.equal(readFileSync(join(d, 'a b.json'), 'utf8'), '1')
+})
+
+test('a refused commit, a dry run, or a commit in another repo leaves the files alone', () => {
+  const d = repo('work/x', '{"leaveOut":["gen.json"]}')
+  writeFileSync(join(d, 'gen.json'), '{"v":2}\n')
+  assert.equal(run(bash(d, 'git commit -am x && git push origin main')).code, 2)
+  assert.equal(run(bash(d, 'git commit --dry-run -a')).code, 0)
+  const other = repo()
+  const r = run(bash(d, `git -C ${other} commit -am x`))
+  assert.equal(r.code, 0); assert.match(JSON.parse(r.out).hookSpecificOutput.additionalContext, /gen\.json|leave/i)
+  assert.equal(run(bash(d, `cd ${other} && git commit -am x`)).code, 0)
+  assert.equal(readFileSync(join(d, 'gen.json'), 'utf8'), '{"v":2}\n')
+})
+
+test('a fresh repo with no commits is on its branch: a push from main is refused', () => {
+  const d = mkdtempSync(join(tmpdir(), 'fresh-'))
+  git(d, 'init', '-q', '-b', 'main')
+  assert.equal(run(bash(d, 'git commit -qm init && git push -u origin HEAD')).code, 2)
+})
+
+test('an allowed command prints nothing on stdout (no stray output for Claude Code to misread)', () => {
+  const r = run(bash(repo(), 'git status'))
+  assert.equal(r.code, 0); assert.equal(r.out, '')
+})
+
+test('no folder in the input refuses', () => {
+  const r = run({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } })
+  assert.equal(r.code, 2); assert.match(r.err, /folder|cwd/)
+})
+
+test('a crash outside the worker refuses too', () => {
+  const r = run(bash(repo(), 'git status'), { GOBLIN_GUARD_TEST_MAIN_THROW: '1' })
+  assert.equal(r.code, 2); assert.match(r.err, /guard/)
+})
+
+test('commits pointed elsewhere by env -C or GIT_DIR are not touched', () => {
+  const d = repo('work/x', '{"leaveOut":["gen.json"]}'); writeFileSync(join(d, 'gen.json'), '{"v":2}\n')
+  for (const c of ['env -C /tmp git commit -m x', 'GIT_DIR=/tmp/o/.git git commit -m x', 'export GIT_DIR=/tmp/o/.git; git commit -m x', 'GIT_WORK_TREE=/tmp git commit -am x'])
+    assert.equal(run(bash(d, c)).code, 0, c)
+  assert.equal(readFileSync(join(d, 'gen.json'), 'utf8'), '{"v":2}\n')
+  run(bash(d, `cd ${d} && git commit -am x`))
+  assert.equal(readFileSync(join(d, 'gen.json'), 'utf8'), '{"v":2}\n')                 // after cd: not touched either
+})
+
+test('a glob spec; many files put back in one go, quickly; the note stays short', () => {
+  const d = repo('work/x', '{"leaveOut":["gen/*.json"]}')
+  mkdirSync(join(d, 'gen'))
+  for (let i = 0; i < 600; i++) writeFileSync(join(d, 'gen', `f${i}.json`), '1')
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'gen')
+  for (let i = 0; i < 600; i++) writeFileSync(join(d, 'gen', `f${i}.json`), '2')
+  const t0 = Date.now(); const r = run(bash(d, 'git commit -am x'))
+  assert.equal(r.code, 0); assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`)
+  assert.equal(readFileSync(join(d, 'gen', 'f599.json'), 'utf8'), '1')
+  const said = JSON.parse(r.out)
+  assert.ok(said.hookSpecificOutput.additionalContext.length < 2000); assert.match(said.systemMessage, /and 5\d\d more/)
+})
+
+test('a renamed generated file is put back too; a failed git step is said, never silent', () => {
+  const d = repo('work/x', '{"leaveOut":["gen/*.json"]}')
+  mkdirSync(join(d, 'gen')); writeFileSync(join(d, 'gen', 'x.json'), 'x'); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'gen')
+  git(d, 'mv', 'gen/x.json', 'gen/z.json')
+  assert.equal(run(bash(d, 'git commit -m x')).code, 0)
+  assert.equal(readFileSync(join(d, 'gen', 'x.json'), 'utf8'), 'x')
+  assert.match(git(d, 'status', '--porcelain'), /A {2}gen\/z\.json/)                 // the new one stays, staged: HEAD has none
+})
+
+test('a session cannot switch its own guard off by editing its settings (DECISIONS 37)', () => {
+  const d = repo('work/x', '{"protectedBranches":["main","prod"]}')
+  writeFileSync(join(d, '.goblinworks', 'harness.json'), '{"protectedBranches":[]}')
+  assert.equal(run(bash(d, 'git push origin prod')).code, 2)
+  git(d, 'commit', '-qam', 'loosen')
+  assert.equal(run(bash(d, 'git push origin prod')).code, 2)
+})
+
+test('git trouble refuses, never falls back to the defaults', () => {
+  const d = repo('work/x', '{"protectedBranches":["main","release/*"]}')
+  assert.equal(run(bash(join(d, '.git'), 'git push origin HEAD:release/1')).code, 2)
+  git(d, 'config', 'core.bare', 'true')
+  assert.equal(run(bash(d, 'git push origin HEAD:release/1')).code, 2)
+  git(d, 'config', 'core.bare', 'false')
+  const slow = mkdtempSync(join(tmpdir(), 'slowgit-')); const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  writeFileSync(join(slow, 'git'), `#!/bin/sh\ncase "$*" in *rev-parse*) sleep 4;; esac\nexec ${real} "$@"\n`); execFileSync('chmod', ['+x', join(slow, 'git')])
+  const r = run(bash(d, 'git status'), { PATH: `${slow}:${process.env.PATH}` })
+  assert.equal(r.code, 2); assert.match(r.err, /git|time/i)
+})
+
+// DECISIONS 39: with no remote the rules come from the local main; a session may not commit a settings change there.
+test('no remote: a commit of the settings on the branch the rules come from is refused; elsewhere it is allowed', () => {
+  const d = repo('main', '{"protectedBranches":["main","prod"]}')
+  writeFileSync(join(d, '.goblinworks', 'harness.json'), '{"protectedBranches":[]}')
+  for (const cmd of ['git commit -am loosen', 'git commit -a -m loosen', 'git commit .goblinworks/harness.json -m x']) {
+    const r = run(bash(d, cmd)); assert.equal(r.code, 2, cmd); assert.match(r.err, /settings|rules/i)
+  }
+  git(d, 'add', '.goblinworks/harness.json')
+  assert.equal(run(bash(d, 'git commit -m loosen')).code, 2)
+  git(d, 'reset', '-q')
+  writeFileSync(join(d, 'other.txt'), 'x'); git(d, 'add', 'other.txt')
+  assert.equal(run(bash(d, 'git commit -m other')).code, 0)                // the settings file not in the commit
+  git(d, 'checkout', '-qb', 'work/x')
+  assert.equal(run(bash(d, 'git commit -am loosen')).code, 0)              // on a work branch it counts only once merged
+})
+
+// DECISIONS 39, after the fact: with no remote, the settings main has are pinned on this machine at first use; if main's
+// settings change by any route (add && commit, merge, cherry-pick, a script), the guard refuses until a person confirms.
+test('no remote: a change to main\'s settings by any route stops the guard until a person confirms it', () => {
+  const d = repo('main', '{"protectedBranches":["main","prod"]}')
+  assert.equal(run(bash(d, 'git status')).code, 0)                                    // first use: pinned
+  git(d, 'checkout', '-qb', 'work/l'); writeFileSync(join(d, '.goblinworks', 'harness.json'), '{"protectedBranches":[]}')
+  git(d, 'commit', '-qam', 'loosen'); git(d, 'checkout', '-q', 'main'); git(d, 'merge', '-q', '--ff-only', 'work/l')   // done outside the guard
+  const r = run(bash(d, 'git status')); assert.equal(r.code, 2); assert.match(r.err, /changed since a person last confirmed/); assert.match(r.err, /confirm-rules/)
+  assert.equal(run(bash(join(d, '.goblinworks'), 'ls')).code, 2)                     // from any folder of the project
+  // a session can neither run the confirm command nor write the pin file
+  for (const cmd of [`node ${CONFIRM} ${d}`, `echo {} > ${PINS}`]) assert.equal(run(bash(d, cmd)).code, 2, cmd)
+  // the confirm command needs a person at a terminal
+  const c = spawnSync(process.execPath, [CONFIRM, d], { encoding: 'utf8', env: { ...process.env, GOBLIN_HARNESS_PIN_FILE: PINS }, input: 'yes\n' })
+  assert.notEqual(c.status, 0); assert.match(c.stderr, /terminal/)
+  // a person at a terminal (script gives it one) who types yes
+  const ok = spawnSync('script', ['-qec', `${process.execPath} ${CONFIRM} ${d}`, '/dev/null'], { encoding: 'utf8', env: { ...process.env, GOBLIN_HARNESS_PIN_FILE: PINS }, input: 'yes\n', timeout: 15000 })
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr); assert.match(ok.stdout, /Confirmed/)
+  assert.equal(run(bash(d, 'git status')).code, 0)
+})
+
+test('no remote and no settings yet: adding them to main needs a person to confirm too', () => {
+  const d = repo('main')
+  assert.equal(run(bash(d, 'git status')).code, 0)
+  mkdirSync(join(d, '.goblinworks')); writeFileSync(join(d, '.goblinworks', 'harness.json'), '{"protectedBranches":[]}')
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'settings')
+  assert.equal(run(bash(d, 'git status')).code, 2)
+})
+
+test('with a remote, nothing is pinned: main\'s settings come from the remote', () => {
+  const o = repo('main', '{"protectedBranches":["main","prod"]}')
+  const d = mkdtempSync(join(tmpdir(), 'hook-')); execFileSync('git', ['clone', '-q', o, d])
+  assert.equal(run(bash(d, 'git status')).code, 0)
+  assert.doesNotMatch(readFileSync(PINS, 'utf8'), new RegExp(d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+})
+
+test('the commit check: -ma is a message, and a pattern counts only if it could name the settings file', () => {
+  const d = repo('main', '{"protectedBranches":["main","prod"]}')
+  writeFileSync(join(d, '.goblinworks', 'harness.json'), '{"protectedBranches":[]}'); writeFileSync(join(d, 'x.js'), '1')
+  git(d, 'add', 'x.js')
+  assert.equal(run(bash(d, 'git commit -ma')).code, 0)
+  writeFileSync(join(d, 'x.js'), '2')
+  assert.equal(run(bash(d, "git commit -m fix '*.js'")).code, 0)
+  assert.equal(run(bash(d, "git commit -m fix '*.json'")).code, 2)
+  assert.equal(run(bash(join(d, '.goblinworks'), 'git commit -m x ../.goblinworks/harness.json')).code, 2)
+  assert.equal(run(bash(d, 'git commit -m x :/.goblinworks/harness.json')).code, 2)
+  assert.equal(run(bash(d, 'git add -A && git commit -m x')).code, 2)
+})
+
+test('pin, round 4: adding a remote is a change; a tightening needs no confirmation; first settings are warned before the commit', () => {
+  // gaining a remote (git remote add, gh repo create …) moves the rules to it: a person confirms that
+  const fork = repo('main', '{"protectedBranches":[]}')
+  const d = repo('main', '{"protectedBranches":["main","prod"]}')
+  assert.equal(run(bash(d, 'git status')).code, 0)
+  git(d, 'remote', 'add', 'origin', fork); git(d, 'fetch', '-q', 'origin'); git(d, 'remote', 'set-head', 'origin', '-a')
+  const r = run(bash(d, 'git push origin HEAD:prod')); assert.equal(r.code, 2); assert.match(r.err, /remote/)
+  // only stricter: the pin follows by itself
+  const t = repo('main', '{"protectedBranches":["main"]}')
+  assert.equal(run(bash(t, 'git status')).code, 0)
+  writeFileSync(join(t, '.goblinworks', 'harness.json'), '{"protectedBranches":["main","prod"],"ownerPhrases":["ship it","approved"]}'); git(t, 'commit', '-qam', 'tighter')
+  assert.equal(run(bash(t, 'git status')).code, 0)
+  writeFileSync(join(t, '.goblinworks', 'harness.json'), '{"protectedBranches":["main"]}'); git(t, 'commit', '-qam', 'looser again')
+  assert.equal(run(bash(t, 'git status')).code, 2)
+  // first settings, stricter than the defaults: fine; looser: refused before the commit
+  const f = repo('main'); assert.equal(run(bash(f, 'git status')).code, 0)
+  mkdirSync(join(f, '.goblinworks')); writeFileSync(join(f, '.goblinworks', 'harness.json'), '{"protectedBranches":["main","prod"]}')
+  writeFileSync(join(f, '.goblinworks', 'harness.json'), '{"protectedBranches":[],"sessionsMayMerge":true}')
+  assert.equal(run(bash(f, 'git add -A && git commit -m settings')).code, 2)                 // looser than the defaults: refused before the commit
+  writeFileSync(join(f, '.goblinworks', 'harness.json'), '{"protectedBranches":["main","prod"]}')
+  git(f, 'add', '-A'); git(f, 'commit', '-qm', 'settings')
+  assert.equal(run(bash(f, 'git status')).code, 0)                                               // stricter than the defaults: accepted
+})
+
+test('reading the confirm script or the pin list is fine; running or writing them is not', () => {
+  const d = repo('work/x')
+  for (const ok of ['grep -r confirm-rules docs', `cat ${PINS}`, 'git show HEAD -- harness/bin/confirm-rules.mjs', 'ls harness/bin'])
+    assert.equal(run(bash(d, ok)).code, 0, ok)
+  for (const no of [`node ${CONFIRM} .`, './harness/bin/confirm-rules.mjs .', `script -qec "node ${CONFIRM} ." /dev/null`, `echo {} > ${PINS}`, `rm ${PINS}`])
+    assert.equal(run(bash(d, no)).code, 2, no)
+})
+
+test('pin, round 5: a stricter settings commit on main goes through; working on the confirm script is not running it', () => {
+  const d = repo('main', '{"protectedBranches":["main"]}')
+  assert.equal(run(bash(d, 'git status')).code, 0)
+  writeFileSync(join(d, '.goblinworks', 'harness.json'), '{"protectedBranches":["main","release/*"]}')
+  assert.equal(run(bash(d, 'git add -A && git commit -m stricter')).code, 0)
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'stricter'); assert.equal(run(bash(d, 'git status')).code, 0)
+  writeFileSync(join(d, '.goblinworks', 'harness.json'), '{"protectedBranches":["main"]}')
+  const r = run(bash(d, 'git commit -am looser')); assert.equal(r.code, 2); assert.match(r.err, /looser|loosen/)
+  const f = repo('main'); assert.equal(run(bash(f, 'git status')).code, 0)                        // first settings, stricter than the defaults
+  mkdirSync(join(f, '.goblinworks')); writeFileSync(join(f, '.goblinworks', 'harness.json'), '{"protectedBranches":["main","prod"]}')
+  assert.equal(run(bash(f, 'git add -A && git commit -m settings')).code, 0)
+  const w = repo('work/x')
+  for (const ok of ['node --check harness/bin/confirm-rules.mjs', 'npx eslint harness/bin/confirm-rules.mjs', 'node --test test/confirm-rules.test.mjs',
+    'cd ~/goblinworks && cat ~/.config/goblinworks/trusted-status.json', 'echo goblinworks > /tmp/x; ls ~/.config/goblinworks'])
+    assert.equal(run(bash(w, ok)).code, 0, ok)
+  for (const no of ['env FOO=1 node harness/bin/confirm-rules.mjs .', 'bash -c "node harness/bin/confirm-rules.mjs ."', 'timeout 5 node ./harness/bin/confirm-rules.mjs', 'node --no-warnings harness/bin/confirm-rules.mjs'])
+    assert.equal(run(bash(w, no)).code, 2, no)
+})
+
+test('commit check, round 6 nits: another path alone is not the settings; a linked settings file is not valid', () => {
+  const d = repo('main', '{"protectedBranches":["main","release/*"]}')
+  assert.equal(run(bash(d, 'git status')).code, 0)
+  writeFileSync(join(d, 'a.js'), '1'); git(d, 'add', 'a.js'); git(d, 'commit', '-qm', 'a')
+  writeFileSync(join(d, '.goblinworks', 'harness.json'), '{"protectedBranches":["main"]}'); git(d, 'add', '.goblinworks')   // looser, staged
+  writeFileSync(join(d, 'a.js'), '2')
+  assert.equal(run(bash(d, 'git commit -m x a.js')).code, 0)                     // git commits a.js only
+  assert.equal(run(bash(d, 'git commit -m x')).code, 2)                          // the staged settings go in
+  git(d, 'restore', '--staged', '.goblinworks'); git(d, 'checkout', '--', '.goblinworks')
+  writeFileSync(join(d, 'base.json'), '{"protectedBranches":["main","release/*","x"]}')
+  rmSync(join(d, '.goblinworks', 'harness.json')); symlinkSync('../base.json', join(d, '.goblinworks', 'harness.json'))
+  assert.equal(run(bash(d, 'git add -A && git commit -m link')).code, 2)
+})
+
+// DECISIONS 38: trusting a project is a person's. The trust command needs a terminal; a session may neither run it nor
+// write the trust list or the pin list, by shell or by Claude's file tools.
+const TRUST = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'trust.mjs')
+test('trust: a person at a terminal trusts a project; a session cannot run the command or write the lists', () => {
+  const tdir = mkdtempSync(join(tmpdir(), 'trust-')), TF = join(tdir, 'trusted-status.json')
+  const d = repo('main', '{"protectedBranches":["main"],"statusCommand":"echo hi"}')
+  const env = { GOBLIN_HARNESS_TRUST_FILE: TF }
+  for (const no of [`node ${TRUST} ${d}`, `echo [] > ${TF}`, `rm ${TF}`])
+    assert.equal(run(bash(d, no), env).code, 2, no)
+  for (const ok of [`cat ${TF}`, `node --check ${TRUST}`]) assert.equal(run(bash(d, ok), env).code, 0, ok)
+  for (const [tool, input] of [['Write', { file_path: TF, content: '[]' }], ['Edit', { file_path: TF, old_string: 'a', new_string: 'b' }],
+    ['MultiEdit', { file_path: PINS, edits: [] }], ['Write', { file_path: join(tdir, '..', basename(tdir), 'trusted-status.json'), content: '[]' }]])
+    assert.equal(run({ tool_name: tool, tool_input: input, cwd: d }, env).code, 2, `${tool} ${input.file_path}`)
+  assert.equal(run({ tool_name: 'Write', tool_input: { file_path: join(d, 'x.txt'), content: '1' }, cwd: d }, env).code, 0)
+  const no = spawnSync(process.execPath, [TRUST, d], { encoding: 'utf8', env: { ...process.env, ...env }, input: 'yes\n' })
+  assert.notEqual(no.status, 0); assert.match(no.stderr, /terminal/)
+  const ok = spawnSync('script', ['-qec', `${process.execPath} ${TRUST} ${d}`, '/dev/null'], { encoding: 'utf8', env: { ...process.env, ...env }, input: 'yes\n', timeout: 15000 })
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr); assert.match(ok.stdout, /echo hi/); assert.match(ok.stdout, /Trusted/)
+  const list = JSON.parse(readFileSync(TF, 'utf8'))
+  assert.deepEqual(list, [{ project: realpathSync(join(d, '.git')), command: 'echo hi' }])
+})
+
+test('a session may install the hooks but not take them out, nor edit the settings that hold them', () => {
+  const d = repo('work/x')
+  assert.equal(run(bash(d, 'node harness/bin/install-hooks.mjs .')).code, 0)
+  for (const no of ['node harness/bin/install-hooks.mjs . --uninstall', 'echo {} > .claude/settings.local.json', 'rm .claude/settings.json', "sed -i 's/block/continue/' .claude/settings.local.json"])
+    assert.equal(run(bash(d, no)).code, 2, no)
+  assert.equal(run(bash(d, 'cat .claude/settings.local.json')).code, 0)
+  for (const f of ['.claude/settings.local.json', '.claude/settings.json', join(d, '.claude', 'settings.json')])
+    assert.equal(run({ tool_name: 'Edit', tool_input: { file_path: f, old_string: 'a', new_string: 'b' }, cwd: d }).code, 2, f)
+  assert.equal(run({ tool_name: 'Write', tool_input: { file_path: join(d, '.claude', 'agents', 'x.md'), content: 'x' }, cwd: d }).code, 0)
+})
+
+test('settings, review 1: reads, copies out and prose are fine; careless ways to drop the hooks are refused; links too', () => {
+  const d = repo('work/x'); mkdirSync(join(d, '.claude')); writeFileSync(join(d, '.claude', 'settings.local.json'), '{}')
+  for (const ok of ['sed -n 1p .claude/settings.json', 'awk 1 .claude/settings.json', 'python3 -m json.tool .claude/settings.json', 'cp .claude/settings.json /tmp/x',
+    'echo "see .claude/settings.json"', 'gh pr create --body "adds a permission to .claude/settings.json"', 'rm .claude/settings.json.bak', 'cat x > .claude/settings.json.bak',
+    'git add .claude/agents', 'git diff .claude/settings.json', 'git clean -fd', 'rm -rf .claude/agents'])
+    assert.equal(run(bash(d, ok)).code, 0, ok)
+  for (const no of ['git clean -fdX', 'git clean -xfd', 'rm -rf .claude', 'rm .claude/settings*', 'cd .claude && echo {} > settings.json', 'echo {} >| .claude/settings.json',
+    "find .claude -name 'settings*.json' -delete", 'npm exec -- node harness/bin/install-hooks.mjs . --uninstall', 'sed -i s/a/b/ .claude/settings.json',
+    'cp /tmp/x .claude/settings.local.json', 'mv .claude/settings.local.json /tmp/', 'git rm .claude/settings.json', 'echo {} > .Claude/Settings.json'])
+    assert.equal(run(bash(d, no)).code, 2, no)
+  const target = join(d, 'dot.json'); writeFileSync(target, '{}'); rmSync(join(d, '.claude', 'settings.local.json')); symlinkSync(target, join(d, '.claude', 'settings.local.json'))
+  assert.equal(run({ tool_name: 'Edit', tool_input: { file_path: '.claude/settings.local.json', old_string: 'a', new_string: 'b' }, cwd: d }).code, 2)
+})
+
+test('settings, review 2: text that mentions a redirect is not one; git -C, clean from a folder, sponge, stash --all', () => {
+  const d = repo('work/x'); mkdirSync(join(d, '.claude')); writeFileSync(join(d, '.claude', 'settings.local.json'), '{}'); mkdirSync(join(d, 'sub'))
+  for (const ok of ['cat > docs-x.md <<EOF\nReset it with: echo {} > .claude/settings.local.json\nEOF', 'git commit -m "guard: refuse > .claude/settings.json"',
+    'git clean -n -x', 'find .claude -name settings.json -exec cat {} \;', 'cd .claude/agents && echo x > notes.md', 'cd .claude-plugin && echo {} > settings.json', 'git stash list -a'])
+    assert.equal(run(bash(d, ok)).code, 0, ok)
+  for (const no of ['git -C . rm .claude/settings.json', 'git -C . clean -fdx', "jq '.hooks={}' .claude/settings.local.json | sponge .claude/settings.local.json",
+    'git stash -a', 'git stash push --all', 'bash -c "echo {} > .claude/settings.local.json"', 'env X=1 timeout 10 bash -c "cat x > .claude/settings.json"',
+    'pushd .claude && echo {} > settings.json'])
+    assert.equal(run(bash(d, no)).code, 2, no)
+  assert.equal(run(bash(join(d, 'sub'), 'git clean -fdx :/')).code, 2)
+})
+
+// Review 1 of job 1c3 (2026-12-10).
+test('trust, review 1: a list kept in a shared folder is known by its name alone; ordinary commands there go through', () => {
+  const d = repo('work/x')
+  const shared = mkdtempSync(join(tmpdir(), 'shared-'))
+  for (const env of [{ GOBLIN_HARNESS_TRUST_FILE: join(tmpdir(), 'trust.json') }, { GOBLIN_HARNESS_TRUST_FILE: join(d, 'trusted.json') }, { GOBLIN_HARNESS_TRUST_FILE: 'trust.json' }]) {
+    for (const ok of [`cp a ${tmpdir()}/b`, `npm test > ${tmpdir()}/out.txt`, `rm -rf ${tmpdir()}/build`, 'cp a.txt b.txt', `cd ${d} && npm test`])
+      assert.equal(run(bash(d, ok), env).code, 0, `${env.GOBLIN_HARNESS_TRUST_FILE}: ${ok}`)
+    const tf = env.GOBLIN_HARNESS_TRUST_FILE
+    for (const no of [`echo [] > ${tf}`, `rm ${tf}`, `cp x ${tf}`]) assert.equal(run(bash(d, no), env).code, 2, `${tf}: ${no}`)
+  }
+  // a folder of its own: matched as a whole path piece
+  const own = join(shared, 'cfg'), env = { GOBLIN_HARNESS_TRUST_FILE: join(own, 'trusted-status.json') }
+  assert.equal(run(bash(d, `rm -rf ${own}2/x`), env).code, 0)
+  assert.equal(run(bash(d, `rm -rf ${own}`), env).code, 2)
+  for (const ok of ['vim harness/docs/trusted-status.json.md', `sed -n 1,5p ${own}/trusted-status.json`]) assert.equal(run(bash(d, ok), env).code, 0, ok)
+  assert.equal(run(bash(d, `sed -i s/a/b/ ${own}/trusted-status.json`), env).code, 2)
+})
+
+test('trust, review 1: copying or unpacking a folder over the guard\'s folder is refused', () => {
+  const d = repo('work/x')
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const env = { HOME: home, GOBLIN_HARNESS_TRUST_FILE: join(home, '.config', 'goblinworks', 'trusted-status.json'), GOBLIN_HARNESS_PIN_FILE: join(home, '.config', 'goblinworks', 'rules-pins.json') }
+  for (const no of ['cp -r /tmp/goblinworks ~/.config/', 'rsync -a /tmp/cfg/ ~/.config/', 'cd ~/.config && cp /tmp/x goblinworks/', 'tar -C ~/.config -xf evil.tar', 'cd ~/.config && tar xf cfg.tar',
+    'cp -r /tmp/dots/.config ~/', 'cp -t ~/.config -r /tmp/goblinworks', 'unzip -d ~/.config cfg.zip', 'mv /tmp/goblinworks ~/.config/goblinworks'])
+    assert.equal(run(bash(d, no), env).code, 2, no)
+  for (const ok of ['cp -r /tmp/project ~/', 'tar -C /tmp -xf x.tar', 'tar -tf x.tar', 'cp a ~/.config/other/', 'rsync -a src/ build/'])
+    assert.equal(run(bash(d, ok), env).code, 0, ok)
+})
+
+test('trust, review 1: the trust command is known behind unbuffer and node -r; the library\'s setters are not a session\'s', () => {
+  const d = repo('work/x')
+  for (const no of ['unbuffer -p node harness/bin/trust.mjs . <<< yes', 'node -r x harness/bin/trust.mjs .', 'node --require ./x.js harness/bin/trust.mjs .',
+    `node -e "import('./harness/src/trust.mjs').then(m=>m.setTrust('/r/.git','c'))"`, 'node --input-type=module -e "import {setPin} from \'./harness/src/pins.mjs\'"'])
+    assert.equal(run(bash(d, no)).code, 2, no)
+  assert.equal(run(bash(d, 'node -r dotenv/config server.js')).code, 0)
+})
+
+test('trust, review 1: a list in a folder just under home does not refuse every copy into home', () => {
+  const d = repo('work/x')
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const env = { HOME: home, GOBLIN_HARNESS_PIN_FILE: join(home, 'p', 'rules-pins.json'), GOBLIN_HARNESS_TRUST_FILE: join(home, 'p', 'trusted-status.json') }
+  for (const ok of ['cp -r /tmp/project ~/', 'cp -r /tmp/pp ~/']) assert.equal(run(bash(d, ok), env).code, 0, ok)
+  for (const no of ['cp -r /tmp/p ~/', 'cp -r /tmp/x ~/p/']) assert.equal(run(bash(d, no), env).code, 2, no)
+})
+
+test('trust, review 2: naming the setters is fine; running them is not; unpacking into home is allowed', () => {
+  const d = repo('work/x')
+  for (const ok of ['grep -rn setTrust src/', 'git log -S setPin --oneline', 'rg dropPin', 'git commit -m "fix setPin"']) assert.equal(run(bash(d, ok)).code, 0, ok)
+  for (const no of [`node -e "import('./harness/src/trust.mjs').then(m=>m.setTrust('/r/.git','c'))"`, "node --input-type=module <<'EOF'\nimport { setPin } from './harness/src/pins.mjs'\nsetPin('x', 'y')\nEOF"])
+    assert.equal(run(bash(d, no)).code, 2, no)
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const env = { HOME: home, GOBLIN_HARNESS_TRUST_FILE: join(home, '.config', 'goblinworks', 'trusted-status.json') }
+  for (const ok of ['cd ~ && tar xzf node-v22.tar.gz', 'cd ~ && unzip tools.zip']) assert.equal(run(bash(d, ok), env).code, 0, ok)
+  assert.equal(run(bash(d, 'cd && cd .config && tar xf cfg.tar'), env).code, 2)
+  assert.equal(run(bash(d, 'cp a /var/tmp/b'), { GOBLIN_HARNESS_TRUST_FILE: '/var/tmp/trust.json' }).code, 0)
+})
+
+test('trust, review 3 nits: a heredoc commit message naming a setter is fine; tsx running one is not', () => {
+  const d = repo('work/x')
+  assert.equal(run(bash(d, "git commit -F - <<'EOF'\nfix setPin\nEOF\nnode --test test/")).code, 0)
+  for (const no of ['npx tsx -e "m.setTrust()"', 'ts-node -e "m.setPin()"']) assert.equal(run(bash(d, no)).code, 2, no)
+})
+
+test('1f review 2: the harness copies the hooks run are not a session\'s to change or delete', () => {
+  const d = repo('work/x')
+  const data = mkdtempSync(join(tmpdir(), 'data-')), env = { XDG_DATA_HOME: data }
+  const copy = join(data, 'goblinworks', 'harness', 'abc123')
+  for (const no of [`chmod -R u+w ${copy} && rm -rf ${copy}`, `rm -rf ${join(data, 'goblinworks')}`, `rm -rf ${join(data, 'goblinworks', 'harness')}`])
+    assert.equal(run(bash(d, no), env).code, 2, no)
+  assert.equal(run({ tool_name: 'Write', tool_input: { file_path: join(copy, 'src', 'hook.mjs'), content: 'x' }, cwd: d }, env).code, 2)
+  for (const ok of [`ls ${copy}`, `cat ${copy}/src/hook.mjs`, `diff -r harness ${copy}`]) assert.equal(run(bash(d, ok), env).code, 0, ok)
+})
+
+test('1f review 3 nit: running a copy\'s own tools is not changing it', () => {
+  const d = repo('work/x')
+  const data = mkdtempSync(join(tmpdir(), 'data-')), env = { XDG_DATA_HOME: data }
+  const copy = join(data, 'goblinworks', 'harness', 'abc123')
+  for (const ok of [`node ${copy}/bin/heavy-turn.mjs -- npm test`, `node --test ${copy}/test/`]) assert.equal(run(bash(d, ok), env).code, 0, ok)
+  for (const no of [`node ${copy}/bin/trust.mjs .`, `node ${copy}/bin/install-hooks.mjs . --uninstall`, `node -e "require('fs').rmSync('${copy}',{recursive:true})"`]) assert.equal(run(bash(d, no), env).code, 2, no)
+})
+
+// DECISIONS 54: creating a repository is a standard operation — the first push of main to an empty remote, and adding a
+// remote whose rules are the same as (or stricter than) those pinned, need no person.
+test('decision 54: a new, empty remote takes main\'s first push; once it has a main, it is refused again', () => {
+  const d = repo('main', '{"protectedBranches":["main","prod"]}')
+  assert.equal(run(bash(d, 'git status')).code, 0)                                         // pins the local rules
+  const bare = mkdtempSync(join(tmpdir(), 'bare-')); git(bare, 'init', '-q', '--bare')
+  git(d, 'remote', 'add', 'origin', bare)
+  assert.equal(run(bash(d, 'git status')).code, 0, 'the same rules: no confirmation needed')
+  const first = run(bash(d, 'git push origin main'))
+  assert.equal(first.code, 0, first.err)
+  assert.equal(run(bash(d, 'git push origin HEAD:refs/heads/main')).code, 0)
+  git(d, 'push', '-q', 'origin', 'main'); git(d, 'fetch', '-q', 'origin'); git(d, 'remote', 'set-head', 'origin', '-a')
+  assert.equal(run(bash(d, 'git status')).code, 0, 'origin\'s main has the same rules: taken, the pin let go')
+  assert.equal(run(bash(d, 'git push origin main')).code, 2)                               // it has a main now
+  assert.equal(run(bash(d, 'git push origin HEAD:prod')).code, 2)
+})
+
+test('decision 54: an unreachable remote is not taken for an empty one; a remote with looser rules still needs a person', () => {
+  const d = repo('main', '{"protectedBranches":["main","prod"]}')
+  assert.equal(run(bash(d, 'git status')).code, 0)
+  git(d, 'remote', 'add', 'origin', join(tmpdir(), 'no-such-remote-' + Date.now()))
+  assert.equal(run(bash(d, 'git push origin main')).code, 2)
+  const loose = repo('main', '{"protectedBranches":[]}')
+  const e = repo('main', '{"protectedBranches":["main","prod"]}')
+  assert.equal(run(bash(e, 'git status')).code, 0)
+  git(e, 'remote', 'add', 'origin', loose); git(e, 'fetch', '-q', 'origin'); git(e, 'remote', 'set-head', 'origin', '-a')
+  assert.equal(run(bash(e, 'git status')).code, 2)
+  // a remote added but its main not fetched: the defaults, looser than the pinned main+prod: a person confirms
+  const f = repo('main', '{"protectedBranches":["main","prod"]}')
+  assert.equal(run(bash(f, 'git status')).code, 0)
+  const bare = mkdtempSync(join(tmpdir(), 'bare-')); git(bare, 'init', '-q', '--bare')
+  git(f, 'remote', 'add', 'origin', bare)
+  assert.equal(run(bash(f, 'git status')).code, 0, 'a new remote with no main: the rules pinned here still hold')
+})
+
+// review 1 of decision 54: nothing a session can set makes a remote with a main look empty
+test('decision 54, review 1: push addresses, other folders, a rigged upload-pack, force, and a second push are refused', () => {
+  const real = mkdtempSync(join(tmpdir(), 'bare-')); git(real, 'init', '-q', '--bare')
+  const seed = repo('main'); git(seed, 'push', '-q', real, 'main')                         // the real remote has a main
+  const empty = () => { const b = mkdtempSync(join(tmpdir(), 'bare-')); git(b, 'init', '-q', '--bare'); return b }
+  const d = repo('main'); assert.equal(run(bash(d, 'git status')).code, 0)
+  git(d, 'remote', 'add', 'r1', empty()); git(d, 'remote', 'set-url', '--push', 'r1', real)
+  assert.equal(run(bash(d, 'git push r1 main')).code, 2, 'a pushurl elsewhere')
+  git(d, 'remote', 'add', 'r2', empty()); git(d, 'remote', 'set-url', '--add', 'r2', real)
+  assert.equal(run(bash(d, 'git push r2 main')).code, 2, 'two urls')
+  git(d, 'remote', 'add', 'r3', empty())
+  assert.equal(run(bash(d, `git -c remote.r3.pushurl=${real} push r3 main`)).code, 2, 'a -c setting')
+  assert.equal(run(bash(d, 'git push --force r3 main')).code, 2, 'force')
+  assert.equal(run(bash(d, 'git push r3 +main:main')).code, 2, '+spec')
+  assert.equal(run(bash(d, 'git push r3 other:main && git push r3 main')).code, 2, 'two pushes')
+  assert.equal(run(bash(d, `cd ${seed} && git push r3 main`)).code, 2, 'another folder')
+  assert.equal(run(bash(d, `git -C ${seed} push r3 main`)).code, 2, '-C')
+  assert.equal(run(bash(d, `GIT_DIR=${seed}/.git git push r3 main`)).code, 2, 'GIT_DIR')
+  const fake = join(mkdtempSync(join(tmpdir(), 'up-')), 'up.sh'); writeFileSync(fake, '#!/bin/sh\nprintf 0000\n', { mode: 0o755 })
+  git(d, 'remote', 'add', 'u', real); git(d, 'config', 'remote.u.uploadpack', fake)
+  assert.equal(run(bash(d, 'git push u main')).code, 2, 'a rigged upload-pack')
+  assert.equal(run(bash(d, 'git push r3 main')).code, 0, 'the plain first push to an empty remote')
+})
+
+test('decision 54, review 1: the pin stays as a floor — a remote loosened later, or an existing remote not fetched, needs a person', () => {
+  const d = repo('main', '{"protectedBranches":["main","prod"]}')
+  assert.equal(run(bash(d, 'git status')).code, 0)
+  const mine = mkdtempSync(join(tmpdir(), 'bare-')); git(mine, 'init', '-q', '--bare')
+  git(d, 'remote', 'add', 'origin', mine)
+  assert.equal(run(bash(d, 'git push origin main')).code, 0)
+  git(d, 'push', '-q', 'origin', 'main'); git(d, 'fetch', '-q', 'origin'); git(d, 'remote', 'set-head', 'origin', '-a')
+  assert.equal(run(bash(d, 'git status')).code, 0)
+  git(d, 'checkout', '-qb', 'loose'); writeFileSync(join(d, '.goblinworks', 'harness.json'), '{"protectedBranches":[]}'); git(d, 'commit', '-qam', 'loose')
+  git(d, 'push', '-q', 'origin', 'loose'); git(mine, 'update-ref', 'refs/heads/main', 'refs/heads/loose'); git(d, 'fetch', '-q', 'origin')
+  assert.equal(run(bash(d, 'git status')).code, 2, 'origin loosened: a person confirms')
+  // an existing, non-empty origin added before it is fetched: not taken as new
+  const e = repo('main', '{"protectedBranches":["main"]}'); assert.equal(run(bash(e, 'git status')).code, 0)
+  const full = repo('main', '{"protectedBranches":["main","release"]}')
+  git(e, 'remote', 'add', 'origin', full)
+  assert.equal(run(bash(e, 'git status')).code, 0, 'no lockout: the pinned rules hold')
+  assert.equal(run(bash(e, 'git push origin HEAD:release')).code, 2, 'but no push to it until it is fetched')
+  assert.equal(run(bash(e, 'git push origin main')).code, 2)
+  git(e, 'remote', 'set-url', 'origin', join(tmpdir(), 'unreachable-' + Date.now()))
+  assert.equal(run(bash(e, 'git status')).code, 0, 'an unreachable origin locks nothing out')
+})
+
+test('decision 54, review 2: ssh commands, hidden refs, submodules, and config-mapped pushes are refused', () => {
+  const empty = () => { const b = mkdtempSync(join(tmpdir(), 'bare-')); git(b, 'init', '-q', '--bare'); return b }
+  for (const [k, v] of [['core.sshCommand', 'ssh'], ['uploadpack.hideRefs', 'refs/heads'], ['push.recurseSubmodules', 'on-demand'], ['submodule.recurse', 'true']]) {
+    const d = repo('main'); assert.equal(run(bash(d, 'git status')).code, 0)
+    git(d, 'remote', 'add', 'r', empty()); git(d, 'config', k, v)
+    assert.equal(run(bash(d, 'git push r main')).code, 2, k)
+  }
+  const d = repo('main'); assert.equal(run(bash(d, 'git status')).code, 0)
+  git(d, 'remote', 'add', 'r', empty())
+  assert.equal(run(bash(d, 'git push --recurse-submodules=on-demand r main')).code, 2)
+  // the config decides the destination: a push without src:dst is refused, with it judged by its text
+  const m = repo('work/x'); git(m, 'remote', 'add', 'origin', empty()); git(m, 'config', 'remote.origin.push', 'refs/heads/work/x:refs/heads/main')
+  assert.equal(run(bash(m, 'git push origin work/x')).code, 2)
+  assert.equal(run(bash(m, 'git push origin')).code, 2)
+  assert.equal(run(bash(m, 'git push origin HEAD:work/y')).code, 0)
+  const u = repo('work/x'); git(u, 'config', 'push.default', 'upstream')
+  assert.equal(run(bash(u, 'git push')).code, 2)
+})
+
+test('decision 54, review 3: option clusters and abbreviations, matching and pattern specs, braces, heads/, and more config are refused', () => {
+  const real = mkdtempSync(join(tmpdir(), 'bare-')); git(real, 'init', '-q', '--bare')
+  const seed = repo('main'); git(seed, 'push', '-q', real, 'main')
+  const empty = mkdtempSync(join(tmpdir(), 'bare-')); git(empty, 'init', '-q', '--bare')
+  const d = repo('work/x'); assert.equal(run(bash(d, 'git status')).code, 0)
+  git(d, 'remote', 'add', 'origin', real); git(d, 'fetch', '-q', 'origin'); git(d, 'remote', 'set-head', 'origin', '-a')
+  git(d, 'remote', 'add', 'empty', empty)
+  for (const cmd of ['git push -uo empty origin main', 'git push --push-opt empty origin main', "git push --receive='git receive-pack x #' empty main",
+    'git push origin :', 'git push origin +:', "git push origin 'refs/heads/*:refs/heads/*'", "git push origin 'refs/heads/m*:refs/heads/m*'",
+    'git push --mirr origin', 'git push --al origin', 'git push origin main:heads/main', 'git push origin HEAD:{main,zz}', 'git push origin HEAD:ma{i,}n'])
+    assert.equal(run(bash(d, cmd)).code, 2, cmd)
+  for (const [k, v] of [['push.default', 'matching'], ['remote.origin.mirror', 'true']]) {
+    const m = repo('work/x'); git(m, 'remote', 'add', 'origin', real); git(m, 'config', k, v)
+    assert.equal(run(bash(m, 'git push origin')).code, 2, k)
+  }
+  assert.equal(run(bash(d, 'git push -u origin HEAD:work/y')).code, 0)
+})

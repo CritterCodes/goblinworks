@@ -1,0 +1,111 @@
+// HTTP + WebSocket, on the listed addresses only. Everything but /health needs the token.
+import { ACTIVITIES } from './activity.mjs'
+import http from 'node:http'
+import { WebSocketServer } from 'ws'
+import { checkBearer } from './auth.mjs'
+import { releaseRoutes } from './app-release.mjs'
+import { saveImages } from './uploads.mjs'
+import { createReadStream, existsSync } from 'node:fs'
+import { join, basename } from 'node:path'
+
+const json = (res, code, obj) => {
+  res.writeHead(code, { 'content-type': 'application/json' })
+  res.end(JSON.stringify(obj))
+}
+
+function readJson(req, limit = 16_384) {
+  return new Promise((resolve, reject) => {
+    let body = ''
+    req.on('data', c => { body += c; if (body.length > limit) { reject(new Error('too large')); req.destroy() } })
+    req.on('end', () => { try { resolve(JSON.parse(body || '{}')) } catch { reject(new Error('not JSON')) } })
+    req.on('error', reject)
+  })
+}
+
+// requestsApi: the dev team's request API (devteam/src/api.mjs), when that piece is installed: /projects/… with its own tokens.
+export function createHttpHandler({ hub, store, token, appDir = null, sessions = null, uploadsDir = null, requestsApi = null }) {
+  const app = appDir ? releaseRoutes(appDir) : null
+  return async (req, res) => {
+    const url = new URL(req.url, 'http://x')
+    if (url.pathname === '/health') return json(res, 200, { ok: true })
+    if (requestsApi && url.pathname.startsWith('/projects/') && await requestsApi(req, res, url)) return
+    if (!checkBearer(req.headers.authorization, token)) return json(res, 401, { error: 'unauthorized' })
+    try {
+      if (url.pathname === '/messages' && req.method === 'GET') {
+        return json(res, 200, { lastSeq: store.lastSeq, state: hub.state, messages: store.since(url.searchParams.get('since')) })
+      }
+      if (app && url.pathname === '/app/latest' && req.method === 'GET') return app.latest(res)
+      if (app && url.pathname === '/app/apk' && req.method === 'GET') return app.apk(res)
+      if (url.pathname === '/say' && req.method === 'POST') {
+        const b = await readJson(req)
+        const text = typeof b.text === 'string' ? b.text.trim() : ''
+        if (!text) return json(res, 400, { error: 'empty text' })
+        return json(res, 200, { ok: true, message: hub.say(text, null) })
+      }
+      if (uploadsDir && url.pathname === '/upload' && req.method === 'POST') {
+        const b = await readJson(req, 80 * 1024 * 1024)
+        const session = hub.active
+        if (!session) return json(res, 409, { error: 'no session to send to' })
+        const paths = saveImages(uploadsDir, session, b.images)
+        const text = typeof b.text === 'string' ? b.text.trim() : ''
+        if (!text && !paths.length) return json(res, 400, { error: 'nothing to send' })
+        return json(res, 200, { ok: true, message: hub.say(text, typeof b.id === 'string' ? b.id : null, paths) })
+      }
+      const up = uploadsDir && req.method === 'GET' && url.pathname.match(/^\/upload\/([a-z0-9-]{1,24})\/([\w.-]{1,80})$/)
+      if (up) {
+        const file = join(uploadsDir, up[1], basename(up[2]))
+        if (!existsSync(file)) return json(res, 404, { error: 'not found' })
+        const type = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' }[file.split('.').pop()] || 'application/octet-stream'
+        res.writeHead(200, { 'content-type': type, 'cache-control': 'private, max-age=86400' })
+        return createReadStream(file).pipe(res)
+      }
+      if (url.pathname === '/state' && req.method === 'POST') {
+        const b = await readJson(req)
+        if (b.state !== undefined && !['idle', 'thinking'].includes(b.state)) return json(res, 400, { error: 'state is idle or thinking' })
+        if (b.activity !== undefined && b.activity !== null && !ACTIVITIES.includes(b.activity)) return json(res, 400, { error: 'unknown activity' })
+        if (b.state) hub.setState(b.session, b.state)
+        if (b.activity !== undefined) hub.setActivity(b.session, b.activity)
+        return json(res, 200, { ok: true })
+      }
+      if (url.pathname === '/sessions' && req.method === 'GET' && sessions) return json(res, 200, sessions())
+      if (url.pathname === '/notify' && req.method === 'POST') {
+        const b = await readJson(req)
+        return json(res, 200, { ok: true, message: hub.notice(b) })
+      }
+    } catch (e) {
+      return json(res, 400, { error: e.message })
+    }
+    return json(res, 404, { error: 'not found' })
+  }
+}
+
+export async function startHttp({ hub, store, token, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, log = () => {} }) {
+  const handler = createHttpHandler({ hub, store, token, appDir, sessions, uploadsDir, requestsApi })
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
+  const servers = []
+  for (const host of hosts) {
+    const server = http.createServer(handler)
+    server.on('upgrade', (req, socket, head) => {
+      const url = new URL(req.url, 'http://x')
+      const ok = checkBearer(req.headers.authorization, token)
+      // /ws: phones. /bridge: a session's bridge, from this machine only, naming its session.
+      const bridge = url.pathname === '/bridge' && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+      if (!ok || !(url.pathname === '/ws' || bridge)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+        return socket.destroy()
+      }
+      const name = String(req.headers['x-goblin-session'] || '')
+      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name) : hub.attachPhone(ws)))
+    })
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
+    servers.push(server)
+    log(`listening on http://${host}:${server.address().port}`)
+  }
+  return {
+    port: servers[0]?.address().port,
+    close: () => Promise.all([
+      ...[...wss.clients].map(c => c.terminate()),
+      ...servers.map(s => new Promise(r => { s.closeAllConnections?.(); s.close(r) })),
+    ]),
+  }
+}
