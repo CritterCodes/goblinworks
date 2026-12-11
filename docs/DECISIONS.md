@@ -332,3 +332,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
       stops it and his words are the next turn, with the rest of that answer dropped (it is in the chat) and other
       lines held; the recognizer listens while Claude talks, with a level detector as the fallback where it can't;
       on by default (Settings → Interrupt by talking), only over the held call link; no "Queued for …" in a call.
+57. **Keep building the voice piece around the clock** (2026-12-11). The owner, by voice: *"I want to keep working
+    tirelessly around the clock, generating new ideas, finding problems, etc. Don't stop for me. Just keep building.
+    Run some … agents. Keep looking through those other two repositories [VisionClaude and VisionClaw] to see things
+    that we can use to improve, checking what we have, finding bugs. Just keep going. Do not stop."* So a standing
+    loop of critic rounds and builders runs on the voice piece; each builder's work gets one fresh review (a second
+    only when the first finds a real bug) and goes live on the hub's branch; open questions get Claude's best judgment
+    under decision 56, written here for him to change.
