@@ -310,7 +310,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     have time to be answering this right now. Just go with your best judgment and maybe leave the questions there or
     document them later if we want to make changes. If I bring up 'I don't like how it works,' then we can go off of
     that."* Claude's choices under that ruling (each is Claude's, open to change when he says so):
-    - **Quiet mode:** turned on and off by a Quiet button (notification and app), by voice ("quiet" / "I'm back"), and
+    - **Quiet mode:** turned on and off by a Quiet button (notification and app), by voice ("go quiet" / "quiet mode" / "do not disturb", and "I'm back"; changed
+      from a lone "quiet" on 2026-12-11, Claude's call, so a "quiet" answering Claude's own question doesn't trigger it), and
       automatically during any phone or video call that isn't ours; no glasses tap pattern (taps are taken). Held
       answers tick once each; leaving quiet says how many wait, and a tap plays them.
     - **Call mode:** one call link held for the whole call, answers played over it (phone-call audio quality), ended

@@ -44,12 +44,22 @@ class ConversationTest {
     }
 
     // Review of 5fcf2bc: the held call link stayed open with the call idle, no limit (the battery drain).
-    @Test fun `the hub dropping ends the call`() {
+    @Test fun `the hub still down after a few seconds ends the call`() {
         val m = online()
         m.on(Input.Conversation(true)); m.on(Input.Heard("x"))
-        assertEquals(listOf(Action.LinkLost, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)),
-            m.on(Input.Connection(false)))
+        assertEquals(listOf(Action.LinkLost), m.on(Input.Connection(false)))
+        assertTrue(m.conversation)
+        assertEquals(listOf(Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.HubGone))
         assertFalse(m.conversation)
+    }
+
+    // Second review of d1352fe: a 1-2 s blip must not end the call.
+    @Test fun `a hub blip leaves the call alone`() {
+        val m = online()
+        m.on(Input.Conversation(true)); m.on(Input.Heard("x"))
+        m.on(Input.Connection(false)); m.on(Input.Connection(true))
+        assertEquals(emptyList<Action>(), m.on(Input.HubGone))
+        assertTrue(m.conversation)
     }
 
     @Test fun `an idle call ends when its time is up, but never while it listens or speaks`() {

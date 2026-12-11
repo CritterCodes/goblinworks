@@ -114,17 +114,21 @@ class VoiceService : Service() {
     private val backTone = Runnable { if (canHear() && !machine.quiet) tones.linkBack() }
 
     /**
-     * Quiet by itself during a phone or video call that isn't ours (DECISIONS 56). This app never sets the phone's
-     * mode (its call link is only a communication device), so any call mode is someone else's.
+     * Quiet by itself during a phone or video call that isn't ours (DECISIONS 56); core/PhoneCall.kt says which
+     * modes count (communication mode while our own link is open does not: some phones set it for our link).
      */
     private val modes = AudioManager.OnModeChangedListener { mode -> main.post { onMode(mode) } }
 
     private fun onMode(mode: Int) {
-        val busy = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE ||
-            mode == AudioManager.MODE_CALL_SCREENING || mode == AudioManager.MODE_IN_COMMUNICATION
-        if (busy) feed(Input.Quiet(true, auto = true))
-        else if (mode == AudioManager.MODE_NORMAL) feed(Input.Quiet(false, auto = true))
+        when (dev.crittercodes.goblinworks.voice.core.PhoneCall.quiet(mode, ourLink = mic.isOpen || callLink.held)) {
+            true -> feed(Input.Quiet(true, auto = true))
+            false -> feed(Input.Quiet(false, auto = true))
+            null -> {}
+        }
     }
+
+    /** The hub still down this long after it dropped ends a call (a blip doesn't). */
+    private val hubGone = Runnable { feed(Input.HubGone) }
 
     /** The call sat idle for its limit: end it. */
     private val callIdle = Runnable { feed(Input.CallIdle) }
@@ -180,6 +184,7 @@ class VoiceService : Service() {
             onDown = { reason ->
                 catchingUp = true
                 feed(Input.Connection(false))
+                main.removeCallbacks(hubGone); main.postDelayed(hubGone, 5_000)
                 status("Offline: $reason")
             },
         )
@@ -210,7 +215,7 @@ class VoiceService : Service() {
         runCatching { unregisterReceiver(noisy) }
         runCatching { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devices) }
         runCatching { getSystemService(AudioManager::class.java).removeOnModeChangedListener(modes) }
-        main.removeCallbacks(tick); main.removeCallbacks(lostTone); main.removeCallbacks(backTone); main.removeCallbacks(callIdle)
+        main.removeCallbacks(tick); main.removeCallbacks(lostTone); main.removeCallbacks(backTone); main.removeCallbacks(callIdle); main.removeCallbacks(hubGone)
         callLink.release()
         AppState.quiet.value = false
         AppState.held.intValue = 0

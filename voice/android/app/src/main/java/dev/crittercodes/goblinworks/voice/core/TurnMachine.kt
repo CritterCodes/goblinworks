@@ -41,6 +41,8 @@ class TurnMachine {
         data object LinkDeaf : Input
         /** The call has sat idle for its time limit: end it (the held call link must not stay open for nothing). */
         data object CallIdle : Input
+        /** The hub has stayed down a few seconds (a blip doesn't count): a call can't go on. */
+        data object HubGone : Input
         /** Recording has stopped and the stop chime plays: the result follows, a tap now must not discard it. */
         data class MicStopping(val heard: Boolean) : Input
     }
@@ -147,6 +149,11 @@ class TurnMachine {
         Input.MicTimeout -> if (conversation) silence() else endListening("Mic closed after the time limit")
         Input.GlassesGone -> glassesGone()
         is Input.Quiet -> if (input.on) enterQuiet(input.auto) else leaveQuiet(input.auto)
+        // The hub stayed down: end the call (its held link must not stay open for nothing).
+        Input.HubGone -> if (!connected && conversation) {
+            val close = if (state == State.LISTENING) listOf(Action.StopListening) else emptyList()
+            if (state == State.SPEAKING) close + endCallQuietly() else endConversation(close)
+        } else emptyList()
         Input.CallIdle -> if (idleInCall) endConversation(emptyList()) else emptyList()
         Input.LinkDeaf -> if (conversation && state == State.LISTENING && !deafSaid) {
             deafSaid = true; emptyTurns = 0; listenAfter = true
@@ -187,12 +194,6 @@ class TurnMachine {
             when {
                 input.up && !was && wasUp -> listOf(Action.LinkBack)
                 input.up -> { wasUp = true; emptyList() }
-                // The hub dropped: a call can't go on (and its held link must not stay open for nothing).
-                was && conversation -> {
-                    val close = if (state == State.LISTENING) listOf(Action.StopListening) else emptyList()
-                    if (state == State.SPEAKING) listOf(Action.LinkLost) + close + endCallQuietly()
-                    else listOf(Action.LinkLost) + endConversation(close)
-                }
                 was -> listOf(Action.LinkLost)
                 else -> emptyList()
             }
