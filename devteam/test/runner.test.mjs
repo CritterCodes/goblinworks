@@ -285,3 +285,16 @@ test('review 1 nits: a non-200 answer to a stop report is retried like a throw; 
   await h.runner.pass()
   assert.deepEqual(h.calls.find((x) => x[0] === 'stop'), ['stop', 1000, 't1000']) // the stop checks it is still that process
 })
+
+test('S1e review 6: the runner names a noted row again when the hub\'s question rules apply, and a started request\'s row edited in any open state', async () => {
+  const started = (o = {}) => req(5, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', startedAt: '2026-12-10T10:00:00.000Z', claim: null, ...o })
+  // noted for the edited words, stopped on Q5 by the hub; Q5 now closed on main
+  const closed = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', [], 'ready:R3:ffffffffffff')] }, list: [started({ state: 'blocked', waitsOn: ['Q5'], editedOnMain: 'ready:R3:ffffffffffff', stop: { for: 'owner', why: 'waiting' } })], rowAnswers: { R3: { status: 200, did: 'refiled' } } })
+  await closed.runner.pass(); assert.deepEqual(closed.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+  // ready, its row edited, not yet noted
+  const ready = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', [], 'ready:R3:ffffffffffff')] }, list: [started({ state: 'ready' })], rowAnswers: { R3: { status: 200, did: 'noted' } } })
+  await ready.runner.pass(); assert.deepEqual(ready.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
+  // noted already, nothing new: not named
+  const noted = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', [], 'ready:R3:ffffffffffff')] }, list: [started({ state: 'ready', editedOnMain: 'ready:R3:ffffffffffff' })] })
+  await noted.runner.pass(); assert.equal(noted.calls.filter((x) => x[0] === 'fileRow').length, 0)
+})

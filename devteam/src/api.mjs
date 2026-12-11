@@ -160,30 +160,34 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     const row = ready.rows.find((x) => x.id === body.row) ?? no(404, `${body.row} is not a ready row on main (${ready.file}).`)
     // from here to the answer nothing waits: two runners' calls cannot interleave in the store
     const held = store.list().find((x) => x.openKey === row.openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
-    if (held && held.key === row.key) {
-      if (held.state === 'blocked' && Array.isArray(held.waitsOn) && held.waitsOn.length && !row.needs.length) {
-        const r = store.refile(held.id, { words: `The questions row ${row.id} waited on (${held.waitsOn.join(', ')}) are closed on main; it goes back to be built.`, questionClosed: true })
+    if (held) {
+      let noted = null
+      if (held.key !== row.key && held.editedOnMain !== row.key) { // the row's words changed on main
+        if (held.startedAt) { // its session has run (S1e reviews 5–6): never withdrawn, in any open state — the owner is told, once per new words
+          noted = store.noteEdited(held.id, { key: row.key, words: editedNote(row) })
+          log(`request #${noted.n} in ${project}: ready-list row ${row.id} edited on main after its session ran — noted, not replaced`)
+        } else {
+          if (held.state !== 'blocked' && held.state !== 'filed') no(409, `Row ${row.id} was edited on main, but request ${held.n} is being built or done; the edit waits for it.`)
+          const r = store.fileReplacing(held.id, rowArgs(row, ready, who), editedWhy(row))
+          log(`request #${r.n} filed in ${project} from edited ready-list row ${row.id} (replacing #${held.n}) by the runner on ${who.machine}`)
+          return [201, { request: r, replaced: held.n }]
+        }
+      }
+      // the question rules, by the row's words now on main (the new words, when they were noted: S1e review 6)
+      const cur = noted ?? held
+      const also = noted ? { noted: true } : {}
+      if (cur.state === 'blocked' && Array.isArray(cur.waitsOn) && cur.waitsOn.length && !row.needs.length) {
+        const r = store.refile(cur.id, { words: `The questions row ${row.id} waited on (${cur.waitsOn.join(', ')}) are closed on main; it goes back to be built.`, questionClosed: true })
         log(`request #${r.n} in ${project}: ready-list row ${row.id}'s questions closed — refiled by the runner on ${who.machine}`)
-        return [200, { request: r, did: 'refiled' }]
+        return [200, { request: r, did: 'refiled', ...also }]
       }
-      if (held.state === 'blocked' && Array.isArray(held.waitsOn) && row.needs.length && !sameSet(row.needs, held.waitsOn)) {
-        const r = store.waitOn(held.id, { waitsOn: row.needs, words: waitWords(row) }) // its open questions changed on main
-        log(`request #${r.n} in ${project}: ready-list row ${row.id} now waits on ${r.waitsOn.join(', ')} (was ${held.waitsOn.join(', ')}) — named by the runner on ${who.machine}`)
-        return [200, { request: r, did: 'rewaited' }]
+      if (cur.state === 'blocked' && Array.isArray(cur.waitsOn) && row.needs.length && !sameSet(row.needs, cur.waitsOn)) {
+        const r = store.waitOn(cur.id, { waitsOn: row.needs, words: waitWords(row) }) // its open questions changed on main
+        log(`request #${r.n} in ${project}: ready-list row ${row.id} now waits on ${r.waitsOn.join(', ')} (was ${cur.waitsOn.join(', ')}) — named by the runner on ${who.machine}`)
+        return [200, { request: r, did: 'rewaited', ...also }]
       }
-      no(409, `It is filed already: request ${held.n}.`)
-    }
-    if (held) { // the row's words changed on main
-      if (held.state !== 'blocked' && held.state !== 'filed') no(409, `Row ${row.id} was edited on main, but request ${held.n} is being built or done; the edit waits for it.`)
-      if (held.startedAt) { // its session has run: never withdrawn (S1e review 5) — the owner is told, once
-        if (held.editedOnMain === row.key) no(409, `Row ${row.id} was edited on main; request ${held.n} has been told.`)
-        const r = store.noteEdited(held.id, { key: row.key, words: editedNote(row) })
-        log(`request #${r.n} in ${project}: ready-list row ${row.id} edited on main after its session ran — noted, not replaced`)
-        return [200, { request: r, did: 'noted' }]
-      }
-      const r = store.fileReplacing(held.id, rowArgs(row, ready, who), editedWhy(row))
-      log(`request #${r.n} filed in ${project} from edited ready-list row ${row.id} (replacing #${held.n}) by the runner on ${who.machine}`)
-      return [201, { request: r, replaced: held.n }]
+      if (noted) return [200, { request: noted, did: 'noted' }]
+      no(409, held.key === row.key ? `It is filed already: request ${held.n}.` : `Row ${row.id} was edited on main; request ${held.n} has been told.`)
     }
     const r = store.file(rowArgs(row, ready, who))
     log(`request #${r.n} filed in ${project} from ready-list row ${row.id} by the runner on ${who.machine}${r.state === 'blocked' ? ', stopped on an open question' : ''}`)
@@ -222,7 +226,8 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
         replaced = true
         return [200, { go: false, did: 'replaced', request: n, replaced: fresh.n }]
       }
-      if (row.needs.length) return [200, { go: false, did: 'waiting', request: store.waitOn(ref, { waitsOn: row.needs, words: waitWords(row) }) }]
+      // the question rules by the row's words on main — the new ones too, when they were only noted (S1e review 6)
+      if (row.needs.length) return [200, { go: false, did: 'waiting', request: store.waitOn(ref, { waitsOn: row.needs, words: waitWords(row) }), ...(noted ? { noted } : {}) }]
       store.started(ref)
       return [200, { go: true, file: ready.file, commit: ready.commit, ...(noted ? { noted } : {}) }]
     } finally { if (giveBack && !replaced) giveBack() }

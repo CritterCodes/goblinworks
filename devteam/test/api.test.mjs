@@ -341,19 +341,21 @@ test('S1e review 2: before a ready-row session starts, the hub checks the row on
   const repl = (await h.call('GET', `/projects/demo/requests/${ed.body.request.n}`, OWNER)).body.request
   assert.equal(repl.state, 'blocked'); assert.deepEqual(repl.waitsOn, ['Q5'])
   assert.equal((await h.call('GET', `/projects/demo/requests/${r.n}`, OWNER)).body.request.state, 'withdrawn')
-  // same words, a question opened: stopped, marked — and later sent back
+  // R5 edited again while Q5 is closed: a new filing replaces the waiting one (no session ran)
   mains.demo.questions = []; mains.demo.readyText = READY_MD('**The runner**, see Q6')
-  r = await claim('R5') // the blocked R5 (Q5) is closed now? no: R5's words changed again — a new filing replaces it
+  r = await claim('R5')
+  // same words, a question opened: stopped, marked — and later sent back
   mains.demo.questions = [{ id: 'Q6', state: 'open' }]
   const w = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)
   assert.equal(w.body.go, false); assert.equal(w.body.did, 'waiting'); assert.deepEqual(w.body.request.waitsOn, ['Q6']); assert.equal(w.body.request.claim, null)
   mains.demo.questions = []
   assert.equal((await h.call('POST', '/projects/demo/requests', b, { row: 'R5' })).body.did, 'refiled') // any runner, with the hub's mark
-  // gone from main: stopped for the owner
+  // claimed again, the row as filed: go — and the path is the hub's
   r = (await h.call('POST', `/projects/demo/requests/${r.n}/claim`, a)).body.request
   mains.demo.readyText = READY_MD('**The runner**, see Q6')
   const go = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)
-  assert.equal(go.status, 200); assert.equal(go.body.go, true); assert.equal(go.body.file, 'docs/READY.md') // the path is the hub's
+  assert.equal(go.status, 200); assert.equal(go.body.go, true); assert.equal(go.body.file, 'docs/READY.md')
+  // gone from main: stopped for the owner
   mains.demo.readyText = READY_MD().replace('| R5 |', '| R7 |')
   const gone = await h.call('POST', `/projects/demo/requests/${r.n}/row-check`, a)
   assert.equal(gone.body.go, false); assert.equal(gone.body.did, 'gone'); assert.equal(gone.body.request.stop.for, 'owner')
@@ -465,4 +467,54 @@ test('S1e review 5: an edited row never withdraws a request whose session has ru
   const rc = await h.call('POST', '/projects/demo/requests/1/row-check', a); assert.equal(rc.status, 200, JSON.stringify(rc.body))
   assert.equal(rc.body.go, true); assert.equal(rc.body.noted, true)
   assert.equal((await h.call('GET', '/projects/demo/requests', OWNER)).body.requests.length, 1) // nothing withdrawn, nothing new
+})
+
+test('S1e review 6 (pK): a started request stopped on a question, its row then edited, is still sent back when the question closes', async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' }).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  let c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/row-check', a)).body.go, true)
+  await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'blocked', words: 'red', stop: { for: 'runner', why: 'other' } })
+  await h.call('POST', '/projects/demo/requests/1/refile', OWNER, { words: 'again' })
+  mains.demo.questions = [{ id: 'Q5', state: 'open' }]; mains.demo.readyText = READY_MD('**The runner**, needs Q5')
+  c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  const rc = await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  assert.equal(rc.body.did, 'waiting'); assert.equal(rc.body.noted, true); assert.deepEqual(rc.body.request.waitsOn, ['Q5'])
+  mains.demo.questions = []
+  const back = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(back.status, 200); assert.equal(back.body.did, 'refiled')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409)
+  // the same in fileRow's own path: not yet noted, stopped on Q6 by the hub, then edited and Q6 opened/closed
+  mains.demo.questions = [{ id: 'Q6', state: 'open' }]; mains.demo.readyText = READY_MD('**The runner**, needs Q5 and Q6')
+  c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/row-check', a)).body.did, 'waiting')
+  mains.demo.questions = [{ id: 'Q7', state: 'open' }]; mains.demo.readyText = READY_MD('**The runner**, needs Q7 now')
+  const re = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' }) // new words, new question: noted and re-marked
+  assert.equal(re.status, 200); assert.deepEqual(re.body.request.waitsOn, ['Q7']); assert.equal(re.body.request.editedOnMain, re.body.request.editedOnMain)
+  mains.demo.questions = []
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'refiled')
+  assert.equal((await h.call('GET', '/projects/demo/requests', OWNER)).body.requests.length, 1)
+})
+
+test('S1e review 6 (pL): a row edited while its request is being built, ready or shipping is noted on it — once for each new set of words', async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' }).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  const c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  mains.demo.readyText = READY_MD('**The runner, but do it differently**')
+  const w = await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  assert.equal(w.status, 200); assert.equal(w.body.did, 'noted'); assert.equal(w.body.request.state, 'working')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409) // once
+  await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'ready', words: 'PR #9', commit: 'a'.repeat(40) })
+  mains.demo.readyText = READY_MD('**The runner, differently again**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted') // new words: noted again
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, {})).status, 200)
+  mains.demo.readyText = READY_MD('**The runner, a third way**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted') // shipping too
+  const r = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(r.updates.filter((u) => /edited on main/.test(u.words)).length, 3)
 })

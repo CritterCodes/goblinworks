@@ -88,11 +88,14 @@ const fetchEnv = (ssh) => {
 const gitRun = (dir, args, timeout, env) => new Promise((resolve) => {
   let err = '', done = false, exited = false, grace = null
   const child = spawn('git', [...FETCH_CONFIG, ...args], { cwd: dir, env: env ?? fetchEnv(process.env.GIT_SSH_COMMAND), detached: true, stdio: ['ignore', 'ignore', 'pipe'] })
-  const stopGroup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
+  const signal = (sig) => { try { process.kill(-child.pid, sig) } catch {} }
+  const stopGroup = () => signal('SIGKILL') // after git's exit: what the transport left
+  // a timeout: SIGTERM first, so git removes its lock files; SIGKILL to what is left after a grace (S1e review 6)
+  const stopGit = () => { signal('SIGTERM'); setTimeout(() => signal('SIGKILL'), KILL_GRACE_MS).unref?.() }
   const end = (v) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(grace); child.stderr.destroy(); resolve(v) }
   // S1e review 4: settled by git's own exit (or the timer), never by its output closing — a transport's leftover that
   // holds stderr open cannot keep the fetch, or the project's next one, waiting
-  const timer = setTimeout(() => { stopGroup(); end(exited ? said(err, 'failed') : `timed out after ${timeout / 1000} s`) }, timeout)
+  const timer = setTimeout(() => { if (exited) { stopGroup(); end(said(err, 'failed')) } else { stopGit(); end(`timed out after ${timeout / 1000} s`) } }, timeout)
   child.stderr.on('data', (b) => { if (err.length < 4096) err += b })
   child.on('error', (e) => end(e.message))
   child.on('exit', (code, signal) => {
@@ -102,6 +105,12 @@ const gitRun = (dir, args, timeout, env) => new Promise((resolve) => {
     child.on('close', () => end(typeof v === 'function' ? v() : v))
   })
 })
+const KILL_GRACE_MS = 5_000
+const BUSY_RETRY_MS = 2_000
+// a branch-name clash: origin has foo/bar where this folder still tracks foo (or the other way round). The hub does not
+// fetch with --prune: the runner's disk clean-up counts a worktree's commits as pushed by origin's remote-tracking refs
+// (launch.mjs unsavedIn, `--not --remotes`), and pruning one could hide that. So it is said, with the command that clears it.
+const CLASH = /exists; cannot create|'refs\/remotes\/[^']*' exists/i
 const LOCKED = /cannot lock ref|unable to update local ref|Unable to create '[^']*\.lock'|\.lock': File exists/i
 const said = (err, or) => err.trim().split('\n')[0] || or
 const gitOut = (dir, args) => new Promise((resolve) => {
@@ -121,7 +130,7 @@ async function sshFor(dir) {
  */
 export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log = (m) => console.error(m), now = Date.now } = {}) {
   const last = fetched.get(dir)
-  if (last && now() - last.at < every) return { ok: !last.failing, fetched: false, problem: last.failing }
+  if (last && (last.busy ? now() < last.retryAt : now() - last.at < every)) return { ok: !last.failing && !last.busy, fetched: false, problem: last.failing ?? last.busy ?? null, ...(last.busy ? { busy: true } : {}) }
   if (fetching.has(dir)) return fetching.get(dir)
   const p = (async () => {
     const top = await gitOut(dir, ['rev-parse', '--show-toplevel'])
@@ -130,13 +139,20 @@ export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log
     if (!own) return { ok: false, fetched: false, problem: `${dir} is not a git repository of its own: not fetched` }
     if ((await gitOut(dir, ['remote', 'get-url', 'origin'])) === null) { fetched.set(dir, { at: now(), failing: null }); return { ok: true, fetched: false, problem: null } }
     const env = fetchEnv(await sshFor(dir))
+    const began = now() // a busy fetch is tried again two seconds after this one began
     const attempt = async () => { const x = await gitRun(dir, ['fetch', '-q', 'origin'], timeoutMs, env); return x ?? gitRun(dir, ['remote', 'set-head', 'origin', '-a'], timeoutMs, env) }
     let problem = await attempt()
-    if (problem && LOCKED.test(problem)) { await new Promise((r) => setTimeout(r, 500)); problem = await attempt() } // another fetch of this folder (the runner's, say): once more
-    if (problem && LOCKED.test(problem)) { // busy, not out of reach: nothing said, and tried again at the next read
-      if (last) fetched.set(dir, { at: 0, failing: last.failing }); else fetched.delete(dir)
-      return { ok: false, fetched: false, busy: true, problem: `git could not fetch origin: another fetch holds its refs (${problem})` }
+    const lockedBefore = !!last?.busy || !!(last?.failing && LOCKED.test(last.failing)) // a lock seen just before: no longer "busy"
+    if (problem && !CLASH.test(problem) && LOCKED.test(problem) && !lockedBefore) { await new Promise((r) => setTimeout(r, 500)); problem = await attempt() } // another fetch of this folder (the runner's, say): once more
+    if (problem && !CLASH.test(problem) && LOCKED.test(problem) && !lockedBefore) {
+      // busy, not out of reach: nothing said, and tried again in about two seconds — once; held twice in a row, it is a
+      // lock that stays (a git killed mid-fetch), said below and tried at the normal pace (S1e review 6)
+      const busy = `git could not fetch origin: another fetch holds its refs (${problem})`
+      fetched.set(dir, { at: last?.at ?? 0, failing: last?.failing ?? null, busy, retryAt: began + BUSY_RETRY_MS })
+      return { ok: false, fetched: false, busy: true, problem: busy }
     }
+    if (problem && CLASH.test(problem)) problem = `a branch-name clash in its remote-tracking refs: ${problem}. Run \`git remote prune origin\` in ${dir}`
+    else if (problem && LOCKED.test(problem)) problem = `${problem} — a lock file left behind? If no git runs in ${dir}, remove it`
     problem = problem && `git could not fetch origin (${problem})`
     const was = last?.failing ?? null
     if (problem && !was) log(`${dir}: ${problem} — the last-fetched main (its runner.json and ready list) is used until it can be reached`)

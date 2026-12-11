@@ -216,7 +216,36 @@ test('S1e review 5: a fetch that meets a ref lock (another fetch of the same fol
   const f = await fetchOrigin(d, { every: 0, timeoutMs: 15_000, log: (m) => said.push(m) })
   assert.equal(f.ok, false); assert.equal(f.busy, true); assert.equal(said.length, 0) // not "out of reach"
   rmSync(lock)
+  await new Promise((r) => setTimeout(r, 2200)) // review 6: tried again in about two seconds, not on the very next read
   const g2 = await fetchOrigin(d, { every: 60_000, timeoutMs: 15_000, log: (m) => said.push(m) }) // not held off a minute
   assert.equal(g2.ok, true); assert.equal(said.length, 0)
+  if (saved !== undefined) process.env.GIT_SSH_COMMAND = saved
+})
+
+test('S1e review 6 (pM): a lock that does not go away is "busy" once, then a failure said once — never a fetch on every read', async () => {
+  const { fetchOrigin } = await import('../src/board.mjs')
+  const saved = process.env.GIT_SSH_COMMAND; delete process.env.GIT_SSH_COMMAND
+  const work = join(TOP, 'm-work'), bare = join(TOP, 'm-origin.git'), d = join(TOP, 'm-hub')
+  mkdirSync(work); git(work, 'init', '-q', '-b', 'main')
+  writeFileSync(join(work, 'a'), '1'); git(work, 'add', '-A'); git(work, 'commit', '-qm', 'c1'); git(work, 'branch', 'foo')
+  execFileSync('git', ['clone', '-q', '--bare', work, bare], { env: ENV }); execFileSync('git', ['clone', '-q', bare, d], { env: ENV })
+  writeFileSync(join(work, 'a'), '2'); git(work, 'commit', '-qam', 'c2'); git(work, 'push', '-q', bare, 'main')
+  writeFileSync(join(d, '.git', 'refs', 'remotes', 'origin', 'main.lock'), '') // left by a git that was killed
+  const said = []
+  const first = await fetchOrigin(d, { every: 60_000, timeoutMs: 15_000, log: (m) => said.push(m) })
+  assert.equal(first.busy, true); assert.equal(said.length, 0)
+  const soon = await fetchOrigin(d, { every: 60_000, timeoutMs: 15_000, log: (m) => said.push(m) })
+  assert.equal(soon.fetched, false); assert.equal(soon.busy, true) // held off about 2 s, not fetched on the next read
+  await new Promise((r) => setTimeout(r, 2200))
+  const second = await fetchOrigin(d, { every: 60_000, timeoutMs: 15_000, log: (m) => said.push(m) })
+  assert.equal(second.ok, false); assert.equal(second.busy, undefined); assert.equal(said.length, 1); assert.match(said[0], /lock/)
+  const later = await fetchOrigin(d, { every: 60_000, timeoutMs: 15_000, log: (m) => said.push(m) })
+  assert.equal(later.fetched, false); assert.equal(said.length, 1) // the normal pace: once a minute
+  // a branch-name clash (origin deleted foo and made foo/bar): said as a clash, not busy
+  rmSync(join(d, '.git', 'refs', 'remotes', 'origin', 'main.lock'))
+  git(work, 'branch', '-D', 'foo'); git(work, 'branch', 'foo/bar'); execFileSync('git', ['-C', bare, 'branch', '-D', 'foo'], { env: ENV }); git(work, 'push', '-q', bare, 'foo/bar')
+  const said2 = []
+  const clash = await fetchOrigin(d, { every: 0, timeoutMs: 15_000, log: (m) => said2.push(m) })
+  assert.equal(clash.ok, false); assert.equal(clash.busy, undefined); assert.match(clash.problem, /branch-name clash/); assert.match(clash.problem, /git remote prune origin/)
   if (saved !== undefined) process.env.GIT_SSH_COMMAND = saved
 })

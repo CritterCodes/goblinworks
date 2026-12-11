@@ -278,3 +278,10 @@ test('S1e review 4 (pF): a run of "later" stops is a run by what happened, not b
   const noSince = stopWhen({ for: 'runner', why: 'later', at: new Date(t0).toISOString() }, { for: 'runner', why: 'later' }, 'x', new Date(t0 + H).toISOString())
   assert.equal(noSince.since, new Date(t0 + H).toISOString()) // a "later" whose run ended (it reached ready): a new run
 })
+
+test('S1e review 6: a request whose row was edited on main after its session ran says so in its status — where the owner reads before shipping', () => {
+  const r = req({ state: 'ready', commit: 'abc1234def', editedOnMain: 'ready:R5:ffffffffffff', openKey: 'ready:R5' })
+  assert.match(statusText([r]), /its row was edited on main since its session ran/)
+  assert.match(requestText(r), /Its row was edited on main since its session ran: what is built is the old words\./)
+  assert.doesNotMatch(statusText([req({ state: 'ready' })]), /edited on main/)
+})

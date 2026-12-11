@@ -124,15 +124,19 @@ under the cap is held while main is read, so calls at once cannot pass it. The c
 memory, so it starts again when the hub restarts, and each hub process counts on its own.
 
 **The hub fetches the project itself.** The hub reads the project's folder on its own machine and fetches its origin
-in the background: at most once a minute per project, stopped with everything it started after a minute, `set-head -a`
-after each fetch. A fetch ends when git does, even if something the transport started is still running, and the
-timeout stops git's whole process group. Only a folder that is a git repository of its own is fetched. A read never
+in the background: at most once a minute per project, `set-head -a` after each fetch. A fetch still running after a
+minute is sent SIGTERM (so git removes its lock files), and its whole process group SIGKILL five seconds later. A fetch
+ends when git does, even if something the transport started is still running. Only a folder that is a git repository of its own is fetched. A read never
 waits on a fetch; it gives the main fetched last, so the hub files a row from a main up to a minute old. A row check
 fetches again when the last fetch is more than two seconds old (or shares one already running), waits for it up to 10
 seconds, and then reads main afresh: never a board cached or a read begun before that fetch (a fetch that brings
 something in drops the cached board). A fetch that finds another fetch of the same folder holding its refs (the
-runner's, on the same machine) is tried once more; if it is still held, nothing is said and the next read tries
-again: that is not origin out of reach. So the hub's folder needs an origin it can fetch without a prompt: an SSH key (the project's own
+runner's, on the same machine) is tried once more, and if it is still held, called busy: nothing is said, and it is
+tried again in about two seconds. A lock held twice in a row is not busy: it stays (a git killed mid-fetch can leave
+one), so it is said once in the log, naming the lock, and tried at the normal pace. The hub fetches without
+`--prune`: the runner's disk clean-up counts a worktree's commits as pushed by origin's remote-tracking refs, and a
+prune could hide that. So a branch-name clash (origin replaced `foo` with `foo/bar`) is said once, with the command that
+clears it (`git remote prune origin` in the folder). So the hub's folder needs an origin it can fetch without a prompt: an SSH key (the project's own
 `core.sshCommand`, a deploy key say, is used) or a credential helper for the user the hub runs as. Prompts are off
 (ssh `BatchMode`, no askpass), and the fetch runs no hooks and no housekeeping. When origin cannot be reached, the hub
 says so once in its log and reads the main it fetched last.
@@ -166,12 +170,15 @@ keys hold the row.
 - **A row edited on main** while its old request waits unbuilt (filed, or stopped before any session started) is filed
   afresh: the hub checks the new words can be filed, then withdraws the old request, saying why, and files them, both
   in one step. The hub knows a session started from its row check (it marks the request `startedAt`, for good). A
-  request whose session has run, even once, is never withdrawn by an edit: its branch or pull request may be out
-  there. It is left as it is, and the owner is told on it, once for each new set of words: "its row was edited on main
-  since this session ran; the open branch or pull request was built on the old words". If it is built again, it is
-  built on the old words. One being built now, or done, is left alone; the edit waits for it.
+  request whose session has run, even once, is never withdrawn by an edit, in any open state (stopped, filed again,
+  being built, ready or shipping): its branch or pull request may be out there. It is left as it is, and the owner is
+  told on it, once for each new set of words: "its row was edited on main since this session ran; the open branch or
+  pull request was built on the old words". The request's status says so too (`statusText`, `requestText`) until it
+  is shipped. If it is built again, it is built on the old words. The question rules still follow main: the new
+  words' open questions stop it (with the hub's mark), and send it back once they close, as for any row. A request
+  claimed but not yet started is left alone; the edit waits for it.
 - A row whose request was withdrawn or set aside is not filed again with the same words. To build it again, edit them.
-- A row someone builds by hand should be marked `building` first, or a runner may take it.
+- A row someone builds by hand should be moved off `ready` first (to any other state), or a runner may take it.
 
 That a row naming any open question waits on it, and that the ready list is opt-in, are Claude's design for job S1e
 (2026-12-10), not the owner's rulings.

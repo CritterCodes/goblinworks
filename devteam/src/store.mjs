@@ -208,10 +208,6 @@ export class RequestStore {
   }
 
   /**
-   * The hub stops a ready-list row's request on open questions it found on main (S1e review 2: before its session starts):
-   * filed or working → blocked for the owner, with the hub's mark; the claim is over, so its session's token with it.
-   */
-  /**
    * S1e review 5: the hub marks that a request's session is starting (its row check said go). Kept for good: a session
    * that ran may have pushed a branch or opened a pull request, so its request is never replaced by an edited row.
    */
@@ -225,8 +221,8 @@ export class RequestStore {
   }
 
   /**
-   * S1e review 5: a ready row edited on main after its request's session ran — the request is left as it is, with a note
-   * for the owner, once for each set of new words (`key`). Its state, stop and time are not changed.
+   * S1e reviews 5–6: a ready row edited on main after its request's session ran — the request is left as it is, in any
+   * open state, with a note for the owner, once for each set of new words (`key`). Its state, stop and time are not changed.
    */
   noteEdited(ref, { key, words } = {}) {
     if (typeof key !== 'string' || !KEY.test(key)) fail('invalid', 'key: the edited row\'s key.')
@@ -241,6 +237,11 @@ export class RequestStore {
     })
   }
 
+  /**
+   * The hub stops a ready-list row's request on open questions it found on main (S1e review 2: before its session starts):
+   * filed or working → blocked for the owner, with the hub's mark; the claim is over, so its session's token with it.
+   * Also one it stopped so already, when the row's open questions change on main (S1e review 3): the mark kept up to date.
+   */
   waitOn(ref, { waitsOn, words } = {}) {
     const marks = questionsIn(waitsOn)
     const said = text(words, MAX_UPDATE_WORDS, 'What it waits on')

@@ -195,11 +195,13 @@ export function createRunner(o) {
       const held = open.get(row.openKey)
       if (held) {
         // only two reasons to name a held row again — the hub checks both on main: its question closed, or its words edited while it waits
-        // the hub's own mark (waitsOn), never a stop's for/why — a session can report those (S1e review 2)
-        const questionClosed = held.key === row.key && held.state === 'blocked' && Array.isArray(held.waitsOn) && held.waitsOn.length > 0 && !row.needs.length
-        const edited = held.key !== row.key && (held.state === 'blocked' || held.state === 'filed') && held.editedOnMain !== row.key
+        // the hub's own mark (waitsOn), never a stop's for/why — a session can report those (S1e review 2); the row's words
+        // the request was filed with, or the edited ones it was told of (S1e review 6)
+        const known = held.key === row.key || held.editedOnMain === row.key
         const marks = Array.isArray(held.waitsOn) ? held.waitsOn : []
-        const rewait = held.key === row.key && held.state === 'blocked' && marks.length > 0 && row.needs.length > 0 && !(marks.length === row.needs.length && marks.every((q) => row.needs.includes(q)))
+        const questionClosed = known && held.state === 'blocked' && marks.length > 0 && !row.needs.length
+        const edited = !known && (held.state === 'blocked' || held.state === 'filed' || !!held.startedAt)
+        const rewait = known && held.state === 'blocked' && marks.length > 0 && row.needs.length > 0 && !(marks.length === row.needs.length && marks.every((q) => row.needs.includes(q)))
         if (!questionClosed && !edited && !rewait) continue
       } else if (taken.has(row.key)) continue
       const f = await hub.fileRow(p.name, row.id)

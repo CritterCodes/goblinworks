@@ -175,11 +175,14 @@ const quoted = (v, max = 120) => { const w = String(v ?? ''); return `“${w.len
 const updatesOf = (r) => (Array.isArray(r.updates) ? r.updates.filter((u) => u && typeof u === 'object') : [])
 const where = (r) => `${r.state === 'blocked' && stopFor(r) !== 'owner' ? `stopped — ${stopBadge(r).toLowerCase()}` : STATE_WORD[r.state] ?? String(r.state)}${typeof r.commit === 'string' && r.commit && ['ready', 'shipping', 'shipped'].includes(r.state) ? ` (${r.commit.slice(0, 8)})` : ''}`
 
+/** A ready-list request whose row was edited on main after its session ran (S1e review 6: said before it is shipped). */
+const edited = (r) => typeof r.editedOnMain === 'string' && r.editedOnMain !== '' && !['shipped', 'withdrawn'].includes(r.state)
+
 /** The requests given, each with where it stands and its latest word. */
 export function statusText(rs) {
   const list = Array.isArray(rs) ? rs.filter((r) => r && typeof r === 'object') : []
   if (!list.length) return 'No build requests.'
-  return list.map((r) => { const last = updatesOf(r).at(-1); return `Request ${r.n} — ${quoted(r.words)} — ${where(r)}${last ? `: ${String(last.words ?? '')}` : ''}` }).join('\n')
+  return list.map((r) => { const last = updatesOf(r).at(-1); return `Request ${r.n} — ${quoted(r.words)} — ${where(r)}${edited(r) ? ' (its row was edited on main since its session ran)' : ''}${last ? `: ${String(last.words ?? '')}` : ''}` }).join('\n')
 }
 
 /** One request in full: what was asked, by whom, and every update in order. */
@@ -187,6 +190,7 @@ export function requestText(r) {
   return [
     `Request ${r.n}, asked by ${r.byName} on ${day(r.createdAt)}: ${quoted(r.words, 2_000)}`,
     `Now: ${where(r)}.`,
+    ...(edited(r) ? ['Its row was edited on main since its session ran: what is built is the old words.'] : []),
     ...(updatesOf(r).length
       ? ['What the build session said:', ...updatesOf(r).map((u) => { const t = isoOf(u.at); return `- ${t ? `${t.slice(0, 10)} ${t.slice(11, 16)} UTC` : 'at an unknown time'}, ${STATE_WORD[u.state] ?? String(u.state)}: ${String(u.words ?? '')}` })]
       : ['The build session has not picked it up yet.']),
