@@ -287,7 +287,8 @@ const checkLinks = linkChecker({
   // the same `list --json` the usage card reads every minute: one run serves both (2026-12-11), unless the usage card
   // reads another command (GOBLIN_USAGE_CMD)
   accounts: async () => {
-    if (usage.enabled && process.env.GOBLIN_USAGE_CMD === undefined) return usage.listing()
+    // near-fresh (5 s): which account is active must be now's, not a minute old (review, 2026-12-11)
+    if (usage.enabled && process.env.GOBLIN_USAGE_CMD === undefined) return usage.listing(5_000)
     const out = await run(process.env.GOBLIN_CSWAP || 'cswap', ['list', '--json']); try { return out && JSON.parse(out) } catch { return null }
   },
   pane: async target => (await run(TMUX, ['capture-pane', '-p', '-t', target], 5000)) ?? '',

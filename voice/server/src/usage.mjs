@@ -248,8 +248,9 @@ export class UsageMonitor {
   async listing(maxAgeMs = this.pollMs) {
     if (!this.enabled) return null
     if (this.inflight) await this.inflight
-    else if (!(this.raw && this.now() - this.lastOk < maxAgeMs)) await this.poll()
-    return this.now() - this.lastOk < maxAgeMs + TIMEOUT_MS ? this.raw : null
+    if (!(this.raw && this.now() - this.lastOk < maxAgeMs)) await this.poll()
+    // a failed run: "cannot tell", never an older listing (which account is active may have changed; review 2026-12-11)
+    return this.raw && this.now() - this.lastOk < maxAgeMs ? this.raw : null
   }
 
   async #poll() {

@@ -293,6 +293,10 @@ test('one run a minute serves the card and the Remote Control check (listing); t
   assert.equal(await m.listing(), l1); assert.equal(runs, 1)      // fresh enough: the same run
   clock += 40_000
   await m.listing(); assert.equal(runs, 2)                          // older than a minute: run again
+  clock += 10_000
+  await m.listing(5_000); assert.equal(runs, 3)                     // the link check wants it near-fresh
+  fail = true; clock += 10_000
+  assert.equal(await m.listing(5_000), null); fail = false           // a failed run: cannot tell, not the old one
   // the command failing: no stale listing for the check once it is well out of date
   fail = true; clock += 5 * 60_000
   assert.equal(await m.listing(), null)

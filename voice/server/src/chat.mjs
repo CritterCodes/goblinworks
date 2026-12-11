@@ -365,7 +365,8 @@ export class ChatLog {
     let timer
     const cap = new Promise(r => { timer = setTimeout(() => r(false), capMs) })
     const drain = (async () => {
-      for (const [session, s] of this.open) if (s.dirty?.size && !s.busy) this.run(session, x => this.commit(session, x, [])).catch(() => {})
+      // after whatever each session is doing (run keeps the order), even work that never writes (a page, a search)
+      for (const [session, s] of this.open) if (s.dirty?.size) this.run(session, x => this.commit(session, x, [])).catch(() => {})
       // work queued while waiting (a follow tick) is waited for too
       for (let i = 0; i < 20; i++) {
         const busy = [...this.open.values()].filter(s => s.busy).map(s => s.chain)

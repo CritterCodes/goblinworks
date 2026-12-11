@@ -288,6 +288,15 @@ test('close: a write still on its way is finished before the hub stops; a stuck 
   assert.equal(await chat.close(), true)
   assert.deepEqual((await kept.load('demo')).items.map(i => i.text), ['Note 0.'])
 
+  // an item a failed write left, in a session busy with work that never writes: tried again before the close
+  const store = memoryAdapter()
+  let failOnce = true
+  const flaky = new ChatLog({ adapter: { ...store, async put(s, it) { if (failOnce) { failOnce = false; throw new Error('blip') } return store.put(s, it) } } })
+  await flaky.add('demo', { id: 'n-3', role: 'note', text: 'retried' }).catch(() => {})
+  flaky.page('demo')                                              // busy, writes nothing
+  assert.equal(await flaky.close(), true)
+  assert.deepEqual((await store.load('demo')).items.map(i => i.text), ['retried'])
+
   let closed = false
   const stuck = new ChatLog({ adapter: { ...memoryAdapter(), put: () => new Promise(() => {}), close: async () => { closed = true } } })
   stuck.add('demo', { id: 'n-2', role: 'note', text: 'never written' })
