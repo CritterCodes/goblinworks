@@ -387,3 +387,13 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     the account in use, Claude Swap's auto-switch point ("Auto-switches away at 90%"). The hub reads every minute (was
     5): Claude Swap only calls Anthropic when its own store says a reading is due, and the Remote Control check shares
     the run.
+60. **Bolin hidden for now; the chat's top made small** (2026-12-11). Bolin had been a still picture since that day's
+    chat crash loop (his crash guard keeps 3D off after any crash during his start). Asked whether to bring the
+    animation back, the owner, by voice: *"Just hide him for now and we'll come back to him later. That'll give me more
+    screen space to read replies anyways. He basically takes up like 25% of the phone. I was always expecting it to be
+    the same size he is today, but like a round thing at the top of the screen, not like this huge rectangle that takes
+    up 25% of the top of the screen."* Earlier the same day: *"The loop was bad … glitchy … poorly looped … we didn't do a
+    very good job with animating him."* So (app 0.22.7): no Bolin and no "Bolin" name tag at the top of the chat; the
+    session's name is the title, in a pill under the buttons; the top is 104 dp instead of 246. His code and model stay
+    for later. **When he comes back** (not decided): small and round at the top, about the size of today's picture, with
+    better animations (DECISIONS 29–32 hold until then).

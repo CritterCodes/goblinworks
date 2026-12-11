@@ -192,3 +192,6 @@ results list takes its own copy's items directly; and every list the hub replace
 search results, the chat) is cleared and filled in one snapshot (`replaceWith` in `AppState.kt`), and a chat change set
 in one, so the screen never sees it empty or half-filled. The hub's frames were already handled on the main thread
 (`Connection.kt` posts them). Tests: `ChatTest`.
+
+**0.22.7 (2026-12-11): Bolin hidden for now (DECISIONS 60).** The chat's top is the buttons and the session's name in a
+pill under them (104 dp, was 246), so the replies get the room. `HeaderGoblin` and `BolinView` stay for his return.

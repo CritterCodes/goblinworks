@@ -358,8 +358,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * The chat's top, made for the goblin (DECISIONS 29, after Dot and Muse): a round menu button on the left, his head
-     * in the middle with the session's name in a pill under it (tap: the sidebar), call and ⋯ in one pill on the right
+     * The chat's top (DECISIONS 29, after Dot and Muse; Bolin hidden by DECISIONS 60): a round menu button on the left,
+     * the session's name in a pill under the buttons (tap: the sidebar), search, quiet, call and ⋯ in one pill on the right
      * (Open in Claude and Remove session are in ⋯). It floats over the conversation, which fades out beneath it.
      */
     @Composable
@@ -372,16 +372,11 @@ class MainActivity : ComponentActivity() {
             .border(1.dp, p.border, CircleShape).clickable { sidebarOpen.value = true }, contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.ViewSidebar, "Open the sidebar", Modifier.size(20.dp).graphicsLayer(scaleX = -1f), tint = p.foreground)
         }
-        Column(Modifier.align(Alignment.TopCenter).padding(top = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            HeaderGoblin(s)
-            // His name tag, a little below him (DECISIONS 31), and the session under it.
-            Text("Bolin", style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1,
-                modifier = Modifier.padding(top = 6.dp).clip(CircleShape).background(p.card).border(1.dp, p.border, CircleShape)
-                    .padding(horizontal = 14.dp, vertical = 5.dp))
-            Text(s.name, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 3.dp).widthIn(max = 180.dp).clip(CircleShape).clickable { sidebarOpen.value = true }
-                    .padding(horizontal = 8.dp, vertical = 2.dp))
-        }
+        // Bolin is hidden for now (DECISIONS 60): the session's name is the chat's title, under the buttons, so the
+        // replies get the room he took (about a quarter of the screen). Tap: the sidebar.
+        Text(s.name, style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 64.dp).widthIn(max = 260.dp).clip(CircleShape).background(p.card)
+                .border(1.dp, p.border, CircleShape).clickable { sidebarOpen.value = true }.padding(horizontal = 14.dp, vertical = 5.dp))
         Row(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 10.dp).height(48.dp).clip(CircleShape).background(p.card)
             .border(1.dp, p.border, CircleShape), verticalAlignment = Alignment.CenterVertically) {
             // Search every session's chat (the hub's list; an older hub has none).
@@ -414,6 +409,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * Not shown for now (DECISIONS 60); kept for when his animations are redone.
      * The header companion (concept A, his home): thinking while the session works, talking while Claude speaks, a
      * happy hop when an answer lands, asleep after three quiet minutes, otherwise idle. Tap him and he hops.
      */
@@ -813,7 +809,7 @@ class MainActivity : ComponentActivity() {
 
     /** What the pet is doing; each is a loop rendered in Blender from the owner's goblin (art/rig/animate.py). */
     /** The height of the chat's floating top (the goblin, his name, the buttons). */
-    private val CHAT_TOP = 246
+    private val CHAT_TOP = 104
 
     enum class Mood(val clip: Int, val head: Int) {
         IDLE(R.raw.pet_idle, R.raw.pet_head_idle), THINKING(R.raw.pet_thinking, R.raw.pet_head_thinking),
