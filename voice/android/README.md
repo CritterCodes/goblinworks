@@ -41,7 +41,8 @@ said to be saved; otherwise it says it may have been saved, to check the list fi
 hub keeps a board (the dev team piece is optional); it appears once one does. A project shows here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
 uses the pairing key (the owner's), and the hub's `GET /projects` (added for this page). Pairing with another hub drops the
 old one's settled saves and warnings (never one still under way; disconnecting drops nothing); the "may have been saved" warning clears once your answer shows in the list, or once the question is no
-longer on a fresh board. A save that finishes after a switch to another hub never shows its board on the new one, and its
+longer on a fresh board read whole. A new pairing takes the old hub's board off the screen; a board is shown, and
+answered, only on the hub and project it was read from. A save that finishes after a switch to another hub never shows its board on the new one, and its
 message names the hub it was saved on.
 
 Known limits (2026-12-10): a save's "answers before" list is the board as the page last read it, so an answer that landed
@@ -58,10 +59,13 @@ two hubs, so a save or warning kept under one is not seen under the other.
 ./build-apk.sh       # unit tests + signed debug APK in ../../out/
 ```
 
+Gradle needs a JDK: `build-apk.sh` uses `$GOBLIN_JDK`, else `$JAVA_HOME`, else `~/.local/goblinworks/jdk`. Run `./gradlew`
+yourself with it set, e.g. `JAVA_HOME=~/.local/goblinworks/jdk ./gradlew :app:testDebugUnitTest`.
+
 Live check of the app's network code against a running server (reads the token from the .env file itself):
 
 ```sh
-GOBLIN_VOICE_LIVE_ENV=$HOME/goblinworks/.env GOBLIN_VOICE_LIVE_URL=ws://<tailscale-ip>:8790/ws ./gradlew :app:testDebugUnitTest
+JAVA_HOME=~/.local/goblinworks/jdk GOBLIN_VOICE_LIVE_ENV=$HOME/goblinworks/.env GOBLIN_VOICE_LIVE_URL=ws://<tailscale-ip>:8790/ws ./gradlew :app:testDebugUnitTest
 ```
 
 ## Set up on the phone

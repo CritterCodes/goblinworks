@@ -141,6 +141,10 @@ object Board {
     fun showable(view: View, hub: String?, project: String?): Boolean =
         hub != null && project != null && view.hub == hub && view.project == project
 
+    /** The board kept on screen when the pairing changes from [oldHub] to [newHub]: only if the hub is the same and it is that hub's. */
+    fun afterPairing(view: View?, oldHub: String?, newHub: String?): View? =
+        view?.takeIf { newHub != null && oldHub == newHub && it.hub == newHub }
+
     /** The ids of the answers to [question] on the board: taken just before a send, so a lost reply is judged against them. */
     fun answerIds(view: View?, question: String): Set<String> =
         view?.questions?.firstOrNull { it.id == question }?.answers?.map { it.id }?.toSet() ?: emptySet()

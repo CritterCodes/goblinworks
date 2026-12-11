@@ -451,7 +451,7 @@ class MainActivity : ComponentActivity() {
             for (t in Tab.entries.filter { it != Tab.QUESTIONS || offered || it == current }) {
                 val on = t == current
                 val badge = (t == Tab.WAITING && AppState.sessions.any { hasNews(it.name) }) ||
-                    (t == Tab.QUESTIONS && (AppState.boardView.value?.waiting ?: 0) > 0)
+                    (t == Tab.QUESTIONS && (shownBoard(AppState.boardProject.value)?.waiting ?: 0) > 0)
                 Column(Modifier.weight(1f).clickable { goTab(t) }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box {
                         Icon(t.icon, null, Modifier.size(22.dp), tint = if (on) p.accentInk else p.mutedForeground)
@@ -1225,8 +1225,8 @@ class MainActivity : ComponentActivity() {
     private fun ColumnScope.QuestionsPage() {
         val p = LocalPalette.current
         LaunchedEffect(Unit) { loadBoard() }
-        val view = AppState.boardView.value
         val project = AppState.boardProject.value
+        val view = shownBoard(project)
         val problem = AppState.boardProblem.value
         val loading = AppState.boardLoading.value
         val boards = AppState.boardProjects.filter { it.board }
@@ -1324,7 +1324,7 @@ class MainActivity : ComponentActivity() {
         val p = LocalPalette.current
         val back = { goTab(Tab.QUESTIONS) }
         BackHandler { back() }
-        val view = AppState.boardView.value.takeIf { AppState.boardProject.value == project }
+        val view = shownBoard(project).takeIf { AppState.boardProject.value == project }
         val q = view?.questions?.firstOrNull { it.id == id }
         val flagged = view?.flagged?.filter { it.question == id }.orEmpty()
         Header(id, project, onPanel = null, onBack = back, actions = {
@@ -1470,6 +1470,8 @@ class MainActivity : ComponentActivity() {
             confirmButton = { TextButton(onClick = save@{
                 if (saving || AppState.saves[key] != null) return@save
                 confirm = false
+                // only against this hub's board of this project: never a question read from another hub
+                if (shownBoard(project) == null) { problem = "The board is being read again — try once it shows."; return@save }
                 // recorded in AppState.saves (with the answers there before it) before it goes; the save and its judging
                 // outlive this activity (AppState.scope)
                 val sent = SaveGuard.Sent(stance, Board.hubTrim(words), Board.answerIds(view, id))
@@ -1500,6 +1502,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /** A save's key: the hub, the project and the question (a save on one hub is never judged on another). */
+    /** The board to show for [project]: only one read from the current hub, of that project (Board.showable). */
+    private fun shownBoard(project: String?): Board.View? =
+        AppState.boardView.value?.takeIf { Board.showable(it, settings.server?.httpBase, project) }
+
     private fun saveKey(project: String, id: String) = SaveGuard.key(settings.server?.httpBase ?: "", project, id)
 
     /**
@@ -1507,7 +1513,12 @@ class MainActivity : ComponentActivity() {
      * warnings, never a save still in flight or still to be checked (SaveGuard.afterPairing).
      */
     private fun pairWith(server: ServerSettings?) {
+        val old = settings.server?.httpBase
         settings.server = server
+        // the board on screen is the old hub's: gone, and read again from the new one (Board.afterPairing)
+        if (Board.afterPairing(AppState.boardView.value, old, server?.httpBase) == null) {
+            AppState.boardView.value = null; AppState.boardProblem.value = null
+        }
         val keep = SaveGuard.afterPairing(AppState.saves.toMap(), server?.httpBase).keys
         AppState.saves.keys.filter { it !in keep }.forEach { AppState.saves.remove(it) }
         val keepUnsure = SaveGuard.unsureAfterPairing(AppState.unsure.toMap(), server?.httpBase).keys

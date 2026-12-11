@@ -102,22 +102,33 @@ object SaveGuard {
 
     /**
      * The unsure warnings left once [view] (a fresh board of one project on one hub) is read: for that hub and project,
-     * his answer found there clears one, and so does the question no longer being on the board. Others are untouched.
+     * his answer found there clears one, and so does the question no longer being on the board — only when the board read
+     * whole (no problems: a file it could not read may be that question). Others are untouched.
      */
     fun stillUnsure(unsure: Map<String, Sent>, view: Board.View): Map<String, Sent> {
         if (view.project.isEmpty() || view.hub.isEmpty()) return unsure
         val prefix = key(view.hub, view.project, "")
         val ids = view.questions.map { it.id }.toSet()
+        val whole = view.problems.isEmpty()
         return unsure.filter { (k, s) ->
             if (!k.startsWith(prefix)) return@filter true
             val q = k.removePrefix(prefix)
-            q in ids && !Board.savedAlready(view, q, s.stance, s.words, s.before)
+            if (q !in ids) !whole else !Board.savedAlready(view, q, s.stance, s.words, s.before)
         }
     }
 
-    /** The message-line text for a save's outcome said while he is elsewhere: names the hub when it is not the current one. */
-    fun told(hub: String, current: String?, project: String, question: String, message: String): String =
-        if (hub == current) "$project $question: $message" else "$project $question (on $hub): $message"
+    /**
+     * The message-line text for a save's outcome said while he is elsewhere: names the hub when it is not the current one,
+     * by its host alone unless the current hub has the same host (then the whole address).
+     */
+    fun told(hub: String, current: String?, project: String, question: String, message: String): String {
+        if (hub == current) return "$project $question: $message"
+        val host = hostOf(hub)
+        val name = if (host == null || (current != null && hostOf(current) == host)) hub else host
+        return "$project $question (on $name): $message"
+    }
+
+    private fun hostOf(address: String): String? = runCatching { java.net.URI(address).host }.getOrNull()?.ifEmpty { null }
 
     /** The unsure warnings, for the activity's saved state. */
     fun encodeSent(unsure: Map<String, Sent>): String = encode(unsure.mapValues { (_, s) -> Pending(s.stance, s.words, s.before, Outcome.Unsure(UNSURE)) })

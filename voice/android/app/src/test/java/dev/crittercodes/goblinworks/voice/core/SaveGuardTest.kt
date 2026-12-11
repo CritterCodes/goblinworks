@@ -142,8 +142,36 @@ class SaveGuardTest {
 
     @Test fun `final check 2 - a save that finishes after a switch names its hub in the message line`() {
         assertEquals("demo Q1: Saved.", SaveGuard.told("http://hub-a:8790", "http://hub-a:8790", "demo", "Q1", "Saved."))
-        assertEquals("demo Q1 (on http://hub-a:8790): Saved.", SaveGuard.told("http://hub-a:8790", "http://hub-b:8790", "demo", "Q1", "Saved."))
-        assertEquals("demo Q1 (on http://hub-a:8790): Saved.", SaveGuard.told("http://hub-a:8790", null, "demo", "Q1", "Saved."))
+        assertEquals("demo Q1 (on hub-a): Saved.", SaveGuard.told("http://hub-a:8790", "http://hub-b:8790", "demo", "Q1", "Saved."))
+        assertEquals("demo Q1 (on hub-a): Saved.", SaveGuard.told("http://hub-a:8790", null, "demo", "Q1", "Saved."))
+    }
+
+    // ---- final check of 85bbb22 (2026-12-10) ----
+    @Test fun `final check 3 - the hub is named by its host alone, unless the current hub shares it`() {
+        assertEquals("demo Q1 (on http://hub-a:8790): Saved.", SaveGuard.told("http://hub-a:8790", "http://hub-a:8791", "demo", "Q1", "Saved."))
+        assertEquals("demo Q1 (on https://hub-a): Saved.", SaveGuard.told("https://hub-a", "http://hub-a", "demo", "Q1", "Saved."))
+        assertEquals("demo Q1 (on not a url): Saved.", SaveGuard.told("not a url", null, "demo", "Q1", "Saved."))
+    }
+
+    @Test fun `final check 3 - a board with problems drops no warning for a question it lacks`() {
+        val hub = "http://h"
+        val unsure = mapOf(SaveGuard.key(hub, "demo", "Q7") to SaveGuard.Sent("answer", "MIT", emptySet()))
+        val partial = (board() as BoardClient.Reply.Ok).value.copy(problems = listOf("questions/Q7.md: unreadable"))
+        assertEquals(unsure, SaveGuard.stillUnsure(unsure, partial))
+        // his answer found clears it even so
+        val found = mapOf(SaveGuard.key(hub, "demo", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()))
+        assertEquals(emptyMap<String, SaveGuard.Sent>(), SaveGuard.stillUnsure(found, (board(answer) as BoardClient.Reply.Ok).value.copy(problems = listOf("x"))))
+    }
+
+    @Test fun `final check 3 - a new pairing never leaves the old hub's board on screen`() {
+        val a = (boardOf("demo", hub = "http://hub-a:8790") as BoardClient.Reply.Ok).value
+        assertEquals(a, Board.afterPairing(a, "http://hub-a:8790", "http://hub-a:8790"))   // re-paired with the same hub: kept
+        assertEquals(null, Board.afterPairing(a, "http://hub-a:8790", "http://hub-b:8790"))   // a switch: gone, read again
+        assertEquals(null, Board.afterPairing(a, "http://hub-a:8790", null))   // disconnected
+        assertEquals(null, Board.afterPairing(a, "http://hub-b:8790", "http://hub-b:8790"))   // a board of another hub, whatever the pairing
+        assertEquals(null, Board.afterPairing(null, "http://hub-a:8790", "http://hub-a:8790"))
+        // and the pages show a board only on its own hub and project (Board.showable): A's board is not B's, same project or not
+        assertFalse(Board.showable(a, "http://hub-b:8790", "demo"))
     }
 
     @Test fun `review 5 - the unsure warnings outlive the process`() {
