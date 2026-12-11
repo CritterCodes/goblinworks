@@ -1017,3 +1017,33 @@ test('review 8 (S1f): bin/hub.mjs checks the import hold only for the token comm
   const out = await new Promise((res) => { const k = spawn(process.execPath, [fileURLToPath(new URL('../bin/hub.mjs', import.meta.url)), 'project', 'list'], { env }); let o = ''; k.stdout.on('data', (d) => { o += d }); k.on('close', (code) => res({ code, o })) })
   assert.equal(out.code, 0); assert.match(out.o, /No project takes requests yet/)
 })
+
+// ---- PR #1 review (2026-12-10): the sweep after an issue withdraws only real orphans ----
+for (const [kind, openKind] of storageKinds(DIR)) {
+  test(`${kind}: PR 1 (S1f): an issue paused before its sweep, its token withdrawn and the name issued again: the sweep leaves the new holder`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    let paused, go; const atSweep = new Promise((r) => { paused = r }), resume = new Promise((r) => { go = r })
+    const slow = new TokenBook({ storage: hooked(real, { 'tokens.find': async (a, run) => { paused(); await resume; return run() } }), log: () => {} })
+    const owner = new TokenBook({ storage: real, log: () => {} })
+    const pA = slow.issue({ name: 'ci', role: 'filer' })
+    await atSweep
+    const A = (await owner.list()).find((x) => x.name === 'ci')
+    await owner.revoke(A.id)
+    const B = await owner.issue({ name: 'ci', role: 'filer' })
+    go()
+    await pA
+    assert.ok(await owner.check(B.token), 'the new holder is still live')
+    assert.equal((await real.collection('token_names').get('name_6369')).token, B.entry.id)
+  })
+
+  test(`${kind}: PR 1 (S1f): the sweep still withdraws a live token of the name that no reservation names`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const lines = []
+    const book = new TokenBook({ storage: real, log: (m) => lines.push(m) })
+    await real.collection('tokens').insert({ ...oldToken('dddddddddddd').entry, n: 1 }) // live, no reservation: an orphan
+    const x = await book.issue({ name: 'ci', role: 'filer' })
+    assert.ok((await real.collection('tokens').get('dddddddddddd')).revokedAt)
+    assert.ok(await book.check(x.token))
+    assert.match(lines.join('\n'), /withdrew the token dddddddddddd/)
+  })
+}

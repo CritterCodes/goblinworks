@@ -70,10 +70,10 @@ export function buildServer({ hub, token, via = 'mcp', me = null, log = () => {}
     },
     annotations: { readOnlyHint: true },
   }, async ({ project, include_parked = false }) => {
-    const [who, board] = await Promise.all([me ?? call('GET', '/projects'), call('GET', `/projects/${seg(project)}/questions`)])
-    const name = who.you?.name
+    const board = await call('GET', `/projects/${seg(project)}/questions`)
+    // the hub's `yours`: the answer's stored caller is this one (never by display name: it changes, and two may share one)
     const qs = board.questions.filter((q) => include_parked || q.state === 'open').map((q) => ({
-      ...questionOut(q), answers: q.answers.length, answeredByYou: q.answers.some((a) => a.byName === name),
+      ...questionOut(q), answers: q.answers.length, answeredByYou: q.answers.some((a) => a.yours === true),
     }))
     return { project, questions: qs, ...(board.problems?.length ? { registerProblems: board.problems.length } : {}), ...(board.flagged ? { flagged: board.flagged.map(answerOut) } : {}) }
   })

@@ -624,3 +624,26 @@ test('final: leftover key temporary files older than a minute are removed at sta
   new KnownTokens({ file: join(d, 'known.json') })
   assert.equal(existsSync(old), false); assert.equal(existsSync(fresh), true); assert.equal(existsSync(other), true)
 })
+
+// ── PR #1 review (2026-12-10): "answered by you" from the hub's `yours` (the stored caller), never by display name ──
+test('PR 1: answeredByYou follows the answer\'s yours: the owner\'s display name changed since, still theirs', async (t) => {
+  const answers = [{ id: 'ans_000000000001', question: 'Q1', stance: 'agree', words: 'yes', byName: 'Old name', via: null, at: '2026-12-01T00:00:00.000Z', recorded: false, yours: true }]
+  const board = { questions: [{ id: 'Q1', title: 'Which licence?', kind: 'question', state: 'open', status: '', answers }], closed: 0, problems: [] }
+  const f = await fakeMcp(t, (tok, m, path) => (path === '/projects' ? { you: { name: 'New name', role: 'owner' }, projects: [{ name: 'demo', board: true }] } : board))
+  const r = await f.send('tok-1234567890', { body: TOOL('list_questions', { project: 'demo' }) })
+  assert.match(r.text, /answeredByYou\\": true/)
+})
+
+test('PR 1: a filer who has the owner\'s name has not answered what the owner answered', async () => {
+  const o = await connect(OWNER)
+  const before = (await o.call('list_questions', { project: 'demo' })).value.questions.find((q) => q.id === 'Q2').answers   // earlier tests may have left some
+  const saved = (await o.call('record_answer', { project: 'demo', question_id: 'Q2', stance: 'agree', words: 'the owner pays' })).value
+  try {
+    const { token } = await book.issue({ name: 'The owner', role: 'filer' })
+    const c = await connect(token)
+    const q2 = (await c.call('list_questions', { project: 'demo' })).value.questions.find((q) => q.id === 'Q2')
+    assert.equal(q2.answers, before + 1); assert.equal(q2.answeredByYou, false)
+    assert.equal((await o.call('list_questions', { project: 'demo' })).value.questions.find((q) => q.id === 'Q2').answeredByYou, true)
+    await c.close(); await book.revoke('The owner')
+  } finally { await o.call('take_back_answer', { project: 'demo', answer_id: saved.answer.id }); await o.close() }
+})

@@ -147,15 +147,30 @@ export class TokenBook {
     }
   }
 
-  /** Withdraws any other live token called `name` once `id` holds it: one no reservation names, never shown (best effort). */
-  async #sweep(tokens, name, id) {
+  /** Withdraws any other live token called `name` once `id` holds it: one no reservation names, never shown (best effort).
+   *  Hubs share the storage, so this one may run late (its own token withdrawn, the name issued again meanwhile): each
+   *  candidate is read, then the name's reservation read again — the sweep stops when it no longer names `id`, and never
+   *  touches the token it names — and only then withdrawn, by compare-and-set on the version read first. A token is
+   *  stored only after its reservation (step 1), so one the reservation does not name then never holds the name later. */
+  async #sweep(tokens, names, name, id) {
     try {
       // an import's copy not counted in (held: false) is inert, and its user may still bring it in: left alone
       const orphans = (await tokens.find({ where: { revokedAt: null } })).filter((x) => x.id !== id && x.held !== false && typeof x.name === 'string' && x.name.toLowerCase() === name.toLowerCase())
-      for (const x of orphans) {
-        await withdrawToken(tokens, x.id, this.now().toISOString())
-          .then(() => this.log(`withdrew the token ${x.id} (${x.name}): live, but its name is held by ${id} — left by an issue that was refused (never shown), or an old token imported by an earlier version`))
-          .catch((e) => this.log(`the token ${x.id} (${x.name}) is live without its name, but withdrawing it failed: ${e.message}; withdraw it by its id`))
+      for (const o of orphans) {
+        try {
+          for (let i = 0; i < 5; i++) {
+            const x = await tokens.get(o.id)
+            if (!x || x.revokedAt || x.held === false) break
+            const r = await names.get(nameKey(name))
+            if (r?.token !== id) return // this issue no longer holds the name: nothing here is its to sweep
+            const { v, ...body } = x
+            if (await tokens.update(x.id, v, { ...body, revokedAt: this.now().toISOString() })) {
+              this.log(`withdrew the token ${x.id} (${x.name}): live, but its name is held by ${id} — left by an issue that was refused (never shown), or an old token imported by an earlier version`)
+              break
+            }
+            // null: it changed meanwhile — read it again
+          }
+        } catch (e) { this.log(`the token ${o.id} (${o.name}) is live without its name, but withdrawing it failed: ${e.message}; withdraw it by its id`) }
       }
     } catch (e) { this.log(`looking for live tokens called ${name} without their name failed: ${e.message}`) }
   }
@@ -201,7 +216,7 @@ export class TokenBook {
       await this.#giveUp(tokens, names, name, id)
       fail(`There is already a token called ${name}; withdraw it first.`)
     }
-    await this.#sweep(tokens, name, id)
+    await this.#sweep(tokens, names, name, id)
     return { token, entry: shown(entry) }
   }
 
