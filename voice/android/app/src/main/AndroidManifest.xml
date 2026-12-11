@@ -50,6 +50,10 @@
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
         <receiver android:name=".InstallResultReceiver" android:exported="false" />
+        <!-- An answer's notification read (Mark as read) or swiped away. -->
+        <receiver android:name=".NotificationReceiver" android:exported="false" />
+        <!-- Android Auto reads answers' notifications aloud and takes a spoken reply. -->
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
         <receiver android:name=".UpdatedReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

@@ -225,6 +225,11 @@ class MainActivity : ComponentActivity() {
                 goTab(Tab.CHAT)
             }
         }
+        // Pair (the hub refused this phone's key): Settings, where a new QR code or key goes in.
+        if (intent?.getStringExtra(Notifications.EXTRA_OPEN) == "settings") {
+            intent.removeExtra(Notifications.EXTRA_OPEN)
+            if (!fromHistory) go(Page.Settings)
+        }
         val data = intent?.data?.toString() ?: return
         when (val r = Pairing.parseLink(data)) {
             is Pairing.Result.Ok -> pendingPair.value = r.settings
@@ -678,7 +683,10 @@ class MainActivity : ComponentActivity() {
         val keys = remember(thread) { dev.crittercodes.goblinworks.voice.core.Chat.keys(thread) }
         // The answer in the open chat counts as seen, so its badge doesn't come back when he leaves.
         val onScreen = resumed.value && page.value == Page.Main(Tab.CHAT)
-        LaunchedEffect(s.name, AppState.answers[s.name]?.seq, onScreen) { if (onScreen) AppState.markSessionHeard(s.name) }
+        LaunchedEffect(s.name, AppState.answers[s.name]?.seq, onScreen) {
+            // Seen here: its answers' notification goes too (IDEAS 8).
+            if (onScreen) { AppState.markSessionHeard(s.name); Notifications.seen(this@MainActivity, s.name) }
+        }
         // "Read up to here", on this phone (the hub's list only): where he had read to when the chat opened stays marked
         // while he reads; what he has seen at the bottom moves it on for next time.
         val listReady = fromList && AppState.historyOf.value == s.name && thread.isNotEmpty()
@@ -1110,7 +1118,7 @@ class MainActivity : ComponentActivity() {
             val status = when {
                 sending -> "Sending…" to p.mutedForeground
                 AppState.micDenied.value -> "The microphone isn't allowed · tap to allow it" to p.amber
-                !AppState.connected.value -> "Offline · reconnecting… (tap to retry)" to p.amber
+                !AppState.connected.value -> dev.crittercodes.goblinworks.voice.core.LinkState.chatLine(AppState.link.value) to p.amber
                 sessionLine != null -> sessionLine to (if (sessionLine.startsWith("Starting")) p.mutedForeground else p.amber)
                 listening -> "Listening" to p.amber
                 AppState.speaking.value -> "Speaking · tap the mic to stop" to p.mutedForeground
@@ -1121,6 +1129,8 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.padding(start = 64.dp, bottom = 6.dp).clickable(enabled = !sending) {
                     when {
                         AppState.micDenied.value -> askMicAgain()
+                        AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED ||
+                            AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.NOT_SET_UP -> go(Page.Settings)
                         !AppState.connected.value -> service?.reconnectNow() ?: startIfReady()
                     }
                 })
@@ -1585,10 +1595,23 @@ class MainActivity : ComponentActivity() {
                 SettingRow("Speak on the phone", "When no glasses are connected") { Switch(speakAlways, { speakAlways = it; settings.speakWithoutGlasses = it }) }
             }
             KCard("Server") {
+                // Each part of the connection on its own line (IDEAS 10): the hub, then the glasses.
                 Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Dot(if (AppState.connected.value) p.green else p.red); Spacer(Modifier.width(8.dp))
-                    Text(AppState.status.value, style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground)
+                    Text(if (AppState.running.value) AppState.hubLine.value else AppState.status.value,
+                        style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground)
                 }
+                if (AppState.running.value) Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Dot(if (AppState.glasses.value) p.green else p.amber); Spacer(Modifier.width(8.dp))
+                    Text(dev.crittercodes.goblinworks.voice.core.LinkState.glassesLine(AppState.glasses.value),
+                        style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground)
+                }
+                if (!AppState.connected.value) AppState.linkDetail.value?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+                if (AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED)
+                    Text("To pair again: on the server run  npm run pair  and scan its QR code with this phone, or put the new key below and Save.",
+                        style = MaterialTheme.typography.bodyMedium, color = p.amber, modifier = Modifier.padding(horizontal = 6.dp))
                 var url by remember { mutableStateOf(settings.server?.url ?: "") }
                 var token by remember { mutableStateOf("") }
                 var error by remember { mutableStateOf<String?>(null) }
