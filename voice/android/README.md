@@ -47,7 +47,10 @@ Built from IDEAS 8 and 10 (Claude's proposals, under DECISIONS 55–56: day-to-d
   or hear its answer in your glasses, and when you swipe it away.
 - **Reply** right on it: type (or, on a watch or in Android Auto, say) your words; they go to *that* session as a typed
   message, never read as a voice command, by the same path as the app's chat box. Your reply then shows in the
-  conversation. If the hub is away it says *(sends when the hub is back)* and goes when it is (within 10 minutes).
+  conversation, saying where it is: sent; *(sends when the hub is back)*; *(sends when Goblinworks Voice is on)* when
+  the voice service is off (a Reply never starts it: you may have pressed Exit, and from a car or a watch Android would
+  refuse it the mic); or *(not sent: …)* when the key was refused or it waited over 10 minutes. Held replies are kept
+  in the app's storage and the line is redrawn once they go.
 - Play, Open in Claude, and the permission notifications' Approve / Deny are as before; in quiet mode answers still
   arrive without a sound.
 - Each session is a long-lived **conversation shortcut**, so Android 11+ files it under Conversations, and Android Auto
@@ -61,9 +64,14 @@ Built from IDEAS 8 and 10 (Claude's proposals, under DECISIONS 55–56: day-to-d
   your glasses to talk* or *Connected · glasses not connected*. Settings shows the hub and the glasses on their own
   lines, with the last error's words underneath while down. The line above the chat box says the same; tapping it
   retries, or opens Settings when the key was refused.
+- **The status line is worked out from the state every time** (a critic's finding, 2026-12-11: it said *Connected*
+  after the hub dropped mid-call, and *demo needs your OK* or *Queued for demo.* stayed in it long after). In order:
+  the connection's problem, the call, quiet (*Quiet · 2 waiting*), then connected with or without the glasses. One-off
+  events show over it for 6 seconds, then it goes back. With no sessions while offline, the chat says *Can't reach the
+  hub · Tap to retry* instead of *No voice session yet*, and the app tries the hub at once whenever it comes into view.
 
-Code: `Notifications.answer` / `replied` / `seen`, `NotificationReceiver.kt`, `VoiceService.reply`,
-`core/NotifyThreads.kt`, `core/LinkState.kt`, `Connection.kt` (`refused`). Tests: `core/NotifyRoundTest.kt`.
+Code: `Notifications.answer` / `replied` / `seen`, `NotificationReceiver.kt`, `VoiceService.reply` / `refreshStatus` /
+`flash`, `core/NotifyThreads.kt`, `core/HeldReplies.kt`, `core/LinkState.kt`, `Connection.kt` (`refused`). Tests: `core/NotifyRoundTest.kt`.
 Not tried yet on a car or a watch: only built and unit-tested on 2026-12-11.
 
 ## Permission prompts and Claude's questions (0.19.0, 2026-12-11)

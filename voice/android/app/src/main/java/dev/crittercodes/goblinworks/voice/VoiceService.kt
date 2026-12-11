@@ -59,6 +59,8 @@ class VoiceService : Service() {
         private const val TICK_MS = 8_000L
         /** Answers missed while away are spoken only if this recent; older ones wait as notifications. */
         private const val SPEAK_MISSED_WITHIN_MS = 10 * 60_000L
+        /** A one-off event stays over the status line this long. */
+        private const val FLASH_MS = 6_000L
 
         var instance: VoiceService? = null
             private set
@@ -99,7 +101,7 @@ class VoiceService : Service() {
         override fun onAvailable(n: Network) {
             main.post { if (defaultNetwork.available(n.networkHandle)) connection.reconnect("the network changed") else connection.kick() }
         }
-        override fun onLost(n: Network) { main.post { defaultNetwork.lost(n.networkHandle); if (!connection.isUp && linkShown) linkStatus() } }
+        override fun onLost(n: Network) { main.post { defaultNetwork.lost(n.networkHandle); if (!connection.isUp) refreshStatus() } }
         // Behind a VPN (Tailscale) the default network stays; Wi-Fi giving way to mobile data shows in its transports.
         override fun onCapabilitiesChanged(n: Network, caps: android.net.NetworkCapabilities) {
             val now = listOf(android.net.NetworkCapabilities.TRANSPORT_WIFI, android.net.NetworkCapabilities.TRANSPORT_CELLULAR,
@@ -110,8 +112,7 @@ class VoiceService : Service() {
     /** The glasses came or went: Settings' line, and the status line when it shows the connection's state. */
     private fun glassesChanged() {
         if (!::connection.isInitialized) return
-        AppState.glasses.value = glassesConnected()
-        if (linkShown) linkStatus()
+        refreshStatus()
     }
 
     /** The chime and its wait: a turn's first words only, never over the held link (core/Liveness.kt). */
@@ -226,8 +227,8 @@ class VoiceService : Service() {
                 feed(Input.Connection(true))
                 // Back in a call after a blip: the hub must know, to tell the session and follow it.
                 if (machine.conversation) connection.send(Protocol.call(true))
-                hubRefused = false; retryS = null
-                linkStatus()
+                hubRefused = false; retryS = null; linkKnown = true
+                refreshStatus()
             },
             onDown = { reason, refused, retryMs ->
                 catchingUp = true
@@ -237,8 +238,8 @@ class VoiceService : Service() {
                 main.removeCallbacks(hubGone); main.postDelayed(hubGone, 5_000)
                 hubRefused = refused; retryS = retryMs?.let { it / 1000 }
                 if (refused) flushReplies(refused = true)
-                AppState.linkDetail.value = reason
-                linkStatus()
+                AppState.linkDetail.value = reason; linkKnown = true
+                refreshStatus()
             },
         )
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
@@ -273,7 +274,7 @@ class VoiceService : Service() {
         runCatching { unregisterReceiver(noisy) }
         runCatching { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devices) }
         runCatching { getSystemService(AudioManager::class.java).removeOnModeChangedListener(modes) }
-        main.removeCallbacks(tick); main.removeCallbacks(lostTone); main.removeCallbacks(backTone); main.removeCallbacks(callIdle); main.removeCallbacks(hubGone)
+        main.removeCallbacks(tick); main.removeCallbacks(lostTone); main.removeCallbacks(backTone); main.removeCallbacks(callIdle); main.removeCallbacks(hubGone); main.removeCallbacks(unflash)
         callLink.release()
         AppState.quiet.value = false
         AppState.held.intValue = 0
@@ -410,6 +411,9 @@ class VoiceService : Service() {
     fun newProject(name: String, github: Boolean) { AppState.projectBusy.value = true; send(Protocol.newProject(name, github)) }
     fun importRepo(url: String) { AppState.projectBusy.value = true; send(Protocol.importRepo(url)) }
     fun loadConversations(dir: String) { AppState.conversations.clear(); send(Protocol.conversations(dir)) }
+    /** The app came into view: try now if down (a refused key waits for Pair or Reconnect). */
+    fun kickNow() = connection.kick()
+
     /** His own Reconnect: tries even a key the hub refused (it may have been put back). */
     fun reconnectNow() = connection.kick(force = true)
 
@@ -514,7 +518,7 @@ class VoiceService : Service() {
                 speaker.speak("Not connected to the server yet. I'm trying again now.", Cue.HUB)
                 connection.kick()
             }
-            is Action.Problem -> { speaker.problemTone(); status(a.reason) }
+            is Action.Problem -> { speaker.problemTone(); flash(a.reason) }
             is Action.ConversationChanged -> {
                 AppState.conversation.value = a.on
                 connection.send(Protocol.call(a.on))
@@ -526,7 +530,6 @@ class VoiceService : Service() {
                     // A video call that started during ours was not quiet's to see while the link was ours: look again.
                     onMode(getSystemService(AudioManager::class.java).mode)
                 }
-                if (a.on) status("Conversation on · say \"goodbye\" to end it") else linkStatus()
             }
             Action.LinkLost -> { main.removeCallbacks(backTone); main.postDelayed(lostTone, LINK_TONE_AFTER_MS) }
             Action.LinkBack -> {
@@ -535,7 +538,6 @@ class VoiceService : Service() {
             }
             is Action.QuietChanged -> {
                 AppState.quiet.value = a.on
-                if (a.on) status("Quiet · answers wait without a sound") else linkStatus()
             }
             Action.HeldTick -> if (settings.heldTicks && canHear()) tones.tick(callLink.held)
         }
@@ -546,7 +548,7 @@ class VoiceService : Service() {
         AppState.speaking.value = machine.state == TurnMachine.State.SPEAKING
         AppState.connected.value = machine.connected
         armCallIdle()
-        refreshNotification()
+        refreshStatus()
     }
 
     /** The idle clock of a call: runs while the call neither listens nor speaks; reset by anything happening. */
@@ -573,7 +575,7 @@ class VoiceService : Service() {
     private fun linkTrouble(what: String) {
         when (linkKeeper.lost()) {
             dev.crittercodes.goblinworks.voice.core.LinkKeeper.Step.RETRY -> { main.removeCallbacks(holdAgain); main.postDelayed(holdAgain, 1_000) }
-            dev.crittercodes.goblinworks.voice.core.LinkKeeper.Step.FALL_BACK -> status("The glasses' call link $what · opening it each turn for this call")
+            dev.crittercodes.goblinworks.voice.core.LinkKeeper.Step.FALL_BACK -> flash("The glasses' call link $what · opening it each turn for this call")
         }
         rewatch()
     }
@@ -637,12 +639,12 @@ class VoiceService : Service() {
                 // A prompt opened: said once ("demo needs your OK."); in quiet mode a tick only. Answered by buttons only.
                 if (f.prompt != null) {
                     if (canHear()) { if (machine.quiet) tones.tick(callLink.held) else say(f.said, Cue.HUB) }
-                    status(f.said)
+                    flash(f.said)
                     return
                 }
                 if (canHear()) say(f.said, Cue.HUB)
                 // "demo isn't running; it gets this when it's back", "Queued for demo.", "demo is compacting.": shown too.
-                if (f.switchedTo == null && f.conversation == null) status(f.said)
+                if (f.switchedTo == null && f.conversation == null) flash(f.said)
                 f.conversation?.let { feed(Input.Conversation(it)) }
                 // "Go there": after "Switched to demo.", the answer that was waiting there.
                 f.replaySeq?.let { AppState.bySeq[it] }?.let { m -> if (canHear()) say(spoken(m), Cue.ANSWER, m.seq, replay = true) }
@@ -766,36 +768,44 @@ class VoiceService : Service() {
 
     private fun networkUp(): Boolean = getSystemService(ConnectivityManager::class.java).activeNetwork != null
 
+    /** Set by the connection's first up or down: before that the status line says "Connecting…". */
+    private var linkKnown = false
+
     /**
-     * The connection's own state as the status line (IDEAS 10): no network, the hub unreachable, the key refused, or
-     * connected (with or without the glasses). Also kept for Settings and the chat's line.
+     * The status line (the service's notification, Settings, the app), worked out from the state every time (IDEAS 10;
+     * critic, 2026-12-11: it said "Connected" after the hub dropped mid-call): the connection (no network, hub
+     * unreachable, key refused), the call, quiet and the answers it holds, the glasses (core/LinkState.statusLine). A
+     * one-off event (a prompt, "Queued for demo.", a problem) shows on top of it for a few seconds only (`flash`).
      */
-    private fun linkStatus() {
+    private fun refreshStatus() {
+        if (!::connection.isInitialized) return
         val glasses = glassesConnected()
-        val up = ::connection.isInitialized && connection.isUp
-        val link = dev.crittercodes.goblinworks.voice.core.LinkState.of(settings.server != null, networkUp(), hubRefused && !up, up)
+        val up = connection.isUp
+        val link = if (linkKnown || up) dev.crittercodes.goblinworks.voice.core.LinkState.of(settings.server != null, networkUp(), hubRefused && !up, up) else null
         AppState.link.value = link
         AppState.glasses.value = glasses
-        AppState.hubLine.value = dev.crittercodes.goblinworks.voice.core.LinkState.hubLine(link, retryS)
-        status(dev.crittercodes.goblinworks.voice.core.LinkState.text(link, glasses, retryS))
-        linkShown = true
-    }
-
-    /** The status line shows the connection's state (not a call or quiet line): redrawn when the glasses come or go. */
-    private var linkShown = false
-
-    private fun status(text: String) {
-        linkShown = false
+        AppState.hubLine.value = link?.let { dev.crittercodes.goblinworks.voice.core.LinkState.hubLine(it, retryS) } ?: "Connecting…"
+        val line = dev.crittercodes.goblinworks.voice.core.LinkState.statusLine(link, glasses, retryS,
+            inCall = machine.conversation, quiet = machine.quiet, held = machine.heldCount)
+        val text = flashText ?: line
         AppState.status.value = text
         statusText = text
         refreshNotification()
     }
 
+    /** A one-off event, shown over the status line for FLASH_MS and then gone (never left standing in it). */
+    private var flashText: String? = null
+    private val unflash = Runnable { flashText = null; refreshStatus() }
+
+    private fun flash(text: String) {
+        flashText = text
+        main.removeCallbacks(unflash); main.postDelayed(unflash, FLASH_MS)
+        refreshStatus()
+    }
+
     /** The service's notification, redrawn only when what it shows changes. */
     private fun refreshNotification() {
-        val held = machine.heldCount
-        val text = if (machine.quiet && held > 0) "Quiet · $held waiting" else statusText
-        val v = Notifications.ServiceView(text, inCall = machine.conversation, quiet = machine.quiet,
+        val v = Notifications.ServiceView(statusText, inCall = machine.conversation, quiet = machine.quiet,
             speaking = machine.state == TurnMachine.State.SPEAKING,
             refused = AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED)
         if (v == shownView) return

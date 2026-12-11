@@ -249,6 +249,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed.value = true
+        // Into view: try the hub at once instead of waiting out the back-off (not a key it refused).
+        service?.kickNow()
         // Back from the app's settings page with the microphone allowed: start.
         if (AppState.micDenied.value && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startIfReady()
     }
@@ -634,7 +636,24 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (s == null) Header("Goblinworks")
-        if (s == null) { EmptyPage("No voice session yet", "Open the sidebar and start one in a project.") { service?.loadProjects(); go(Page.NewProject) }; return }
+        if (s == null) {
+            // Offline with no sessions shown: the hub is the problem, not a missing session (critic, 2026-12-11).
+            val up = AppState.connected.value
+            val refused = AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED
+            EmptyPage(dev.crittercodes.goblinworks.voice.core.LinkState.noSessionsTitle(up), when {
+                up -> "Open the sidebar and start one in a project."
+                refused -> "The hub refused this phone's key · tap to pair again"
+                AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.OFFLINE -> "This phone has no network · tap to retry"
+                else -> "Tap to retry"
+            }) {
+                when {
+                    up -> { service?.loadProjects(); go(Page.NewProject) }
+                    refused -> go(Page.Settings)
+                    else -> service?.reconnectNow() ?: startIfReady()
+                }
+            }
+            return
+        }
         if (confirm) AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Remove ${s.name}?") },

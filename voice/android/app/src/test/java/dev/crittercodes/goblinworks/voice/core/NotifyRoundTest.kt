@@ -135,6 +135,24 @@ class NotifyRoundTest {
         assertEquals("Not set up: pair with the server", LinkState.text(LinkState.Link.NOT_SET_UP, glasses = true))
     }
 
+    // Critic (2026-12-11): the status line said "Connected" after the hub dropped mid-call, and one-off events
+    // ("demo needs your OK", "Queued for demo.") stuck in it. It is now worked out from the state each time.
+    @Test fun `the status line comes from the state, the connection first`() {
+        val up = LinkState.Link.UP; val down = LinkState.Link.UNREACHABLE
+        assertEquals("Hub unreachable · retry in 4 s", LinkState.statusLine(down, glasses = true, retryS = 4, inCall = true, quiet = true, held = 2))
+        assertEquals("Conversation on · say \"goodbye\" to end it", LinkState.statusLine(up, glasses = true, inCall = true, quiet = false, held = 0))
+        assertEquals("Quiet · 2 waiting", LinkState.statusLine(up, glasses = true, inCall = false, quiet = true, held = 2))
+        assertEquals("Quiet · answers wait without a sound", LinkState.statusLine(up, glasses = true, inCall = false, quiet = true, held = 0))
+        assertEquals("Connected · glasses not connected", LinkState.statusLine(up, glasses = false, inCall = false, quiet = false, held = 0))
+        assertEquals("Connected · tap your glasses to talk", LinkState.statusLine(up, glasses = true, inCall = false, quiet = false, held = 0))
+        assertEquals("Connecting…", LinkState.statusLine(null, glasses = true, inCall = false, quiet = false, held = 0))
+    }
+
+    @Test fun `an empty chat while offline says the hub, not that there are no sessions`() {
+        assertEquals("Can't reach the hub", LinkState.noSessionsTitle(connected = false))
+        assertEquals("No voice session yet", LinkState.noSessionsTitle(connected = true))
+    }
+
     @Test fun `Settings shows the hub and the glasses on their own lines`() {
         assertEquals("Glasses not connected", LinkState.glassesLine(glasses = false))
         assertEquals("Glasses connected", LinkState.glassesLine(glasses = true))
