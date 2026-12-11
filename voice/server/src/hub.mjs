@@ -1,7 +1,7 @@
 // The middle: phones on one side, several Claude Code sessions (each through its bridge) on the other.
 // One session is active: what the owner says goes there. Answers from any session reach the phone, tagged with the
 // session; the hub remembers which other session answered last, so "go there" (or a double tap) jumps to it.
-import { parseClientFrame, normalizeReply } from './protocol.mjs'
+import { parseClientFrame, normalizeReply, firstSentences } from './protocol.mjs'
 import { parseCommand } from './commands.mjs'
 import { withAttachments } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
@@ -284,7 +284,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       if (spoken.rowSpoken(b)) continue
       spoken.add(b)
       // `live`: said mid-turn, more may follow (the phone waits for the turn's end before it listens again)
-      const m = store.append({ ...normalizeReply({ text: b.text }), session: name, live: true, ...(b.id ? { src: b.id } : {}) })
+      const m = store.append({ ...normalizeReply({ text: b.text }, { live: true }), session: name, live: true, ...(b.id ? { src: b.id } : {}) })
       recordAnswer(name, m, { live: true })
       if (b.id) toChat(name, { id: b.id, role: 'claude', text: b.text, ts: m.ts })
       log(`→ ${name} (as it wrote): ${m.speak.slice(0, 80)}`)
@@ -497,10 +497,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (seen) { log(`→ ${name}: a repeat of ${replyId}, ignored`); return seen }
     const r = normalizeReply(args)
     // In a call its words may have been heard already as Claude wrote them: shown, not said again (`said`).
-    const said = alreadySpoken(name, { text: r.speak })
+    // Matched as Claude wrote them: the transcript holds the words before they were shaped for the ear (src/ear.mjs).
+    const written = (typeof args?.speak === 'string' && args.speak.trim()) || firstSentences(r.text)
+    const said = alreadySpoken(name, { text: written })
     // said now (not before): the row that will hold these words must not say them again
     spokenBy.get(name)?.add({ id: replyId })
-    if (!said) spokenBy.get(name)?.addSaid(r.speak, r.text)
+    if (!said) spokenBy.get(name)?.addSaid(written, r.text)
     const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}) })
     recordAnswer(name, m)
     toChat(name, { id: replyId || `r-${m.seq}`, role: 'claude', text: m.text, ts: m.ts })

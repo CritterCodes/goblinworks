@@ -172,6 +172,22 @@ test('a reply that repeats what was just spoken is shown but marked said; a bloc
   await srv.close()
 })
 
+test('for the ear: a block is shaped as it is spoken, and a reply repeating it in its written form is still not said again', async () => {
+  const { srv, p, file, b } = await inCall()
+  appendFileSync(file, row('a1', text('Bumped to 0.21.1 in voice/android/app/build.gradle.kts and pushed.')))
+  const first = await p.next(f => f.type === 'message' && f.src === 'a1')
+  assert.equal(first.speak, 'Bumped to 0 point 21 point 1 in build.gradle.kts in voice android and pushed.')
+  assert.equal(first.text, 'Bumped to 0.21.1 in voice/android/app/build.gradle.kts and pushed.')
+  b.send(JSON.stringify({ type: 'reply', call: 1, replyId: 'r-1', args: { speak: 'Bumped to 0.21.1 in voice/android/app/build.gradle.kts and pushed.', in_reply_to: 'p-1' } }))
+  const r = await p.next(f => f.type === 'message' && f.src === 'r-1')
+  assert.equal(r.said, true)
+  // a long block: its first sentences, the rest on the phone
+  appendFileSync(file, row('a2', text('One. Two. Three. Here is a much longer fourth sentence about the build. And a fifth one, also long enough.')))
+  const long = await p.next(f => f.type === 'message' && f.src === 'a2')
+  assert.equal(long.speak, 'One. Two. Three. The rest is on your phone.')
+  await srv.close()
+})
+
 test('the call ending stops the following', async () => {
   const { srv, p, file } = await inCall()
   p.send(JSON.stringify({ type: 'call', on: false }))

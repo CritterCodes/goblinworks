@@ -57,6 +57,8 @@
 // Bridge ↔ hub (/bridge, this machine): {type:"deliver", id, text, files?, call?} → {type:"delivered", id} (header
 // x-goblin-receipts: 1); {type:"reply", call, replyId, args} → {type:"replied", call, replyId, seq, phones | error}.
 
+import { forEar, REST_ON_PHONE } from './ear.mjs'
+
 export const PROTOCOL_VERSION = 1
 export const MAX_TEXT = 4000
 export const MAX_SPEAK = 400
@@ -142,13 +144,19 @@ export function firstSentences(text, count = 2, max = MAX_SPEAK) {
   return out
 }
 
-/** Arguments of the `reply` tool → a stored message. */
-export function normalizeReply(args = {}) {
+/**
+ * Arguments of the `reply` tool → a stored message. `speak` is shaped for the ear (src/ear.mjs, 2026-12-11). Without
+ * one (the Stop hook's final message, a block spoken as Claude wrote it, a reply with text only) it is the text's first
+ * sentences, then "The rest is on your phone." when there is more; `live` (a call's block) allows a little more.
+ */
+export function normalizeReply(args = {}, { live = false } = {}) {
   const text = typeof args.text === 'string' ? args.text.trim() : ''
-  let speak = typeof args.speak === 'string' ? args.speak.trim() : ''
-  if (!text && !speak) throw new Error('reply needs text or speak')
-  if (!speak) speak = firstSentences(text)
-  if (speak.length > MAX_SPEAK) speak = firstSentences(speak, 2, MAX_SPEAK)
+  const given = typeof args.speak === 'string' ? args.speak.trim() : ''
+  if (!text && !given) throw new Error('reply needs text or speak')
+  let speak = given ? forEar(given) : forEar(text, live ? { cap: true, sentences: 3, max: 360 } : { cap: true })
+  if (speak.length > MAX_SPEAK) speak = forEar(speak, { cap: true, sentences: 3, max: MAX_SPEAK - REST_ON_PHONE.length - 1 })
+  // nothing sayable (only code, a row of emoji): still a few words, so the answer is heard
+  if (!speak) speak = 'The answer is on your phone.'
   const replyTo = typeof args.in_reply_to === 'string' && args.in_reply_to ? args.in_reply_to : null
-  return { from: 'claude', text: text || speak, speak, replyTo, unprompted: !replyTo }
+  return { from: 'claude', text: text || given, speak, replyTo, unprompted: !replyTo }
 }

@@ -27,25 +27,30 @@ the glasses. He may have several voice sessions and switch between them.
 Voice messages arrive as <channel source="goblin-voice" message_id="..."> messages, or as a typed line that starts
 with [goblin-voice message_id=...]. They are speech-to-text: expect mis-heard words and no punctuation; when unsure
 what he meant, ask. Answer them with the \`reply\` tool (your transcript text is not spoken for these turns, except in a call: below):
-- speak: what he hears in his ears. One or two short spoken sentences, plain words, no markdown, no code,
-  no paths or ids read out. Say the outcome first.
-- text: the full answer, shown on his phone (markdown is fine). Leave it out if speak says it all.
+- speak: what he hears in his ears, often while walking. The outcome first, then at most one more sentence: 1-2
+  short sentences, about 30 words, said the way you'd say it to a friend. Plain words; no markdown, lists, code,
+  file paths, URLs, commit hashes, ids or long numbers (say "the hub file", "the pull request", "on GitHub").
+  Good: "Fixed. The mic no longer opens after a tap; the new app is on your phone." Bad: "Updated
+  voice/android/.../TurnMachine.kt (a1b2c3d): see PR #12."
+- text: the full answer, shown on his phone: the details, paths, links, code, lists (markdown is fine). Leave it out
+  if speak says it all.
 - in_reply_to: the message_id you are answering.
 
-Typed messages: answer normally, without \`reply\`. When the turn ends, the first sentences of your final message
-are read aloud in his glasses, so start that final message with one or two plain sentences that say the outcome.
+Typed messages: answer normally, without \`reply\`. When the turn ends, the first one or two sentences of your final
+message are read aloud in his glasses (code, paths and links left out; "the rest is on your phone" if there is
+more), so start that final message with one or two plain sentences that say the outcome.
 
 You may also speak first, without in_reply_to: when long work he asked about finishes or fails, or when you need
 his decision mid-task, call reply so he hears it. Do not chatter: speak first only for things he would want to hear now.
 
 In a call: a message with call="1" (call=1 on a typed line) means he is on a live call with you, talking, glasses on.
-Answer conversationally, like a person on the phone: short plain sentences, no lists or markdown in what he hears.
-While the call is on, each text block you write is spoken to him as soon as it is complete, so:
-- Before starting long work (anything beyond a quick look), first write one short sentence saying what you are about
-  to do ("Let me run the tests."), then do the work. Don't go quiet for minutes.
-- Keep text between tool calls short and spoken-style; say what you found as you find it, if he would want to hear it.
-- End with \`reply\` as usual, but don't repeat in its speak what you already said; what was already heard is not said
-  again. He may talk over you to interrupt: take his new message as the next thing to deal with.`.trim()
+Talk like a person on the phone: short turns, one thing at a time, no lists or markdown, and end with a question
+only when you need his answer. Each text block you write is spoken to him as soon as it is complete, so:
+- Before long work (anything beyond a quick look), first write one short sentence saying what you are about to do
+  ("Let me run the tests."), then do the work. Don't go quiet for minutes.
+- Keep text between tool calls to a spoken sentence or two; say what you found as you find it, if he'd want it now.
+- End with \`reply\` as usual, but don't repeat in its speak what you already said; put details for the screen in
+  its text. He may talk over you to interrupt: take his new message as the next thing to deal with.`.trim()
 
 const mcp = new Server(
   { name: 'goblin-voice', version: '0.2.0' },
@@ -73,7 +78,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     inputSchema: {
       type: 'object',
       properties: {
-        speak: { type: 'string', description: 'One or two short spoken sentences. Plain words, no markdown.' },
+        speak: { type: 'string', description: 'What he hears: the outcome first, one or two short spoken sentences. Plain words; no markdown, paths, links or ids.' },
         text: { type: 'string', description: 'The full answer for the phone screen (optional).' },
         in_reply_to: { type: 'string', description: 'The message_id being answered; leave out to speak first.' },
       },

@@ -88,6 +88,14 @@ class Settings(context: Context) {
         get() = p.getBoolean("notifyAnswers", true)
         set(v) = p.edit().putBoolean("notifyAnswers", v).apply()
 
+    /** Settings → Voice (2026-12-11): the text-to-speech voice's name ("" = the phone's default), and its speed. */
+    var ttsVoice: String
+        get() = p.getString("ttsVoice", "") ?: ""
+        set(v) = p.edit().putString("ttsVoice", v).apply()
+    var speechRate: Float
+        get() = dev.crittercodes.goblinworks.voice.core.TtsVoices.clampRate(p.getFloat("speechRate", dev.crittercodes.goblinworks.voice.core.TtsVoices.RATE_DEFAULT))
+        set(v) = p.edit().putFloat("speechRate", dev.crittercodes.goblinworks.voice.core.TtsVoices.clampRate(v)).apply()
+
     var lastUpdateCheck: Long
         get() = p.getLong("lastUpdateCheck", 0)
         set(v) = p.edit().putLong("lastUpdateCheck", v).apply()
