@@ -73,3 +73,29 @@ test('a page before a time: the items older than it, the last N of them, and whe
   assert.deepEqual([first.items.map(i => i.text), first.more], [['q0', 'a0', 'q1', 'a1'], false])
   assert.deepEqual(historyPage(join(tmpdir(), 'no-such-file.jsonl')), { items: [], more: false })
 })
+
+test('paging back reads the transcript once per version, more only as needed, and never past the cap', async () => {
+  const { historyPage, readTail } = await import('../src/history.mjs')
+  const { mkdtempSync, writeFileSync, appendFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const file = join(mkdtempSync(join(tmpdir(), 'hist-')), 't.jsonl')
+  const row = (i, pad) => JSON.stringify({ ...user(`q${i} ${'x'.repeat(pad)}`), timestamp: `2026-12-11T10:${String(i).padStart(2, '0')}:00Z` })
+  writeFileSync(file, Array.from({ length: 40 }, (_, i) => row(i, 200)).join('\n') + '\n')
+  const reads = []
+  const read = (f, bytes) => { reads.push(bytes); return readTail(f, bytes) }
+  const opts = { limit: 5, firstBytes: 1024, maxBytes: 4096, read }
+  const a = historyPage(file, opts)
+  const b = historyPage(file, { ...opts, before: a.items[0].ts })
+  assert.deepEqual(b.items.map(i => i.text.split(' ')[0]), ['q30', 'q31', 'q32', 'q33', 'q34'])
+  const c = historyPage(file, { ...opts, before: b.items[0].ts })
+  assert.ok(reads.every(n => n <= 4096), `never more than the cap: ${reads}`)
+  assert.equal(new Set(reads).size, reads.length, `each size read once: ${reads}`)
+  assert.equal(c.more, false, 'the cap reached: nothing more is offered')
+  const before = reads.length
+  historyPage(file, opts)
+  assert.equal(reads.length, before, 'unchanged file: from the cache')
+  appendFileSync(file, row(41, 10) + '\n')
+  assert.equal(historyPage(file, opts).items.at(-1).text, 'q41 xxxxxxxxxx')
+  assert.ok(reads.length > before, 'a changed file is read again')
+})

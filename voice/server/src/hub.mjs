@@ -156,10 +156,14 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           case 'say': say(f.text, f.id, [], { typed: f.typed === true }); break
           case 'interrupt': {
             // The app's stop button: Escape in the session's pane stops Claude's turn (its Stop hook doesn't run then,
-            // so the hub ends "thinking" itself).
+            // so the hub ends "thinking", and any "needs you", itself). Only a busy session: Escape twice at an empty
+            // prompt opens Claude Code's rewind menu, which would look like a hang.
             const name = f.session || registry.active
             if (!name || !registry.get(name)) throw new Error(`There is no session called ${name}`)
-            if (await control.interrupt?.(name)) { setState(name, 'idle'); log(`stopped ${name}'s turn`) }
+            const busy = stateOf(name) === 'thinking' || /^needs_/.test(activities.get(name) || '')
+            if (!busy || !control.interrupt) break
+            if (!await control.interrupt(name)) throw new Error(`Couldn't stop it: ${name} didn't take the key`)
+            setState(name, 'idle'); setActivity(name, null); log(`stopped ${name}'s turn`)
             break
           }
           case 'switch': switchTo(f.session); break
