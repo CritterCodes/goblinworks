@@ -207,11 +207,14 @@ class TurnMachine {
             // The turn ended with all of it heard as Claude wrote it: that was the answer.
             liveTurn = false
             if (awaiting > 0) awaiting--
-            if (conversation && state == State.IDLE && waiting.isEmpty()) startListening() else emptyList()
+            // Answers held behind a tap keep the mic closed (his next tap plays them), as outside a call.
+            if (conversation && state == State.IDLE && waiting.isEmpty() && held.isEmpty()) startListening() else emptyList()
         } else emptyList()
         Input.BargeIn -> if (state == State.SPEAKING && conversation) {
             state = State.LISTENING
             closing = false; closingEmpty = false; emptyTurns = 0
+            // The answer he cut off counts as done: the old turn's end must not open the mic before his new one is answered.
+            if (liveTurn) { liveTurn = false; if (awaiting > 0) awaiting-- }
             // The rest of what Claude was saying is dropped (it is in the chat); another session's line, or the hub's, is held.
             waiting.removeAll { it.cue == Cue.ANSWER }
             held.addAll(waiting); waiting.clear()
@@ -281,6 +284,8 @@ class TurnMachine {
     /** In conversation, the mic's long window passed with nothing said: listen again, or end the call after two. */
     private fun silence(): List<Action> {
         if (state != State.LISTENING) return emptyList()
+        // Something came while the mic waited: say it, rather than leave it behind the mic.
+        if (waiting.isNotEmpty()) { state = State.IDLE; closing = false; closingEmpty = false; return listOf(Action.StopListening) + drain() }
         emptyTurns++
         if (emptyTurns >= 2) return endConversation(listOf(Action.StopListening))
         return listOf(Action.StopListening) + startListening()

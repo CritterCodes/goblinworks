@@ -102,6 +102,38 @@ class CallFeelTest {
         assertTrue(m.conversation)
     }
 
+    // Review (2026-12-11): the old turn's end after an interruption opened the mic before his new message was answered.
+    @Test fun `after an interruption the old turn's end does not open the mic, the answer to him does`() {
+        val m = working()
+        m.on(Input.Incoming("Here is the plan.", more = true))
+        m.on(Input.BargeIn)
+        assertEquals(0, m.awaiting)   // the cut-off answer counts as done
+        m.on(Input.Heard("use the other branch"))
+        assertEquals(1, m.awaiting)
+        assertEquals(emptyList<Action>(), m.on(Input.TurnOver))
+        assertEquals(State.IDLE, m.state)
+        assertEquals(listOf(Action.Speak("Switching branches.")), m.on(Input.Incoming("Switching branches.")))
+        assertEquals(listOf(Action.StartListening), m.on(Input.SpeechDone))
+    }
+
+    @Test fun `an answer that came while he said nothing is spoken, not left waiting behind the mic`() {
+        val m = working()
+        m.on(Input.Incoming("Done.")); m.on(Input.SpeechDone)   // the mic is open again
+        assertEquals(State.LISTENING, m.state)
+        m.on(Input.Incoming("demo has an answer.", Cue.OTHER_SESSION))
+        assertEquals(listOf(Action.StopListening, Action.Speak("demo has an answer.", Cue.OTHER_SESSION)), m.on(Input.NotHeard("Didn't catch that")))
+    }
+
+    @Test fun `answers held behind a tap keep the mic closed at the turn's end`() {
+        val m = working()
+        m.on(Input.Incoming("One.", more = true))
+        m.on(Input.Incoming("Two.", more = true))
+        m.on(Input.Tap)
+        assertEquals(1, m.heldCount)
+        assertEquals(emptyList<Action>(), m.on(Input.TurnOver))
+        assertEquals(State.IDLE, m.state)
+    }
+
     @Test fun `a tap while Claude talks in a call still only stops the voice`() {
         val m = working()
         m.on(Input.Incoming("Talking.", more = true))

@@ -103,7 +103,17 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     let rows = []
     try { rows = f.tail.read() } catch (e) { log(`following ${name}: ${e.message}`); return }
     const spoken = spokenBy.get(name)
-    for (const b of textBlocks(rows)) {
+    const blocks = []
+    for (const r of rows) {
+      // He talked over Claude: what it goes on writing for his old message is not said (counted as spoken), until his
+      // new message shows in the transcript (queued, or a new turn); what follows that answers him.
+      if (f.waitFor) {
+        if (r?.type !== 'assistant' && JSON.stringify(r).includes(f.waitFor)) f.waitFor = null
+        else { for (const b of textBlocks([r])) spoken.add(b); continue }
+      }
+      blocks.push(...textBlocks([r]))
+    }
+    for (const b of blocks) {
       if (spoken.has(b)) continue
       spoken.add(b)
       // `live`: said mid-turn, more may follow (the phone waits for the turn's end before it listens again)
@@ -204,6 +214,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     else {
       // In a call he talked over Claude to say this: "Queued for demo." would only get in the way.
       if (busy && !call) announce(`Queued for ${name}.`, { kind: 'queued', session: name })
+      // Mid-turn in a call: he talked over Claude. Catch up first, then wait for his words in the transcript.
+      if (call && busy && follows.has(name)) { readFollowed(name); follows.get(name).waitFor = msgId }
       setState(name, 'thinking')
       if (call && name === registry.active) follow(name)
     }
@@ -280,11 +292,14 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (!s && !t) throw new Error('notice needs speak or text')
     const name = session && registry.get(session) ? session : null
     // The Stop hook's answer, all heard already as Claude wrote it (a call): the turn ends, nothing is said again.
-    if (from === 'claude' && name && alreadySpoken(name, { id: typeof src === 'string' ? src : null, text: t || s })) {
+    // Matched by its words only: the hook can run before the final row is written, and then names an earlier row.
+    if (from === 'claude' && name && alreadySpoken(name, { text: t || s })) {
       setState(name, 'idle')
       log(`→ claude ${name}: the turn's end, already spoken`)
       return { spoken: true }
     }
+    // Spoken now: the final row, landing after this, must not be spoken again as Claude's writing.
+    if (from === 'claude' && name) spokenBy.get(name)?.add({ text: t || s })
     const m = store.append({ ...normalizeReply({ speak: s, text: t }), from: from === 'claude' ? 'claude' : 'notice', session: name,
       ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}) })
     if (m.from === 'claude') recordAnswer(name, m, { endsTurn: true })

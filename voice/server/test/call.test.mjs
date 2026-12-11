@@ -125,6 +125,35 @@ test('a final answer that is new is still spoken by the Stop hook', async () => 
   await srv.close()
 })
 
+test('the Stop hook naming an earlier spoken row (its final row not written yet) still speaks the new answer, once', async () => {
+  const { srv, p, file, hub, store } = await inCall()
+  appendFileSync(file, row('a1', text('Looking now.')))
+  await p.next(f => f.type === 'message' && f.src === 'a1')
+  const before = store.messages.length
+  hub.notice({ speak: 'It was a typo in the config.', text: 'It was a typo in the config.', from: 'claude', session: 'demo', src: 'a1' })
+  assert.equal(store.messages.length, before + 1)
+  appendFileSync(file, row('a2', text('It was a typo in the config.')))
+  await pause(100)
+  assert.deepEqual(claudeSaid(p).map(m => m.speak), ['Looking now.', 'It was a typo in the config.'])
+  await srv.close()
+})
+
+test('talking over Claude: what it goes on writing for the old message is not spoken; the answer to his new one is', async () => {
+  const { srv, p, file } = await inCall()
+  appendFileSync(file, row('a1', text('Here is the long plan.')))
+  await p.next(f => f.type === 'message' && f.src === 'a1')
+  p.send(JSON.stringify({ type: 'say', id: 'p-2', text: 'no wait use the other branch' }))
+  await p.next(f => f.type === 'message' && f.id === 'p-2')
+  appendFileSync(file, row('a2', text('Step two of the old plan.')))
+  await pause(80)
+  appendFileSync(file, JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: '<channel source="goblin-voice" message_id="p-2" call="1">no wait use the other branch</channel>' } }) + '\n')
+  appendFileSync(file, row('a3', text('Switching to the other branch.')))
+  await p.next(f => f.type === 'message' && f.src === 'a3')
+  assert.deepEqual(claudeSaid(p).map(m => m.src), ['a1', 'a3'])
+  assert.equal(p.frames.some(f => f.type === 'announce' && /Queued/.test(f.said)), false)
+  await srv.close()
+})
+
 test('a reply that repeats what was just spoken is shown but marked said; a block repeating a reply is not spoken', async () => {
   const { srv, p, file, b } = await inCall()
   appendFileSync(file, row('a1', text('The deploy finished and the site is up.')))
