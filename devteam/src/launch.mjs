@@ -2,14 +2,18 @@
 //
 // Settings live in the project, in `.goblinworks/runner.json`, chosen by the project's user (DECISIONS 41, 2026-12-10:
 // "Let the user pick what permission they want to run it in"):
-//   { "permissionMode": "bypassPermissions", "model": "opus", "base": "main" }
+//   { "permissionMode": "bypassPermissions", "model": "opus", "base": "main",
+//     "identity": { "name": "…", "email": "…" }, "readyList": true }
 // permissionMode is required — there is no silent default; a project that names none is not built. model is optional
-// (Claude Code's own default when absent). base is the branch builds start from (default main).
+// (Claude Code's own default when absent). base is the branch builds start from (default main). identity is who build
+// sessions commit as (DECISIONS 52: a project's deploys — Vercel, say — may refuse commits from another address); left
+// out, the project's own git config on this machine, then the machine's. readyList: also build the project's ready list
+// (docs/READY.md on main), not only filed requests (default false: nothing is built that nobody asked for).
 //
 // A session runs detached, in its own process group, writing straight to its log: it outlives a restart of the runner,
 // which adopts it again (runnerRules.mjs `sessionsOnRestart`) — nothing pipes into a runner that is gone.
 import { execFileSync, spawn } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { harnessOf } from '../../harness/src/installed.mjs'
 
@@ -30,7 +34,49 @@ export function runnerSettings(repo) {
   if (!PERMISSION_MODES.includes(v.permissionMode)) return { problem: `${file}: "permissionMode" must be one of ${PERMISSION_MODES.join(', ')} — the project's user picks it.` }
   if (v.model !== undefined && (typeof v.model !== 'string' || !MODEL.test(v.model))) return { problem: `${file}: "model" is a model's name or alias (e.g. opus).` }
   if (v.base !== undefined && (typeof v.base !== 'string' || !BRANCH.test(v.base))) return { problem: `${file}: "base" is a branch name.` }
-  return { settings: { permissionMode: v.permissionMode, model: v.model ?? null, base: v.base ?? 'main' } }
+  if (v.identity !== undefined && v.identity !== null && !identityOk(v.identity)) return { problem: `${file}: "identity" is { "name": "…", "email": "…" } — who build sessions commit as (one line each, an email address).` }
+  if (v.readyList !== undefined && typeof v.readyList !== 'boolean') return { problem: `${file}: "readyList" is true or false.` }
+  return { settings: { permissionMode: v.permissionMode, model: v.model ?? null, base: v.base ?? 'main', identity: v.identity ? { name: v.identity.name.trim(), email: v.identity.email.trim() } : null, readyList: v.readyList === true } }
+}
+
+const NAME_OK = (s) => typeof s === 'string' && s.trim().length > 0 && s.length <= 100 && !/[\x00-\x1f\x7f<>]/.test(s)
+const EMAIL_OK = (s) => typeof s === 'string' && s.length <= 254 && /^[^\s@<>]+@[^\s@<>]+$/.test(s.trim())
+const identityOk = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && NAME_OK(v.name) && EMAIL_OK(v.email)
+
+/**
+ * Who a build session in `repo` commits as (DECISIONS 52): `settings.identity` when the project names one; else the
+ * project's own git config as git reads it there (its folder's, then this machine's). { name, email, from } or
+ * { problem } — never a made-up address a host would refuse. `env`: the environment git is run with (tests).
+ */
+export function gitIdentity(repo, settings, env = process.env) {
+  if (settings?.identity) return { ...settings.identity, from: 'runner.json' }
+  const get = (k) => { try { return execFileSync('git', ['config', '--get', k], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim() } catch { return '' } }
+  const name = get('user.name'), email = get('user.email')
+  if (NAME_OK(name) && EMAIL_OK(email)) return { name, email, from: 'git config' }
+  return { problem: `There is no git identity for its commits (user.name and user.email): set "identity" in the project's .goblinworks/runner.json, or \`git -C ${repo} config user.email …\` (and user.name) on this machine.` }
+}
+
+// Git-ignored paths made again by a command or by the runner, never anyone's only copy: everything else ignored counts.
+const REMADE = /^(?:node_modules|\.venv|venv|__pycache__|\.pytest_cache|\.next|\.nuxt|\.turbo|\.cache|dist|build|out|target|coverage|\.gradle|\.vercel)(?:\/|$)|(?:^|\/)\.claude\/settings\.local\.json$|(?:^|\/)node_modules(?:\/|$)|\.pyc$/
+
+/**
+ * What would be lost if the worktree at `dir` were removed — '' when nothing: uncommitted changes, git-ignored files that
+ * are not made again (review 1, 2026-12-10: ignored files had counted as nothing to lose), and with `pushed`, commits on
+ * no remote. A folder git cannot read is said as such (it is never removed).
+ */
+export function unsavedIn(dir, { pushed = false } = {}) {
+  let st
+  try { st = git(dir, 'status', '--porcelain', '--ignored=matching', '--untracked-files=all') } catch { return 'it is not a worktree git can read' }
+  const lines = st.split('\n').filter(Boolean)
+  if (lines.some((l) => !l.startsWith('!! '))) return 'it has uncommitted changes'
+  const ignored = lines.map((l) => l.slice(3).replace(/^"|"$/g, '')).filter((f) => !REMADE.test(f))
+  if (ignored.length) return `it holds git-ignored files (${ignored.slice(0, 3).join(', ')}${ignored.length > 3 ? ', …' : ''})`
+  if (pushed) {
+    let n
+    try { n = git(dir, 'rev-list', '--count', 'HEAD', '--not', '--remotes') } catch { return 'its commits could not be counted' }
+    if (n !== '0') return 'it has commits not pushed'
+  }
+  return ''
 }
 
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 }).trim()
@@ -51,7 +97,7 @@ export function worktreeFor({ repo, n, branch, base, root }) {
   gitOk(repo, 'worktree', 'prune')
   if (existsSync(dir)) {
     let dirty = 'it is not a worktree of this project'
-    try { dirty = git(dir, 'status', '--porcelain') ? 'it has uncommitted changes' : '' } catch { /* not a worktree */ }
+    try { if (realpathSync(git(dir, 'rev-parse', '--show-toplevel')) === realpathSync(dir)) dirty = unsavedIn(dir) } catch { /* not a worktree */ }
     if (dirty) throw new Error(`${dir} is left from before and ${dirty}; a person looks at it (nothing was removed).`)
     git(repo, 'worktree', 'remove', '--force', dir)
   }

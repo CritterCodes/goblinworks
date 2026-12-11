@@ -33,6 +33,7 @@ export const MAX_UPDATES = 500
 const MAX_NAME = 100
 const COMMIT = /^[0-9a-f]{7,64}$/i
 const MACHINE = /^[A-Za-z0-9][\w.-]{0,63}$/
+const KEY = /^[\w.:-]{1,128}$/
 
 const text = (v, max, what) => {
   if (typeof v !== 'string') fail('invalid', `${what}: words expected.`)
@@ -58,6 +59,7 @@ function entryProblem(r) {
   if (r.stop !== null && (typeof r.stop !== 'object' || !stopGivenFrom(r.stop))) return 'bad stop'
   if (r.claim !== undefined && r.claim !== null && (typeof r.claim !== 'object' || !Number.isSafeInteger(r.claim.k) || r.claim.k < 1 || typeof r.claim.machine !== 'string')) return 'bad claim'
   if (r.claims !== undefined && (!Number.isSafeInteger(r.claims) || r.claims < 0)) return 'bad claims'
+  for (const k of ['key', 'openKey']) if (r[k] !== undefined && r[k] !== null && (typeof r[k] !== 'string' || !KEY.test(r[k]))) return `bad ${k}`
   return null
 }
 
@@ -140,14 +142,23 @@ export class RequestStore {
     return structuredClone(this.data.requests.filter((r) => r.state === 'filed' || r.state === 'shipping').sort((a, b) => a.n - b.n))
   }
 
-  /** Files a request: `words` what to build, `byName` who asked, `via` how it came (voice, phone, a runner…). */
-  file({ words, byName, via = null }) {
+  /**
+   * Files a request: `words` what to build, `byName` who asked, `via` how it came (voice, phone, a runner…). `key`: filed
+   * once ever under it; `openKey`: one request at a time that is not shipped or withdrawn (S1e: a ready-list row, so two
+   * runners never file one row twice — conflict names the request that has it). The storage-backed store keeps the same
+   * two rules atomically (an insert keyed by each, its duplicate the conflict).
+   */
+  file({ words, byName, via = null, key = null, openKey = null }) {
     const by = text(byName, MAX_NAME, 'Who asked')
     const said = text(words, MAX_WORDS, 'What to build')
     const how = via === null || via === undefined || via === '' ? null : text(via, MAX_NAME, 'How it came')
+    for (const [k, v] of [['key', key], ['openKey', openKey]]) if (v !== null && (typeof v !== 'string' || !KEY.test(v))) fail('invalid', `${k}: letters, digits and . _ : - (up to 128).`)
     return this.#transact(() => {
+      const had = key !== null && this.data.requests.find((x) => x.key === key)
+      const open = openKey !== null && this.data.requests.find((x) => x.openKey === openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
+      if (had || open) { const x = had || open; fail('conflict', `It is filed already: request ${x.n} (${word(x.state)}).`) }
       const at = iso(this.now())
-      const r = { id: `req_${randomBytes(6).toString('hex')}`, n: this.data.next, byName: by, words: said, via: how, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
+      const r = { id: `req_${randomBytes(6).toString('hex')}`, n: this.data.next, byName: by, words: said, via: how, key, openKey, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
       this.data.requests.push(r)
       this.data.next++
       return r

@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runnerSettings, worktreeFor, startSession, sessionArgs } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn } from '../src/launch.mjs'
 
 const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-launch-')))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -29,9 +29,9 @@ test('settings: the project\'s user picks the permission mode; no silent default
   settingsIn(d, { permissionMode: 'plan', model: 'a b' }); assert.match(runnerSettings(d).problem, /model/)
   settingsIn(d, { permissionMode: 'plan', base: '../x' }); assert.match(runnerSettings(d).problem, /base/)
   settingsIn(d, { permissionMode: 'acceptEdits' })
-  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'acceptEdits', model: null, base: 'main' })
+  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'acceptEdits', model: null, base: 'main', identity: null, readyList: false })
   settingsIn(d, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop' })
-  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop' })
+  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop', identity: null, readyList: false })
   assert.deepEqual(sessionArgs('go', runnerSettings(d).settings), ['-p', 'go', '--permission-mode', 'bypassPermissions', '--model', 'opus'])
   assert.deepEqual(sessionArgs('go', { permissionMode: 'plan', model: null }), ['-p', 'go', '--permission-mode', 'plan'])
 })
@@ -82,4 +82,38 @@ test('the session: detached, in its worktree, its mode and model, everything it 
   const out = readFileSync(log, 'utf8')
   assert.match(out, /args: -p build it --permission-mode acceptEdits --model sonnet/)
   assert.match(out, new RegExp(`cwd: ${cwd}`)); assert.match(out, /req: req_0123456789ab/); assert.match(out, /oops/)
+})
+
+test('DECISIONS 52: the identity builds commit with — the project\'s setting, else its own git config; none is said', () => {
+  const d = repo()
+  settingsIn(d, { permissionMode: 'plan', identity: { name: 'Pat Example', email: 'pat@example.com' }, readyList: true })
+  const s = runnerSettings(d).settings
+  assert.deepEqual(s.identity, { name: 'Pat Example', email: 'pat@example.com' }); assert.equal(s.readyList, true)
+  for (const bad of [{ name: 'x' }, { name: '', email: 'a@b.c' }, { name: 'x', email: 'not an email' }, { name: 'x\ny', email: 'a@b.c' }, { name: 'x', email: 'a@b.c>' }, 'pat'])
+    { settingsIn(d, { permissionMode: 'plan', identity: bad }); assert.match(runnerSettings(d).problem, /"identity"/) }
+  settingsIn(d, { permissionMode: 'plan', readyList: 'yes' }); assert.match(runnerSettings(d).problem, /"readyList"/)
+  // the setting wins over everything
+  assert.deepEqual(gitIdentity(d, { identity: { name: 'Pat Example', email: 'pat@example.com' } }), { name: 'Pat Example', email: 'pat@example.com', from: 'runner.json' })
+  // else the project's own git config (its folder's, then the machine's)
+  git(d, 'config', 'user.name', 'Local Name'); git(d, 'config', 'user.email', 'local@example.com')
+  assert.deepEqual(gitIdentity(d, { identity: null }), { name: 'Local Name', email: 'local@example.com', from: 'git config' })
+  // none at all: said, never a made-up one a host would refuse
+  git(d, 'config', '--unset', 'user.email')
+  assert.match(gitIdentity(d, { identity: null }, { ...ENV, EMAIL: '' }).problem, /no git identity/)
+})
+
+test('review 1: git-ignored files count as work to lose, except what is made again (dependencies, the harness hooks)', () => {
+  const d = repo(), root = join(TOP, 'wt-ign')
+  writeFileSync(join(d, '.gitignore'), 'notes.txt\nnode_modules/\n.claude/settings.local.json\n'); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'ignore')
+  const w = worktreeFor({ repo: d, n: 1, branch: 'work/i1', base: 'main', root })
+  mkdirSync(join(w.dir, 'node_modules', 'x'), { recursive: true }); writeFileSync(join(w.dir, 'node_modules', 'x', 'i.js'), '')
+  mkdirSync(join(w.dir, '.claude')); writeFileSync(join(w.dir, '.claude', 'settings.local.json'), '{}')
+  assert.equal(unsavedIn(w.dir), '')
+  writeFileSync(join(w.dir, 'notes.txt'), 'the only copy')
+  assert.match(unsavedIn(w.dir), /git-ignored files \(notes.txt\)/)
+  assert.throws(() => worktreeFor({ repo: d, n: 1, branch: 'work/i1', base: 'main', root }), /git-ignored files/)
+  assert.ok(existsSync(join(w.dir, 'notes.txt')))
+  assert.match(unsavedIn(w.dir, { pushed: true }), /git-ignored/)
+  rmSync(join(w.dir, 'notes.txt'))
+  assert.match(unsavedIn(w.dir, { pushed: true }), /commits not pushed/) // no remote: its commits are nowhere else
 })

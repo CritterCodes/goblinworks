@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { usageLimitLine, usageResetFrom, usageWait, sessionMayStart, runnerStalled, STALL_MIN, sessionsOnRestart, ADOPT_MAX_MIN, workingOrphans } from '../src/runnerRules.mjs'
+import { usageLimitLine, usageResetFrom, usageWait, sessionMayStart, runnerStalled, STALL_MIN, sessionsOnRestart, ADOPT_MAX_MIN, workingOrphans, sessionOverdue, SILENT_MIN, hubAddressOk } from '../src/runnerRules.mjs'
 
 test('a usage limit is read only from a short last line', () => {
   for (const l of ["You're out of usage credits", "You've hit your 5-hour limit · resets 3pm (America/Chicago)", 'Claude AI usage limit reached|1765400000', 'API Error: 429 rate limit', 'Credit balance is too low'])
@@ -54,7 +54,7 @@ test('a restart: young sessions adopted, old or unknown ones stopped, gone ones 
   assert.deepEqual(sessionsOnRestart([{ id: 'x', n: 7 }], [], [7]).ended.map((x) => x.n), [7]) // who picked it up unknown: the folder says
 })
 
-test('orphans between restarts: only this machine\'s, unwatched, no session, no pull request, silent long enough', () => {
+test('orphans between restarts: only this machine\'s, unwatched, no session, silent long enough — a pull request is afterSession\'s to read', () => {
   const now = new Date('2026-12-10T18:00:00Z'), old = '2026-12-10T15:00:00Z', fresh = '2026-12-10T17:30:00Z'
   const w = [
     { id: 'a', n: 1, host: 'me', since: old, openPull: false },
@@ -66,7 +66,18 @@ test('orphans between restarts: only this machine\'s, unwatched, no session, no 
     { id: 'g', n: 7, host: 'me', since: old, openPull: false },
     { id: 'h', n: 8, host: 'me', since: 'bad', openPull: false },
   ]
-  assert.deepEqual(workingOrphans(w, { host: 'me', live: [6], watched: new Set(['g']), now }).map((x) => x.n), [1])
+  // review 1: an orphan with a pull request is handed to afterSession too (it marks it ready), never skipped for ever
+  assert.deepEqual(workingOrphans(w, { host: 'me', live: [6], watched: new Set(['g']), now }).map((x) => x.n), [1, 3, 4])
+})
+
+test('review 1: a hung session is ended — past eight hours, or silent (no report, no log) two hours', () => {
+  const now = new Date('2026-12-10T18:00:00Z').getTime(), h = 3_600_000
+  assert.equal(sessionOverdue({ startedAt: now - h, lastWordAt: now - 10 * 60_000, logAt: 0 }, now), null)
+  assert.match(sessionOverdue({ startedAt: now - 9 * h, lastWordAt: now, logAt: now }, now), /eight hours/)
+  assert.match(sessionOverdue({ startedAt: now - 3 * h, lastWordAt: now - 2.5 * h, logAt: now - 3 * h }, now), /two hours/)
+  assert.equal(sessionOverdue({ startedAt: now - 3 * h, lastWordAt: now - 2.5 * h, logAt: now - 60_000 }, now), null) // its log still moves
+  assert.equal(sessionOverdue({ startedAt: now - 30 * 60_000, lastWordAt: NaN, logAt: NaN }, now), null) // young: silence counts from its start
+  assert.equal(SILENT_MIN, 120)
 })
 
 test('review 1: clock changes, the year, wordings, two sessions for one request', () => {
@@ -133,4 +144,9 @@ test('disk: under 20 GB free, finished worktrees go oldest first until there is 
   assert.deepEqual(short.remove, ['request-1', 'request-4', 'request-5']); assert.equal(short.start, false)
   assert.match(short.words, /about 14 GB free/)
   assert.equal(diskPlan(DISK_MIN_BYTES, []).start, true)
+})
+
+test('review 1 nit: the hub\'s address is checked whole — scheme, host and port only', () => {
+  for (const ok of ['http://hub:8790', 'https://hub.example.ts.net', 'http://100.64.0.1:8790/']) assert.equal(hubAddressOk(ok), true, ok)
+  for (const bad of ['http://user:pw@hub:8790', 'http://a@b', 'ftp://hub', 'http://hub/path', 'http://hub?x=1', 'http://hub#x', 'hub:8790', '', undefined, 'http://hub :1']) assert.equal(hubAddressOk(bad), false, String(bad))
 })

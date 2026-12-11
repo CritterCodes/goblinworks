@@ -311,3 +311,23 @@ test('a takeover whose maker died leaves a marker; the next takeover claims the 
   assert.deepEqual(readdirSync(join(file, '..')).filter((f) => f.includes('takeover')), [])
   again.close()
 })
+
+test('S1e: a ready-list row is filed once — its key once ever, its row one open request at a time — and kept across a reopen', () => {
+  const { s, file } = open()
+  const a = s.file({ words: 'Job R5', byName: 'the ready list', key: 'ready:R5:0123456789ab', openKey: 'ready:R5' })
+  assert.equal(a.key, 'ready:R5:0123456789ab'); assert.equal(a.openKey, 'ready:R5')
+  code(() => s.file({ words: 'Job R5 again', byName: 'the ready list', key: 'ready:R5:0123456789ab', openKey: 'ready:R5' }), 'conflict')
+  code(() => s.file({ words: 'Job R5, its row edited', byName: 'the ready list', key: 'ready:R5:ffffffffffff', openKey: 'ready:R5' }), 'conflict') // still open
+  assert.match((() => { try { s.file({ words: 'x', byName: 'y', key: 'ready:R5:0123456789ab', openKey: 'ready:R5' }) } catch (e) { return e.message } })(), /request 1/)
+  assert.equal(s.list().length, 1)
+  s.withdraw(1, { by: 'The owner' })
+  code(() => s.file({ words: 'Job R5 again', byName: 'the ready list', key: 'ready:R5:0123456789ab', openKey: 'ready:R5' }), 'conflict') // that key, never again
+  assert.equal(s.file({ words: 'Job R5, edited', byName: 'the ready list', key: 'ready:R5:ffffffffffff', openKey: 'ready:R5' }).n, 2) // the row changed: filed afresh
+  const plain = s.file({ words: 'a person\'s', byName: 'Sam' })
+  assert.equal(plain.key, null); assert.equal(plain.openKey, null)
+  code(() => s.file({ words: 'x', byName: 'y', key: 'bad key with spaces' }), 'invalid')
+  s.close()
+  const again = new RequestStore({ file })
+  code(() => again.file({ words: 'Job R5, edited', byName: 'the ready list', key: 'ready:R5:ffffffffffff', openKey: 'ready:R5' }), 'conflict')
+  again.close()
+})

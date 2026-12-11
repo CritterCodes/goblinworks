@@ -245,3 +245,27 @@ test('review 2: a withdrawn runner\'s claim is anyone\'s to clear; reading is an
   const big = await fetch(`${h.base}/projects/demo/requests`, { method: 'POST', headers: { authorization: `Bearer ${OWNER}` }, body: 'x'.repeat(2 * 1024 * 1024) }).then((r) => r.status, (e) => e.cause?.code ?? 'cut')
   assert.equal(big, 413)
 })
+
+test('S1e: a runner files a ready-list row and nothing else; two runners on two machines: one files it, the other 409', async (t) => {
+  const h = await hub(); t.after(h.close)
+  const a = h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' }).token
+  const b = h.book.issue({ name: 'rb', role: 'runner', machine: 'laptop' }).token
+  const filer = h.book.issue({ name: 'Sam', role: 'filer' }).token
+  const row = { words: 'Ready-list job R5: the runner ready', key: 'ready:R5:0123456789ab', openKey: 'ready:R5' }
+  const [x, y] = await Promise.all([h.call('POST', '/projects/demo/requests', a, row), h.call('POST', '/projects/demo/requests', b, row)])
+  assert.deepEqual([x.status, y.status].sort(), [201, 409])
+  const won = x.status === 201 ? x : y
+  assert.equal(won.body.request.byName, 'the ready list (R5)'); assert.match(won.body.request.via, /^runner:(bench|laptop)$/)
+  assert.equal(won.body.request.key, 'ready:R5:0123456789ab')
+  assert.match((x.status === 409 ? x : y).body.error, /request 1/)
+  // what a runner may not file: anything but a row; a key that is not a row's, or its row's open key not matching
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { words: 'x' })).status, 403)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { ...row, key: 'mine:1', openKey: 'mine' })).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { ...row, key: 'ready:R6:0123456789ab' })).status, 400)
+  // a person never sets a row's keys (a filer could hold a row back)
+  assert.equal((await h.call('POST', '/projects/demo/requests', filer, row)).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/requests', OWNER, row)).status, 400)
+  // then the claim's compare-and-set: one runner builds it
+  const [c1, c2] = await Promise.all([h.call('POST', '/projects/demo/requests/1/claim', a), h.call('POST', '/projects/demo/requests/1/claim', b)])
+  assert.deepEqual([c1.status, c2.status].sort(), [200, 409])
+})

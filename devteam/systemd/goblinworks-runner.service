@@ -4,6 +4,8 @@
 # Install:  cp devteam/systemd/goblinworks-runner.service ~/.config/systemd/user/
 #           (edit the paths below if the repo is not in ~/goblinworks)
 #           systemctl --user daemon-reload && systemctl --user enable --now goblinworks-runner
+#           loginctl enable-linger "$USER"   # once per machine: without it a user service stops when you log out
+#                                            # and does not start at boot until you log in (DECISIONS 44: started at boot)
 # Its log:  journalctl --user -u goblinworks-runner -f
 [Unit]
 Description=Goblinworks runner: builds the hub's requests on this machine

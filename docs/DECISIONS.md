@@ -271,7 +271,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     its about the projects were build in goblin works that get pushed to vercel"*. So a runner commits in a project with
     the git identity that project is set up with (its own git config, the owner's email for his own projects), never a Goblinworks
     default that a host such as Vercel would refuse. Whether Goblinworks' own public history uses the no-reply address
-    is still asked (2026-12-10).
+    is still asked (2026-12-10). Built as (Claude's reading, job S1e, 2026-12-10): `"identity"` in the project's
+    `.goblinworks/runner.json`; left out, the project's own git config on that machine, then the machine's; none at all
+    stops the request and says so. It reaches the session as `GIT_AUTHOR_*`/`GIT_COMMITTER_*`, never the runner's own.
 53. **Going public: clean the files, publish one fresh first commit, and use GitHub's no-reply address for this
     repository** (2026-12-10). The owner, by voice: *"approved"*, answering Claude's proposal after the privacy scan. The
     proposal: take the details of his other project and people's names out of the files; drop images that show them;

@@ -1,0 +1,72 @@
+// S1e: the runner's jobs from a project's ready list (docs/READY.md on main) — which rows, in order, and which wait on an
+// open question.
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readyRows, readyKey, readyWords, readReady } from '../src/readyList.mjs'
+
+const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-ready-')))
+after(() => rmSync(TOP, { recursive: true, force: true }))
+const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+const git = (d, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: d, env: ENV, encoding: 'utf8' }).trim()
+
+const READY = `# Ready
+
+**Kind:** plan
+
+| # | Job | Goal | Decided | State |
+|---|---|---|---|---|
+| R1 | **Docs kit** | g | DECISIONS 46 | built 2026-12-10 (five reviews) |
+| R6 | **Storage** first | g | DECISIONS 48 | ready |
+| R3 | **The MCP**; needs Q5 answered | g | DECISIONS 46 | ready |
+| R4 | **The page** | g | DECISIONS 46 | held (on the app) |
+| R5 | **The runner**, mentions Q9 (closed) | g | DECISIONS 46 | Ready |
+| R 7 | a bad id | g | x | ready |
+`
+const QUESTIONS = [{ id: 'Q5', state: 'open' }, { id: 'Q2', state: 'parked' }]
+
+test('the rows in state ready, in the table\'s order, each keyed by its row and its words; open questions it names', () => {
+  const r = readyRows(READY, QUESTIONS)
+  assert.deepEqual(r.rows.map((x) => x.id), ['R6', 'R3', 'R5'])
+  assert.deepEqual(r.rows.map((x) => x.needs), [[], ['Q5'], []]) // Q9 is not open: nothing waits on it
+  assert.equal(r.rows[0].openKey, 'ready:R6'); assert.match(r.rows[0].key, /^ready:R6:[0-9a-f]{12}$/)
+  assert.match(r.problems[0].message, /R 7/)
+  // the key follows the row's words: an edit is a new key, the state cell is not part of it
+  const k = readyKey({ id: 'R6', job: '**Storage** first', goal: 'g', decided: 'DECISIONS 48' })
+  assert.equal(k, r.rows[0].key)
+  assert.notEqual(readyKey({ id: 'R6', job: '**Storage** first, edited', goal: 'g', decided: 'DECISIONS 48' }), k)
+  assert.equal(readyRows(READY.replace('| ready |', '| ready (again) |'), QUESTIONS).rows[0].key, k)
+  // a parked question counts as open
+  assert.deepEqual(readyRows(READY.replace('needs Q5', 'needs Q2'), QUESTIONS).rows[1].needs, ['Q2'])
+})
+
+test('the words a row is filed with: the row, where it is, its goal and what decided it', () => {
+  const [row] = readyRows(READY, QUESTIONS).rows
+  const w = readyWords(row, 'docs/READY.md', '0123456789abcdef')
+  assert.match(w, /^Ready-list job R6 \(docs\/READY\.md on main at 0123456789ab\): \*\*Storage\*\* first/)
+  assert.match(w, /Goal: g/); assert.match(w, /Decided: DECISIONS 48/)
+})
+
+test('read from main as committed — never the working folder; the docs settings move the files', async () => {
+  const d = join(TOP, 'p'); mkdirSync(join(d, 'docs'), { recursive: true })
+  git(d, 'init', '-q', '-b', 'main')
+  writeFileSync(join(d, 'docs', 'READY.md'), READY)
+  writeFileSync(join(d, 'docs', 'OPEN-QUESTIONS.md'), '# Open questions\n\n**Kind:** register\n\n## Open\n\n| # | Question | Kind | Status | Defined in |\n|---|---|---|---|---|\n| Q5 | **Who?** | owner | asked | x |\n')
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'docs')
+  writeFileSync(join(d, 'docs', 'READY.md'), READY.replace('| R6 | **Storage** first | g | DECISIONS 48 | ready |', '| R6 | x | g | y | built |')) // not committed
+  const got = await readReady(d)
+  assert.equal(got.file, 'docs/READY.md'); assert.match(got.commit, /^[0-9a-f]{40}$/)
+  assert.deepEqual(got.rows.map((x) => [x.id, x.needs]), [['R6', []], ['R3', ['Q5']], ['R5', []]])
+  // the project names its own place for the ready list
+  mkdirSync(join(d, '.goblinworks')); writeFileSync(join(d, '.goblinworks', 'docs.json'), JSON.stringify({ ready: 'plan/JOBS.md' }))
+  mkdirSync(join(d, 'plan')); writeFileSync(join(d, 'plan', 'JOBS.md'), READY.replace('R6', 'J1'))
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'move')
+  const moved = await readReady(d)
+  assert.equal(moved.file, 'plan/JOBS.md'); assert.equal(moved.rows[0].id, 'J1')
+  // no ready list on main: none to build, said
+  git(d, 'rm', '-q', 'plan/JOBS.md'); git(d, 'commit', '-qm', 'gone')
+  assert.match((await readReady(d)).problem, /no ready list/)
+})

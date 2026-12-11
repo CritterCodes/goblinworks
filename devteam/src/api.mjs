@@ -5,6 +5,7 @@
 //   GET  /requests/queue              filed and shipping, oldest first   owner, runner
 //   GET  /requests/<id or n>          one                           owner, filer, runner, its session
 //   POST /requests                    file one {words, byName?, via?}    owner, filer (a filer files as itself)
+//                                     a ready-list row {words, key, openKey}   runner (S1e: the row filed once)
 //   POST /requests/<ref>/claim        take a filed one; answers its session token   runner (as its own machine)
 //   POST /requests/<ref>/report       {state: working|blocked|ready, words, commit?, stop?, onlyFrom?}   owner, runner, its session
 //   POST /requests/<ref>/ship         ready → shipping              owner
@@ -34,6 +35,7 @@ import { RequestError } from './store.mjs'
 const STATUS = { invalid: 400, missing: 404, forbidden: 403, conflict: 409, broken: 503, locked: 503, closed: 503 }
 const BODY_LIMIT = 64 * 1024
 const REPORT_STATES = ['working', 'blocked', 'ready']
+const READY_KEY = /^ready:([A-Za-z0-9][\w.-]{0,31}):[0-9a-f]{12}$/
 const DEDUP_MS = 10 * 60_000, DEDUP_MAX = 2000
 // writes per caller: 120 a minute; a filer's new requests: 30 an hour (a runaway program, not a person, hits these)
 const WRITES = { per: 60_000, max: 120 }, READS = { per: 60_000, max: 600 }, FILES = { per: 3_600_000, max: 30 }
@@ -125,7 +127,17 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     if (a === 'requests' && b === undefined) {
       if (req.method === 'GET') { only(who, ['owner', 'filer', 'runner'], 'The list'); return [200, { requests: store.list() }] }
       if (write) {
-        only(who, ['owner', 'filer'], 'Filing')
+        only(who, ['owner', 'filer', 'runner'], 'Filing')
+        if (who.role !== 'runner' && (body.key !== undefined || body.openKey !== undefined)) no(400, 'key and openKey are a ready-list row\'s, which only a runner files.')
+        if (who.role === 'runner') {
+          // S1e: a runner files only a row of a project's ready list, keyed so the row is filed once (the store's rule)
+          if (body.key === undefined) no(403, 'A runner files only ready-list rows (with their key).')
+          const k = typeof body.key === 'string' ? READY_KEY.exec(body.key) : null
+          if (!k || body.openKey !== `ready:${k[1]}`) no(400, 'key: ready:<row>:<12 hex>, and openKey: ready:<row>.')
+          const r = store.file({ words: body.words, byName: `the ready list (${k[1]})`, via: `runner:${who.machine}`, key: body.key, openKey: body.openKey })
+          log(`request #${r.n} filed in ${project} from ready-list row ${k[1]} by the runner on ${who.machine}`)
+          return [201, { request: r }]
+        }
         if (who.role === 'filer' && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
         const r = who.role === 'owner'
           ? store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null })

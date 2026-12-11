@@ -12,7 +12,8 @@ function deps(o = {}) {
     hub: { report: async (id, body) => { sent.push({ id, body }); return { status: o.status ?? 200 } } },
     tail: async () => o.tail ?? 'working…\nDone.',
     pushedSha: async () => o.sha ?? null,
-    pullCount: async () => o.pulls ?? 0,
+    pullCount: async () => ('pulls' in o ? o.pulls : 0), // null: the count failed (never read as 0)
+    newestPull: async () => o.newest ?? null,
     savedBody: async () => o.body ?? null,
     openPull: async (x) => { opened.push(x); return { number: 42, url: 'https://example.invalid/pull/42' } },
     pause: async (until) => { paused.push(until) },
@@ -36,13 +37,31 @@ test('pushed without a pull request: opened from the saved body, the request rea
 })
 
 test('pushed, but no usable body or the count failed: a person opens it; never a second pull request', async () => {
-  for (const o of [{ body: null }, { body: 'Request: req_ffffffffffff' }, { pulls: null }]) {
-    const d = deps({ sha: 'abc1234', pulls: 0, ...o })
+  for (const [o, why] of [[{ body: null }, /no saved body/], [{ body: 'Request: req_ffffffffffff' }, /names another/], [{ pulls: null }, /could not be counted/]]) {
+    const d = deps({ sha: 'abc1234', body: `Request: ${JOB.id}`, ...o })
     const r = await afterSession(JOB, 0, d)
     assert.equal(r.did, 'cannot'); assert.equal(d.opened.length, 0); assert.equal(d.sent[0].body.stop.for, 'owner')
+    assert.match(r.why, why) // each case by its own path (review 1: the count-failed case once passed as "no body")
   }
-  const has = deps({ sha: 'abc1234', pulls: 1 }) // it opened its own: nothing to open; then as any end
-  assert.equal((await afterSession(JOB, 0, has)).did, 'handedBack'); assert.equal(has.opened.length, 0)
+})
+
+test('review 1: a session that opened its own pull request but never reported is ready, not rebuilt', async () => {
+  const has = deps({ sha: 'abc1234', pulls: 1, newest: { number: 9, state: 'OPEN' } })
+  const r = await afterSession(JOB, 0, has)
+  assert.deepEqual(r, { did: 'ready', pull: 9 }); assert.equal(has.opened.length, 0)
+  assert.equal(has.sent[0].body.state, 'ready'); assert.equal(has.sent[0].body.commit, 'abc1234'); assert.match(has.sent[0].body.words, /#9/)
+  const merged = deps({ sha: 'abc1234', pulls: 1, newest: { number: 9, state: 'MERGED' } })
+  assert.equal((await afterSession(JOB, 0, merged)).did, 'ready')
+  const closed = deps({ sha: 'abc1234', pulls: 1, newest: { number: 9, state: 'CLOSED' } }) // closed unmerged: a person's call
+  assert.equal((await afterSession(JOB, 0, closed)).did, 'closedPull'); assert.equal(closed.sent[0].body.stop.for, 'owner')
+  const unknown = deps({ sha: 'abc1234', pulls: 1, newest: null }) // cannot see which: never rebuilt over it
+  assert.equal((await afterSession(JOB, 0, unknown)).did, 'cannot'); assert.equal(unknown.sent[0].body.stop.for, 'owner')
+})
+
+test('review 1: a session the runner stopped says why when it is handed back', async () => {
+  const d = deps()
+  assert.equal((await afterSession(JOB, null, d, { stopped: 'it ran past eight hours' })).did, 'handedBack')
+  assert.match(d.sent[0].body.words, /The runner stopped its build session: it ran past eight hours/)
 })
 
 test('ended without a word: handed back for one more try; one that reported is left as it said', async () => {
