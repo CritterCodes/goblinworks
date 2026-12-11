@@ -291,11 +291,12 @@ test('7: a live block is spoken on the phone in the call; another phone shows it
 })
 
 test('7: talking over Claude, the old turn ending first does not flash idle', async () => {
-  const { srv, p, file, hub } = await inCall()
+  const { srv, p, file, hub, outbox } = await inCall()
   appendFileSync(file, row('e1', 'Reading the diff.'))
   await p.next(f => f.type === 'message' && f.src === 'e1')
   const m0 = p.frames.length
   say(p, 'p-2', 'just the server part'); await p.next(f => f.type === 'ack' && f.id === 'p-2')
+  await until(() => !outbox.has('demo'), 'his words confirmed')       // (a late receipt would start a turn)
   appendFileSync(file, row('e2', 'The diff touches the hub and the app.'))     // (the notice reads it first itself)
   hub.notice({ speak: 'The diff touches the hub and the app.', from: 'claude', session: 'demo' })   // the old turn ends
   assert.equal(hub.stateOf('demo'), 'thinking')
