@@ -48,7 +48,7 @@ const bridge = async (base, name, { confirm = true } = {}) => {
 const stateOf = (p, name) => p.frames.filter(f => f.type === 'sessions').at(-1)?.list.find(s => s.name === name)?.state
 
 test('item 2: words to a session that is not running are not silent: he hears it is not running and that it waits', async () => {
-  const { srv, base } = await setup()
+  const { srv, base } = await setup({ startGraceMs: 0 })
   const p = await phone(base)
   p.send(JSON.stringify({ type: 'say', id: 'p-1', text: 'are you there' }))
   const a = await p.next(f => f.type === 'announce' && f.kind === 'queued')
@@ -201,4 +201,97 @@ test('item 11: a phone that stops answering pings is dropped, so "delivered to N
   hub.pingPhones(); await pause(50)
   assert.equal(hub.clients, 1)
   live.close(); dead.terminate(); await srv.close()
+})
+
+// Review 1 (2026-12-11), must-fix: commands were never stored, so never echoed, so the app replayed "go back" or
+// "hang up" on every reconnect. Every say is acked by id, and an id already seen is acked again, never run again.
+test('review: every say is acked by id, commands included; a command sent again is not run again', async () => {
+  const { srv, base, registry } = await setup()
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'say', id: 'c-1', text: 'switch to goblin' }))
+  assert.deepEqual(await p.next(f => f.type === 'ack' && f.id === 'c-1'), { type: 'ack', id: 'c-1' })
+  assert.equal(registry.active, 'goblin')
+  p.send(JSON.stringify({ type: 'say', id: 'c-2', text: 'go back' }))
+  await p.next(f => f.type === 'ack' && f.id === 'c-2')
+  assert.equal(registry.active, 'demo')
+  const switches = p.frames.filter(f => f.type === 'announce' && f.kind === 'switched').length
+  p.send(JSON.stringify({ type: 'say', id: 'c-2', text: 'go back' }))          // re-sent after a reconnect
+  await p.next(f => f.type === 'ack' && f.id === 'c-2' && p.frames.filter(g => g.type === 'ack' && g.id === 'c-2').length === 2)
+  await pause(30)
+  assert.equal(registry.active, 'demo')
+  assert.equal(p.frames.filter(f => f.type === 'announce' && f.kind === 'switched').length, switches)
+  p.send(JSON.stringify({ type: 'say', id: 'w-1', text: 'plain words' }))
+  await p.next(f => f.type === 'ack' && f.id === 'w-1')
+  p.close(); await srv.close()
+})
+
+test('review: words that name their session go there, not to whichever session is active now', async () => {
+  const { srv, base, registry } = await setup()
+  const g = await bridge(base, 'goblin'), d = await bridge(base, 'demo')
+  const p = await phone(base)
+  assert.equal(registry.active, 'demo')
+  p.send(JSON.stringify({ type: 'say', id: 's-1', text: 'for goblin', session: 'goblin' }))
+  await p.next(f => f.type === 'ack' && f.id === 's-1'); await pause(30)
+  assert.deepEqual(g.delivered.map(x => x.id), ['s-1'])
+  assert.deepEqual(d.delivered, [])
+  assert.equal(p.frames.find(f => f.type === 'message' && f.id === 's-1').session, 'goblin')
+  p.close(); await srv.close()
+})
+
+test('review: removing a session clears its waiting words; words older than an hour are dropped and said', async () => {
+  let t = 0
+  const { srv, base, hub, outbox } = await setup({ now: () => t, startGraceMs: 0 })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'say', id: 'o-1', text: 'old one' }))
+  await p.next(f => f.type === 'ack' && f.id === 'o-1')
+  hub.forgetSession('goblin'); outbox.add('goblin', { id: 'g', text: 'x' }); hub.forgetSession('goblin')
+  assert.equal(outbox.has('goblin'), false)
+  t = 61 * 60_000; hub.checkStuck()
+  assert.equal(outbox.has('demo'), false)
+  assert.equal((await p.next(f => f.type === 'announce' && f.kind === 'dropped')).said, 'Dropped 1 old message for demo.')
+  p.close(); await srv.close()
+})
+
+test('review: an unconfirmed delivery is sent again every 30 s, three times; then he is told and "thinking" can end', async () => {
+  let t = 0
+  const { srv, base, hub, outbox } = await setup({ now: () => t, liveStatus: () => 'idle' })
+  const b = await bridge(base, 'demo', { confirm: false })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'say', id: 'r-1', text: 'hello?' }))
+  await p.next(f => f.type === 'ack' && f.id === 'r-1'); await pause(30)
+  assert.equal(b.delivered.length, 1)
+  t = 10_000; hub.checkStuck(); await pause(20); assert.equal(b.delivered.length, 1)       // not yet
+  for (const at of [31_000, 62_000]) { t = at; hub.checkStuck(); await pause(20) }
+  assert.equal(b.delivered.length, 3)
+  t = 93_000; hub.checkStuck(); await pause(20)
+  assert.equal(b.delivered.length, 3)                                                    // three tries in all
+  assert.equal(outbox.has('demo'), false)
+  assert.equal((await p.next(f => f.type === 'announce' && f.kind === 'undelivered')).said, "Couldn't deliver to demo.")
+  t = 94_000; hub.checkStuck(); t = 110_000; hub.checkStuck()
+  assert.equal(hub.stateOf('demo'), 'idle')
+  p.close(); await srv.close()
+})
+
+test('review: just after a hub start, a missing session is "reconnecting", not "not running"', async () => {
+  let t = 1000
+  const { srv, base } = await setup({ now: () => t })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'say', id: 'n-1', text: 'hi' }))
+  assert.equal((await p.next(f => f.type === 'announce' && f.kind === 'queued')).said, 'Reconnecting to demo; it gets this in a moment.')
+  t = 7000
+  p.send(JSON.stringify({ type: 'say', id: 'n-2', text: 'hi again' }))
+  await p.next(f => f.type === 'announce' && f.said === "demo isn't running; it gets this when it's back.")
+  p.close(); await srv.close()
+})
+
+test('review: a bridge that reconnects with words it had already put in does not show "thinking"', async () => {
+  const { srv, base, outbox } = await setup()
+  outbox.add('demo', { id: 'k-1', text: 'already in' })
+  const p = await phone(base)
+  const ws = open(`ws://${base}/bridge`, { authorization: `Bearer ${TOKEN}`, 'x-goblin-session': 'demo', 'x-goblin-receipts': '1' })
+  ws.on('message', d => { const j = JSON.parse(d); if (j.type === 'deliver') ws.send(JSON.stringify({ type: 'delivered', id: j.id, again: true })) })
+  await ws.opened; await pause(50)
+  assert.equal(outbox.has('demo'), false)
+  assert.notEqual(stateOf(p, 'demo'), 'thinking')
+  p.close(); await srv.close()
 })

@@ -1,7 +1,7 @@
 // What a session is doing, from Claude Code's own hooks, for Bolin (docs/BOLIN.md, DECISIONS 32: "driven by actual
 // session events, not arbitrary timers"). PreToolUse says which tool runs; Notification says Claude needs the owner;
 // PreCompact and PostCompact bracket a compaction (item 9, 2026-12-11).
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, unlinkSync } from 'node:fs'
 
 /** PostCompact: the compaction is over, so "compacting" goes (the next tool says what follows). */
 export const clearsActivity = h => h?.hook_event_name === 'PostCompact'
@@ -13,6 +13,9 @@ export const REPOST_MS = 20_000
  * Whether the activity hook should tell the hub (item 8, 2026-12-11): only when the activity changed, or the last
  * post is older than REPOST_MS. `file` keeps the last post ("activity ms"); written here when the answer is yes.
  */
+/** A turn ended (the hub cleared the activity): the next one is posted whatever it is (review 1, 2026-12-11). */
+export function forgetPosted(file) { try { unlinkSync(file) } catch {} }
+
 export function shouldPost(file, activity, now = Date.now()) {
   let last = null
   try { last = readFileSync(file, 'utf8').trim().split(' ') } catch {}

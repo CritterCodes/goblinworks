@@ -34,7 +34,7 @@ test('each message goes into the session once and is confirmed; one sent again i
   hub.conns[0].send(JSON.stringify({ type: 'deliver', id: 'm1', text: 'hello' }))
   await pause(50)
   assert.deepEqual(put, ['m1'])
-  assert.deepEqual(hub.got.filter(j => j.type === 'delivered').map(j => j.id), ['m1', 'm1'])
+  assert.deepEqual(hub.got.filter(j => j.type === 'delivered').map(j => [j.id, !!j.again]), [['m1', false], ['m1', true]])   // the second: already in (review, 2026-12-11)
   l.stop(); await hub.close()
 })
 

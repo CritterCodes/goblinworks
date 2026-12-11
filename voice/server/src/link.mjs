@@ -17,13 +17,14 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
   const handled = new Map()   // message id → a promise (going in: whether it did) | 'done'
 
   const open = () => ws?.readyState === 1
-  const ack = id => { if (open()) ws.send(JSON.stringify({ type: 'delivered', id })) }
+  // again: it had already gone in (the hub sent it again), so no new turn starts from it
+  const ack = (id, again = false) => { if (open()) ws.send(JSON.stringify({ type: 'delivered', id, ...(again ? { again: true } : {}) })) }
   const sendReply = (call, replyId, args) => ws.send(JSON.stringify({ type: 'reply', call, replyId, args }))
 
   async function onDeliver({ id, text, files }) {
     const was = handled.get(id)
-    if (was === 'done') return ack(id)
-    if (was) { if (await was) ack(id); return }        // the same id while it is still going in: confirm it with the first
+    if (was === 'done') return ack(id, true)
+    if (was) { if (await was) ack(id, true); return }        // the same id while it is still going in: confirm it with the first
     let done
     handled.set(id, new Promise(r => { done = r }))
     let ok = false

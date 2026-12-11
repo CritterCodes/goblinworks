@@ -126,6 +126,7 @@ const hub = createHub({
       if (!s) throw new Error(`no session ${name}`)
       await launcher('stop', s)
       registry.remove(name)
+      hub.forgetSession(name)          // its waiting words go with it (review 1, 2026-12-11)
       if (s.worktree) {
         const r = removeWorktree(s.worktree.repo, s.worktree)
         log(r.removed ? `removed ${name}'s worktree` : `kept ${name}'s worktree: ${r.reason}`)

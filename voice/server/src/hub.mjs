@@ -5,17 +5,24 @@ import { parseClientFrame, normalizeReply } from './protocol.mjs'
 import { parseCommand } from './commands.mjs'
 import { withAttachments } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
-import { Outbox } from './outbox.mjs'
+import { Outbox, payload } from './outbox.mjs'
 
 /** How long Claude Code must say a session is idle before a "thinking" the hub still shows is ended (item 3). */
 export const STUCK_MS = 15_000
+/** Unconfirmed words are sent again this often, this many sends in all; words older than KEEP_MS are dropped (review 1). */
+export const RESEND_MS = 30_000
+export const MAX_TRIES = 3
+export const KEEP_MS = 60 * 60_000
+const SEEN_SAYS = 500
 
 /**
  * `outbox`: words waiting for a session's bridge to confirm them (src/outbox.mjs, on disk in the hub).
  * `liveStatus(name)`: Claude Code's own status for the session ('idle', 'busy', 'waiting' …, or null), for the watchdog.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
-  outbox = new Outbox(), liveStatus = () => null, now = Date.now }) {
+  outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000 }) {
+  const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
+  const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
   const phones = new Set()
   const bridges = new Map()   // session name → ws
   const receipts = new WeakSet() // bridges that confirm each delivery ({type:'delivered', id})
@@ -68,19 +75,52 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /** Words to a session: kept (on disk) until its bridge confirms them; an older bridge without receipts is sent to once. */
   function deliver(name, d) {
     const ws = bridges.get(name)
-    if (ws?.readyState === 1 && !receipts.has(ws)) return send(ws, { type: 'deliver', ...d })
-    outbox.add(name, d)
-    if (ws?.readyState === 1) send(ws, { type: 'deliver', ...d })
+    const up = ws?.readyState === 1
+    if (up && !receipts.has(ws)) return send(ws, { type: 'deliver', ...d })
+    outbox.add(name, { ...d, at: now(), tries: up ? 1 : 0, sent: up ? now() : 0 })
+    if (up) send(ws, { type: 'deliver', ...d })
+  }
+
+  /**
+   * Every few seconds (from checkStuck): words older than KEEP_MS are dropped, and said; words a bridge with receipts
+   * did not confirm are sent again every RESEND_MS, MAX_TRIES sends in all, then dropped and said (review 1, 2026-12-11).
+   */
+  function tendOutbox() {
+    for (const name of outbox.names()) {
+      const old = outbox.removeWhere(name, d => now() - d.at > KEEP_MS)
+      if (old) { announce(`Dropped ${old} old message${old > 1 ? 's' : ''} for ${name}.`, { kind: 'dropped', session: name }); log(`${name}: dropped ${old} old message(s)`) }
+      const ws = bridges.get(name)
+      if (ws?.readyState !== 1 || !receipts.has(ws)) continue
+      const failed = outbox.removeWhere(name, d => d.tries >= MAX_TRIES && now() - d.sent >= RESEND_MS)
+      if (failed) { announce(`Couldn't deliver to ${name}.`, { kind: 'undelivered', session: name }); log(`${name}: ${failed} message(s) never confirmed`) }
+      for (const d of outbox.of(name)) if (now() - d.sent >= RESEND_MS) { send(ws, { type: 'deliver', ...payload(d) }); outbox.update(name, d.id, { tries: d.tries + 1, sent: now() }) }
+    }
+  }
+
+  /** A session removed: nothing waits for it any more (review 1). */
+  function forgetSession(name) {
+    outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name)
   }
 
   /** `images`: pictures already saved for the session (src/uploads.mjs); Claude gets their paths with the words. */
-  function say(text, id = null, images = []) {
-    // The phone sends again what it sent but never saw echoed (item 11): the same id is stored and delivered once.
+  /**
+   * `session`: the session the words were spoken to (a phone re-sending after a reconnect names it); else the active.
+   * An id already handled — stored words, or a command (never stored) — is not run, stored or delivered again (item 11,
+   * review 1: a replayed "go back" switched his session).
+   */
+  function say(text, id = null, images = [], session = null) {
+    if (id && seenSays.has(id)) return seenSays.get(id)
     const seen = id && store.messages.find(m => m.from === 'you' && m.id === id)
     if (seen) { toPhones(asWire(seen)); return seen }
+    const r = sayOnce(text, id, images, session)
+    if (id) { seenSays.set(id, r); if (seenSays.size > SEEN_SAYS) seenSays.delete(seenSays.keys().next().value) }
+    return r
+  }
+
+  function sayOnce(text, id, images, session) {
     const command = images.length ? null : parseCommand(text, registry.names)
     if (command) return runCommand(command)
-    const name = registry.active
+    const name = session && registry.get(session) ? session : registry.active
     if (!name) { announce('There is no session yet. Make one in the app.'); return null }
     const msgId = id || `m-${randomUUID().slice(0, 8)}`
     const m = store.append({ from: 'you', id: msgId, text, session: name, unprompted: false,
@@ -89,7 +129,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const connected = bridges.get(name)?.readyState === 1, busy = stateOf(name) === 'thinking'
     deliver(name, { id: msgId, text: withAttachments(text, images), ...(images.length ? { files: images } : {}) })
     // Never silent (item 2): a session that is not running, or mid-turn, is said at once.
-    if (!connected) announce(`${name} isn't running; it gets this when it's back.`, { kind: 'queued', session: name })
+    if (!connected) announce(now() - startedAt < startGraceMs ? `Reconnecting to ${name}; it gets this in a moment.`
+      : `${name} isn't running; it gets this when it's back.`, { kind: 'queued', session: name })
     else {
       if (busy) announce(`Queued for ${name}.`, { kind: 'queued', session: name })
       setState(name, 'thinking')
@@ -176,6 +217,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   /** Every few seconds (hubd): "thinking" that Claude Code says has been idle for STUCK_MS ends (item 3). */
   function checkStuck() {
+    tendOutbox()
     for (const s of registry.sessions) {
       const name = s.name
       if (stateOf(name) !== 'thinking' || outbox.has(name)) { idleSeen.delete(name); continue }
@@ -202,7 +244,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, sessionsFrame())
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active })
             break
-          case 'say': say(f.text, f.id); break
+          // acked by id whatever it was (words or a command), so the phone stops tracking it (review 1)
+          case 'say': try { say(f.text, f.id, [], f.session) } finally { if (f.id) send(ws, { type: 'ack', id: f.id }) } break
           case 'switch': switchTo(f.session); break
           case 'jump': runCommand({ cmd: 'jump' }); break
           case 'back': runCommand({ cmd: 'back' }); break
@@ -252,7 +295,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     ws.on('message', raw => {
       let j
       try { j = JSON.parse(String(raw)) } catch { return }
-      if (j.type === 'delivered' && typeof j.id === 'string') outbox.done(name, j.id)
+      // `again`: the bridge had already put it in (before a reconnect): no new turn starts (review 1)
+      if (j.type === 'delivered' && typeof j.id === 'string' && outbox.done(name, j.id) && !j.again) setState(name, 'thinking')
       if (j.type === 'reply') {
         const replyId = typeof j.replyId === 'string' && j.replyId ? j.replyId : null
         try {
@@ -265,14 +309,17 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     })
     // Whatever waited, or was sent and never confirmed, goes (again) now; the bridge ignores an id it already put in.
     const waiting = outbox.of(name)
-    for (const d of waiting) send(ws, { type: 'deliver', ...d })
-    if (!withReceipts) outbox.clear(name)
-    if (waiting.length) setState(name, 'thinking')
+    for (const d of waiting) {
+      send(ws, { type: 'deliver', ...payload(d) })
+      if (withReceipts) outbox.update(name, d.id, { tries: 1, sent: now() })   // a new bridge: its own tries
+    }
+    // An older bridge: sent is delivered, so a turn starts. With receipts, "thinking" waits for a new receipt.
+    if (!withReceipts) { outbox.clear(name); if (waiting.length) setState(name, 'thinking') }
     publishSessions()
   }
 
   return {
-    attachPhone, attachBridge, say, reply, pingPhones, checkStuck, stateOf,
+    attachPhone, attachBridge, say, reply, pingPhones, checkStuck, stateOf, forgetSession,
     get active() { return registry.active }, notice, setState, setActivity, switchTo, publishSessions,
     get state() { return stateOf(registry.active) },
     get clients() { return phones.size },

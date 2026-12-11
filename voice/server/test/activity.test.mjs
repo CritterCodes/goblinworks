@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activityOf, clearsActivity, shouldPost, REPOST_MS, ACTIVITIES } from '../src/activity.mjs'
+import { activityOf, clearsActivity, shouldPost, forgetPosted, REPOST_MS, ACTIVITIES } from '../src/activity.mjs'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -61,6 +61,10 @@ test('the activity hook posts only on a change, or when the last post is old', (
   assert.equal(shouldPost(file, 'coding', 3000), true)
   assert.equal(shouldPost(file, 'coding', 3000 + REPOST_MS + 1), true)
   assert.equal(shouldPost(join(file, 'no', 'such'), 'coding', 1), true)      // no record: post
+  // review (2026-12-11): the hub clears the activity at a turn's end, so the hook forgets its last post then
+  forgetPosted(file)
+  assert.equal(shouldPost(file, 'coding', 3000 + REPOST_MS + 2), true)
+  forgetPosted(join(file, 'no', 'such'))                                     // nothing to forget: fine
 })
 
 test('anything else: nothing', () => {
