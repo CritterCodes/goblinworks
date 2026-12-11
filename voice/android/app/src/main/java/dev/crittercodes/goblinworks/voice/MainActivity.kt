@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +77,8 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoNotDisturbOn
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -143,6 +146,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.crittercodes.goblinworks.voice.core.ChatText
 import dev.crittercodes.goblinworks.voice.core.Pairing
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
@@ -233,8 +237,28 @@ class MainActivity : ComponentActivity() {
         if (want.isEmpty()) startIfReady() else permissions.launch(want.toTypedArray())
     }
 
+    /** On screen (between onResume and onPause): an answer in the open chat counts as seen. */
+    private val resumed = mutableStateOf(false)
+
+    override fun onResume() {
+        super.onResume()
+        resumed.value = true
+        // Back from the app's settings page with the microphone allowed: start.
+        if (AppState.micDenied.value && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startIfReady()
+    }
+
+    override fun onPause() { resumed.value = false; super.onPause() }
+
+    /** The microphone was refused: ask again, or (Android won't ask twice) open this app's settings page. */
+    private fun askMicAgain() {
+        if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        else runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
+    }
+
     private fun startIfReady() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        AppState.micDenied.value = !micOk
+        if (!micOk) {
             AppState.status.value = "The microphone permission is needed"
             return
         }
@@ -492,9 +516,11 @@ class MainActivity : ComponentActivity() {
                 SidebarItem(if (notify) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, if (notify) "Notifications on" else "Notifications off") {
                     notify = !notify; settings.notifyAnswers = notify
                 }
-                val dark = when (AppState.themeMode.value) { "light" -> false; "dark" -> true; else -> androidx.compose.foundation.isSystemInDarkTheme() }
-                SidebarItem(if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, if (dark) "Light mode" else "Dark mode") {
-                    val mode = if (dark) "light" else "dark"
+                // Three ways round: follow the phone → light → dark → follow the phone.
+                val theme = AppState.themeMode.value
+                SidebarItem(when (theme) { "light" -> Icons.Outlined.LightMode; "dark" -> Icons.Outlined.DarkMode; else -> Icons.Outlined.BrightnessAuto },
+                    when (theme) { "light" -> "Theme: light"; "dark" -> "Theme: dark"; else -> "Theme: follows the phone" }) {
+                    val mode = when (theme) { "light" -> "dark"; "dark" -> "system"; else -> "light" }
                     settings.themeMode = mode; AppState.themeMode.value = mode
                 }
                 var confirm by remember { mutableStateOf(false) }
@@ -584,6 +610,17 @@ class MainActivity : ComponentActivity() {
         val s = activeSession()
         var menu by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf(false) }
+        // A session just asked for: say so until the hub makes it active, instead of showing the one before.
+        AppState.starting.value?.takeIf { it != s?.name }?.let { name ->
+            Header(name, onBack = null)
+            Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Starting $name…", style = MaterialTheme.typography.headlineSmall, color = p.foreground, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                Text("Claude Code is starting in its own window. This takes a few seconds.", style = MaterialTheme.typography.bodyLarge,
+                    color = p.mutedForeground, textAlign = TextAlign.Center)
+            }
+            return
+        }
         if (s == null) Header("Goblinworks")
         if (s == null) { EmptyPage("No voice session yet", "Open the sidebar and start one in a project.") { service?.loadProjects(); go(Page.NewProject) }; return }
         if (confirm) AlertDialog(
@@ -597,19 +634,43 @@ class MainActivity : ComponentActivity() {
         // The real conversation (Claude's record of it), then anything said through Goblinworks since it was read.
         val tick = AppState.tick.intValue
         val history = AppState.history.toList()
-        val since = history.lastOrNull()?.ts ?: ""
-        val live = remember(tick, s.name, since, history.size) {
-            // Only what the history doesn't hold yet: an answer the Stop hook relayed is also in the transcript, by text.
-            val known = history.map { it.text.trim() }.toSet()
-            AppState.bySeq.values.filter { it.session == s.name && (it.from == "you" || it.fromClaude) && it.ts > since && since.isNotEmpty() }
-                .sortedBy { it.seq }
-                .map { Protocol.HistoryItem(if (it.from == "you") "you" else "claude", it.text.ifBlank { it.speak }, it.ts, it.from == "you", it.images) }
-                .filter { it.text.trim() !in known && (it.role == "claude" || it.images.isNotEmpty() || it.text.isNotBlank()) }
-                .distinctBy { it.role + it.text.trim() }
+        // Matched by id (core/Chat.kt): an answer or a message of his shows once, and stays until the record has it.
+        val thread = remember(tick, s.name, history, AppState.historyOf.value) {
+            if (AppState.historyOf.value == s.name) dev.crittercodes.goblinworks.voice.core.Chat.merge(history, AppState.bySeq.values.toList(), s.name) else emptyList()
         }
-        val thread = if (AppState.historyOf.value == s.name) history + live else emptyList()
         val list = rememberLazyListState()
-        LaunchedEffect(thread.size, s.working) { if (thread.isNotEmpty()) list.scrollToItem(thread.size - 1 + if (s.working) 1 else 0) }
+        // Follow new messages only while he is at the bottom; scrolled up to read, a button offers them instead.
+        var follow by remember(s.name) { mutableStateOf(true) }
+        var unseen by remember(s.name) { mutableStateOf(false) }
+        // Only his own scrolling changes that: after a drag (and its fling) settles, is the list at the bottom?
+        val dragged by list.interactionSource.collectIsDraggedAsState()
+        LaunchedEffect(list) {
+            var touched = false
+            androidx.compose.runtime.snapshotFlow { list.isScrollInProgress to dragged }.collect { (moving, drag) ->
+                if (drag) touched = true
+                else if (!moving && touched) { touched = false; follow = !list.canScrollForward; if (follow) unseen = false }
+            }
+        }
+        val lastIndex = thread.size - 1 + if (s.working) 1 else 0
+        // Keyed on the newest item, not the count: older items loaded above ("load earlier") are not new messages.
+        LaunchedEffect(thread.lastOrNull(), s.working) {
+            if (thread.isEmpty()) return@LaunchedEffect
+            if (follow) list.scrollToItem(lastIndex) else unseen = true
+        }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val zone = remember { java.time.ZoneId.systemDefault() }
+        val h24 = remember { android.text.format.DateFormat.is24HourFormat(this@MainActivity) }
+        // "Today" / "Yesterday" move on at midnight: the date is checked every minute.
+        var today by remember { mutableStateOf(java.time.LocalDate.now(zone)) }
+        LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(60_000); today = java.time.LocalDate.now(zone) } }
+        val now = remember(today, thread.size) { java.time.Instant.now() }
+        val keys = remember(thread) { dev.crittercodes.goblinworks.voice.core.Chat.keys(thread) }
+        // The answer in the open chat counts as seen, so its badge doesn't come back when he leaves.
+        val onScreen = resumed.value && page.value == Page.Main(Tab.CHAT)
+        LaunchedEffect(s.name, AppState.answers[s.name]?.seq, onScreen) { if (onScreen) AppState.markSessionHeard(s.name) }
+        // Load earlier: scrolled up to the top, the page before. The items' stable keys keep his place as it goes above.
+        val atTop by remember { androidx.compose.runtime.derivedStateOf { list.firstVisibleItemIndex == 0 && list.lastScrolledBackward } }
+        LaunchedEffect(atTop, AppState.historyMore.value) { if (atTop && AppState.historyMore.value) service?.loadEarlier(s.name) }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 AppState.historyLoading.value && thread.isEmpty() -> Text("Loading the conversation…", style = MaterialTheme.typography.bodyMedium,
@@ -617,17 +678,34 @@ class MainActivity : ComponentActivity() {
                 thread.isEmpty() -> Greeting(s.name)
                 else -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = CHAT_TOP.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                    items(thread.size) { i ->
+                    items(thread.size, key = { keys[it] }) { i ->
                         val it = thread[i]
-                        when (it.role) {
-                            "you" -> OwnerBubble(it)
-                            "claude" -> ClaudeMessage(it)
-                            else -> Note(it.text)
+                        Column {
+                            if (dev.crittercodes.goblinworks.voice.core.Chat.startsDay(thread, i, zone))
+                                dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(it.ts, now, zone)?.let { d -> Note(d); Spacer(Modifier.height(16.dp)) }
+                            val time = dev.crittercodes.goblinworks.voice.core.Chat.timeLabel(it.ts, zone, h24 = h24)
+                            when (it.role) {
+                                "you" -> OwnerBubble(it, time)
+                                "claude" -> ClaudeMessage(it, time)
+                                else -> Note(it.text)
+                            }
                         }
                     }
-                    if (s.working) item { Working() }
+                    if (s.working) item { Working(s.activity) }
                 }
             }
+            if (unseen && !follow) Row(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(CircleShape).background(p.card)
+                    .border(1.dp, p.border, CircleShape)
+                    .clickable { follow = true; unseen = false; scope.launch { list.animateScrollToItem(lastIndex.coerceAtLeast(0)) } }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("New messages \u2193", style = MaterialTheme.typography.labelLarge, color = p.foreground)
+            }
+            if (AppState.historyEarlierLoading.value) Text("Loading earlier…", style = MaterialTheme.typography.labelMedium, color = p.mutedForeground,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = CHAT_TOP.dp - 8.dp)
+                    .background(p.card, CircleShape).border(1.dp, p.border, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp))
             ChatTop(s, onMenu = { menu = true }, menu = menu, onMenuClose = { menu = false }, onRemove = { confirm = true })
         }
         PlayerBar()
@@ -723,7 +801,7 @@ class MainActivity : ComponentActivity() {
 
     /** C3: right, up to 80 %, rounded 16 (bottom-right 8), thin border, gradient secondary → muted. */
     @Composable
-    private fun OwnerBubble(m: Protocol.HistoryItem) {
+    private fun OwnerBubble(m: Protocol.HistoryItem, time: String = "") {
         val p = LocalPalette.current
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             if (m.images.isNotEmpty()) Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -735,15 +813,20 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.width(4.dp))
                 Text(if (m.pasted == 1) "1 picture" else "${m.pasted} pictures", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
             }
-            if (m.text.isNotBlank()) Text(m.text, style = MaterialTheme.typography.bodyLarge, color = p.foreground,
-                modifier = Modifier.widthIn(max = 300.dp)
-                    .background(Brush.linearGradient(listOf(p.secondary, p.muted)), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
-                    .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp))
+            // Long-press selects the words (and offers Copy).
+            if (m.text.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(m.text, style = MaterialTheme.typography.bodyLarge, color = p.foreground,
+                    modifier = Modifier.widthIn(max = 300.dp)
+                        .background(Brush.linearGradient(listOf(p.secondary, p.muted)), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
+                        .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp))
+            }
+            if (time.isNotEmpty() && !m.viaVoice) Text(time, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground,
+                modifier = Modifier.padding(top = 4.dp, end = 4.dp))
             if (m.viaVoice) Row(Modifier.padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Mic, null, Modifier.size(12.dp), tint = p.mutedForeground)
                 Spacer(Modifier.width(3.dp))
-                Text("via Goblinworks", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                Text(if (time.isNotEmpty()) "via Goblinworks \u00b7 $time" else "via Goblinworks", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
             }
         }
     }
@@ -775,17 +858,42 @@ class MainActivity : ComponentActivity() {
 
     /** C4: the avatar, then the answer full width, markdown rendered. */
     @Composable
-    private fun ClaudeMessage(m: Protocol.HistoryItem) {
+    private fun ClaudeMessage(m: Protocol.HistoryItem, time: String = "") {
         val p = LocalPalette.current
         Row(Modifier.fillMaxWidth().animateContentSize()) {
             Avatar()
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(markdownLite(m.text, p), style = MaterialTheme.typography.bodyLarge, color = p.foreground)
-                Row(Modifier.padding(top = 2.dp)) {
+                // Long-press selects the words, code blocks included (and offers Copy).
+                androidx.compose.foundation.text.selection.SelectionContainer { MessageBody(m.text) }
+                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.VolumeUp, "Read this aloud", Modifier.size(32.dp).clip(CircleShape).clickable { service?.playText(m.text) }.padding(7.dp),
                         tint = p.mutedForeground)
+                    if (time.isNotEmpty()) Text(time, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground)
                 }
+            }
+        }
+    }
+
+    /**
+     * An answer: its prose as markdown, its ``` code blocks as monospace boxes that scroll sideways, lines and
+     * indentation exactly as written.
+     */
+    @Composable
+    private fun MessageBody(text: String) {
+        val p = LocalPalette.current
+        val blocks = remember(text) { dev.crittercodes.goblinworks.voice.core.ChatText.blocks(text) }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (b in blocks) when (b) {
+                is dev.crittercodes.goblinworks.voice.core.ChatText.Block.Prose ->
+                    Text(markdownLite(b.text, p), style = MaterialTheme.typography.bodyLarge, color = p.foreground)
+                is dev.crittercodes.goblinworks.voice.core.ChatText.Block.Code ->
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.secondary)
+                        .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text(b.code, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
+                            color = p.foreground, softWrap = false)
+                    }
             }
         }
     }
@@ -815,9 +923,11 @@ class MainActivity : ComponentActivity() {
 
     /** C5 */
     @Composable
-    private fun Working() {
+    private fun Working(activity: String?) {
         val p = LocalPalette.current
-        // A new word every couple of seconds and a light sweeping across it: it's alive, not hung.
+        // What Claude is doing when the session's hooks say ("Running tests…"); else a new fun word every couple of
+        // seconds. A light sweeps across it either way: it's alive, not hung.
+        val doing = dev.crittercodes.goblinworks.voice.core.ChatText.doing(activity)
         var i by remember { mutableStateOf((THINKING.indices).random()) }
         LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(2200); i = (i + 1 + (0 until THINKING.size - 1).random()) % THINKING.size } }
         val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "shimmer")
@@ -827,7 +937,7 @@ class MainActivity : ComponentActivity() {
             start = androidx.compose.ui.geometry.Offset(x, 0f), end = androidx.compose.ui.geometry.Offset(x + 200f, 0f))
         Row(verticalAlignment = Alignment.CenterVertically) {
             GoblinPet(30, Mood.THINKING, head = true); Spacer(Modifier.width(8.dp))
-            androidx.compose.animation.AnimatedContent(THINKING[i], label = "word",
+            androidx.compose.animation.AnimatedContent(doing ?: THINKING[i], label = "word",
                 transitionSpec = { (androidx.compose.animation.fadeIn() togetherWith androidx.compose.animation.fadeOut()) }) { word ->
                 Text("$word…", style = MaterialTheme.typography.bodyLarge.copy(brush = shine))
             }
@@ -866,15 +976,30 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            val session = activeSession()
+            // A session whose Claude isn't up: "Starting session…" just after he started it, else "Session not running".
+            var now by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+            LaunchedEffect(session?.name, session?.connected) {
+                while (session?.connected == false) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(5_000) }
+            }
+            val sessionLine = session?.let { ChatText.sessionLine(it.connected, AppState.startedAt[it.name], now) }
             val status = when {
                 sending -> "Sending…" to p.mutedForeground
+                AppState.micDenied.value -> "The microphone isn't allowed · tap to allow it" to p.amber
+                !AppState.connected.value -> "Offline · reconnecting… (tap to retry)" to p.amber
+                sessionLine != null -> sessionLine to (if (sessionLine.startsWith("Starting")) p.mutedForeground else p.amber)
                 listening -> "Listening" to p.amber
                 AppState.speaking.value -> "Speaking · tap the mic to stop" to p.mutedForeground
                 calling -> "In conversation" to p.accentInk
                 else -> null
             }
             if (status != null) Text(status.first, style = MaterialTheme.typography.labelMedium, color = status.second,
-                modifier = Modifier.padding(start = 64.dp, bottom = 6.dp))
+                modifier = Modifier.padding(start = 64.dp, bottom = 6.dp).clickable(enabled = !sending) {
+                    when {
+                        AppState.micDenied.value -> askMicAgain()
+                        !AppState.connected.value -> service?.reconnectNow() ?: startIfReady()
+                    }
+                })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).clip(CircleShape).border(1.dp, p.border, CircleShape)
                     .clickable(enabled = picked.size < 6 && !sending) { pick.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -893,21 +1018,27 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                val can = (text.isNotBlank() || picked.isNotEmpty()) && !sending
+                // While Claude works and nothing is typed, the send button stops the turn (■).
+                val stop = session?.working == true && text.isBlank() && picked.isEmpty() && !sending
+                val can = stop || (text.isNotBlank() || picked.isNotEmpty()) && !sending
                 Box(Modifier.size(52.dp).clip(CircleShape).background(p.accent)
                     .clickable(enabled = can) {
-                        if (picked.isEmpty()) { service?.sendText(text); text = "" }
+                        // A quick second tap after Send was meant for Send: it never stops the turn just started.
+                        if (stop) { if (ChatText.canStop(System.currentTimeMillis(), AppState.lastSendMs.longValue)) session?.let { service?.interrupt(it.name) } }
+                        // The words stay in the box unless they went (offline: the toast says so).
+                        else if (picked.isEmpty()) { if (service?.sendText(text) == true) text = "" else if (service == null) AppState.error.value = "Not connected to the server" }
                         else {
                             val words = text; val uris = picked.toList()
                             sending = true
                             scope.launch {
                                 val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pictures.send(this@MainActivity, words, uris) } }
                                 sending = false
-                                r.onSuccess { text = ""; picked.clear() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
+                                r.onSuccess { text = ""; picked.clear(); AppState.lastSendMs.longValue = System.currentTimeMillis() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
                             }
                         }
                     }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Outlined.Send, "Send", Modifier.size(22.dp), tint = p.onAccent.copy(alpha = if (can) 1f else 0.45f))
+                    if (stop) Icon(Icons.Filled.Stop, "Stop Claude", Modifier.size(24.dp), tint = p.onAccent)
+                    else Icon(Icons.AutoMirrored.Outlined.Send, "Send", Modifier.size(22.dp), tint = p.onAccent.copy(alpha = if (can) 1f else 0.45f))
                 }
             }
         }
@@ -1114,7 +1245,12 @@ class MainActivity : ComponentActivity() {
         PageBody {
             item {
                 KCard("Or pick a folder on the server", list.size) {
-                    if (AppState.projects.isEmpty()) CardEmpty("Loading…")
+                    if (AppState.projects.isEmpty()) CardEmpty(when {
+                        !AppState.connected.value -> "Offline: the folders show once the hub is back"
+                        AppState.projectsLoaded.value -> "No folders"
+                        else -> "Loading…"
+                    })
+                    else if (list.isEmpty()) CardEmpty("No folder matches \"$query\"")
                     for (pr in list) {
                         val voice = AppState.sessions.count { it.dir == pr.dir }
                         KRow(projectName(pr.dir), "${shortDir(pr.dir)} · ${pr.conversations} conversations · ${ago(pr.lastActive)}" + if (voice > 0) " · $voice voice" else "",
@@ -1231,7 +1367,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.SettingsPage() {
         val p = LocalPalette.current
-        Header("Settings", "Updates, listening & server")
+        BackHandler { goTab(Tab.CHAT) }
+        Header("Settings", "Updates, listening & server", onPanel = null, onBack = { goTab(Tab.CHAT) })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             KCard("Updates") {
                 SettingRow("Version ${packageManager.getPackageInfo(packageName, 0).versionName}", AppState.update.value.ifBlank { null }) {}
@@ -1251,7 +1388,7 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
             }
             KCard("Conversation") {
-                Text("Tap the phone icon in the chat box, or say \"let's talk\": after each answer the mic opens again by itself, " +
+                Text("Tap the phone icon at the top right of the chat, or say \"let's talk\": after each answer the mic opens again by itself, " +
                     "like a phone call. Say \"goodbye\", \"hang up\" or \"end the conversation\", tap while it listens, use End call on the notification, or stay quiet for two turns. It keeps the glasses' call link " +
                     "busier, so it uses more of their battery.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground,
                     modifier = Modifier.padding(horizontal = 6.dp))
@@ -1309,8 +1446,11 @@ class MainActivity : ComponentActivity() {
                     OutlinedButton(onClick = { counters = countersText() }, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, p.border)) { Text("Refresh") }
                 }
             }
-            OutlinedButton(onClick = { stopService(Intent(this@MainActivity, VoiceService::class.java)) }, Modifier.fillMaxWidth().height(44.dp),
-                shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, p.border)) { Text("Stop listening for taps") }
+            val running = AppState.running.value
+            OutlinedButton(onClick = { if (running) stopService(Intent(this@MainActivity, VoiceService::class.java)) else startIfReady() },
+                Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, p.border)) {
+                Text(if (running) "Stop listening for taps" else "Start listening for taps")
+            }
         }
     }
 

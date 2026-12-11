@@ -1,22 +1,29 @@
 // The wire protocol between the phone and this server (JSON text frames on /ws). Version 1.
 //
-// phone → server   {type:"hello", since:<seq>}        what I last saw; send me what I missed
-//                  {type:"say", id:<string>, text}      something the owner said (or typed)
+// phone → server   {type:"hello", since:<seq>, log?}  what I last saw (in message log `log`); send me what I missed
+//                  {type:"say", id:<string>, text, typed?}  something the owner said (or typed: typed:true is
+//                                                       never read as a voice command, so "back" reaches Claude)
+//                  {type:"interrupt", session?}         stop that session's turn (Escape; default: the active one)
 //                  {type:"switch", session} {type:"jump"} {type:"back"}       change the active session
 //                  {type:"create", name, dir, from?}  {type:"remove", session}  manage sessions
 //                  {type:"projects"} {type:"conversations", dir}            find old conversations to bring back
-//                  {type:"history", session}                              the session's real conversation
+//                  {type:"history", session, before?, limit?}            the session's real conversation; `before`
+//                                                       (an item's ts) asks for the page of older items
 //                  {type:"project", dir}                                  the project's dashboard facts
 //                  {type:"newProject", name, github}  {type:"importRepo", url}     start or bring in a project
-// server → phone   {type:"ready", lastSeq, state}       after hello (missed messages come first)
-//                  {type:"message", seq, from, text, speak?, replyTo?, unprompted, ts}
-//                                                       from: "you" | "claude" | "notice"
+// server → phone   {type:"log", id}                     first after hello: the message log's id. A phone whose hello named
+//                                                       another log gets all of this one (since 0) and counts again
+//                  {type:"ready", lastSeq, state, log}  after hello (missed messages come first)
+//                  {type:"message", seq, from, text, speak?, replyTo?, unprompted, ts, id?, src?}
+//                                                       from: "you" | "claude" | "notice"; id: the owner's message id;
+//                                                       src: where Claude's answer is in the transcript (a row uuid or the
+//                                                       reply's tool-use id), so the phone can match it with the history
 //                  {type:"status", state}               "idle" | "thinking"
 //                  {type:"error", error}
 //                  {type:"sessions", active, previous, lastAnswered, list:[{name, dir, state, connected, rcUrl}]}
 //                  {type:"announce", said, kind?, session?, replaySeq?}   the hub's own short spoken answers
 //                  {type:"projects", list} {type:"conversations", dir, list}
-//                  {type:"history", session, items:[{role, text, ts, via?, kind?}]}
+//                  {type:"history", session, items:[{role, text, ts, via?, kind?}], before?, more}
 //                  {type:"project", dir, git, branch, changes, commits:[{sha, subject, ts}], github}
 //                  {type:"projectReady", dir, session, github}       a project made or brought in, its session started
 // Every message carries `session` (null for a script's notice). v1 phones ignore what they don't know.
@@ -33,16 +40,25 @@ export function parseClientFrame(raw) {
     case 'hello': {
       const since = Number(j.since ?? 0)
       if (!Number.isInteger(since) || since < 0) return { error: 'bad since' }
-      return { type: 'hello', since }
+      const log = typeof j.log === 'string' && /^[\w-]{1,80}$/.test(j.log) ? j.log : null
+      return { type: 'hello', since, log }
     }
     case 'say': {
       const text = typeof j.text === 'string' ? j.text.trim() : ''
       if (!text) return { error: 'empty text' }
       if (text.length > MAX_TEXT) return { error: 'text too long' }
       const id = typeof j.id === 'string' && /^[\w.:-]{1,64}$/.test(j.id) ? j.id : null
-      return { type: 'say', id, text }
+      return { type: 'say', id, text, ...(j.typed === true ? { typed: true } : {}) }
     }
-    case 'history':
+    case 'interrupt':
+      return { type: 'interrupt', session: typeof j.session === 'string' && j.session ? j.session : null }
+    case 'history': {
+      if (typeof j.session !== 'string' || !j.session) return { error: 'no session' }
+      const f = { type: 'history', session: j.session }
+      if (typeof j.before === 'string' && j.before) f.before = j.before
+      if (Number.isInteger(j.limit) && j.limit > 0) f.limit = Math.min(j.limit, 200)
+      return f
+    }
     case 'switch':
     case 'remove':
       return typeof j.session === 'string' && j.session ? { type: j.type, session: j.session } : { error: 'no session' }
