@@ -66,6 +66,7 @@ import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.Call
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.outlined.Image
@@ -196,6 +197,12 @@ class MainActivity : ComponentActivity() {
         if (qp != null && qi != null) page.value = Page.Question(qp, qi)
         handleLink(intent)
         CatchUpWorker.schedule(this)
+        // the board read again only while the app is in front: on each return to it, then every 15 minutes
+        lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                while (true) { if (settings.server != null && !AppState.boardLoading.value) refreshBoard(); kotlinx.coroutines.delay(15 * 60_000L) }
+            }
+        }
         setContent {
             val mode = AppState.themeMode.value
             val dark = when (mode) { "light" -> false; "dark" -> true; else -> androidx.compose.foundation.isSystemInDarkTheme() }
@@ -301,11 +308,10 @@ class MainActivity : ComponentActivity() {
         }
         if (sidebarOpen.value) Sidebar()
         Dialogs()
-        // Whether there is a board (the Questions tab) and its dot: read once the hub is reached, again every 15 minutes
-        // while connected (so the tab appears once a board does), and on each visit to the page.
-        LaunchedEffect(AppState.connected.value) {
-            while (AppState.connected.value) { if (!AppState.boardLoading.value) refreshBoard(); kotlinx.coroutines.delay(15 * 60_000L) }
-        }
+        // Whether there is a board (the Questions tab) and its dot: read when the hub is reached, on each visit to the
+        // page, and while the app is in front (onCreate: on each return, then every 15 minutes), so the tab appears once
+        // a board does.
+        LaunchedEffect(AppState.connected.value) { if (AppState.connected.value && !AppState.boardLoading.value) refreshBoard() }
     }
 
     /** S1: 56 dp, the panel icon, the title (14 sp medium, 80 %) and a muted subtitle; nothing else. */
@@ -424,8 +430,8 @@ class MainActivity : ComponentActivity() {
         val current = (page.value as? Page.Main)?.tab
         HorizontalDivider(color = p.border)
         Row(Modifier.fillMaxWidth().background(p.background.copy(alpha = 0.95f))) {
-            // Questions only while the hub keeps a board: every piece is optional (the owner, 2026-12-09, CLAUDE.md: "all
-            // of it optional. If somebody wants to just use the glasses part for sessions, that's fine.")
+            // Questions only while the hub keeps a board: Claude's reading of DECISIONS 0 (the owner, 2026-12-09: "all of
+            // it optional").
             val offered = Board.offered(AppState.boardProjects)
             for (t in Tab.entries.filter { it != Tab.QUESTIONS || offered || it == current }) {
                 val on = t == current
@@ -1304,6 +1310,45 @@ class MainActivity : ComponentActivity() {
         val q = view?.questions?.firstOrNull { it.id == id }
         val flagged = view?.flagged?.filter { it.question == id }.orEmpty()
         Header(id, project, onPanel = null, onBack = back)
+        // the draft outlives the activity being made again (rememberSaveable, with the page kept in onSaveInstanceState)
+        var stance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("answer") }
+        var words by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
+        // what was sent and is not settled yet: kept even if the process dies mid-save, so the page looks before a resend
+        var sentStance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf<String?>(null) }
+        var sentWords by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf<String?>(null) }
+        var problem by remember(project, id) { mutableStateOf<String?>(null) }
+        var confirm by remember(project, id) { mutableStateOf(false) }
+        var checking by remember(project, id) { mutableStateOf(false) }
+        var takeBack by remember(project, id) { mutableStateOf<Board.Answer?>(null) }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val key = "$project/$id"
+        val pending = AppState.saves[key]
+        val saving = pending != null || sentWords != null || checking
+        // The guard (core/SaveGuard.kt): a save's outcome is applied here, once, whether it came back while this page
+        // was on screen, while the activity was being made again, or never (the process died: look on the board).
+        LaunchedEffect(key, pending?.result, sentWords) {
+            val sent = sentStance?.let { st -> sentWords?.let { st to it } }
+            when (val n = dev.crittercodes.goblinworks.voice.core.SaveGuard.next(pending, sent)) {
+                dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Idle, dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Waiting -> return@LaunchedEffect
+                is dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Saved -> {
+                    words = Board.afterSave(words, n.words); problem = null
+                    AppState.error.value = "Saved. It waits to be recorded in the docs."; loadBoard(only = project)
+                }
+                is dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Failed -> problem = n.message
+                is dev.crittercodes.goblinworks.voice.core.SaveGuard.Next.Check -> {
+                    // the reply was lost, not (perhaps) the answer: look on the board before inviting a second send
+                    checking = true
+                    try {
+                        refreshBoard(only = project)
+                        if (Board.savedAlready(AppState.boardView.value.takeIf { AppState.boardProject.value == project }, id, n.stance, n.words)) {
+                            words = Board.afterSave(words, n.words); problem = null
+                            AppState.error.value = "It was saved: it is in the list, waiting to be recorded."
+                        } else problem = "It may have been saved \u2014 check the list before sending again."
+                    } finally { checking = false }
+                }
+            }
+            sentStance = null; sentWords = null; AppState.saves.remove(key)
+        }
         // come back to after the app was made again: the board read for this project first
         LaunchedEffect(project) { if (view == null) { AppState.boardProject.value = project; loadBoard(only = project) } }
         if (view == null) {
@@ -1313,16 +1358,17 @@ class MainActivity : ComponentActivity() {
         }
         if (q == null) {
             EmptyPage("$id is not on the board now", "It may have been closed: its answer is in the project's docs.")
+            // the board changed under a draft: his words are kept, here to copy
+            if (words.isNotBlank()) Column(Modifier.padding(horizontal = 16.dp)) {
+                KCard("Your unsent draft") {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text("${Board.stanceLabel(stance)}: \u201C${words.trim()}\u201D", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    }
+                    Text("This question is no longer on the board, so it can't be answered here.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+            }
             return
         }
-        // the draft outlives the activity being made again (rememberSaveable, with the page kept in onSaveInstanceState)
-        var stance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("answer") }
-        var words by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
-        var problem by remember(project, id) { mutableStateOf<String?>(null) }
-        var confirm by remember(project, id) { mutableStateOf(false) }
-        var saving by remember(project, id) { mutableStateOf(false) }
-        var takeBack by remember(project, id) { mutableStateOf<Board.Answer?>(null) }
-        val scope = androidx.compose.runtime.rememberCoroutineScope()
         val speech = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
             val said = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (r.resultCode == RESULT_OK && !said.isNullOrBlank() && !saving) { words = (words.trimEnd() + " " + said.trim()).trim(); problem = null }
@@ -1383,26 +1429,15 @@ class MainActivity : ComponentActivity() {
             text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(Board.readBack(q, stance, words)) } },
             confirmButton = { TextButton(onClick = save@{
                 if (saving) return@save
-                confirm = false; saving = true
-                val sent = words; val sentStance = stance
-                val c = boardClient()
-                scope.launch {
-                    try {
-                        val r = c?.let { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { it.answer(project, q.id, sentStance, sent) } }
-                        when {
-                            r == null -> problem = "Not paired with a hub."
-                            r is BoardClient.Reply.Ok -> { words = Board.afterSave(words, sent); AppState.error.value = "Saved. It waits to be recorded in the docs."; loadBoard(only = project) }
-                            r is BoardClient.Reply.Failed && r.problem.kind == BoardClient.Kind.MAYBE_SAVED -> {
-                                // the reply was lost, not the answer: look on the board before inviting a second send
-                                refreshBoard(only = project)
-                                if (Board.savedAlready(AppState.boardView.value.takeIf { AppState.boardProject.value == project }, q.id, sentStance, sent)) {
-                                    words = Board.afterSave(words, sent); problem = null
-                                    AppState.error.value = "It was saved: it is in the list, waiting to be recorded."
-                                } else problem = "It may have been saved — check the list before sending again."
-                            }
-                            r is BoardClient.Reply.Failed -> problem = r.problem.message
-                        }
-                    } finally { saving = false }
+                confirm = false
+                val c = boardClient() ?: run { problem = "Not paired with a hub."; return@save }
+                val st = stance; val said = words.trim()
+                // marked sent before it goes; the save itself outlives this activity (AppState.scope), its reply kept in AppState
+                sentStance = st; sentWords = said
+                AppState.saves[key] = dev.crittercodes.goblinworks.voice.core.SaveGuard.Pending(st, said, null)
+                AppState.scope.launch {
+                    val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { c.answer(project, id, st, said) }
+                    AppState.saves[key] = dev.crittercodes.goblinworks.voice.core.SaveGuard.Pending(st, said, r)
                 }
             }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Change it") } },

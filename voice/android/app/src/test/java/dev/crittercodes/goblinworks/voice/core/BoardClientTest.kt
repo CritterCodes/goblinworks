@@ -79,8 +79,22 @@ class BoardClientTest {
     }
 
     @Test fun `review 1 - a save that could not connect was not sent - a read that times out is unreachable`() {
+        hub.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        val quick = okhttp3.OkHttpClient.Builder().readTimeout(300, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+        assertEquals(BoardClient.Kind.UNREACHABLE, failed(BoardClient(ServerSettings("ws://127.0.0.1:${hub.port}/ws", key), quick).board("demo")).kind)
         val port = hub.port; hub.shutdown()
         assertEquals(BoardClient.Kind.UNREACHABLE, failed(BoardClient(ServerSettings("ws://127.0.0.1:$port/ws", key)).answer("demo", "Q1", "answer", "MIT")).kind)
+    }
+
+    @Test fun `review 2 - a 5xx on a save may have saved it, a 5xx on a read is the hub's failure`() {
+        for (code in listOf(500, 502, 503, 504)) {
+            hub.enqueue(MockResponse().setResponseCode(code).setBody("""{"error":"x"}"""))
+            assertEquals("$code", BoardClient.Kind.MAYBE_SAVED, failed(client().answer("demo", "Q1", "answer", "MIT")).kind)
+        }
+        hub.enqueue(MockResponse().setResponseCode(502))
+        assertEquals(BoardClient.Kind.HUB_FAILED, failed(client().board("demo")).kind)
+        hub.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"A stance: answer, agree."}"""))
+        assertEquals(BoardClient.Kind.REFUSED, failed(client().answer("demo", "Q1", "answer", "MIT")).kind)   // a refusal saved nothing
     }
 
     @Test fun `review 1 - any failure inside the call is a problem, never thrown`() {

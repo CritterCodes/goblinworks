@@ -39,6 +39,10 @@ object AppState {
     val boardView = mutableStateOf<dev.crittercodes.goblinworks.voice.core.Board.View?>(null)
     val boardProblem = mutableStateOf<dev.crittercodes.goblinworks.voice.core.BoardClient.Problem?>(null)
     val boardLoading = mutableStateOf(false)
+    /** Saves on their way or come back, by "project/Q<n>": they outlive the activity being made again (S1d review 2). */
+    val saves = mutableStateMapOf<String, dev.crittercodes.goblinworks.voice.core.SaveGuard.Pending>()
+    /** For work that must outlive the activity (a save): the process's own main-thread scope. */
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
     /** "system", "light" or "dark": read by the theme, changed from the sidebar's footer. */
     val themeMode = mutableStateOf("system")

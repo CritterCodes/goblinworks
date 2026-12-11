@@ -47,6 +47,8 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
                 val text = res.body?.string().orEmpty()
                 if (res.isSuccessful) parse(text)?.let { Reply.Ok(it) }
                     ?: Reply.Failed(Problem(Kind.HUB_FAILED, "The hub's answer could not be read. Is the hub up to date?"))
+                // a 5xx on a save: the hub, or a proxy before it, may have kept it before failing
+                else if (save && res.code >= 500) Reply.Failed(Problem(Kind.MAYBE_SAVED, "It may have been saved: the hub answered with a failure (${problem(res.code, text).message}). Check the list before sending again."))
                 else Reply.Failed(problem(res.code, text, projectsList))
             }
         } catch (e: IOException) {
