@@ -169,6 +169,7 @@ async function requestsApi() {
   return api.createRequestsApi({
     book: new tokens.TokenBook({ file: f.tokens }),
     secret: tokens.hubSecret(f.secret),
+    listProjects: () => files.readProjects(f.projects),
     owner: { token: config.token, name: process.env.GOBLIN_OWNER_NAME || 'The owner' },
     storeFor: p => {
       if (!open.has(p)) {

@@ -28,7 +28,7 @@ export function createHttpHandler({ hub, store, token, appDir = null, sessions =
   return async (req, res) => {
     const url = new URL(req.url, 'http://x')
     if (url.pathname === '/health') return json(res, 200, { ok: true })
-    if (requestsApi && url.pathname.startsWith('/projects/') && await requestsApi(req, res, url)) return
+    if (requestsApi && (url.pathname === '/projects' || url.pathname.startsWith('/projects/')) && await requestsApi(req, res, url)) return
     if (!checkBearer(req.headers.authorization, token)) return json(res, 401, { error: 'unauthorized' })
     try {
       if (url.pathname === '/messages' && req.method === 'GET') {
