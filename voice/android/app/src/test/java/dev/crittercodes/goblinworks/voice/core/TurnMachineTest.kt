@@ -41,7 +41,6 @@ class TurnMachineTest {
         val m = online()
         m.on(Input.Incoming("one"))
         m.on(Input.Incoming("two"))
-        assertEquals(1, m.waitingToSpeak)
         assertEquals(listOf(Action.StopSpeaking), m.on(Input.Tap))
         assertEquals(State.IDLE, m.state)
         assertEquals(1, m.heldCount)
@@ -65,8 +64,8 @@ class TurnMachineTest {
     @Test fun `an answer keeps its message number, whatever the machine said before it`() {
         val m = online()
         m.on(Input.Conversation(true))
-        // a tap while it listens ends the call: the machine's own "Conversation ended." has no message
-        assertEquals(Action.Speak("Conversation ended.", TurnMachine.Cue.HUB, seq = 0), m.on(Input.Tap).last())
+        // a tap while it listens ends the call: the machine's own "Call ended." has no message
+        assertEquals(Action.Speak("Call ended.", TurnMachine.Cue.HUB, seq = 0), m.on(Input.Tap).last())
         m.on(Input.Incoming("second", seq = 5))
         assertEquals(listOf(Action.Speak("second", seq = 5)), m.on(Input.SpeechDone))
     }

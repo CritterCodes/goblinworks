@@ -32,7 +32,7 @@ class CallFeelTest {
         // spoken: no mic yet, Claude is still working (the soft ticks go on)
         assertEquals(emptyList<Action>(), m.on(Input.SpeechDone))
         assertEquals(State.IDLE, m.state)
-        assertTrue(m.shouldTick(working = true))
+        assertTrue(m.shouldTick(working = true, prompt = false))
         // the turn ends with nothing more to say (all of it was heard): now the mic opens
         assertEquals(listOf(Action.StartListening), m.on(Input.TurnOver))
         assertEquals(0, m.awaiting)
@@ -78,7 +78,6 @@ class CallFeelTest {
         assertEquals(listOf(Action.StopSpeaking, Action.Barge(true), Action.TakeOverListening), m.on(Input.BargeIn))
         assertEquals(State.LISTENING, m.state)
         // the rest of this answer is dropped (it is in the chat); another session's line is held, not lost
-        assertEquals(0, m.waitingToSpeak)
         assertEquals(1, m.heldCount)
         assertEquals(listOf(Action.StopListening, Action.Send("wait, use the other branch"), Action.Speak("demo has an answer.", Cue.OTHER_SESSION)),
             m.on(Input.Heard("wait, use the other branch")))

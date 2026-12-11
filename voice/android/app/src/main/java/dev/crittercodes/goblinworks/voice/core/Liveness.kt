@@ -17,10 +17,6 @@ class DefaultNetwork {
         return changed
     }
 
-    /** It went away: kept as the last one, so what comes next is compared with it. */
-    @Suppress("UNUSED_PARAMETER")
-    fun lost(id: Long) {}
-
     private var capsOf: Long? = null
     private var kinds: Set<Int> = emptySet()
 
@@ -77,5 +73,29 @@ class LinkKeeper {
         if (!retried) { retried = true; return Step.RETRY }
         perTurn = true
         return Step.FALL_BACK
+    }
+}
+
+/**
+ * The hub going away mid-call (round 3, 2026-12-11: a hub restart ended the call, as the back-off's 2 s then 4 s ran
+ * past the 5 s it was given). In a call it is given 20 s, tried every half second; outside a call, 5 s and the usual
+ * back-off. Words he says in the gap are held and sent, in order, when it is back.
+ */
+object Redial {
+    const val CALL_GONE_MS = 20_000L
+    const val GONE_MS = 5_000L
+    const val CALL_RETRY_MS = 500L
+
+    fun goneAfterMs(inCall: Boolean): Long = if (inCall) CALL_GONE_MS else GONE_MS
+
+    /** The wait before the next try; the back-off is only spent outside a call. */
+    fun retryMs(inCall: Boolean, backoff: Backoff): Long = if (inCall) CALL_RETRY_MS else backoff.next()
+
+    /** His words, said while the hub was away: sent when it is back. */
+    class Held {
+        private val words = ArrayList<String>()
+        fun hold(frame: String) { words += frame }
+        fun take(): List<String> = words.toList().also { words.clear() }
+        val isEmpty: Boolean get() = words.isEmpty()
     }
 }

@@ -17,6 +17,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -368,12 +370,6 @@ class MainActivity : ComponentActivity() {
             Text(s.name, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp).widthIn(max = 180.dp).clip(CircleShape).clickable { sidebarOpen.value = true }
                     .padding(horizontal = 8.dp, vertical = 2.dp))
-            if (AppState.quiet.value) {
-                val n = AppState.held.intValue
-                Text(if (n > 0) "Quiet · $n waiting" else "Quiet", style = MaterialTheme.typography.labelSmall, color = p.onAccent, maxLines = 1,
-                    modifier = Modifier.padding(top = 3.dp).clip(CircleShape).background(p.amber).clickable { service?.setQuiet(false) }
-                        .padding(horizontal = 10.dp, vertical = 2.dp))
-            }
         }
         Row(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 10.dp).height(48.dp).clip(CircleShape).background(p.card)
             .border(1.dp, p.border, CircleShape), verticalAlignment = Alignment.CenterVertically) {
@@ -390,7 +386,7 @@ class MainActivity : ComponentActivity() {
             val calling = AppState.conversation.value
             Box(Modifier.size(48.dp).clip(CircleShape).background(if (calling) p.accent else Color.Transparent)
                 .clickable { service?.setConversation(!calling) ?: startIfReady() }, contentAlignment = Alignment.Center) {
-                Icon(if (calling) Icons.Outlined.CallEnd else Icons.Outlined.Call, if (calling) "End the conversation" else "Talk like a phone call",
+                Icon(if (calling) Icons.Outlined.CallEnd else Icons.Outlined.Call, if (calling) "End the call" else "Start a call",
                     Modifier.size(20.dp), tint = if (calling) p.onAccent else p.accentInk)
             }
             Box {
@@ -449,7 +445,7 @@ class MainActivity : ComponentActivity() {
             contentAlignment = Alignment.Center) { Icon(icon, description, Modifier.size(20.dp).graphicsLayer(scaleX = if (flip) -1f else 1f), tint = tint) }
     }
 
-    /** S11: five tabs, 20 dp icon + 10 sp label, the active one in the foreground colour, a top border. */
+    /** S11: the tabs (Tab: three today), 20 dp icon + 10 sp label, the active one in the foreground colour, a top border. */
     @Composable
     private fun TabBar() {
         val p = LocalPalette.current
@@ -613,7 +609,9 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.ChatPage() {
         val p = LocalPalette.current
-        val s = activeSession()
+        // The chat shows the active session, or (round 3) another one opened from a search for reading.
+        val viewing = AppState.viewing.value
+        val s = AppState.sessions.firstOrNull { it.name == (viewing ?: AppState.active.value) }
         var menu by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf(false) }
         var searching by remember { mutableStateOf(false) }
@@ -638,17 +636,11 @@ class MainActivity : ComponentActivity() {
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
         )
         LaunchedEffect(s.name) { if (AppState.historyOf.value != s.name) service?.loadHistory(s.name) }
-        // The real conversation (Claude's record of it), then anything said through Goblinworks since it was read.
-        val tick = AppState.tick.intValue
-        val history = AppState.history.toList()
-        // Matched by id (core/Chat.kt): an answer or a message of his shows once, and stays until the record has it.
-        // The hub's chat list (2026-12-11) is shown as it is; an older hub's history is merged with its messages.
-        val fromList = AppState.historyStore.value
-        val thread = remember(tick, s.name, history, AppState.historyOf.value, fromList) {
-            if (AppState.historyOf.value != s.name) emptyList()
-            else if (fromList) history
-            else dev.crittercodes.goblinworks.voice.core.Chat.merge(history, AppState.bySeq.values.toList(), s.name)
-        }
+        // The hub's chat list (2026-12-11), shown as it is. Worked out again only when the list changes (round 3: every
+        // message the hub sent redrew it).
+        val thread by remember(s.name) { androidx.compose.runtime.derivedStateOf {
+            if (AppState.historyOf.value != s.name) emptyList() else AppState.history.toList()
+        } }
         val list = rememberLazyListState()
         // Follow new messages only while he is at the bottom; scrolled up to read, a button offers them instead.
         var follow by remember(s.name) { mutableStateOf(true) }
@@ -681,7 +673,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(s.name, AppState.answers[s.name]?.seq, onScreen) { if (onScreen) AppState.markSessionHeard(s.name) }
         // "Read up to here", on this phone (the hub's list only): where he had read to when the chat opened stays marked
         // while he reads; what he has seen at the bottom moves it on for next time.
-        val listReady = fromList && AppState.historyOf.value == s.name && thread.isNotEmpty()
+        val listReady = AppState.historyOf.value == s.name && thread.isNotEmpty()
         var readMark by remember(s.name) { mutableStateOf<Long?>(null) }
         LaunchedEffect(s.name, listReady) {
             if (!listReady || readMark != null) return@LaunchedEffect
@@ -690,9 +682,9 @@ class MainActivity : ComponentActivity() {
             // A list newer than the mark (the session was made again, the hub's list started anew): its numbers restart.
             readMark = if (saved > newest) { service?.markRead(s.name, newest, reset = true); newest } else saved
         }
-        val unreadAt = remember(thread, readMark) { if (fromList) dev.crittercodes.goblinworks.voice.core.Chat.firstUnread(thread, readMark ?: 0) else -1 }
+        val unreadAt = remember(thread, readMark) { dev.crittercodes.goblinworks.voice.core.Chat.firstUnread(thread, readMark ?: 0) }
         LaunchedEffect(thread.lastOrNull()?.seq, follow, onScreen) {
-            if (fromList && follow && onScreen && readMark != null) thread.lastOrNull()?.seq?.takeIf { it > 0 }?.let { service?.markRead(s.name, it) }
+            if (follow && onScreen && readMark != null) thread.lastOrNull()?.seq?.takeIf { it > 0 }?.let { service?.markRead(s.name, it) }
         }
         // A search result: scroll to its item once it is loaded (VoiceService loads down to it), and light it briefly.
         var lit by remember(s.name) { mutableStateOf<String?>(null) }
@@ -748,12 +740,34 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = CHAT_TOP.dp - 8.dp)
                     .background(p.card, CircleShape).border(1.dp, p.border, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp))
             ChatTop(s, onMenu = { menu = true }, menu = menu, onMenuClose = { menu = false }, onRemove = { confirm = true },
-                onSearch = if (fromList) ({ searching = true }) else null)
+                onSearch = { searching = true })
             if (searching) ChatSearch(onClose = { searching = false })
         }
         s.prompt?.let { PromptCard(s, it) }
         PlayerBar()
-        Composer()
+        if (viewing != null) ViewingBar(viewing) else Composer()
+    }
+
+    /**
+     * Reading another session's chat (a search result, round 3): the voice stays with the active session. Switch moves
+     * it here; Back returns to the active session's chat.
+     */
+    @Composable
+    private fun ViewingBar(name: String) {
+        val p = LocalPalette.current
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(p.card)
+            .border(1.dp, p.border, RoundedCornerShape(26.dp)).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Viewing $name", style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                AppState.active.value?.let { Text("Your voice stays with $it", style = MaterialTheme.typography.labelSmall, color = p.mutedForeground, maxLines = 1) }
+            }
+            TextButton(onClick = { AppState.viewing.value = null }) { Text("Back") }
+            Box(Modifier.height(40.dp).clip(CircleShape).background(p.accent).clickable { service?.switchTo(name) }
+                .padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+                Text("Switch", style = MaterialTheme.typography.labelLarge, color = p.onAccent)
+            }
+        }
     }
 
     /** What the pet is doing; each is a loop rendered in Blender from the owner's goblin (art/rig/animate.py). */
@@ -1010,7 +1024,7 @@ class MainActivity : ComponentActivity() {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for (b in blocks) when (b) {
                 is dev.crittercodes.goblinworks.voice.core.ChatText.Block.Prose ->
-                    Text(markdownLite(b.text, p), style = MaterialTheme.typography.bodyLarge, color = p.foreground)
+                    Text(markdown(b.text, p), style = MaterialTheme.typography.bodyLarge, color = p.foreground)
                 is dev.crittercodes.goblinworks.voice.core.ChatText.Block.Code ->
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.secondary)
                         .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
@@ -1114,7 +1128,7 @@ class MainActivity : ComponentActivity() {
                 sessionLine != null -> sessionLine to (if (sessionLine.startsWith("Starting")) p.mutedForeground else p.amber)
                 listening -> "Listening" to p.amber
                 AppState.speaking.value -> "Speaking · tap the mic to stop" to p.mutedForeground
-                calling -> "In conversation" to p.accentInk
+                calling -> "In a call" to p.accentInk
                 else -> null
             }
             if (status != null) Text(status.first, style = MaterialTheme.typography.labelMedium, color = status.second,
@@ -1137,7 +1151,8 @@ class MainActivity : ComponentActivity() {
                         BasicTextField(text, { text = it }, Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.foreground),
                             cursorBrush = SolidColor(p.accentInk), maxLines = 6)
                     }
-                    IconButton(onClick = { if (service != null) VoiceService.tap(this@MainActivity) else startIfReady() }) {
+                    // Round 3: in a call this cancels only the turn it listens for; the call button ends the call.
+                    IconButton(onClick = { if (service != null) VoiceService.mic(this@MainActivity) else startIfReady() }) {
                         Icon(Icons.Outlined.Mic, if (listening) "Stop listening" else "Talk", Modifier.size(22.dp), tint = if (listening) p.amber else p.foreground)
                     }
                 }
@@ -1535,8 +1550,12 @@ class MainActivity : ComponentActivity() {
         BackHandler { goTab(Tab.CHAT) }
         Header("Settings", "Updates, listening & server", onPanel = null, onBack = { goTab(Tab.CHAT) })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // The battery test is for testing only: a long press on the version line shows it (round 3).
+            var battery by remember { mutableStateOf(false) }
             KCard("Updates") {
-                SettingRow("Version ${packageManager.getPackageInfo(packageName, 0).versionName}", AppState.update.value.ifBlank { null }) {}
+                Box(Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { battery = !battery }) }) {
+                    SettingRow("Version ${packageManager.getPackageInfo(packageName, 0).versionName}", AppState.update.value.ifBlank { null }) {}
+                }
                 PrimaryButton("Check for update") { AppState.update.value = "Checking…"; Updater.checkSoon(this@MainActivity, force = true) }
             }
             KCard("Read aloud") {
@@ -1552,18 +1571,22 @@ class MainActivity : ComponentActivity() {
                      else "Your glasses read the first sentence or two; the whole answer is in Chat.",
                     style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
             }
-            KCard("Conversation") {
+            KCard("Call") {
                 Text("Tap the phone icon at the top right of the chat, or say \"let's talk\": after each answer the mic opens again by itself, " +
-                    "like a phone call. Say \"goodbye\", \"hang up\" or \"end the conversation\", tap while it listens, use End call on the notification, or stay quiet for two turns. It keeps the glasses' call link " +
-                    "busier, so it uses more of their battery.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground,
-                    modifier = Modifier.padding(horizontal = 6.dp))
-                var hold by remember { mutableStateOf(settings.holdCallLink) }
-                SettingRow("Hold the call link", "One call link for the whole call, Claude's voice over it. Off: open it each turn, if your glasses misbehave") {
-                    Switch(hold, { hold = it; settings.holdCallLink = it })
-                }
+                    "like a phone call. To end it: say \"goodbye\" or \"hang up\", tap your glasses while it listens, tap the phone icon or End call " +
+                    "on the notification, or say nothing for two turns in a row. It keeps the glasses' call link busier, so it uses more of their battery.",
+                    style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
                 var barge by remember { mutableStateOf(settings.bargeIn) }
-                SettingRow("Interrupt by talking", "In a call, talk over Claude to stop it and say something new. Needs Hold the call link") {
+                SettingRow("Interrupt by talking", "Talk over Claude to stop it and say something new. Holds the glasses' call link for the whole call; " +
+                    "off: it is opened each turn, if your glasses misbehave") {
                     Switch(barge, { barge = it; settings.bargeIn = it })
+                }
+            }
+            KCard("Quiet") {
+                val quiet = AppState.quiet.value
+                SettingRow("Quiet", if (quiet) "On: answers wait without a sound" + (AppState.held.intValue.takeIf { it > 0 }?.let { " · $it waiting" } ?: "")
+                    else "Answers wait without a sound; also on by itself during a phone or video call") {
+                    Switch(quiet, { service?.setQuiet(it) })
                 }
                 var ticks by remember { mutableStateOf(settings.heldTicks) }
                 SettingRow("Tick for waiting answers", "While quiet, or after a tap stopped Claude: a soft tick for each answer that comes") {
@@ -1607,7 +1630,7 @@ class MainActivity : ComponentActivity() {
                 OutlinedButton(onClick = { service?.reconnectNow() ?: startIfReady() }, Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, p.border)) { Text("Reconnect") }
             }
-            KCard("Battery test") {
+            if (battery) KCard("Battery test") {
                 var counters by remember { mutableStateOf(countersText()) }
                 Text(counters, style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1667,6 +1690,11 @@ class MainActivity : ComponentActivity() {
      * Enough markdown for Claude's answers, laid out like BARF's (streamdown): paragraphs apart, bullets indented with a
      * hanging indent, **bold**, `code`; headings as plain bold lines.
      */
+    /** Parsed markdown, kept per text (round 3: parsed again on every redraw and every scroll back). */
+    private val markdownCache = android.util.LruCache<Pair<Palette, String>, AnnotatedString>(400)
+    private fun markdown(text: String, p: Palette): AnnotatedString =
+        markdownCache.get(p to text) ?: markdownLite(text, p).also { markdownCache.put(p to text, it) }
+
     private fun markdownLite(text: String, p: Palette): AnnotatedString = buildAnnotatedString {
         val token = Regex("\\*\\*(.+?)\\*\\*|`([^`]+)`|\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|(https?://[^\\s)\\]>]+[^\\s)\\]>.,;:!?])")
         val linkStyle = androidx.compose.ui.text.TextLinkStyles(SpanStyle(color = p.blue, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline))

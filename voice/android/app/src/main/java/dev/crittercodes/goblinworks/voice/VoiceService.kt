@@ -37,6 +37,8 @@ class VoiceService : Service() {
     companion object {
         const val ACTION_STOP = "stop"
         const val ACTION_TAP = "tap"
+        /** The mic button on the screen: in a call it cancels only this turn (round 3). */
+        const val ACTION_MIC = "mic"
         const val ACTION_END_CALL = "endCall"
         /** Quiet mode on/off (the notification's Quiet button). */
         const val ACTION_QUIET = "quiet"
@@ -63,6 +65,7 @@ class VoiceService : Service() {
 
         fun start(context: Context) = context.startForegroundService(Intent(context, VoiceService::class.java))
         fun tap(context: Context) = context.startService(Intent(context, VoiceService::class.java).setAction(ACTION_TAP))
+        fun mic(context: Context) = context.startService(Intent(context, VoiceService::class.java).setAction(ACTION_MIC))
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -82,6 +85,8 @@ class VoiceService : Service() {
     private var phoneMicThisCall = false
     /** True from (re)connecting until the hub's "ready": messages then are ones missed while away. */
     private var catchingUp = true
+    /** His words said in a call while the hub was away: sent when it is back (core/Liveness.kt, Redial). */
+    private val heldWords = dev.crittercodes.goblinworks.voice.core.Redial.Held()
     /** Each answer spoken once, by its transcript id (the hub marks repeats too; this is the phone's own check). */
     private val saidOnce = dev.crittercodes.goblinworks.voice.core.SaidOnce()
     /** What was spoken just before the current line: its echo is Claude's too (core/EchoGuard.kt). */
@@ -97,7 +102,6 @@ class VoiceService : Service() {
         override fun onAvailable(n: Network) {
             main.post { if (defaultNetwork.available(n.networkHandle)) connection.reconnect("the network changed") else connection.kick() }
         }
-        override fun onLost(n: Network) { main.post { defaultNetwork.lost(n.networkHandle) } }
         // Behind a VPN (Tailscale) the default network stays; Wi-Fi giving way to mobile data shows in its transports.
         override fun onCapabilitiesChanged(n: Network, caps: android.net.NetworkCapabilities) {
             val now = listOf(android.net.NetworkCapabilities.TRANSPORT_WIFI, android.net.NetworkCapabilities.TRANSPORT_CELLULAR,
@@ -136,7 +140,7 @@ class VoiceService : Service() {
     private val tick = object : Runnable {
         override fun run() {
             if (!machine.conversation || machine.awaiting == 0) return
-            if (machine.shouldTick(activeWorking()) && canHear()) tones.tick(callLink.held)
+            if (machine.shouldTick(activeWorking(), activePrompt()) && canHear()) tones.tick(callLink.held)
             main.postDelayed(this, TICK_MS)
         }
     }
@@ -150,15 +154,26 @@ class VoiceService : Service() {
      */
     private val modes = AudioManager.OnModeChangedListener { mode -> main.post { onMode(mode) } }
 
+    /** When our own mic or call link last closed: the phone may sit in communication mode a moment after (round 3). */
+    private var linkClosedAt = 0L
+    private val modeAgain = Runnable { onMode(getSystemService(AudioManager::class.java).mode) }
+
+    /** Our link closed: communication mode is ours for a few seconds more; look again after that. */
+    private fun ourLinkClosed() {
+        linkClosedAt = android.os.SystemClock.elapsedRealtime()
+        main.removeCallbacks(modeAgain); main.postDelayed(modeAgain, dev.crittercodes.goblinworks.voice.core.PhoneCall.SETTLE_MS + 100)
+    }
+
     private fun onMode(mode: Int) {
-        when (dev.crittercodes.goblinworks.voice.core.PhoneCall.quiet(mode, ourLink = mic.isOpen || callLink.held)) {
+        val since = if (linkClosedAt == 0L) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtime() - linkClosedAt
+        when (dev.crittercodes.goblinworks.voice.core.PhoneCall.quiet(mode, ourLink = mic.isOpen || callLink.held, msSinceOurLink = since)) {
             true -> feed(Input.Quiet(true, auto = true))
             false -> feed(Input.Quiet(false, auto = true))
             null -> {}
         }
     }
 
-    /** The hub still down this long after it dropped ends a call (a blip doesn't). */
+    /** The hub still down this long after it dropped ends a call (a blip doesn't; in a call, a hub restart doesn't). */
     private val hubGone = Runnable { feed(Input.HubGone) }
 
     /** The call sat idle for its limit: end it. */
@@ -206,7 +221,7 @@ class VoiceService : Service() {
         buttons.claim()
         connection = Connection(
             settings = { settings.server },
-            // After an app restart the cards are empty: fetch the last messages again to fill them (not spoken).
+            // After an app restart the sessions' last answers are empty: fetch the last messages again (not spoken).
             since = { if (AppState.answers.isEmpty()) maxOf(0, settings.lastSeq - 50) else settings.lastSeq },
             log = { settings.logId },
             onFrame = ::onFrame,
@@ -214,6 +229,8 @@ class VoiceService : Service() {
                 feed(Input.Connection(true))
                 // Back in a call after a blip: the hub must know, to tell the session and follow it.
                 if (machine.conversation) connection.send(Protocol.call(true))
+                // What he said in a call while the hub was away goes now, in order (round 3).
+                for (w in heldWords.take()) connection.send(w)
                 status("Connected · tap your glasses to talk")
             },
             onDown = { reason ->
@@ -221,9 +238,10 @@ class VoiceService : Service() {
                 // Whatever was on its way is not coming: let the buttons work again.
                 AppState.projectBusy.value = false; AppState.starting.value = null; AppState.historyEarlierLoading.value = false
                 feed(Input.Connection(false))
-                main.removeCallbacks(hubGone); main.postDelayed(hubGone, 5_000)
+                main.removeCallbacks(hubGone); main.postDelayed(hubGone, dev.crittercodes.goblinworks.voice.core.Redial.goneAfterMs(machine.conversation))
                 status("Offline: $reason")
             },
+            inCall = { machine.conversation },
         )
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
         val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
@@ -239,6 +257,7 @@ class VoiceService : Service() {
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
             ACTION_TAP -> feed(Input.Tap)
+            ACTION_MIC -> feed(Input.MicButton)
             ACTION_END_CALL -> if (machine.conversation) setConversation(false)
             ACTION_QUIET -> setQuiet(!machine.quiet)
             ACTION_PLAY -> playSeq(intent.getLongExtra(EXTRA_SEQ, 0))
@@ -258,6 +277,7 @@ class VoiceService : Service() {
         runCatching { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devices) }
         runCatching { getSystemService(AudioManager::class.java).removeOnModeChangedListener(modes) }
         main.removeCallbacks(tick); main.removeCallbacks(lostTone); main.removeCallbacks(backTone); main.removeCallbacks(callIdle); main.removeCallbacks(hubGone)
+        main.removeCallbacks(modeAgain)
         callLink.release()
         AppState.quiet.value = false
         AppState.held.intValue = 0
@@ -345,7 +365,8 @@ class VoiceService : Service() {
     /** Quiet mode from the app's button or the notification. */
     fun setQuiet(on: Boolean) = feed(Input.Quiet(on))
 
-    fun switchTo(session: String) = send(Protocol.switchTo(session))
+    /** The session he talks to; reading another's chat (a search result) ends with it. */
+    fun switchTo(session: String): Boolean { AppState.viewing.value = null; return send(Protocol.switchTo(session)) }
     // Through the machine, not speaker.stop(): the speaker never reports a stop as done, so the turn would stay "speaking".
     fun jump() { feed(Input.StopSpeech); send(Protocol.jump()) }
     fun back() { feed(Input.StopSpeech); send(Protocol.back()) }
@@ -360,40 +381,42 @@ class VoiceService : Service() {
     fun loadConversations(dir: String) { AppState.conversations.clear(); send(Protocol.conversations(dir)) }
     fun reconnectNow() = connection.kick()
 
-    /** Ask for a session's real conversation; done again (once things settle) whenever it changes. */
+    /** Ask for a session's chat list (the latest page); its changes come by themselves (`chat` frames). */
     fun loadHistory(session: String) {
         if (AppState.historyOf.value != session) {
             AppState.history.clear(); AppState.historyOf.value = session; AppState.historyLoading.value = true
             AppState.historyMore.value = false; AppState.historyEarlierLoading.value = false
         }
-        main.removeCallbacks(historyAgain)
         send(Protocol.history(session))
     }
-    /** Scrolled to the top of the chat: the page before the oldest item shown. */
+    /** Scrolled to the top of the chat: the page before the oldest item shown (by item number, never lost at an edge). */
     fun loadEarlier(session: String) {
         if (AppState.historyEarlierLoading.value || !AppState.historyMore.value || AppState.historyOf.value != session) return
-        // The hub's list pages by item number (never lost at a page edge); an older hub by time.
-        val frame = if (AppState.historyStore.value) Protocol.history(session, limit = 60, beforeSeq = AppState.history.firstOrNull()?.seq?.takeIf { it > 0 } ?: return)
-            else Protocol.history(session, before = AppState.history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() } ?: return, limit = 60)
+        val frame = Protocol.history(session, limit = 60, beforeSeq = AppState.history.firstOrNull()?.seq?.takeIf { it > 0 } ?: return)
         if (send(frame)) AppState.historyEarlierLoading.value = true
     }
 
-    /** The chat's search: every session's list (the hub answers with a `search` frame). */
+    /** The chat's search: every session's list (the hub answers with a `search` frame; only the latest query's counts). */
     fun search(q: String) {
+        AppState.searchQuery.value = q.trim()
         if (q.isBlank()) { AppState.searchResults.clear(); AppState.searching.value = false; return }
         if (send(Protocol.search(q.trim()))) AppState.searching.value = true
     }
 
-    /** A search result tapped: go to its session, load down to it if it is older than what is shown, then scroll. */
+    /**
+     * A search result tapped: its session's chat opens for reading (round 3: the voice stays with the active session;
+     * "Viewing X · Switch" moves it), loaded down to the item, then scrolled to it.
+     */
     fun jumpTo(hit: Protocol.SearchHit) {
         AppState.jumpTo.value = hit
-        if (hit.session != AppState.active.value) switchTo(hit.session) else loadDownTo()
+        AppState.viewing.value = hit.session.takeIf { it != AppState.active.value }
+        if (AppState.historyOf.value != hit.session) loadHistory(hit.session) else loadDownTo()
     }
 
     /** The search result's item isn't in the loaded window: ask for everything from it to the oldest shown. */
     private fun loadDownTo() {
         val hit = AppState.jumpTo.value ?: return
-        if (hit.session != AppState.historyOf.value || !AppState.historyStore.value || AppState.historyLoading.value) return
+        if (hit.session != AppState.historyOf.value || AppState.historyLoading.value) return
         if (AppState.history.any { it.key == hit.item.key } || AppState.historyEarlierLoading.value) return
         val oldest = AppState.history.firstOrNull()?.seq?.takeIf { it > 0 }
         if (oldest != null && hit.item.seq >= oldest) { AppState.jumpTo.value = null; return }   // gone from the list
@@ -403,8 +426,6 @@ class VoiceService : Service() {
     /** "Read up to here", on this phone: the chat calls this while its bottom is on screen. */
     fun readUpTo(session: String): Long = settings.readUpTo(session)
     fun markRead(session: String, seq: Long, reset: Boolean = false) = settings.setReadUpTo(session, seq, reset)
-    private val historyAgain = Runnable { AppState.active.value?.let { loadHistory(it) } }
-    private fun historySoon() { main.removeCallbacks(historyAgain); main.postDelayed(historyAgain, 1500) }
 
     private fun send(frame: String): Boolean {
         val sent = connection.send(frame)
@@ -421,10 +442,10 @@ class VoiceService : Service() {
             Action.StartListening -> { speaker.stop(); mic.open(patient = machine.patientListening, phoneMic = phoneMicThisCall && machine.conversation) }
             // He talked over Claude: the mic that heard him goes on as this turn's (his first words kept).
             Action.TakeOverListening -> mic.takeOver(patient = machine.patientListening)
-            Action.StopListening -> mic.close()
+            Action.StopListening -> { if (mic.isOpen) ourLinkClosed(); mic.close() }
             // He started talking over Claude: the hub stops speaking the old turn at once (or, off, it was nothing).
             is Action.Barge -> connection.send(Protocol.barge(AppState.active.value, a.on))
-            Action.CancelListening -> mic.cancel()
+            Action.CancelListening -> { if (mic.isOpen) ourLinkClosed(); mic.cancel() }
             is Action.Send -> {
                 // "continue" / "repeat that": the phone answers these itself.
                 val c = dev.crittercodes.goblinworks.voice.core.Playback.command(a.text)
@@ -433,14 +454,18 @@ class VoiceService : Service() {
                     continue
                 }
                 chimeRule.turnEnded()
-                val id = "p-" + UUID.randomUUID().toString().take(8)
-                if (!connection.send(Protocol.say(id, a.text))) perform(listOf(Action.Problem("Not sent: offline")))
+                val frame = Protocol.say("p-" + UUID.randomUUID().toString().take(8), a.text)
+                // In a call, words said while the hub is away (a restart) wait and go when it is back (round 3).
+                if (!connection.send(frame)) {
+                    if (machine.conversation) { heldWords.hold(frame); status("Offline · sending that when the hub is back") }
+                    else perform(listOf(Action.Problem("Not sent: offline")))
+                }
             }
             is Action.Speak -> {
                 // A block said mid-turn: Claude is still working, the ticks go on after it.
                 if (a.cue == Cue.ANSWER && !a.more) main.removeCallbacks(tick)
                 if (a.seq > 0) AppState.markHeard(a.seq)
-                // The machine's own lines ("Conversation ended.", hub lines) are never said out of the phone's speaker.
+                // The machine's own lines ("Call ended.", hub lines) are never said out of the phone's speaker.
                 if (a.cue == Cue.HUB && !canHear()) { val t = speakToken; main.post { if (t == speakToken) feed(Input.SpeechDone) }; continue }
                 buttons.speaking(true)
                 // Right after the per-turn mic link closes the glasses are still switching back: wait, or the start is clipped.
@@ -463,13 +488,16 @@ class VoiceService : Service() {
                 connection.send(Protocol.call(a.on))
                 phoneMicThisCall = false
                 linkKeeper.newCall(); main.removeCallbacks(holdAgain)
-                if (a.on) { mic.newCall(); if (settings.holdCallLink && glassesConnected()) holdLink() }
+                // Interrupt by talking holds the call link for the whole call (round 3: one switch, DECISIONS 56).
+                if (a.on) { mic.newCall(); if (settings.bargeIn && glassesConnected()) holdLink() }
                 else {
-                    main.removeCallbacks(tick); callLink.release()
+                    main.removeCallbacks(tick)
+                    if (callLink.held) ourLinkClosed()
+                    callLink.release()
                     // A video call that started during ours was not quiet's to see while the link was ours: look again.
                     onMode(getSystemService(AudioManager::class.java).mode)
                 }
-                status(if (a.on) "Conversation on · say \"goodbye\" to end it" else "Connected · tap your glasses to talk")
+                status(if (a.on) "In a call · say \"goodbye\" to end it" else "Connected · tap your glasses to talk")
             }
             Action.LinkLost -> { main.removeCallbacks(backTone); main.postDelayed(lostTone, LINK_TONE_AFTER_MS) }
             Action.LinkBack -> {
@@ -505,7 +533,7 @@ class VoiceService : Service() {
      */
     private fun rewatch() {
         val between = machine.state != TurnMachine.State.SPEAKING
-        if (callLink.held && settings.bargeIn && machine.listensOver(activeWorking()) && !mic.isOpen && !(between && mic.levelOnly))
+        if (callLink.held && settings.bargeIn && machine.listensOver(activeWorking(), activePrompt()) && !mic.isOpen && !(between && mic.levelOnly))
             mic.watch(listOfNotNull(spokeBefore, spokeNow))
         else mic.stopWatch()
     }
@@ -550,7 +578,7 @@ class VoiceService : Service() {
                 if (before.log != null && before.log != f.id) { AppState.bySeq.clear(); AppState.answers.clear(); AppState.tick.intValue++ }
             }
             // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
-            is Protocol.Frame.Ready -> { catchingUp = false; if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); AppState.active.value?.let { loadHistory(it) } }
+            is Protocol.Frame.Ready -> { catchingUp = false; if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
             is Protocol.Frame.Error -> {
                 AppState.error.value = f.error; AppState.projectBusy.value = false
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
@@ -562,9 +590,9 @@ class VoiceService : Service() {
             }
             is Protocol.Frame.Sessions -> {
                 AppState.sessions.clear(); AppState.sessions.addAll(f.list)
-                if (f.active != AppState.active.value) f.active?.let { loadHistory(it) }
-                // a turn ended: an older hub's history is read again (the hub's list comes as it changes)
-                else if (!AppState.historyStore.value && f.list.firstOrNull { it.name == f.active }?.working == false) historySoon()
+                // Reading another session's chat (a search result): it stays until he switches there, or it goes.
+                AppState.viewing.value?.let { v -> if (v == f.active || f.list.none { it.name == v }) AppState.viewing.value = null }
+                if (f.active != AppState.active.value && AppState.viewing.value == null) f.active?.let { loadHistory(it) }
                 // Going to a session counts as seeing its answer: no badge for it when he leaves again.
                 if (f.active != AppState.active.value) AppState.markSessionHeard(f.active)
                 if (f.active != null && f.active == AppState.starting.value) AppState.starting.value = null
@@ -583,22 +611,24 @@ class VoiceService : Service() {
                     status(f.said)
                     return
                 }
+                // "Let's talk" / "goodbye" by voice: the call starts or ends here, said as from the button.
+                f.conversation?.let { setConversation(it); return }
                 if (canHear()) say(f.said, Cue.HUB)
                 // "demo isn't running; it gets this when it's back", "Queued for demo.", "demo is compacting.": shown too.
-                if (f.switchedTo == null && f.conversation == null) status(f.said)
-                f.conversation?.let { feed(Input.Conversation(it)) }
+                if (f.switchedTo == null) status(f.said)
                 // "Go there": after "Switched to demo.", the answer that was waiting there.
                 f.replaySeq?.let { AppState.bySeq[it] }?.let { m -> if (canHear()) say(spoken(m), Cue.ANSWER, m.seq, replay = true) }
             }
             is Protocol.Frame.Projects -> { AppState.projects.clear(); AppState.projects.addAll(f.list); AppState.projectsLoaded.value = true }
             is Protocol.Frame.Conversations -> { AppState.conversations.clear(); AppState.conversations.addAll(f.list) }
-            is Protocol.Frame.ChatItems -> if (AppState.historyStore.value && f.session == AppState.historyOf.value && !AppState.historyLoading.value) {
-                val next = dev.crittercodes.goblinworks.voice.core.Chat.upsert(AppState.history.toList(), f.items)
-                AppState.history.clear(); AppState.history.addAll(next)
+            // Changed items are set in place (round 3: the whole list was cleared and filled again each time).
+            is Protocol.Frame.ChatItems -> if (f.session == AppState.historyOf.value && !AppState.historyLoading.value)
+                dev.crittercodes.goblinworks.voice.core.Chat.upsertInto(AppState.history, f.items)
+            // Only the latest query's results: an older one answered late is dropped (round 3).
+            is Protocol.Frame.Search -> if (f.q == AppState.searchQuery.value) {
+                AppState.searchResults.clear(); AppState.searchResults.addAll(f.results); AppState.searching.value = false
             }
-            is Protocol.Frame.Search -> { AppState.searchResults.clear(); AppState.searchResults.addAll(f.results); AppState.searching.value = false }
-            is Protocol.Frame.History -> if (f.session == AppState.active.value && f.store) {
-                AppState.historyStore.value = true
+            is Protocol.Frame.History -> if (f.session == shown()) {
                 val held = if (AppState.historyOf.value == f.session) AppState.history.toList() else emptyList()
                 if (f.beforeSeq != null || f.fromSeq != null) {
                     AppState.historyEarlierLoading.value = false
@@ -611,35 +641,16 @@ class VoiceService : Service() {
                 }
                 AppState.historyOf.value = f.session; AppState.historyLoading.value = false
                 loadDownTo()
-            } else if (f.session == AppState.active.value) {
-                AppState.historyStore.value = false
-                if (f.before != null) earlierPage(f)
-                else {
-                    // The latest page; older pages he loaded stay above it (core/Chat.kt, matched by ids).
-                    val held = if (AppState.historyOf.value == f.session) AppState.history.toList() else emptyList()
-                    val next = dev.crittercodes.goblinworks.voice.core.Chat.withLatest(held, f.items)
-                    if (next.size == f.items.size) AppState.historyMore.value = f.more
-                    AppState.history.clear(); AppState.history.addAll(next)
-                }
-                AppState.historyOf.value = f.session; AppState.historyLoading.value = false
             }
         }
     }
 
-    /** "Load earlier": a page older than what the chat shows goes above it. */
-    private fun earlierPage(f: Protocol.Frame.History) {
-        AppState.historyEarlierLoading.value = false
-        if (AppState.historyOf.value != f.session) return
-        val next = dev.crittercodes.goblinworks.voice.core.Chat.withEarlier(AppState.history.toList(), f.items)
-        AppState.history.clear(); AppState.history.addAll(next)
-        AppState.historyMore.value = f.more
-    }
+    /** The session whose chat is on screen: the one he reads (a search result), else the active one. */
+    private fun shown(): String? = AppState.viewing.value ?: AppState.active.value
 
     private fun onMessage(m: Protocol.Message) {
         AppState.bySeq[m.seq] = m
         AppState.tick.intValue++
-        // An older hub: its history is read again; the hub's list sends its own changes (`chat` frames).
-        if (!AppState.historyStore.value && m.session != null && m.session == AppState.active.value) historySoon()
         if (m.seq <= settings.lastSeq) {
             // History, already handled before: show it, never speak or notify it again.
             if (m.fromClaude && m.session != null) AppState.answers[m.session] = Answer(m.seq, m.speak, m.text, m.ts, heard = true)
@@ -680,10 +691,14 @@ class VoiceService : Service() {
     }
 
     private fun activeWorking() = AppState.sessions.firstOrNull { it.name == AppState.active.value }?.working == true
+    /** The active session waits on a prompt: his voice must not be taken for its answer (DECISIONS 56; round 3). */
+    private fun activePrompt() = AppState.sessions.firstOrNull { it.name == AppState.active.value }?.prompt != null
 
-    /** Conversation mode from the app's button: said, then on (the mic opens) or off. */
+    /** The call, from the app's button or by voice: said, then on (the mic opens) or off. Starting one leaves quiet. */
     fun setConversation(on: Boolean) {
-        say(if (on) "Conversation on. Go ahead." else "Conversation ended.", Cue.HUB)
+        if (on == machine.conversation) return
+        if (on && machine.quiet) feed(Input.Quiet(false, silent = true))
+        say(if (on) "Call started." else "Call ended.", Cue.HUB)
         feed(Input.Conversation(on))
     }
 

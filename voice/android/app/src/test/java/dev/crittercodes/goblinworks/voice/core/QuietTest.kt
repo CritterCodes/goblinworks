@@ -54,8 +54,9 @@ class QuietTest {
         m.on(Input.Conversation(true))
         assertEquals(listOf(Action.StopListening, Action.ConversationChanged(false), Action.QuietChanged(true)), m.on(Input.Quiet(true)))
         assertFalse(m.conversation)
-        assertEquals(emptyList<Action>(), m.on(Input.Conversation(true)))
-        assertFalse(m.conversation)
+        // Round 3 (2026-12-11): a call he starts himself leaves quiet first (it did nothing before)
+        assertEquals(listOf(Action.QuietChanged(false), Action.ConversationChanged(true), Action.StartListening), m.on(Input.Conversation(true)))
+        assertTrue(m.conversation)
     }
 
     @Test fun `quiet and I'm back by voice are caught on the phone, never sent`() {

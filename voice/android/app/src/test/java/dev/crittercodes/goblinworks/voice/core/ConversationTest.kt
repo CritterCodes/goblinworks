@@ -49,7 +49,7 @@ class ConversationTest {
         m.on(Input.Conversation(true)); m.on(Input.Heard("x"))
         assertEquals(listOf(Action.LinkLost), m.on(Input.Connection(false)))
         assertTrue(m.conversation)
-        assertEquals(listOf(Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.HubGone))
+        assertEquals(listOf(Action.ConversationChanged(false), Action.Speak("Call ended.", Cue.HUB)), m.on(Input.HubGone))
         assertFalse(m.conversation)
     }
 
@@ -70,7 +70,7 @@ class ConversationTest {
         m.on(Input.Heard("switch to demo"))
         m.on(Input.Incoming("Switched to demo.", Cue.HUB)); m.on(Input.SpeechDone)
         assertTrue(m.idleInCall)
-        assertEquals(listOf(Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.CallIdle))
+        assertEquals(listOf(Action.ConversationChanged(false), Action.Speak("Call ended.", Cue.HUB)), m.on(Input.CallIdle))
         assertFalse(m.idleInCall)
     }
 
@@ -88,7 +88,7 @@ class ConversationTest {
         m.on(Input.Conversation(true))
         assertTrue(m.patientListening)
         assertEquals(listOf(Action.StopListening, Action.StartListening), m.on(Input.MicTimeout))
-        assertEquals(listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.NotHeard("Didn't catch that")))
+        assertEquals(listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Call ended.", Cue.HUB)), m.on(Input.NotHeard("Didn't catch that")))
         assertFalse(m.conversation)
         assertFalse(m.patientListening)
     }
@@ -116,7 +116,7 @@ class ConversationTest {
         for (said in listOf("End the conversation.", "hang up", "That's all", "goodbye", "end call", "stop conversation", "conversation off", "Bye!")) {
             val m = online()
             m.on(Input.Conversation(true))
-            assertEquals(said, listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.Heard(said)))
+            assertEquals(said, listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Call ended.", Cue.HUB)), m.on(Input.Heard(said)))
             assertEquals(0, m.awaiting)
         }
     }
@@ -136,13 +136,13 @@ class ConversationTest {
     @Test fun `a soft tick while the session works, only in a call and while waiting`() {
         val m = online()
         m.on(Input.Conversation(true)); m.on(Input.Heard("run the tests"))
-        assertTrue(m.shouldTick(working = true))
-        assertFalse(m.shouldTick(working = false))
+        assertTrue(m.shouldTick(working = true, prompt = false))
+        assertFalse(m.shouldTick(working = false, prompt = false))
         m.on(Input.Incoming("All green."))
-        assertFalse(m.shouldTick(working = true))
+        assertFalse(m.shouldTick(working = true, prompt = false))
         val n = online()
         n.on(Input.Tap); n.on(Input.Heard("x"))
-        assertFalse(n.shouldTick(working = true))
+        assertFalse(n.shouldTick(working = true, prompt = false))
     }
 
     @Test fun `the glasses going away stops the voice, keeps the queue, and ends the call quietly`() {
@@ -166,12 +166,12 @@ class ConversationTest {
     @Test fun `a tap while it listens ends the conversation`() {
         val m = online()
         m.on(Input.Conversation(true))
-        assertEquals(listOf(Action.CancelListening, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.Tap))
+        assertEquals(listOf(Action.CancelListening, Action.ConversationChanged(false), Action.Speak("Call ended.", Cue.HUB)), m.on(Input.Tap))
     }
 
     @Test fun `turned on while something is being said, it listens once that is done`() {
         val m = online()
-        m.on(Input.Incoming("Conversation on. Go ahead.", Cue.HUB))
+        m.on(Input.Incoming("Call started.", Cue.HUB))
         assertEquals(listOf(Action.ConversationChanged(true)), m.on(Input.Conversation(true)))
         assertEquals(listOf(Action.StartListening), m.on(Input.SpeechDone))
     }
