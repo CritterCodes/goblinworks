@@ -89,7 +89,13 @@ export function decide(input) {
       const local = /^file:\/\//i.test(url) || (!/^[A-Za-z][\w+.-]*:\/\//.test(url) && !/^[^/]*:/.test(url))
       const show = ['transfer', 'uploadpack'].flatMap(s => ['!refs', '!^refs'].map(v => `-c ${s}.hideRefs=${v}`)).join(' ')
       const uploadPack = local ? `git ${show} upload-pack` : 'git-upload-pack'
-      const out = execFileSync('git', ['-c', 'protocol.ext.allow=never', 'ls-remote', `--upload-pack=${uploadPack}`, '--heads', '--tags', '--', url], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: left(), stdio: ['ignore', 'pipe', 'ignore'], env })
+      // run under timeout(1), in a process group of its own that it kills whole when the time is up: an upload-pack (and
+      // the shell starting it) that hangs does not outlive the guard, even when the guard itself is killed (R7 review 2)
+      const args = ['-c', 'protocol.ext.allow=never', 'ls-remote', `--upload-pack=${uploadPack}`, '--heads', '--tags', '--', url]
+      const opts = { cwd: repo.root ?? cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env }
+      let out
+      try { out = execFileSync('timeout', ['-k', '1', `${(left() / 1000).toFixed(2)}s`, 'git', ...args], { ...opts, timeout: left() + 1500 }) }
+      catch (e) { if (e.code !== 'ENOENT') throw e; out = execFileSync('git', args, { ...opts, timeout: left() }) }   // no timeout(1) here
       return out.trim() === ''
     } catch { return false }
   }
@@ -135,18 +141,20 @@ export function decide(input) {
   }
   // a folder a command moves to (cd, git -C) is the same checkout when git finds this one's own git folder there (R7 review 1)
   const seen = new Map()
+  // 'same' (this checkout), 'other' (another checkout), 'none' (no checkout there, or no such folder), 'unknown' (git failed)
   const sameCheckoutAs = dir => {
-    if (!repo) return false
+    if (!repo) return 'unknown'
     if (!seen.has(dir)) {
-      let same = false
-      try {
-        same = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: dir, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: cleanGitEnv() }).trim() === repo.gitDir
-      } catch { /* not there, not a checkout, or git failed: another folder */ }
-      seen.set(dir, same)
+      let v
+      if (!existsSync(dir)) v = 'none'
+      else try {
+        v = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: dir, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv() }).trim() === repo.gitDir ? 'same' : 'other'
+      } catch (e) { v = e.status === 128 && /not a git repository/i.test(String(e.stderr)) ? 'none' : 'unknown' }
+      seen.set(dir, v)
     }
     return seen.get(dir)
   }
-  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs })
+  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs, root: repo?.root ?? null })
   if (problem) return refuse(problem)
   // DECISIONS 39: with no remote the rules come from the local main itself; a session committing a settings change
   // there would change its own guard's rules at once. Only a person does that.

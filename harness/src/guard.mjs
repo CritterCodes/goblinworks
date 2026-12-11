@@ -7,10 +7,12 @@
 // `sudo`, `timeout`, `xargs`, variable prefixes, `bash -c "…"`, `if …; then …`, `$(…)`, backticks, `2>&1`, and
 // heredocs (their bodies are text unless a shell reads them). It is not a sandbox: a session set on getting round it
 // can (a script file, `eval`, a git alias set by an earlier command — one given in the command itself is refused —, a
-// variable holding a command, a body piped in with `--body-file -`). A push whose destination is known only when it runs
+// variable holding a command, a body piped in with `--body-file -`, git under another name, a CDPATH set only in the
+// user's profile, a command printed and piped to a shell — `echo "git push …" | sh`). A push whose destination is known only when it runs
 // ("$BR", "$(…)") is refused from a protected branch, and from any branch when its text names a protected one.
 import { posix } from 'node:path'
 import { homedir } from 'node:os'
+import { realpathSync } from 'node:fs'
 
 /** A shell command as its simple commands, each a list of words, what runs it peeled off (see expand). */
 export const words = command => rawWords(String(command)).flatMap(expand)
@@ -202,31 +204,76 @@ function rawWords(s) {
   return out
 }
 
-const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', 'time', 'nohup', 'command', 'exec', 'builtin'])
-// Value options of the wrappers peeled off, so their values are not taken for the command.
+const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', 'time', 'nohup', 'command', 'exec', 'builtin', 'coproc'])
+// Value options of the wrappers peeled off, so their values are not taken for the command; a value written onto its
+// option (-o0, -c3, --signal=x) needs no entry. [count] is how many plain words the wrapper takes before the command.
 const VALUE_OPTS = {
   env: ['-u', '-C', '-S', '--unset', '--chdir', '--split-string'],
-  sudo: ['-u', '-g', '-U', '-C', '-h', '-p', '-r', '-t', '-D'],
+  sudo: ['-u', '-g', '-U', '-C', '-h', '-p', '-r', '-t', '-D', '-R', '-T', '--user', '--group', '--other-user', '--close-from', '--host', '--prompt', '--role', '--type', '--chdir', '--chroot', '--command-timeout'],
+  doas: ['-u', '-C'],
   nice: ['-n', '--adjustment'],
   timeout: ['-s', '-k', '--signal', '--kill-after'],
   xargs: ['-n', '-I', '-i', '-L', '-l', '-P', '-d', '-E', '-e', '-s', '-a', '--max-args', '--replace', '--max-lines', '--max-procs', '--delimiter', '--eof', '--max-chars', '--arg-file'],
+  setsid: [],
+  stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'],
+  ionice: ['-c', '-n', '-p', '-P', '-u', '--class', '--classdata', '--pid', '--pgid', '--uid'],
+  flock: ['-w', '-E', '--timeout', '--wait', '--conflict-exit-code'],
+  taskset: [],
+  chrt: [],
+  exec: ['-a'],
+  watch: ['-n', '--interval', '-q', '--equexit'],
 }
+const PLAIN_BEFORE = { timeout: 1, flock: 1, taskset: 1, chrt: 1 }   // the duration, the lock file, the mask, the priority
+// Commands whose words are text, not a command they run: a "git" among them is not read as one (the fallback below).
+const TEXT = new Set(['echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'cat', 'less', 'more', 'head', 'tail', 'sed', 'awk', 'man', 'info', 'which',
+  'type', 'whatis', 'apropos', 'tldr', 'git', 'gh', 'jq', 'yq', 'wc', 'sort', 'uniq', 'tr', 'cut', 'tee', 'test', '[', '[[', 'export', 'declare', 'typeset',
+  'local', 'readonly', 'alias', 'unalias', 'set', 'unset', 'read', 'cd', 'pushd', 'popd', 'ls', 'mkdir', 'touch', 'rm', 'cp', 'mv', 'ln', 'node', 'npm', 'npx', 'python', 'python3', 'diff', 'file', 'stat'])
+const chdirTo = d => ASSIGNS?.push(`\0chdir=${d}`)              // env -C, sudo -D: the command runs in another folder
 
-/** One simple command with what runs it peeled off (keywords, VAR=…, env, sudo, nice, timeout, xargs); `sh -c "…"` opens up. */
+/** One simple command with what runs it peeled off (keywords, VAR=…, env, sudo, nice, timeout, xargs, setsid, stdbuf,
+ *  ionice, flock, taskset, chrt, exec -a, coproc, find -exec, watch, script -c); \`sh -c "…"\`, \`env -S "…"\`, \`script -c "…"\`,
+ *  \`flock … -c "…"\` and watch's command open up. A "git" word later in a command that is not text (echo, grep …) is read as
+ *  a git command too, for wrappers not listed here. */
 function expand(w) {
   w = [...w]
   while (w.length) {
     const h = base(w[0])
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) { const a = w.shift(); ASSIGNS?.push(a); continue }
-    if (KEYWORDS.has(w[0])) { w.shift(); while (w[0]?.startsWith('-')) w.shift(); continue }
+    if (KEYWORDS.has(w[0]) && !(w[0] === 'exec' && w.includes('-a'))) { w.shift(); while (w[0]?.startsWith('-')) w.shift(); continue }
     if (h in VALUE_OPTS && Object.hasOwn(VALUE_OPTS, h)) {
       w.shift()
       while (w.length && (w[0].startsWith('-') || (h === 'env' && /^[A-Za-z_]\w*=/.test(w[0])))) {
         const a = w.shift()
-        if (VALUE_OPTS[h].includes(a)) w.shift(); else if (!a.startsWith('-')) ASSIGNS?.push(a)
+        const [name, attached] = a.startsWith('--') ? a.split(/=(.*)/s) : [a, undefined]
+        if (h === 'env' && (name === '-S' || name === '--split-string' || /^-[^-]*S./.test(a))) {   // env -S "cmd args": a command line
+          const str = attached ?? (/^-[^-]*S./.test(a) ? a.slice(a.indexOf('S') + 1) : w.shift())
+          return words([str ?? '', ...w].join(' '))
+        }
+        let value = attached
+        if (VALUE_OPTS[h].includes(name) && attached === undefined) value = w.shift()
+        else if (!a.startsWith('-')) ASSIGNS?.push(a)
+        if ((h === 'env' && (name === '-C' || name === '--chdir')) || (h === 'sudo' && (name === '-D' || name === '--chdir'))) chdirTo(value)
+        else if (h === 'sudo' && /^-[^-]*D./.test(a)) chdirTo(a.slice(a.indexOf('D') + 1))
       }
-      if (h === 'timeout') w.shift()                                    // its duration
+      for (let n = PLAIN_BEFORE[h] ?? 0; n > 0 && w.length; n--) w.shift()
+      if (h === 'flock' && (w[0] === '-c' || w[0] === '--command')) return words(w[1] ?? '')
+      if (h === 'watch') return words(w.join(' '))                       // watch runs its words through sh -c
       continue
+    }
+    if (h === 'find') {                                                  // find … -exec cmd … ; (or +): each command it runs
+      const out = []
+      for (let k = 1; k < w.length; k++) if (['-exec', '-execdir', '-ok', '-okdir'].includes(w[k])) {
+        const e = w.slice(k + 1).findIndex(a => a === ';' || a === '+'); const cmd = e < 0 ? w.slice(k + 1) : w.slice(k + 1, k + 1 + e)
+        out.push(...expand(cmd)); k += cmd.length
+      }
+      return out.length ? [w.slice(0, 1), ...out] : [w]
+    }
+    if (h === 'script') {                                                // script -c "cmd" [file]
+      for (let k = 1; k < w.length; k++) {
+        const a = w[k]
+        if (a === '-c' || a === '--command' || /^-[a-zA-Z]*c$/.test(a)) return words(w[k + 1] ?? '')
+        if (a.startsWith('--command=')) return words(a.slice(10))
+      }
     }
     if (SHELLS.has(h)) {
       const i = w.findIndex((a, k) => k > 0 && /^-[a-z]*c[a-z]*$/.test(a))
@@ -235,6 +282,11 @@ function expand(w) {
     break
   }
   if (w.length && ['git', 'gh'].includes(base(w[0]))) w[0] = base(w[0])
+  // a wrapper not listed above: a later "git" word runs git (unless the command's words are text)
+  if (w.length > 1 && !TEXT.has(base(w[0])) && !SHELLS.has(base(w[0]))) {
+    const k = w.findIndex((a, n) => n > 0 && base(a) === 'git')
+    if (k > 0) return [w, ...expand(w.slice(k))]
+  }
   return w.length ? [w] : []
 }
 
@@ -533,7 +585,7 @@ function movesRulesRef(sub, args, isProtected, localRules) {
 }
 
 export const MAX_COMMAND = 200_000
-export function commandProblem(command, branch, cfg, { readFile = null, remoteIsEmpty = null, pushMapped = null, unverifiedRemote = null, unverifiedNoMain = false, cwd = null, sameCheckoutAs = null } = {}) {
+export function commandProblem(command, branch, cfg, { readFile = null, remoteIsEmpty = null, pushMapped = null, unverifiedRemote = null, unverifiedNoMain = false, cwd = null, sameCheckoutAs = null, root = null, cdpath = process.env.CDPATH } = {}) {
   if (String(command).length > MAX_COMMAND) return `This command is too long for the guard to check (over ${MAX_COMMAND} characters): put it in a script file, or split it.`
   let parsed
   try { parsed = words(command) } catch (e) {
@@ -544,26 +596,58 @@ export function commandProblem(command, branch, cfg, { readFile = null, remoteIs
   const isProtected = b => b != null && prot.some(t => t(b))
   const refuse = b => `A session never pushes to ${b}: push your own branch and open a pull request with \`gh pr create\`; the merge queue merges it.`
   const phrases = (cfg.ownerPhrases || []).map(p => ({ p, test: phraseTest(p) }))
-  // where each git command runs (R7 review 1): the hook's folder, or another (cd, pushd, git -C …) — null when unknown
+  // where each git command runs (R7 review 1, 2): the hook's folder, or another (cd, pushd/popd, git -C …); null when
+  // unknown. Worked out only when the command pushes (the folders are asked of git).
   const START = cwd ?? '/.the-hooks-folder'
-  let here = START
-  const at = (from, p) => {
-    if (from === null || p === undefined || /[$`*?]/.test(p) || p === '-') return null
+  const pushes = parsed.some(x => { const g = gitSub(x); return g > 0 && x[g] === 'push' })
+  const cdpathSet = (cdpath != null && cdpath !== '') || setsGitEnv(command, parsed, /^CDPATH$/)
+  const physical = p => { try { return realpathSync.native(p) } catch { return null } }   // native: links resolved before .., as the kernel does
+  const at = (from, p, { raw = false } = {}) => {
+    if (from === null || p === undefined || /[$\x60*?]/.test(p) || p === '-') return null
     p = p.replace(/^~(?=\/|$)/, homedir())
-    return posix.resolve(from, p).replace(/\/+$/, '') || '/'
+    if (raw) return physical(p.startsWith('/') ? p : `${from}/${p}`)            // git -C, cd -P: the kernel resolves links before ..
+    return posix.resolve(from, p).replace(/\/+$/, '') || '/'                      // cd: the shell's logical path
   }
-  const sameCheckout = d => d !== null && (d === START || (cwd != null && !!sameCheckoutAs?.(d)))
-  const gitMoves = assignments(command).some(a => /^GIT_(DIR|WORK_TREE)=/.test(a)) || parsed.some(x => ['export', 'declare'].includes(x[0]) && x.some(a => /^GIT_(DIR|WORK_TREE)(=|$)/.test(a)))
-    || /(^|[\s;&|(])env(\s[^;&|\n]*)?\s(-C|--chdir)\b/.test(command)
+  const seenCheckout = new Map()
+  const checkoutOf = d => {                                                     // 'same' | 'other' | 'none' | 'unknown'
+    if (d === null) return 'unknown'
+    if (d === START) return 'same'
+    if (cwd == null || !sameCheckoutAs) return 'unknown'
+    if (!seenCheckout.has(d)) { const v = sameCheckoutAs(d); seenCheckout.set(d, v === true ? 'same' : v === false ? 'other' : v) }
+    return seenCheckout.get(d)
+  }
+  const TOPLEVEL = /^(\$\(|\x60)\s*git\s+rev-parse\s+--show-toplevel\s*(\)|\x60)$/
+  const hereAt = new Map(), cdTargets = []
+  if (pushes) {
+    let here = START, prev = null; const stack = []
+    const go = (cmd, args) => {
+      const opts = [], k = args.findIndex(a => !(a.startsWith('-') && a !== '-' && a !== '--' && (opts.push(a), true)))
+      const t = k < 0 ? undefined : args[k] === '--' ? args[k + 1] : args[k]
+      if (t === undefined) return cmd === 'pushd' ? null : homedir()
+      if (t === '-') return prev
+      if (TOPLEVEL.test(t)) return checkoutOf(here) === 'same' && root ? root : null   // the top of the checkout it is in
+      if (cdpathSet && !t.startsWith('/') && !/^\.\.?(\/|$)/.test(t)) return null      // CDPATH may send a plain name anywhere
+      return at(here, t, { raw: opts.some(o => /^-[a-zA-Z@]*P/.test(o)) })
+    }
+    for (const x of parsed) {
+      hereAt.set(x, here)
+      if (x[0] === 'cd' || x[0] === 'pushd') {
+        const next = /^[+-]\d+$/.test(x[1] ?? '') ? null : go(x[0], x.slice(1))
+        if (x[0] === 'pushd') stack.push(here)
+        prev = here; here = next; cdTargets.push(next)
+      } else if (x[0] === 'popd') { prev = here; here = x.length > 1 ? null : stack.length ? stack.pop() : null }
+    }
+  }
+  // any cd in the command into another checkout (or somewhere unknown) makes every push in it "elsewhere": a function or a
+  // loop may run a push after it (R7 review 2)
+  let cdAway
+  const cdElsewhere = () => (cdAway ??= cdTargets.some(t => ['other', 'unknown'].includes(checkoutOf(t))))
+  const gitMoves = setsGitEnv(command, parsed, /^GIT_(DIR|WORK_TREE)$/) || assignments(command).some(a => a.startsWith('\0chdir='))
   // a git alias given in the command itself could run a push the guard does not see as one (R7 review 1)
   const aliasInEnv = setsGitEnv(command, parsed, /^GIT_CONFIG\w*$/) && /alias\./i.test(command)
   const gitWords = parsed.filter(x => gitSub(x) > 0).length
   for (const w of parsed) {
-    if (['cd', 'pushd', 'popd'].includes(w[0])) {
-      const arg = w.slice(1).find(a => !a.startsWith('-') || a === '-')
-      here = w[0] === 'popd' ? null : at(here, arg ?? homedir())
-      continue
-    }
+    if (['cd', 'pushd', 'popd'].includes(w[0])) continue
     const i = gitSub(w)
     const isPush = i > 0 && w[i] === 'push'                                        // its --help: read with its options, below
     if (!isPush && w.some((a, n) => a === '--help' && n > 0 && !w[n - 1].startsWith('-'))) continue   // help changes nothing (not another option's value)
@@ -596,9 +680,9 @@ export function commandProblem(command, branch, cfg, { readFile = null, remoteIs
       const anyProtected = cfg.protectedBranches[0]
       // run in another checkout (cd, pushd, git -C/--git-dir/--work-tree, GIT_DIR, env -C): its branch and config are not
       // the ones read here, so only src:dst specs with a destination that is not protected go (R7 review 1)
-      let where = here
-      for (let k = 1; k < i; k++) if (w[k] === '-C') where = at(where, w[++k]); else if (GIT_VALUE_OPTS.has(w[k])) k++
-      const elsewhere = gitMoves || w.slice(1, i).some(o => /^--(git-dir|work-tree)(=|$)/.test(o)) || !sameCheckout(where)
+      let where = hereAt.has(w) ? hereAt.get(w) : START
+      for (let k = 1; k < i; k++) if (w[k] === '-C') where = at(where, w[++k], { raw: true }); else if (GIT_VALUE_OPTS.has(w[k])) k++
+      const elsewhere = gitMoves || w.slice(1, i).some(o => /^--(git-dir|work-tree)(=|$)/.test(o)) || checkoutOf(where) !== 'same' || cdElsewhere()
       const dstText = sp => sp.slice(specColon(sp) + 1)                                // the whole spec when it has no colon
       const dest = s => {
         let d = s.replace(/^\+/, ''); const k = specColon(d), mapped = k >= 0; if (mapped) d = d.slice(k + 1)
