@@ -39,6 +39,19 @@ playing out loud (Setup → "Speak on the phone…" changes that).
 
 ## Using the chat
 
+App 0.19.0 (2026-12-11, under DECISIONS 56), with a hub that keeps the chat list (`voice/server/src/chat.mjs`):
+
+- **One list, as the hub keeps it.** The chat shows the hub's list of the session's conversation, each item under a
+  stable id; nothing is merged on the phone any more (`core/Chat.kt`: `upsert`, `withEarlierItems`, `withLatestItems`).
+  New items and changes arrive as they happen. Scrolling up loads older pages by item number, back to the
+  conversation's start (no 16 MB limit, no item lost where two share a time).
+- **Tool activity is one folded line per turn**: *Ran 6 commands, edited 2 files*. Tap it for the list of tools.
+- **Search**: the magnifier in the chat's top bar searches every session's chat as you type (all your words, any
+  order), newest first. Tap a result: its session opens, the chat loads down to the item, scrolls to it and lights it.
+- **Read up to here**: a *New* line above the first answer this phone hasn't seen at the bottom of the chat.
+- **An older hub** (no chat list): the chat works as before (the transcript's tail merged with the hub's messages);
+  the search button is hidden.
+
 What changed on 2026-12-11 (branch `work/2026-12-11-ui-fixes`):
 
 - **Offline or starting.** The line above the chat box says *Offline · reconnecting… (tap to retry)* when the phone can't

@@ -83,11 +83,61 @@ object Chat {
         return older + latest
     }
 
+    // ---- The hub's chat list (2026-12-11, DECISIONS 56): one list keyed by stable ids, shown as it is ----
+    // An item's `key` is its id in the list and `seq` its place; nothing is merged here. The functions above stay for a
+    // hub without the list (an older hub answers history without `store`).
+
+    /** Items added or changed ([changed], from a `chat` frame) put into [list]: in place by key, new ones by seq. */
+    fun upsert(list: List<HistoryItem>, changed: List<HistoryItem>): List<HistoryItem> {
+        if (changed.isEmpty()) return list
+        val byKey = LinkedHashMap<String, HistoryItem>()
+        for (i in list) byKey[i.key ?: continue] = i
+        val out = list.toMutableList()
+        var sort = false
+        for (c in changed) {
+            val k = c.key ?: continue
+            val at = if (byKey.containsKey(k)) out.indexOfFirst { it.key == k } else -1
+            if (at >= 0) out[at] = c
+            else {
+                // Older than the oldest shown: its page isn't loaded, so it isn't shown (it comes with that page).
+                if (out.isNotEmpty() && c.seq < out.first().seq) continue
+                if (out.isNotEmpty() && c.seq < out.last().seq) sort = true
+                out.add(c)
+            }
+            byKey[k] = c
+        }
+        return if (sort) out.sortedBy { it.seq } else out
+    }
+
+    /** An older page (or the stretch down to a search hit) above [list]; items already there are not added twice. */
+    fun withEarlierItems(list: List<HistoryItem>, page: List<HistoryItem>): List<HistoryItem> {
+        val have = list.mapNotNullTo(HashSet()) { it.key }
+        return (page.filter { it.key !in have } + list).sortedBy { it.seq }
+    }
+
+    /** The latest page, read again: older items he loaded stay above it. */
+    fun withLatestItems(held: List<HistoryItem>, latest: List<HistoryItem>): List<HistoryItem> {
+        val first = latest.firstOrNull()?.seq ?: return held.ifEmpty { latest }
+        val have = latest.mapNotNullTo(HashSet()) { it.key }
+        return held.filter { it.seq < first && it.key !in have } + latest
+    }
+
+    /**
+     * Where "read up to here" goes: the index of the first item after [readUpTo] that isn't his own, or -1 (nothing
+     * new, or nothing read yet: a first look has no line).
+     */
+    fun firstUnread(items: List<HistoryItem>, readUpTo: Long): Int =
+        if (readUpTo <= 0) -1 else items.indexOfFirst { it.seq > readUpTo && it.role != "you" }
+
+    /** A folded tool line's title: "Ran 6 commands, edited 2 files". */
+    fun toolTitle(item: HistoryItem): String =
+        item.text.ifBlank { if (item.tools.size == 1) "Used 1 tool" else "Used ${item.tools.size} tools" }.replaceFirstChar { it.uppercase() }
+
     /** A key per item for the list, from its ids when it has them; a repeat gets a number, so keys never clash. */
     fun keys(items: List<HistoryItem>): List<String> {
         val seen = HashMap<String, Int>()
         return items.map { item ->
-            val base = "${item.role}:" + (item.id ?: item.ids.firstOrNull() ?: "${item.ts}:${item.text.hashCode()}")
+            val base = "${item.role}:" + (item.key ?: item.id ?: item.ids.firstOrNull() ?: "${item.ts}:${item.text.hashCode()}")
             val n = seen.merge(base, 1, Int::plus)!!
             if (n == 1) base else "$base#$n"
         }

@@ -321,7 +321,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     - **Tapping a notification** opens Goblinworks on that session; an "Open in Claude" action stays beside it.
     - **Chat history in the storage layer** (files by default, the database when one is set): one list keyed by
       stable ids, full scroll-back, search later; built after the id fixes. Tool activity shows as one folded line
-      per turn.
+      per turn. Built 2026-12-11 (app 0.19.0, `voice/server/src/chat.mjs`), with Claude's choices: the voice piece's
+      own small store (files, or MongoDB when `GOBLIN_MONGO_URI` is set), not the dev team's storage, so the voice
+      piece stays usable alone; search came with it; a tool line expands on a tap; "read up to here" is kept per phone.
     - **A call that feels like a conversation** (2026-12-11, after he tried call mode: *"it still just feels like … if
       I were to tap and send a message and then wait for you to respond"*; *"whenever I say something to you it takes
       you a long time to say something back and then the interrupting … it doesn't let me interrupt you right now"*;

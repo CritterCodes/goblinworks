@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -349,7 +350,8 @@ class MainActivity : ComponentActivity() {
      * (Open in Claude and Remove session are in ⋯). It floats over the conversation, which fades out beneath it.
      */
     @Composable
-    private fun BoxScope.ChatTop(s: Protocol.Session, onMenu: () -> Unit, menu: Boolean, onMenuClose: () -> Unit, onRemove: () -> Unit) {
+    private fun BoxScope.ChatTop(s: Protocol.Session, onMenu: () -> Unit, menu: Boolean, onMenuClose: () -> Unit, onRemove: () -> Unit,
+                                 onSearch: (() -> Unit)? = null) {
         val p = LocalPalette.current
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(CHAT_TOP.dp)
             .background(Brush.verticalGradient(0f to p.background, 0.86f to p.background, 1f to p.background.copy(alpha = 0f))))
@@ -375,6 +377,10 @@ class MainActivity : ComponentActivity() {
         }
         Row(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 10.dp).height(48.dp).clip(CircleShape).background(p.card)
             .border(1.dp, p.border, CircleShape), verticalAlignment = Alignment.CenterVertically) {
+            // Search every session's chat (the hub's list; an older hub has none).
+            if (onSearch != null) Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSearch), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Search, "Search the chat", Modifier.size(20.dp), tint = p.foreground)
+            }
             val quiet = AppState.quiet.value
             Box(Modifier.size(48.dp).clip(CircleShape).background(if (quiet) p.amber else Color.Transparent)
                 .clickable { service?.setQuiet(!quiet) }, contentAlignment = Alignment.Center) {
@@ -610,6 +616,7 @@ class MainActivity : ComponentActivity() {
         val s = activeSession()
         var menu by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf(false) }
+        var searching by remember { mutableStateOf(false) }
         // A session just asked for: say so until the hub makes it active, instead of showing the one before.
         AppState.starting.value?.takeIf { it != s?.name }?.let { name ->
             Header(name, onBack = null)
@@ -635,8 +642,12 @@ class MainActivity : ComponentActivity() {
         val tick = AppState.tick.intValue
         val history = AppState.history.toList()
         // Matched by id (core/Chat.kt): an answer or a message of his shows once, and stays until the record has it.
-        val thread = remember(tick, s.name, history, AppState.historyOf.value) {
-            if (AppState.historyOf.value == s.name) dev.crittercodes.goblinworks.voice.core.Chat.merge(history, AppState.bySeq.values.toList(), s.name) else emptyList()
+        // The hub's chat list (2026-12-11) is shown as it is; an older hub's history is merged with its messages.
+        val fromList = AppState.historyStore.value
+        val thread = remember(tick, s.name, history, AppState.historyOf.value, fromList) {
+            if (AppState.historyOf.value != s.name) emptyList()
+            else if (fromList) history
+            else dev.crittercodes.goblinworks.voice.core.Chat.merge(history, AppState.bySeq.values.toList(), s.name)
         }
         val list = rememberLazyListState()
         // Follow new messages only while he is at the bottom; scrolled up to read, a button offers them instead.
@@ -668,6 +679,34 @@ class MainActivity : ComponentActivity() {
         // The answer in the open chat counts as seen, so its badge doesn't come back when he leaves.
         val onScreen = resumed.value && page.value == Page.Main(Tab.CHAT)
         LaunchedEffect(s.name, AppState.answers[s.name]?.seq, onScreen) { if (onScreen) AppState.markSessionHeard(s.name) }
+        // "Read up to here", on this phone (the hub's list only): where he had read to when the chat opened stays marked
+        // while he reads; what he has seen at the bottom moves it on for next time.
+        val listReady = fromList && AppState.historyOf.value == s.name && thread.isNotEmpty()
+        var readMark by remember(s.name) { mutableStateOf<Long?>(null) }
+        LaunchedEffect(s.name, listReady) {
+            if (!listReady || readMark != null) return@LaunchedEffect
+            val saved = service?.readUpTo(s.name) ?: return@LaunchedEffect
+            val newest = thread.last().seq
+            // A list newer than the mark (the session was made again, the hub's list started anew): its numbers restart.
+            readMark = if (saved > newest) { service?.markRead(s.name, newest, reset = true); newest } else saved
+        }
+        val unreadAt = remember(thread, readMark) { if (fromList) dev.crittercodes.goblinworks.voice.core.Chat.firstUnread(thread, readMark ?: 0) else -1 }
+        LaunchedEffect(thread.lastOrNull()?.seq, follow, onScreen) {
+            if (fromList && follow && onScreen && readMark != null) thread.lastOrNull()?.seq?.takeIf { it > 0 }?.let { service?.markRead(s.name, it) }
+        }
+        // A search result: scroll to its item once it is loaded (VoiceService loads down to it), and light it briefly.
+        var lit by remember(s.name) { mutableStateOf<String?>(null) }
+        val jump = AppState.jumpTo.value
+        LaunchedEffect(thread, jump) {
+            if (jump == null || jump.session != s.name) return@LaunchedEffect
+            val i = thread.indexOfFirst { it.key == jump.item.key }
+            if (i < 0) return@LaunchedEffect
+            AppState.jumpTo.value = null
+            follow = false
+            list.scrollToItem(i)
+            lit = jump.item.key
+        }
+        LaunchedEffect(lit) { if (lit != null) { kotlinx.coroutines.delay(2500); lit = null } }
         // Load earlier: scrolled up to the top, the page before. The items' stable keys keep his place as it goes above.
         val atTop by remember { androidx.compose.runtime.derivedStateOf { list.firstVisibleItemIndex == 0 && list.lastScrolledBackward } }
         LaunchedEffect(atTop, AppState.historyMore.value) { if (atTop && AppState.historyMore.value) service?.loadEarlier(s.name) }
@@ -680,13 +719,15 @@ class MainActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     items(thread.size, key = { keys[it] }) { i ->
                         val it = thread[i]
-                        Column {
+                        Column(if (it.key != null && it.key == lit) Modifier.background(p.accent.copy(alpha = 0.14f), RoundedCornerShape(12.dp)) else Modifier) {
+                            if (i == unreadAt) { UnreadLine(); Spacer(Modifier.height(16.dp)) }
                             if (dev.crittercodes.goblinworks.voice.core.Chat.startsDay(thread, i, zone))
                                 dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(it.ts, now, zone)?.let { d -> Note(d); Spacer(Modifier.height(16.dp)) }
                             val time = dev.crittercodes.goblinworks.voice.core.Chat.timeLabel(it.ts, zone, h24 = h24)
                             when (it.role) {
                                 "you" -> OwnerBubble(it, time)
                                 "claude" -> ClaudeMessage(it, time)
+                                "tools" -> ToolLine(it, time)
                                 else -> Note(it.text)
                             }
                         }
@@ -706,7 +747,9 @@ class MainActivity : ComponentActivity() {
             if (AppState.historyEarlierLoading.value) Text("Loading earlier…", style = MaterialTheme.typography.labelMedium, color = p.mutedForeground,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = CHAT_TOP.dp - 8.dp)
                     .background(p.card, CircleShape).border(1.dp, p.border, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp))
-            ChatTop(s, onMenu = { menu = true }, menu = menu, onMenuClose = { menu = false }, onRemove = { confirm = true })
+            ChatTop(s, onMenu = { menu = true }, menu = menu, onMenuClose = { menu = false }, onRemove = { confirm = true },
+                onSearch = if (fromList) ({ searching = true }) else null)
+            if (searching) ChatSearch(onClose = { searching = false })
         }
         PlayerBar()
         Composer()
@@ -752,6 +795,86 @@ class MainActivity : ComponentActivity() {
             },
             modifier = (if (head) Modifier.size(width = (size * 2).dp, height = size.dp) else Modifier.size(size.dp)).clickable(interactionSource = null, indication = null) { shown = if (head && pokes % 2 == 1) Mood.WINK else Mood.HAPPY; pokes++; onTap() },
         )
+    }
+
+    /**
+     * The chat's search (DECISIONS 56): a field over the chat's top, every session's list searched as he types (all his
+     * words, any order), newest first. A result opens its session and scrolls to the item.
+     */
+    @Composable
+    private fun BoxScope.ChatSearch(onClose: () -> Unit) {
+        val p = LocalPalette.current
+        var q by remember { mutableStateOf("") }
+        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+        LaunchedEffect(Unit) { AppState.searchResults.clear(); focus.requestFocus() }
+        LaunchedEffect(q) { kotlinx.coroutines.delay(350); service?.search(q) }
+        val zone = remember { java.time.ZoneId.systemDefault() }
+        val now = remember { java.time.Instant.now() }
+        Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(p.background).padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(p.card).border(1.dp, p.border, CircleShape)
+                .padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = p.mutedForeground)
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.weight(1f)) {
+                    if (q.isEmpty()) Text("Search the chat", style = MaterialTheme.typography.bodyLarge, color = p.mutedForeground)
+                    BasicTextField(q, { q = it }, Modifier.fillMaxWidth().focusRequester(focus), singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.foreground), cursorBrush = SolidColor(p.accentInk))
+                }
+                IconButton(onClick = { AppState.searchResults.clear(); onClose() }) { Icon(Icons.Outlined.Close, "Close the search", Modifier.size(20.dp), tint = p.foreground) }
+            }
+            val results = AppState.searchResults.toList()
+            if (q.isNotBlank()) Column(Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(14.dp)).background(p.card)
+                .border(1.dp, p.border, RoundedCornerShape(14.dp))) {
+                when {
+                    results.isEmpty() && AppState.searching.value -> Text("Searching…", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(16.dp))
+                    results.isEmpty() -> Text("Nothing found", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(16.dp))
+                    else -> LazyColumn {
+                        items(results.size) { i ->
+                            val hit = results[i]
+                            Column(Modifier.fillMaxWidth().clickable { onClose(); service?.jumpTo(hit) }.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                val who = when (hit.item.role) { "you" -> "You"; "tools" -> "Tools"; "note" -> "Note"; else -> "Claude" }
+                                val day = dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(hit.item.ts, now, zone)
+                                Text(listOfNotNull(hit.session, who, day).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = p.mutedForeground)
+                                Text(if (hit.item.role == "tools") dev.crittercodes.goblinworks.voice.core.Chat.toolTitle(hit.item) else hit.item.text,
+                                    style = MaterialTheme.typography.bodyMedium, color = p.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** "Read up to here": a thin line with a word, above the first item he hasn't seen on this phone. */
+    @Composable
+    private fun UnreadLine() {
+        val p = LocalPalette.current
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).height(1.dp).background(p.amber.copy(alpha = 0.6f)))
+            Text("New", style = MaterialTheme.typography.labelSmall, color = p.amber, modifier = Modifier.padding(horizontal = 8.dp))
+            Box(Modifier.weight(1f).height(1.dp).background(p.amber.copy(alpha = 0.6f)))
+        }
+    }
+
+    /** A turn's tool activity, folded to one line ("Ran 6 commands, edited 2 files"); a tap shows each tool. */
+    @Composable
+    private fun ToolLine(m: Protocol.HistoryItem, time: String = "") {
+        val p = LocalPalette.current
+        var open by remember(m.key) { mutableStateOf(false) }
+        Column(Modifier.fillMaxWidth().padding(start = 48.dp).animateContentSize()) {
+            Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { open = !open }.padding(vertical = 4.dp, horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Code, null, Modifier.size(14.dp), tint = p.mutedForeground)
+                Spacer(Modifier.width(6.dp))
+                Text(dev.crittercodes.goblinworks.voice.core.Chat.toolTitle(m), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                Text(if (open) "  ▴" else "  ▾", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                if (time.isNotEmpty()) Text("  · $time", style = MaterialTheme.typography.labelSmall, color = p.mutedForeground)
+            }
+            if (open) Column(Modifier.padding(start = 26.dp, top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (t in m.tools) Text(if (t.detail != null) "${t.name}  ${t.detail}" else t.name, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 
     /** "Continued from an earlier conversation": a quiet centred pill. */

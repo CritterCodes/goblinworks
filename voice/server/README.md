@@ -111,6 +111,34 @@ Since 2026-12-11:
   start a turn, so the answer to one is spoken even after an earlier `reply` in the same turn.
 - The Stop hook reads only the end of the transcript (2 MB, doubled until the turn's start is in it), not the whole file.
 
+## The chat history (2026-12-11)
+
+Under DECISIONS 56 (*"Chat history in the storage layer … one list keyed by stable ids, full scroll-back, search
+later … Tool activity shows as one folded line per turn"*). What the code does (`src/chat.mjs`):
+
+- **One list per session**, each item under a stable id: his message id (or the transcript row's uuid for words typed
+  in the terminal or the Claude app), the row's uuid for each text block Claude writes, the `reply` call's tool-use id,
+  and one folded tool line per turn (`tools-<first tool-use id>`, "ran 6 commands, edited 2 files", with the list of
+  tools). Each item has a `seq`, its place in the list.
+- **Followed from the transcript** every 2 s: a stat and the new bytes from the last offset (kept in the index). The
+  first time a session is seen its whole transcript is read in (8 MB at a time; a 38 MB transcript took about 0.2 s).
+  A new transcript for the session (a fork, a new conversation) is read from its start, rows newer than the list only.
+- **What the hub says itself** goes in at once: his words, a `reply`, a block spoken in a call, the Stop hook's
+  answer, a script's notice (a note). The transcript's copy lands on the same item by id; a hub copy whose id the
+  transcript never uses (the Stop hook naming an earlier row, a bridge-made reply id) is matched by its words.
+- **Kept** on files by default: `chat/<session>.jsonl` in the state folder (append-only, one line per change; a file
+  with many old versions is written again whole when next opened) and `chat/index.json` (where each transcript was
+  read to). With `GOBLIN_MONGO_URI` in the `.env` (and the `mongodb` driver, an optional dependency `npm install`
+  brings), in the database instead: collections `voice_chat` and `voice_chat_meta`. `GOBLIN_STORE=files` keeps files
+  anyway. A database that can't be reached at the start leaves the history on files (said in the log). This is the
+  voice piece's own small store, so the voice piece works alone; it does not use the dev team's storage.
+- **A removed session's list** is put aside (`<name>.removed-<time>.jsonl`, or renamed in the database), not deleted.
+- **To the phone**: `history {session, beforeSeq?, fromSeq?, limit?}` answers from the list (`store: true`, items with
+  `key` and `seq`); pages go by item number, so items sharing a time, or with none, are never lost at a page edge. An
+  older app's `before` (a time) still works. Changes go out as `{type:"chat", session, items}`. `search {q, session?}`
+  answers `{type:"search", q, results}`: items holding all of q's words, newest first, 50 at most. If the list fails,
+  `history` falls back to reading the transcript as before.
+
 ## Nothing lost, nothing doubled (2026-12-11)
 
 From a critic's list after DECISIONS 55 (what the code does, `src/hub.mjs`, `src/link.mjs`, `src/outbox.mjs`):
