@@ -204,3 +204,51 @@ test('a bad prompt or answer is refused', async () => {
   assert.equal(r.status, 400)
   p.close(); await srv.close()
 })
+
+// Review 1 (2026-12-11): two dialogs at once (parallel tool calls) — the phone showed the second while the pane showed
+// the first, and Approve answered the one he never saw.
+test('two prompts at once: the first is shown and answered first, then the second', async () => {
+  const { srv, base, sent, t } = await setup()
+  const p = await phone(base)
+  await post(base, { session: 'demo', activity: 'needs_approval', prompt: BASH, at: 10 })
+  const first = (await p.next(f => f.type === 'announce' && f.kind === 'approval')).prompt
+  const OTHER = { kind: 'approval', tool: 'Write', detail: '/home/user/demo/notes.txt', match: 'notes.txt' }
+  await post(base, { session: 'demo', activity: 'needs_approval', prompt: OTHER, at: 11 })
+  await pause(50)
+  assert.equal(p.frames.filter(f => f.type === 'announce' && f.kind === 'approval').length, 1)
+  assert.equal(promptOf(lastSessions(p)).id, first.id)
+  p.send(JSON.stringify({ type: 'answer', session: 'demo', id: first.id, choice: 'approve' }))
+  const second = (await p.next(f => f.type === 'announce' && f.kind === 'approval' && f.prompt.id !== first.id)).prompt
+  assert.equal(second.tool, 'Write')
+  assert.deepEqual(sent, [['demo', '1']])
+  t.pane = fixture('pane-write')
+  p.send(JSON.stringify({ type: 'answer', session: 'demo', id: second.id, choice: 'approve' }))
+  await p.next(f => f.type === 'sessions' && !promptOf(f) && sent.length === 2)
+  assert.deepEqual(sent, [['demo', '1'], ['demo', '1']])
+  p.close(); await srv.close()
+})
+
+test('a tool with nothing to match: answered only while the dialog is the one first seen', async () => {
+  const { hub, srv, base, sent, t } = await setup()
+  const p = await phone(base)
+  const MCP = { kind: 'approval', tool: 'mcp__x__y', detail: '{"a":1}', match: null }
+  await post(base, { session: 'demo', activity: 'needs_approval', prompt: MCP, at: 10 })
+  const { prompt } = await p.next(f => f.type === 'announce' && f.kind === 'approval')
+  t.now += 4_000; hub.checkStuck(); await pause(20)     // first look: this dialog is the one
+  t.pane = fixture('pane-write')                        // another dialog took its place
+  p.send(JSON.stringify({ type: 'answer', session: 'demo', id: prompt.id, choice: 'approve' }))
+  await p.next(f => f.type === 'error' && /nothing was sent/.test(f.error))
+  assert.deepEqual(sent, [])
+  p.close(); await srv.close()
+})
+
+test('a capture that fails is not a miss', async () => {
+  const { hub, srv, base, t } = await setup()
+  const p = await phone(base)
+  await post(base, { session: 'demo', activity: 'needs_approval', prompt: BASH, at: 10 })
+  await p.next(f => f.type === 'sessions' && promptOf(f))
+  t.pane = null
+  for (let i = 0; i < 4; i++) { t.now += 5_000; hub.checkStuck(); await pause(20) }
+  assert.ok(promptOf(lastSessions(p)))
+  p.close(); await srv.close()
+})

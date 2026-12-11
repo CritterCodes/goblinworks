@@ -9,6 +9,8 @@
 
 const MAX_DETAIL = 600
 const MAX_OPTIONS = 8
+/** A command's first line is matched whole, up to this long (review 1: "cd /project && …" alone matched others). */
+const MAX_MATCH = 200
 const clip = (s, n) => { const t = String(s ?? '').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t }
 const base = p => String(p || '').split('/').filter(Boolean).pop() || ''
 
@@ -26,7 +28,7 @@ function detailOf(tool, input = {}) {
  * null: the dialog's own markers only.
  */
 function matchOf(tool, input = {}) {
-  if (tool === 'Bash') return String(input.command ?? '').split('\n')[0].slice(0, 60) || null
+  if (tool === 'Bash') return String(input.command ?? '').split('\n')[0].trim().slice(0, MAX_MATCH) || null
   if (['Write', 'Edit', 'MultiEdit', 'Read', 'NotebookEdit'].includes(tool)) return base(input.file_path ?? input.notebook_path) || null
   return null
 }
@@ -61,7 +63,7 @@ export function sanitizePrompt(p) {
   const out = { kind: p.kind, tool: clip(p.tool, 80) || null }
   if (p.kind === 'approval') {
     out.detail = clip(p.detail, MAX_DETAIL) || null
-    out.match = clip(p.match, 80) || null
+    out.match = String(p.match ?? '').trim().slice(0, MAX_MATCH) || null   // cut, not clipped: it is compared
   } else {
     out.question = clip(p.question, 300) || null
     out.options = (Array.isArray(p.options) ? p.options : []).map(o => clip(o, 80)).filter(Boolean).slice(0, MAX_OPTIONS)
@@ -106,23 +108,31 @@ function dialog(pane) {
   return lines.slice(start)
 }
 
-/** An option line "  2. Green" (or "❯ 1. Red") in the dialog. */
+/**
+ * An option line "  2. Green" (or "❯ 1. Red") in the dialog. A long label (clipped by the hub with "…", or wrapped on
+ * screen) matches by its first 30 characters; a short one exactly.
+ */
+const PREFIX = 30
 const optionLine = (lines, n, label) => lines.some(l => {
   const m = l.match(/^\s*(?:❯\s*)?(\d+)\.\s+(.*)$/)
-  return m && Number(m[1]) === n && (label == null || m[2].trim() === String(label).trim())
+  if (!m || Number(m[1]) !== n) return false
+  if (label == null) return true
+  const want = squash(label).replace(/…$/, ''), got = squash(m[2])
+  return want.length < PREFIX ? got === want : got.startsWith(want.slice(0, PREFIX))
 })
 
 /**
  * Whether the pane shows this prompt's dialog now: its footer is the pane's last line, and it is the same kind of
- * dialog, about the same thing. Keys are sent only when this says yes.
+ * dialog, about the same thing (a command's whole first line, a file's name). Keys are sent only when this says yes.
+ * `strict: false`: a permission dialog of any kind (is one still open? — a long command may not show whole).
  */
-export function paneShows(pane, p) {
+export function paneShows(pane, p, { strict = true } = {}) {
   const d = dialog(pane)
   if (!d || !p) return false
   const text = squash(d.join('\n'))
   if (p.kind === 'approval') {
     if (!d.some(l => /Do you want to /.test(l)) || !optionLine(d, 1, 'Yes')) return false
-    if (p.match && !text.includes(squash(p.match).slice(0, 40))) return false
+    if (strict && p.match && !text.includes(squash(p.match))) return false
     return true
   }
   if (p.question && !text.includes(squash(p.question).slice(0, 40))) return false
@@ -131,9 +141,15 @@ export function paneShows(pane, p) {
   return (p.options ?? []).every((o, i) => optionLine(d, i + 1, o))
 }
 
+/** The dialog on screen as text (the cursor left out), to tell one dialog from another; null when none is up. */
+export function dialogText(pane) {
+  const d = dialog(pane)
+  return d ? squash(d.join('\n').replace(/❯/g, '')) : null
+}
+
 /**
  * A permission dialog read from the pane, when no hook said what it is (a session started before the hook was there):
- * {kind: "approval", tool: its title ("Bash command"), detail, match: null}, or null when the pane shows none.
+ * {kind: "approval", tool: its title ("Bash command"), detail, match: its first line}, or null when the pane shows none.
  */
 export function parsePane(pane) {
   const d = dialog(pane)
@@ -149,7 +165,7 @@ export function parsePane(pane) {
     if (inBox && l) boxed.push(l)
   }
   const detail = boxed.length ? boxed.join('\n') : (ask > 1 ? body[1] : null)
-  return sanitizePrompt({ kind: 'approval', tool: title, detail, match: null })
+  return sanitizePrompt({ kind: 'approval', tool: title, detail, match: detail ? detail.split('\n')[0] : null })
 }
 
 /**

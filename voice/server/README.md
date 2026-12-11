@@ -159,8 +159,10 @@ and never approved by voice. How it works (`src/approvals.mjs`, `src/hub.mjs`; c
 - **Answered.** The phone's buttons send `{type:"answer", session, id, choice}`: `approve` → key `1` (Yes, once),
   `deny` → Escape (Claude Code then ends the turn, so the hub ends "thinking"), an option's number → that digit. The
   hub sends the keys only if the pane still shows that same dialog: its footer is the pane's last line, and it shows the
-  command's start or the file's name, or the question and its numbered options. Otherwise nothing is sent and the
-  phone is told. An old prompt's id answers nothing.
+  command's whole first line or the file's name, or the question and its numbered options; it is the same dialog
+  the hub first saw there; and a second look just before the key still shows it. Otherwise nothing is sent and the
+  phone is told. An old prompt's id answers nothing. Several dialogs at once (parallel tool calls) wait in order:
+  the phone shows and answers the first, then the next (review 1, 2026-12-11).
 - **Cleared** when another tool starts (a post from a hook that ran before the dialog opened is ignored), when the
   turn starts or ends (the Stop hook, the stop button, the watchdog, the bridge going), after it is answered, or when
   the pane has stopped showing it two looks in a row (every 5 s: answered at the terminal).

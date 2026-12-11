@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { promptOf, sanitizePrompt, paneShows, parsePane, keysFor, wirePrompt, samePrompt, spokenPrompt } from '../src/approvals.mjs'
+import { promptOf, sanitizePrompt, paneShows, parsePane, keysFor, wirePrompt, samePrompt, spokenPrompt, dialogText } from '../src/approvals.mjs'
 
 const pane = n => readFileSync(new URL(`./fixtures/pane-${n}.txt`, import.meta.url), 'utf8')
 const permission = (tool_name, tool_input) => promptOf({ hook_event_name: 'PermissionRequest', tool_name, tool_input })
@@ -69,9 +69,34 @@ test('the pane shows the question, with its options numbered as the phone has th
   assert.equal(paneShows(pane('ask2'), { kind: 'question', question: 'Which colour do you like?', options: [] }), true)
 })
 
+// Review 1 (2026-12-11): a command that only starts the same, or a tool with nothing to match, passed the check.
+test('the whole first line of a command must be on screen; without strict, the dialog alone', () => {
+  const other = permission('Bash', { command: 'ls -la /home/user/demo | head -3 && rm -rf /home/user/demo' })
+  assert.equal(paneShows(pane('bash'), other), false)
+  assert.equal(paneShows(pane('bash'), other, { strict: false }), true)
+  assert.equal(permission('Bash', { command: 'x'.repeat(500) }).match.length, 200)
+  assert.ok(!permission('Bash', { command: 'x'.repeat(500) }).match.endsWith('…'))
+})
+
+test('the dialog as text: the same while it is up, different for another', () => {
+  assert.equal(dialogText(pane('bash')), dialogText(pane('bash')))
+  assert.notEqual(dialogText(pane('bash')), dialogText(pane('write')))
+  assert.equal(dialogText(readFileSync(new URL('./fixtures/idle-prompt.txt', import.meta.url), 'utf8')), null)
+  assert.equal(dialogText(null), null)
+})
+
+test('a long option label (clipped by the hub, or wrapped on screen) still matches', () => {
+  const long = 'Green, the colour of the goblin and of most of the leaves in the garden in summer, and more'
+  const screen = pane('ask').replace('2. Green', `2. ${long.slice(0, 60)}`)
+  const q = sanitizePrompt({ kind: 'question', question: 'Which colour do you like?', options: ['Red', long, 'Blue'] })
+  assert.ok(q.options[1].endsWith('…'))
+  assert.equal(paneShows(screen, q), true)
+  assert.equal(paneShows(pane('ask'), q), false)
+})
+
 test('a dialog read from the pane alone (no hook said what it is)', () => {
-  assert.deepEqual(parsePane(pane('bash')), { kind: 'approval', tool: 'Bash command', detail: 'ls -la /home/user/demo | head -3', match: null })
-  assert.deepEqual(parsePane(pane('write')), { kind: 'approval', tool: 'Create file', detail: '1 hello', match: null })
+  assert.deepEqual(parsePane(pane('bash')), { kind: 'approval', tool: 'Bash command', detail: 'ls -la /home/user/demo | head -3', match: 'ls -la /home/user/demo | head -3' })
+  assert.deepEqual(parsePane(pane('write')), { kind: 'approval', tool: 'Create file', detail: '1 hello', match: '1 hello' })
   assert.equal(parsePane(pane('ask')), null)
   assert.equal(parsePane(readFileSync(new URL('./fixtures/idle-prompt.txt', import.meta.url), 'utf8')), null)
 })
