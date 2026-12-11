@@ -37,7 +37,37 @@ mic link only after a tap, and takes the button back quietly after another app's
 With no glasses (or headphones) connected, a message from Claude waits on the phone as a notification instead of
 playing out loud (Setup → "Speak on the phone…" changes that).
 
+## Permission prompts and Claude's questions (0.19.0, 2026-12-11)
+
+When a session asks for permission ("may I run this command?") or asks you a question with choices, Goblinworks says
+it once in your glasses (*"demo needs your OK."*, *"demo is asking you something."*; in quiet mode a soft tick only)
+and shows it:
+
+- **In the session's chat**, a card above the composer: the tool and its command or file (or the question), with
+  **Approve** / **Deny** (or one button per option, and **Cancel**).
+- **On the Waiting screen**, under *Needs you*, the same card for every session that is asking.
+- **As a notification** with the same buttons (the first two options and Cancel when there are more). They need the
+  phone unlocked, so nobody answers from the lock screen. Tapping it opens that session's chat.
+
+Only the buttons answer it, never your voice (DECISIONS 56): a misheard word could approve. The hub presses the key in
+the session's window only if it still shows that prompt; if it was answered at the terminal meanwhile, nothing is sent
+and the card goes. A question with several parts can't be answered from here: the card offers the chat and *Open in
+Claude*. Code: `core/Prompts.kt`, `PromptCard` in `MainActivity.kt`, `Notifications.prompt`.
+
 ## Using the chat
+
+App 0.19.0 (2026-12-11, under DECISIONS 56), with a hub that keeps the chat list (`voice/server/src/chat.mjs`):
+
+- **One list, as the hub keeps it.** The chat shows the hub's list of the session's conversation, each item under a
+  stable id; nothing is merged on the phone any more (`core/Chat.kt`: `upsert`, `withEarlierItems`, `withLatestItems`).
+  New items and changes arrive as they happen. Scrolling up loads older pages by item number, back to the
+  conversation's start (no 16 MB limit, no item lost where two share a time).
+- **Tool activity is one folded line per turn**: *Ran 6 commands, edited 2 files*. Tap it for the list of tools.
+- **Search**: the magnifier in the chat's top bar searches every session's chat as you type (all your words, any
+  order), newest first. Tap a result: its session opens, the chat loads down to the item, scrolls to it and lights it.
+- **Read up to here**: a *New* line above the first answer this phone hasn't seen at the bottom of the chat.
+- **An older hub** (no chat list): the chat works as before (the transcript's tail merged with the hub's messages);
+  the search button is hidden.
 
 What changed on 2026-12-11 (branch `work/2026-12-11-ui-fixes`):
 

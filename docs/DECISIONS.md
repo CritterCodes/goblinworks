@@ -317,11 +317,16 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     - **Call mode:** one call link held for the whole call, answers played over it (phone-call audio quality), ended
       by voice ("hang up", "that's all", "goodbye", "bye"), the notification's End call, or two empty turns.
     - **Permission prompts:** said and shown ("demo needs your OK") with Approve / Deny buttons in the app; never
-      approved by voice, where a misheard word could approve.
+      approved by voice, where a misheard word could approve. Built 2026-12-11 (app 0.19.0; Claude's choices): the
+      chat card, the Waiting screen and a notification carry the buttons; the notification's buttons need the phone
+      unlocked; Claude's questions with one choice get a button per option; the hub presses the key only while the
+      session's window still shows that prompt (`voice/server/src/approvals.mjs`).
     - **Tapping a notification** opens Goblinworks on that session; an "Open in Claude" action stays beside it.
     - **Chat history in the storage layer** (files by default, the database when one is set): one list keyed by
       stable ids, full scroll-back, search later; built after the id fixes. Tool activity shows as one folded line
-      per turn.
+      per turn. Built 2026-12-11 (app 0.19.0, `voice/server/src/chat.mjs`), with Claude's choices: the voice piece's
+      own small store (files, or MongoDB when `GOBLIN_MONGO_URI` is set), not the dev team's storage, so the voice
+      piece stays usable alone; search came with it; a tool line expands on a tap; "read up to here" is kept per phone.
     - **A call that feels like a conversation** (2026-12-11, after he tried call mode: *"it still just feels like … if
       I were to tap and send a message and then wait for you to respond"*; *"whenever I say something to you it takes
       you a long time to say something back and then the interrupting … it doesn't let me interrupt you right now"*;
@@ -343,3 +348,5 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     loop of critic rounds and builders runs on the voice piece; each builder's work gets one fresh review (a second
     only when the first finds a real bug) and goes live on the hub's branch; open questions get Claude's best judgment
     under decision 56, written here for him to change.
+58. **Claude may restart the voice hub itself when an update is ready** (2026-12-11). The owner, by voice, asked
+    whether Claude may restart it whenever an update is ready or should ask each time: *"yes restart when you need to"*.

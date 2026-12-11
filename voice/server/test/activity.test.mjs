@@ -67,6 +67,14 @@ test('the activity hook posts only on a change, or when the last post is old', (
   forgetPosted(join(file, 'no', 'such'))                                     // nothing to forget: fine
 })
 
+// Permission prompts (DECISIONS 56, 2026-12-11): Claude Code's PermissionRequest hook fires as the dialog opens, with
+// the tool and its input; Claude's questions (AskUserQuestion) come through it too.
+test('a permission request: needs your OK; a question: needs your input', () => {
+  assert.equal(activityOf({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'ls' } }), 'needs_approval')
+  assert.equal(activityOf({ hook_event_name: 'PermissionRequest', tool_name: 'AskUserQuestion', tool_input: { questions: [] } }), 'needs_input')
+  assert.equal(activityOf({ hook_event_name: 'PermissionRequest' }), 'needs_approval')
+})
+
 test('anything else: nothing', () => {
   assert.equal(activityOf({}), null)
   assert.equal(activityOf(null), null)

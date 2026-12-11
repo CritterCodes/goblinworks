@@ -16,3 +16,19 @@ The owner, 2026-12-09, in a Claude Code session: *"I kind of see it all as one e
    project]."* — research white-label speakers and smart glasses (an open platform, a microphone, speakers, a touch or button,
    ideally a camera; price; SDK; who makes them). Not started.
 4. **(The owner's other project, not this repo)** An assistant of that project on glasses and speakers. Kept so the numbering holds.
+
+## Voice: next ideas from the round-2 critic (2026-12-11; Claude's proposals, not decided)
+
+5. **Glasses state from Meta's glasses SDK** (Device Access Toolkit 1.0.0: battery, worn/folded, link) — a battery and
+   "on your face" indicator, pause when he takes them off. Meta's terms, a new dependency. Size M.
+6. **"Look at this"**: a glasses photo sent with his words (`capturePhoto()`, experimental). Known trap: the camera drops
+   when the call mic opens — drop the mic, take the photo, restore (rayban-meta-god-mode does this, MIT). Keep only the
+   last two images per chat (visionclaude, MIT). Size L.
+7. **Start a call from a glasses hold** without a tap: tupo_vision's trick (hold → Music in Meta AI, caught through
+   `MediaSessionManager`; MIT; README only, needs notification access). Size M.
+8. **Answer notifications as `MessagingStyle` with inline reply**, so Android Auto and a watch read answers and take a
+   spoken reply. Size M.
+9. **An offline wake word** (Vosk, as rayban-meta-god-mode does, MIT) — only in a call or as an option, for the battery.
+   Size M.
+10. **Reconnect polish**: stop retrying after the hub refuses the token; say each glasses problem as its own plain state
+    (VisionClaw's pattern). Size S.

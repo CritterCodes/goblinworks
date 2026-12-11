@@ -31,7 +31,14 @@ object Protocol {
 
     data class Session(val name: String, val dir: String, val working: Boolean, val connected: Boolean, val rcUrl: String?,
                        /** What it's doing, from its hooks (coding, testing, needs_approval …), for Bolin. */
-                       val activity: String? = null)
+                       val activity: String? = null,
+                       /** A permission prompt or one of Claude's questions waiting for his buttons (DECISIONS 56). */
+                       val prompt: Prompt? = null)
+    /**
+     * A permission prompt (kind "approval": the tool and what it will do) or a question of Claude's (kind "question",
+     * with its options when one can be picked from here). Answered with [answer], never by voice.
+     */
+    data class Prompt(val id: String, val kind: String, val tool: String?, val detail: String?, val question: String?, val options: List<String>)
     data class Project(val dir: String, val conversations: Int, val lastActive: String)
     /** One item of a session's real conversation: role "you", "claude" or "note". */
     data class HistoryItem(
@@ -40,7 +47,13 @@ object Protocol {
         val images: List<String> = emptyList(), val pasted: Int = 0,
         /** What he said: its message id. Claude's words: the transcript rows and reply calls they came from. */
         val id: String? = null, val ids: List<String> = emptyList(),
+        /** From the hub's chat list (2026-12-11): its stable id, its place in the list, and a folded tool line's tools. */
+        val key: String? = null, val seq: Long = 0, val tools: List<Tool> = emptyList(),
     )
+    /** One tool call in a turn's folded line: its name and a few words of what it did. */
+    data class Tool(val name: String, val detail: String?)
+    /** A search result: an item of a session's list. */
+    data class SearchHit(val session: String, val item: HistoryItem)
     data class Conversation(val id: String, val title: String, val lastPrompt: String, val lastActive: String, val sizeKb: Int)
 
     data class Commit(val sha: String, val subject: String, val ts: String)
@@ -54,11 +67,19 @@ object Protocol {
         data class Log(val id: String) : Frame
         data class Sessions(val list: List<Session>, val active: String?, val previous: String?, val lastAnswered: String?) : Frame
         /** The hub's own short spoken answer ("Switched to demo."), maybe with an answer to replay after it. */
-        data class Announce(val said: String, val switchedTo: String?, val replaySeq: Long?, val conversation: Boolean? = null) : Frame
+        data class Announce(val said: String, val switchedTo: String?, val replaySeq: Long?, val conversation: Boolean? = null,
+                            /** A prompt just opened in [promptSession] ("demo needs your OK."): said once, a tick when quiet. */
+                            val prompt: Prompt? = null, val promptSession: String? = null) : Frame
         data class Projects(val list: List<Project>) : Frame
         data class Conversations(val dir: String, val list: List<Conversation>) : Frame
         /** A page of it: the latest, or (with `before`) the one older than that time; `more`: older items remain. */
-        data class History(val session: String, val items: List<HistoryItem>, val before: String? = null, val more: Boolean = false) : Frame
+        data class History(val session: String, val items: List<HistoryItem>, val before: String? = null, val more: Boolean = false,
+                           /** The hub's chat list (2026-12-11): items carry key and seq; pages go by seq. */
+                           val store: Boolean = false, val beforeSeq: Long? = null, val fromSeq: Long? = null) : Frame
+        /** Items added or changed in a session's chat list, as they happen. */
+        data class ChatItems(val session: String, val items: List<HistoryItem>) : Frame
+        /** What a search found, newest first. */
+        data class Search(val q: String, val results: List<SearchHit>) : Frame
         /** A project's dashboard facts (DECISIONS 27): its git state; more as the dev team is ported. */
         data class ProjectInfo(val dir: String, val git: Boolean, val branch: String?, val changes: Int, val commits: List<Commit>, val github: String?) : Frame
         /** A project made or brought in (DECISIONS 27); its session is started and active. */
@@ -81,7 +102,8 @@ object Protocol {
             "sessions" -> Frame.Sessions(
                 j.optJSONArray("list").items { s ->
                     val name = s.optString("name").ifEmpty { return@items null }
-                    Session(name, s.optString("dir"), s.optString("state") == "thinking", s.optBoolean("connected"), s.str("rcUrl"), s.str("activity"))
+                    Session(name, s.optString("dir"), s.optString("state") == "thinking", s.optBoolean("connected"), s.str("rcUrl"), s.str("activity"),
+                        parsePrompt(s.optJSONObject("prompt")))
                 },
                 j.str("active"), j.str("previous"), j.str("lastAnswered"),
             )
@@ -89,7 +111,8 @@ object Protocol {
                 val said = j.optString("said").ifEmpty { return null }
                 Frame.Announce(said, if (j.optString("kind") == "switched") j.str("session") else null,
                     if (j.isNull("replaySeq") || !j.has("replaySeq")) null else j.optLong("replaySeq"),
-                    if (j.optString("kind") == "conversation") j.optBoolean("on") else null)
+                    if (j.optString("kind") == "conversation") j.optBoolean("on") else null,
+                    parsePrompt(j.optJSONObject("prompt")), if (j.has("prompt")) j.str("session") else null)
             }
             "projects" -> Frame.Projects(j.optJSONArray("list").items { p ->
                 Project(p.optString("dir").ifEmpty { return@items null }, p.optInt("conversations"), p.optString("lastActive"))
@@ -97,16 +120,35 @@ object Protocol {
             "conversations" -> Frame.Conversations(j.optString("dir"), j.optJSONArray("list").items { c ->
                 Conversation(c.optString("id").ifEmpty { return@items null }, c.optString("title"), c.optString("lastPrompt"), c.optString("lastActive"), c.optInt("sizeKb"))
             })
-            "history" -> Frame.History(j.optString("session"), j.optJSONArray("items").items { h ->
-                val role = h.optString("role").takeIf { it in setOf("you", "claude", "note") } ?: return@items null
-                HistoryItem(role, h.optString("text"), h.optString("ts"), h.optString("via") == "voice",
-                    h.optJSONArray("images").strings(), h.optInt("pasted", 0), h.str("id"), h.optJSONArray("ids").strings())
-            }, j.str("before"), j.optBoolean("more", false))
+            "history" -> Frame.History(j.optString("session"), j.optJSONArray("items").items(::historyItem), j.str("before"), j.optBoolean("more", false),
+                j.optBoolean("store", false), j.optLong("beforeSeq", 0).takeIf { it > 0 }, j.optLong("fromSeq", 0).takeIf { it > 0 })
+            "chat" -> Frame.ChatItems(j.optString("session"), j.optJSONArray("items").items(::historyItem))
+            "search" -> Frame.Search(j.optString("q"), j.optJSONArray("results").items { r ->
+                val session = r.str("session") ?: return@items null
+                historyItem(r)?.let { SearchHit(session, it) }
+            })
             "project" -> Frame.ProjectInfo(j.optString("dir"), j.optBoolean("git"), j.str("branch"), j.optInt("changes"),
                 j.optJSONArray("commits").items { c -> Commit(c.optString("sha"), c.optString("subject"), c.optString("ts")) }, j.str("github"))
             "projectReady" -> Frame.ProjectReady(j.optString("dir"), j.str("session"), j.str("github"))
             else -> null
         }
+    }
+
+    private val ROLES = setOf("you", "claude", "note", "tools")
+
+    /** One item of a session's conversation (role "tools": a turn's folded tool line, from the hub's chat list). */
+    fun historyItem(h: JSONObject): HistoryItem? {
+        val role = h.optString("role").takeIf { it in ROLES } ?: return null
+        return HistoryItem(role, h.optString("text"), if (h.isNull("ts")) "" else h.optString("ts"), h.optString("via") == "voice",
+            h.optJSONArray("images").strings(), h.optInt("pasted", 0), h.str("id"), h.optJSONArray("ids").strings(),
+            h.str("key"), h.optLong("seq", 0), h.optJSONArray("tools").items { t -> t.str("name")?.let { Tool(it, t.str("detail")) } })
+    }
+
+    fun parsePrompt(p: JSONObject?): Prompt? {
+        if (p == null) return null
+        val id = p.str("id") ?: return null
+        val kind = p.optString("kind").takeIf { it == "approval" || it == "question" } ?: return null
+        return Prompt(id, kind, p.str("tool"), p.str("detail"), p.str("question"), p.optJSONArray("options").strings())
     }
 
     fun parseMessage(j: JSONObject): Message? {
@@ -153,6 +195,9 @@ object Protocol {
     fun call(on: Boolean) = frame("call", "on" to on)
     /** In a call he started talking over Claude (`on`), or it was nothing (no words came): the hub mutes the old turn. */
     fun barge(session: String?, on: Boolean) = frame("barge", "session" to session, "on" to on)
+    /** A prompt's button: "approve", "deny", or an option's number ("1"…), sent as a number. Never from his voice. */
+    fun answer(session: String, id: String, choice: String) =
+        frame("answer", "session" to session, "id" to id, "choice" to (choice.toIntOrNull() ?: choice))
     fun switchTo(session: String) = frame("switch", "session" to session)
     fun jump() = frame("jump")
     fun back() = frame("back")
@@ -163,5 +208,8 @@ object Protocol {
     fun newProject(name: String, github: Boolean) = frame("newProject", "name" to name, "github" to github)
     fun importRepo(url: String) = frame("importRepo", "url" to url)
     fun conversations(dir: String) = frame("conversations", "dir" to dir)
-    fun history(session: String, before: String? = null, limit: Int? = null) = frame("history", "session" to session, "before" to before, "limit" to limit)
+    fun history(session: String, before: String? = null, limit: Int? = null, beforeSeq: Long? = null, fromSeq: Long? = null) =
+        frame("history", "session" to session, "before" to before, "limit" to limit, "beforeSeq" to beforeSeq, "fromSeq" to fromSeq)
+    /** Items holding all of [q]'s words, in every session (or one). */
+    fun search(q: String, session: String? = null) = frame("search", "q" to q, "session" to session)
 }

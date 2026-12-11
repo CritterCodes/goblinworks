@@ -31,6 +31,13 @@ class Settings(context: Context) {
         get() = dev.crittercodes.goblinworks.voice.core.Seen.Marks(logId, lastSeq, notifiedSeq)
         set(v) { p.edit().putString("logId", v.log).putLong("lastSeq", v.lastSeq).putLong("notifiedSeq", v.notifiedSeq).apply() }
 
+    /** "Read up to here", per session, on this phone: the last chat item number (the hub's list) seen at the bottom. */
+    fun readUpTo(session: String): Long = p.getLong("read:$session", 0)
+    /** `reset`: the list is a new one (a session of that name made again): its numbers start again. */
+    fun setReadUpTo(session: String, seq: Long, reset: Boolean = false) {
+        if (reset || seq > readUpTo(session)) p.edit().putLong("read:$session", seq).apply()
+    }
+
     /** The last message number a notification was posted for (by the service or the backup check). */
     var notifiedSeq: Long
         get() = p.getLong("notifiedSeq", 0)
