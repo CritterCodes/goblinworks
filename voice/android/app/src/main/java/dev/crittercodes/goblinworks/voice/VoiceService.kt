@@ -215,6 +215,10 @@ class VoiceService : Service() {
         foreground = runCatching {
             startForeground(Notifications.SERVICE_ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         }.recoverCatching { startForeground(Notifications.SERVICE_ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) }.isSuccess
+        // Both refused: a short service only, so a start by startForegroundService still calls startForeground before it
+        // stops (Android kills an app whose service stops without it).
+        if (!foreground && android.os.Build.VERSION.SDK_INT >= 34)
+            runCatching { startForeground(Notifications.SERVICE_ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE) }
         callLink = CallLink(this, onLost = { if (machine.conversation) linkTrouble("lost") })
         mic = Mic(this,
             graceMs = { settings.graceMs },
@@ -380,7 +384,10 @@ class VoiceService : Service() {
 
     /** Crashes written since the last connect (CrashCapture.kt) go to the hub; each is deleted when it says crashSaved. */
     private fun sendCrashes() {
-        for (r in CrashCapture.pending(this)) if (!connection.send(r.frame())) break
+        for (r in CrashCapture.pending(this)) {
+            val f = r.frame() ?: run { CrashCapture.taken(this, r.id); null } ?: continue
+            if (!connection.send(f)) break
+        }
     }
 
     /** The hub will never take a reply (no session by that name now): its line says "not sent", not "sent". */
@@ -669,7 +676,8 @@ class VoiceService : Service() {
             }
             // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
             is Protocol.Frame.Ready -> { catchingUp = false; sendCrashes(); flushReplies(); if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
-            is Protocol.Frame.Error -> {
+            // A hub not yet restarted for crash reports (2026-12-11) doesn't know the frame: no banner for that; sent again later.
+            is Protocol.Frame.Error -> if (!f.error.startsWith("unknown type \"crash\"")) {
                 if (f.final && f.id != null) replyRefused(f.id)
                 AppState.error.value = f.error; AppState.projectBusy.value = false
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false

@@ -90,11 +90,17 @@ class CrashRoundTest {
         assertEquals("2026-12-11T21:08:05Z", r.at); assertEquals("main", r.thread); assertEquals("0.22.3", r.version)
         assertTrue(Regex("^[\\w-]{1,64}$").matches(r.id))
         assertEquals(r, CrashReport.decode(r.encode()))
-        val f = JSONObject(r.frame())
+        val f = JSONObject(r.frame()!!)
         assertEquals("crash", f.getString("type")); assertEquals(r.id, f.getString("id")); assertEquals(r.trace, f.getString("trace"))
         assertNull(CrashReport.decode("not json")); assertNull(CrashReport.decode("""{"id":"x"}"""))
         val long = CrashReport.of(RuntimeException("x".repeat(CrashReport.MAX_TRACE * 2)), "t", "v", now)
         assertEquals(CrashReport.MAX_TRACE, long.trace.length)
+        // escaping and non-ASCII text: the frame is cut to fit the hub's 64 KB websocket limit, in bytes
+        for (msg in listOf("\u0001".repeat(40_000), "\u00e9\u4e2d".repeat(20_000))) {
+            val big = CrashReport.of(RuntimeException(msg), "t", "v", now).frame()!!
+            assertTrue(big.toByteArray(Charsets.UTF_8).size < CrashReport.MAX_FRAME_BYTES)
+            assertTrue(JSONObject(big).getString("trace").startsWith("java.lang.RuntimeException"))
+        }
     }
 
     @Test fun `the hub says crashSaved`() {

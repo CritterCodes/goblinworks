@@ -11,8 +11,9 @@ import java.time.Instant
  */
 data class CrashReport(val id: String, val version: String, val at: String, val thread: String, val trace: String) {
     companion object {
-        /** The hub takes up to 32 000 characters; the websocket a frame of 64 KB. */
-        const val MAX_TRACE = 24_000
+        /** The hub takes up to 32 000 characters; the websocket a frame of 64 KB, and JSON escaping (tabs, newlines) can double a trace. */
+        const val MAX_TRACE = 16_000
+        const val MAX_FRAME_BYTES = 60_000
 
         fun of(e: Throwable, thread: String, version: String, nowMs: Long): CrashReport {
             val sw = StringWriter()
@@ -32,6 +33,18 @@ data class CrashReport(val id: String, val version: String, val at: String, val 
 
     fun encode(): String = JSONObject().put("id", id).put("version", version).put("at", at).put("thread", thread).put("trace", trace).toString()
 
-    /** The frame for the hub. */
-    fun frame(): String = JSONObject(encode()).put("type", "crash").toString()
+    /**
+     * The frame for the hub, under its 64 KB websocket limit in bytes (escaping and non-ASCII text can make a trace
+     * several times its length): the trace is cut until it fits. Null: it can't (then the report is dropped, or it
+     * would close the link on every connect).
+     */
+    fun frame(): String? {
+        var t = trace
+        while (true) {
+            val f = JSONObject(copy(trace = t).encode()).put("type", "crash").toString()
+            if (f.toByteArray(Charsets.UTF_8).size < MAX_FRAME_BYTES) return f
+            if (t.length < 200) return null
+            t = t.take(t.length * 2 / 3)
+        }
+    }
 }
