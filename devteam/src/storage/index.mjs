@@ -2,7 +2,9 @@
 // a project picks its database and the dev team's code never imports a driver. The contract (test/storage.test.mjs runs
 // it on every adapter):
 //
-//   storage.collection(name)            a collection of JSON documents, each with a string `id` and a version `v`
+//   storage.collection(name, { indexes }) a collection of JSON documents, each with a string `id` and a version `v`;
+//                                       indexes: [[[field, 1|-1], …], …] the finds it will do, a hint a database may keep
+//                                       (the in-process adapters leave it)
 //     .get(id)                          the document, or null
 //     .insert(doc)                      v = 1; StorageError 'duplicate' when the id is taken
 //     .update(id, v, doc)               replaces it only if it is still at version v (compare-and-set): the new document
@@ -109,8 +111,13 @@ export async function openStorage(settings = {}) {
   fail('invalid', `A storage kind: memory, files or mongo (not ${JSON.stringify(kind)}).`)
 }
 
-/** The storage settings from the environment: GOBLIN_STORE=mongo with GOBLIN_MONGO_URI, or files in `filesDir`. */
-export function storageFromEnv(env, filesDir) {
+/**
+ * The storage settings from the environment: GOBLIN_STORE=mongo with GOBLIN_MONGO_URI, or files in `filesDir`. The memory
+ * storage is refused unless `allowMemory` (tests): a hub or command line on it would import the old files into a store
+ * that is gone when it exits.
+ */
+export function storageFromEnv(env, filesDir, { allowMemory = false } = {}) {
   const kind = env.GOBLIN_STORE || (env.GOBLIN_MONGO_URI ? 'mongo' : 'files')
+  if (kind === 'memory' && !allowMemory) fail('invalid', 'GOBLIN_STORE=memory is for tests only: it keeps nothing once the process ends. Use files or mongo.')
   return kind === 'mongo' ? { kind, uri: env.GOBLIN_MONGO_URI } : kind === 'files' ? { kind, dir: filesDir } : { kind }
 }

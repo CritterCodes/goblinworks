@@ -74,6 +74,7 @@ async function guard(fn) {
 }
 // thrown inside a compare-and-set to leave the request as it is (a rule that no longer holds for a sweep: skipped)
 const SKIP = Symbol('skip')
+const INDEXES = [[['project', 1], ['state', 1], ['n', 1]], [['project', 1], ['n', 1]]]
 const strip = (r) => { const { v, project, ...rest } = r; return rest }
 
 export class RequestStore {
@@ -88,7 +89,8 @@ export class RequestStore {
     this.now = now
   }
 
-  async #parts() { const storage = await guard(() => this.open()); return { storage, c: storage.collection('requests') } }
+  // the indexes a database may keep for the store's finds (adapters without indexes leave them)
+  async #parts() { const storage = await guard(() => this.open()); return { storage, c: storage.collection('requests', { indexes: INDEXES }) } }
 
   /** A stored request, checked: broken when this version cannot read it. */
   #checked(d) {
@@ -112,14 +114,17 @@ export class RequestStore {
   }
 
   /**
-   * One request changed by one compare-and-set: `fn(r)` checks its rule on the request as it is now and changes it, or
-   * throws (nothing written). Returns the request as written; null when `fn` threw SKIP.
+   * One request changed by one compare-and-set: `check(r)` — the caller's own (whose claim it is: the API's) — then
+   * `fn(r)` check their rules on the request as it is now, and `fn` changes it, or either throws (nothing written). Both
+   * run again whenever another writer got there first, so what they checked is what is written over. Returns the
+   * request as written; null when `fn` threw SKIP.
    */
-  async #change(ref, fn) {
+  async #change(ref, fn, check = null) {
+    if (check !== null && typeof check !== 'function') fail('invalid', 'check: a function of the request.')
     const { c } = await this.#parts()
     const { id } = await this.#find(c, ref)
     try {
-      const out = await guard(() => mutate(c, id, (r) => { this.#checked(r); fn(r); return r }))
+      const out = await guard(() => mutate(c, id, async (r) => { this.#checked(r); if (check) await check(strip(structuredClone(r))); fn(r); return r }))
       return out ? strip(out) : fail('missing', 'There is no such request.')
     } catch (e) { if (e === SKIP) return null; throw e }
   }
@@ -183,9 +188,10 @@ export class RequestStore {
 
   /**
    * The runner's or a session's word: `state`, `words`, `commit` (ready and shipped carry it), `stop` (for blocked: whom it
-   * is for, why, the job it waits on), `onlyFrom` (the states the caller expects it in — else conflict).
+   * is for, why, the job it waits on), `onlyFrom` (the states the caller expects it in — else conflict), `check` (the
+   * caller's own rule on the request as it is when written: whose claim it is).
    */
-  async report(ref, { state, words, commit = null, stop = null, onlyFrom = null } = {}) {
+  async report(ref, { state, words, commit = null, stop = null, onlyFrom = null, check = null } = {}) {
     if (onlyFrom !== null && onlyFrom !== undefined && (!Array.isArray(onlyFrom) || !onlyFrom.length || !onlyFrom.every(isState))) fail('invalid', `onlyFrom: a list of states (${STATES.join(', ')}).`)
     if (!isState(state)) fail('invalid', reportProblem('working', state))
     const said = text(words, MAX_UPDATE_WORDS, 'What was done')
@@ -200,7 +206,7 @@ export class RequestStore {
       const extra = sha ? { commit: sha } : {}
       if (state === 'blocked') extra.stop = stopWhen(r.stop, stopGivenFrom(stop), said, iso(this.now()))
       this.#move(r, state, said, extra)
-    })
+    }, check)
   }
 
   /** The owner's "ship it": ready → shipping. Whether the caller is the owner is the API's to check. */
@@ -246,26 +252,26 @@ export class RequestStore {
    * A stopped or ready request built again fresh (a stuck pull request, a session ended by usage): back to filed with why.
    * Only from blocked — and then only the runner's own stop — or ready; the owner's question and a wait are never moved.
    */
-  async refile(ref, { words } = {}) {
+  async refile(ref, { words, check = null } = {}) {
     const said = text(words, MAX_UPDATE_WORDS, 'Why it is built again')
     return this.#change(ref, (r) => {
       if (r.state !== 'blocked' && r.state !== 'ready') fail('conflict', `It is ${word(r.state)}: only a stuck or ready one is built again.`)
       if (r.state === 'blocked' && stopFor(r) !== 'runner') fail('conflict', 'It is stopped for an answer or another job, not by the runner: it is left as it is.')
       this.#move(r, 'filed', said)
-    })
+    }, check)
   }
 
   /**
    * A stopped request whose pull request `pull` is open moves on to ready (requests.mjs `movesOnWithPull`): a pull request
    * opened by hand, or by the runner from a saved body. Returns the request, or null when it stays.
    */
-  async moveOnWithPull(ref, { pull, commit } = {}) {
+  async moveOnWithPull(ref, { pull, commit, check = null } = {}) {
     if (!Number.isSafeInteger(pull) || pull < 1) fail('invalid', 'Which pull request: its number.')
     if (typeof commit !== 'string' || !COMMIT.test(commit.trim())) fail('invalid', 'A commit is its hex id.')
     return this.#change(ref, (r) => {
       if (!movesOnWithPull(r, pull)) throw SKIP
       this.#move(r, 'ready', `Pull request #${pull} is open.`, { commit: commit.trim() })
-    })
+    }, check)
   }
 
   /**
@@ -293,10 +299,11 @@ export class RequestStore {
 
 /**
  * The one-time import of a project's requests file from before S1f (`file`, version 1: { version, next, requests }) into
- * the storage. It runs when the file is there and every request the storage holds for the project came from it (none, or
- * those an import cut off midway already copied — so it is safe to run again); then the file is renamed
- * `<file>.imported`. The counter is moved past the file's numbers first, so a request filed meanwhile by another hub
- * never takes one of them. Ids, numbers and everything else are kept. Returns { imported } (how many copied), or
+ * the storage. The counter is moved past the file's numbers first, so from then on a request filed by any hub takes a
+ * number after them. Then, unless the storage holds another request numbered within the file's (a history of its own,
+ * or one filed before the counter moved), the file's requests are copied in — those an import cut off midway already
+ * copied are left, so it is safe to run again — and the file is renamed `<file>.imported`. Ids, numbers and everything
+ * else are kept. (The counter moves one number at a time: the storage's interface has no jump.) Returns { imported } (how many copied), or
  * { skipped: why } when it leaves the file, or null when there is no file. A file it cannot read whole and right is
  * broken (said, never read in part); one an older hub still has open (its lock held by a live process) is locked.
  */
@@ -322,11 +329,12 @@ export async function importRequests({ storage, project, file }) {
   }
   const s = await guard(() => (typeof storage === 'function' ? storage() : storage))
   const c = s.collection('requests')
-  const stored = await guard(() => c.find({ where: { project } }))
-  const foreign = stored.filter((d) => !ids.has(d.id))
-  if (foreign.length) return { skipped: `the storage already holds ${foreign.length} other request(s) of ${project}; ${file} is left as it is for a person to look at` }
   const top = v.next - 1
   if (top > 0) for (let n = 0; n < top;) n = await guard(() => s.next(`requests:${project}`))
+  // only after the counter moved: a request filed before it may hold one of the file's numbers
+  const stored = await guard(() => c.find({ where: { project } }))
+  const foreign = stored.filter((d) => !ids.has(d.id) && !(Number.isSafeInteger(d.n) && d.n > top))
+  if (foreign.length) return { skipped: `the storage already holds ${foreign.length} other request(s) of ${project} numbered up to ${top}; ${file} is left as it is for a person to look at` }
   let imported = 0
   for (const r of v.requests) {
     const { project: _p, v: _v, ...body } = r

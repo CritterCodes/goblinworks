@@ -35,6 +35,8 @@ one in `.env`:
 | `GOBLIN_MONGO_URI=mongodb://user:password@host:27017/goblinworks?authSource=goblinworks` | MongoDB | Several machines and hubs at once |
 | `GOBLIN_STORE=files` | Plain files even when a database is set | Tests, offline |
 
+`GOBLIN_STORE=memory` is refused outside the tests: it keeps nothing once the process ends.
+
 Give the hub a database user that can reach only its own database. Every change is a compare-and-set, so any number of
 hubs can share one database. Another database (Postgres, MySQL/MariaDB) is a new adapter that passes the same contract
 test ([test/storage.test.mjs](test/storage.test.mjs)). Adapters are welcome.
@@ -42,7 +44,7 @@ test ([test/storage.test.mjs](test/storage.test.mjs)). Adapters are welcome.
 What is kept there: the build requests (collection `requests`, one document per request, numbered per project), the
 answers (`answers`) and the tokens (`tokens`, only a hash of each, with `token_names` keeping names unique among the live
 ones). Two hubs claiming the same request at once get one claim and one conflict; two issuing the same token name at once
-get one token and one "already taken". A token issued or withdrawn on one hub, or with `bin/hub.mjs`, counts on every hub
+get one token and one "already taken", whatever their clocks say. A hub's or a session's word on a request is checked against the request's claim inside the same compare-and-set that writes it. A token issued or withdrawn on one hub, or with `bin/hub.mjs`, counts on every hub
 at once. `bin/hub.mjs` opens the same storage as the hub, from the same `.env`. With plain files only one process holds
 the folder at a time, so stop the hub to issue or withdraw a token (or use a database).
 

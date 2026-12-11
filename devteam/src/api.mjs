@@ -33,6 +33,7 @@ import { RequestError } from './store.mjs'
 
 const STATUS = { invalid: 400, missing: 404, forbidden: 403, conflict: 409, broken: 503, locked: 503, down: 503 }
 const BODY_LIMIT = 64 * 1024
+const CANNOT_SERVE = 'The hub\'s storage cannot serve just now; try again later (the cause is in the hub\'s log).'
 const REPORT_STATES = ['working', 'blocked', 'ready']
 const DEDUP_MS = 10 * 60_000, DEDUP_MAX = 2000
 // writes per caller: 120 a minute; a filer's new requests: 30 an hour (a runaway program, not a person, hits these)
@@ -96,7 +97,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       return { role: 'session', name: 'its build session', id: s.id, k: s.k, by: s.by, key: `session:${s.id}:${s.k}` }
     }
     let t
-    try { t = await book.check(token) } catch (e) { no(503, e.message) }
+    try { t = await book.check(token) } catch (e) { no(503, e.message) } // said plainly to the caller, in full in the log
     if (!t) no(401, 'That token is not one this hub knows, or it was withdrawn.')
     if (!t.projects.includes('*') && !t.projects.includes(project)) no(403, `The token ${t.name} is not for ${project}.`)
     return { role: t.role, name: t.name, machine: t.machine, tokenId: t.id, key: `token:${t.id}` }
@@ -138,21 +139,20 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     if (a === 'requests' && b !== undefined) {
       const ref = refOf(b)
       // a session: its own request, while the claim that made its token lasts and that runner's token is not withdrawn
-      // a runner: a request another machine holds is that machine's
-      const own = async () => {
+      // a runner: a request another machine holds is that machine's. Checked on the request as it is: before a read, and
+      // for a change inside the store's compare-and-set (`check`), so a claim that moves on meanwhile is never written over
+      const ownRule = async (r) => {
         if (who.role === 'session') {
-          const r = await store.get(ref)
           if (r.id !== who.id) no(403, 'A session reports only on its own request.')
-          let live; try { live = await book.live(who.by) } catch (e) { no(503, e.message) }
-          if (!r.claim || r.claim.k !== who.k || r.claim.by !== who.by || !live) no(401, 'That session\'s claim is over (the request was handed back, closed, or its runner withdrawn).')
+          if (!r.claim || r.claim.k !== who.k || r.claim.by !== who.by || !(await book.live(who.by))) no(401, 'That session\'s claim is over (the request was handed back, closed, or its runner withdrawn).')
         }
         if (who.role === 'runner' && write) { // reading is any runner's; acting is the holder's while its token lives
-          const r = await store.get(ref)
-          let held = false
-          try { held = !!r.claim && r.claim.machine !== who.machine && (r.claim.by === null || await book.live(r.claim.by)) } catch (e) { no(503, e.message) }
+          const held = !!r.claim && r.claim.machine !== who.machine && (r.claim.by === null || await book.live(r.claim.by))
           if (held) no(403, `The runner on ${r.claim.machine} holds it.`)
         }
       }
+      const own = async () => ownRule(await store.get(ref))
+      const check = who.role === 'session' || who.role === 'runner' ? ownRule : null
       if (c === undefined && req.method === 'GET') { only(who, ['owner', 'filer', 'runner', 'session'], 'Reading it'); await own(); return [200, { request: await store.get(ref) }] }
       if (!write || rest.length !== 3) no(404, 'No such address.')
       if (c === 'claim') {
@@ -170,7 +170,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
         // the same id with the same words is the same report; the same id with other words is a new one
         const key = typeof rid === 'string' && /^[\w-]{8,64}$/.test(rid) ? `${project}\n${ref}\n${who.key}\n${rid}\n${sha(JSON.stringify(body)).toString('hex')}` : null
         if (key && seen.has(key) && now() - seen.get(key).at < DEDUP_MS) return [200, { request: await store.get(ref) }]
-        const r = await store.report(ref, { state: body.state, words: body.words, commit: body.commit ?? null, stop: body.stop ?? null, onlyFrom: body.onlyFrom ?? null })
+        const r = await store.report(ref, { state: body.state, words: body.words, commit: body.commit ?? null, stop: body.stop ?? null, onlyFrom: body.onlyFrom ?? null, check })
         const answer = [200, { request: r }]
         if (key) {
           seen.set(key, { at: now() })
@@ -184,8 +184,8 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
         if (who.role === 'filer' && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, 'A filer withdraws only what it filed.')
         return [200, { request: await store.withdraw(ref, { by: who.name, words: body.words ?? null }) }]
       }
-      if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); await own(); return [200, { request: await store.refile(ref, { words: body.words }) }] }
-      if (c === 'move-on') { only(who, ['runner'], 'Moving it on'); await own(); return [200, { request: await store.moveOnWithPull(ref, { pull: body.pull, commit: body.commit }) }] }
+      if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); await own(); return [200, { request: await store.refile(ref, { words: body.words, check }) }] }
+      if (c === 'move-on') { only(who, ['runner'], 'Moving it on'); await own(); return [200, { request: await store.moveOnWithPull(ref, { pull: body.pull, commit: body.commit, check }) }] }
     }
     if (a === 'runner' && write && rest.length === 2) {
       only(who, ['runner'], 'The runner\'s tidying')
@@ -261,7 +261,9 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     } catch (e) {
       const status = e instanceof ApiError ? e.status : STATUS[e.code] ?? 500
       if (status === 500) log(`request API: ${e.stack ?? e}`)
-      send(status, { error: status === 500 ? 'The hub failed; it is logged.' : e.message })
+      // a storage's own words (a database's host, a file's path) are for the hub's log, never for a caller
+      if (status === 503) log(`request API: the storage cannot serve: ${e.message}`)
+      send(status, { error: status === 500 ? 'The hub failed; it is logged.' : status === 503 ? CANNOT_SERVE : e.message })
     }
     return true
   }

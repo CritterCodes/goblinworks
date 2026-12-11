@@ -5,7 +5,7 @@
 //   node bin/hub.mjs token issue <name> --filer [--project <p>]...           a teammate or a program that files
 //   node bin/hub.mjs token issue <name> --runner <machine> [--project <p>]... one machine's runner
 //   node bin/hub.mjs token list
-//   node bin/hub.mjs token withdraw <name>
+//   node bin/hub.mjs token withdraw <name or id>
 // A token is printed once; the hub keeps only its hash. Tokens are kept in the hub's storage (S1f), opened from the same
 // settings as the hub's (its .env: GOBLIN_STORE, GOBLIN_MONGO_URI), so every hub sharing it sees a new or withdrawn token
 // at once. With the plain-files storage one process holds the folder at a time: stop the hub to change tokens, or use a
@@ -37,7 +37,7 @@ const usage = () => fail('usage: hub.mjs project add <name> [<folder>] | project
 async function withBook(fn) {
   let storage
   try { storage = await openStorage(storageFromEnv(process.env, join(f.dir, 'store'))) } catch (e) {
-    if (e.code === 'locked') fail('the hub has the plain-files storage open (one process at a time): stop the hub, run this, start it again — or give the hub a database (GOBLIN_MONGO_URI).')
+    if (e.code === 'locked') fail(`another process has the plain-files storage open (one at a time): ${e.message} If it is the hub, stop it, run this, start it again — or give the hub a database (GOBLIN_MONGO_URI).`)
     throw e
   }
   try {
@@ -71,7 +71,7 @@ try {
     say('Shown once: keep it where that program or person loads its secrets (an .env), never in a repository.')
   } else if (what === 'token' && verb === 'list' && !rest.length) {
     const ts = await withBook((book) => book.list())
-    say(ts.length ? ts.map((t) => `${t.name}  ${t.role}${t.machine ? ` on ${t.machine}` : ''}  ${t.projects.join(',')}  issued ${t.createdAt.slice(0, 10)}${t.revokedAt ? `  withdrawn ${t.revokedAt.slice(0, 10)}` : ''}`).join('\n') : 'No tokens issued.')
+    say(ts.length ? ts.map((t) => `${t.id}  ${t.name}  ${t.role}${t.machine ? ` on ${t.machine}` : ''}  ${t.projects.join(',')}  issued ${t.createdAt.slice(0, 10)}${t.revokedAt ? `  withdrawn ${t.revokedAt.slice(0, 10)}` : ''}`).join('\n') : 'No tokens issued.')
   } else if (what === 'token' && verb === 'withdraw' && rest.length === 1) {
     const t = await withBook((book) => book.revoke(rest[0]))
     say(`${t.name} is withdrawn; the hub refuses it from now.`)

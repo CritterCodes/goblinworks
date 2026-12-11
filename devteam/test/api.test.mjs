@@ -150,7 +150,7 @@ test(`${kind}: the runner's moves are the runner's; a store that cannot serve an
   assert.equal((await locked.call('GET', '/projects/demo/requests', OWNER)).status, 503)
   h.state.down = true // a token book that cannot be reached: nothing accepted, said plainly
   const r = await h.call('GET', '/projects/demo/requests', runner)
-  assert.equal(r.status, 503); assert.match(r.body.error, /cannot be reached/)
+  assert.equal(r.status, 503); assert.match(r.body.error, /storage cannot serve/)
   assert.equal((await h.call('GET', '/projects/demo/requests', OWNER)).status, 200) // the owner still gets in
 })
 
@@ -317,4 +317,129 @@ test(`${kind}: review 2: a withdrawn runner's claim is anyone's to clear; readin
   const big = await fetch(`${h.base}/projects/demo/requests`, { method: 'POST', headers: { authorization: `Bearer ${OWNER}` }, body: 'x'.repeat(2 * 1024 * 1024) }).then((r) => r.status, (e) => e.cause?.code ?? 'cut')
   assert.equal(big, 413)
 })
+}
+
+// ---- S1f review 1 (2026-12-10) ----
+// a hub whose token book lets another hub act while this one awaits a liveness check (a database round trip)
+async function raceHub() {
+  const { openStorage } = await import('../src/storage/index.mjs')
+  const storage = await openStorage({ kind: 'memory' })
+  const book = new TokenBook({ storage })
+  const store = new RequestStore({ storage, project: 'demo' })
+  const secret = hubSecret(join(mkdtempSync(join(DIR, 'race-')), 'secret'))
+  const race = { then: null }
+  const slowBook = { check: (t) => book.check(t), live: async (id) => { const r = await book.live(id); if (race.then) { const f = race.then; race.then = null; await f() } return r } }
+  const logged = []
+  const handle = createRequestsApi({ book: slowBook, storeFor: (p) => (p === 'demo' ? store : null), owner: { token: OWNER, name: 'Owner' }, secret, log: (m) => logged.push(m) })
+  const server = createServer(async (q, s) => { await handle(q, s, new URL(q.url, 'http://x')) })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const call = async (m, p, tok, body) => { const r = await fetch(base + p, { method: m, headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) }); return { status: r.status, body: await r.json() } }
+  return { book, store, race, call, logged, close: () => { server.close(); storage.close() } }
+}
+
+test('review 1 (S1f): a session whose claim ends while its report is in flight does not write onto the next claim', async (t) => {
+  const h = await raceHub(); t.after(h.close)
+  const runner = (await h.book.issue({ name: 'bench', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'build x' })
+  const c1 = (await h.call('POST', '/projects/demo/requests/1/claim', runner)).body
+  h.race.then = async () => { // the runner hands it back and claims it again meanwhile: claim 2
+    await h.store.report(1, { state: 'blocked', words: 'session ended early', stop: { for: 'runner', why: 'ended' } })
+    await h.store.refile(1, { words: 'built again fresh' })
+    await h.store.claim(1, { machine: 'bench', by: c1.request.claim.by })
+  }
+  const r = await h.call('POST', '/projects/demo/requests/1/report', c1.sessionToken, { state: 'ready', words: 'old session says done', commit: 'abcdef1' })
+  assert.equal(r.status, 401)
+  const now = await h.store.get(1)
+  assert.equal(now.claim.k, 2); assert.equal(now.state, 'working'); assert.doesNotMatch(now.updates.at(-1).words, /old session/)
+})
+
+test('review 1 (S1f): a runner that passed the "not held" check does not write onto a claim another runner took meanwhile', async (t) => {
+  const h = await raceHub(); t.after(h.close)
+  const gone = (await h.book.issue({ name: 'old bench', role: 'runner', machine: 'bench' }))
+  const laptop = (await h.book.issue({ name: 'laptop', role: 'runner', machine: 'laptop' })).token
+  const bench2 = (await h.book.issue({ name: 'bench2', role: 'runner', machine: 'bench' })).entry
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'build x' })
+  await h.call('POST', '/projects/demo/requests/1/claim', gone.token)
+  await h.call('POST', '/projects/demo/requests/1/report', gone.token, { state: 'blocked', words: 'stuck', stop: { for: 'runner', why: 'ended' } })
+  await h.book.revoke(gone.entry.id) // its runner withdrawn: anyone's to clear
+  h.race.then = async () => { // meanwhile the bench's new runner refiles and claims it
+    await h.store.refile(1, { words: 'again' })
+    await h.store.claim(1, { machine: 'bench', by: bench2.id })
+  }
+  const r = await h.call('POST', '/projects/demo/requests/1/report', laptop, { state: 'blocked', words: 'laptop says stuck', stop: { for: 'runner', why: 'ended' } })
+  assert.equal(r.status, 403)
+  const now = await h.store.get(1)
+  assert.equal(now.state, 'working'); assert.equal(now.claim.by, bench2.id)
+})
+
+test('review 1 (S1f): a storage that cannot serve answers a plain 503 — its own words (a path, a host) only in the log', async (t) => {
+  const dir = mkdtempSync(join(DIR, 'leak-'))
+  const tokensFile = join(dir, 'tokens.json'); writeFileSync(tokensFile, '{"version":1,"tokens":[{"id":"zz"}]}')
+  const { openStorage } = await import('../src/storage/index.mjs')
+  const storage = async () => { const s = await openStorage({ kind: 'memory' }); await importTokens({ storage: s, file: tokensFile }); return s }
+  const logged = []
+  const handle = createRequestsApi({
+    book: new TokenBook({ storage }), owner: { token: OWNER, name: 'O' }, secret: hubSecret(join(dir, 'secret')), log: (m) => logged.push(m),
+    storeFor: () => { throw new RequestError('broken', 'The database at db.internal:27017 failed') },
+  })
+  const server = createServer(async (q, s) => { await handle(q, s, new URL(q.url, 'http://x')) })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}`
+  const a = await fetch(`${base}/projects/demo/requests`, { headers: { authorization: `Bearer gw_000000000000_${'a'.repeat(32)}` } })
+  assert.equal(a.status, 503)
+  const said = await a.text()
+  assert.doesNotMatch(said, /tokens\.json|\/tmp|entry 0/); assert.match(said, /storage cannot serve/)
+  const b = await fetch(`${base}/projects/demo/requests`, { headers: { authorization: `Bearer ${OWNER}` } })
+  assert.equal(b.status, 503); assert.doesNotMatch(await b.text(), /db\.internal|27017/)
+  assert.ok(logged.some((m) => /tokens\.json/.test(m)) && logged.some((m) => /db\.internal/.test(m)), logged.join('\n'))
+})
+
+for (const [kind, openKind] of storageKinds(DIR)) {
+  test(`${kind}: review 1 (S1f): two hubs issuing one name with their clocks apart still leave one live token, withdrawn by name`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const B = new TokenBook({ storage: real, now: () => new Date(Date.now() + 120_000) }) // two minutes ahead
+    let fired = false
+    const viewA = { collection: (n) => real.collection(n), next: async (n) => { if (!fired) { fired = true; await B.issue({ name: 'deploy bot', role: 'filer' }).catch(() => {}) } return real.next(n) } }
+    const A = new TokenBook({ storage: viewA })
+    await A.issue({ name: 'deploy bot', role: 'filer' }).catch(() => {})
+    const live = (await A.list()).filter((x) => !x.revokedAt && x.name === 'deploy bot')
+    assert.equal(live.length, 1, JSON.stringify(live))
+    await A.revoke('deploy bot')
+    assert.deepEqual((await A.list()).filter((x) => !x.revokedAt), [])
+  })
+
+  test(`${kind}: review 1 (S1f): withdrawing by name finds a live token whose reservation is gone; several live are named by id`, async (t) => {
+    const storage = await openKind(); t.after(() => storage.close({ drop: true }))
+    const book = new TokenBook({ storage })
+    const a = (await book.issue({ name: 'Sam', role: 'filer' })).entry
+    const names = storage.collection('token_names')
+    const r = (await names.find({}))[0]; await names.remove(r.id, r.v)
+    assert.equal((await book.revoke('sam')).id, a.id)
+    // two live with one name (a database restored by hand): the name alone is not enough
+    const tokens = storage.collection('tokens')
+    for (const id of ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']) await tokens.insert({ id, n: 90, name: 'Kim', role: 'filer', machine: null, projects: ['*'], hash: '0'.repeat(64), createdAt: '2026-12-10T10:00:00.000Z', revokedAt: null })
+    await assert.rejects(book.revoke('Kim'), /aaaaaaaaaaaa.*bbbbbbbbbbbb|bbbbbbbbbbbb.*aaaaaaaaaaaa/)
+    assert.equal((await book.revoke('aaaaaaaaaaaa')).id, 'aaaaaaaaaaaa')
+  })
+
+  test(`${kind}: review 1 (S1f): an insert that failed after it wrote still gives its token`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const flaky = { next: (n) => real.next(n), collection: (n) => { const c = real.collection(n); return n !== 'tokens' ? c : { ...c, insert: async (d) => { await c.insert(d); throw new StorageError('down', 'the answer was lost') } } } }
+    const book = new TokenBook({ storage: flaky })
+    const { token } = await book.issue({ name: 'Sam', role: 'filer' })
+    assert.equal((await book.check(token)).name, 'Sam')
+  })
+
+  test(`${kind}: review 1 (S1f): the import takes over a name's reservation left behind, never passes it over`, async (t) => {
+    const storage = await openKind(); t.after(() => storage.close({ drop: true }))
+    const dir = mkdtempSync(join(DIR, 'imp-')), file = join(dir, 'tokens.json')
+    writeFileSync(file, JSON.stringify({ version: 1, tokens: [{ id: 'aaaaaaaaaaaa', name: 'Sam', role: 'filer', machine: null, projects: ['*'], hash: '0'.repeat(64), createdAt: '2026-12-09T10:00:00.000Z', revokedAt: null }] }))
+    await storage.collection('token_names').insert({ id: 'name_73616d', token: 'cccccccccccc', at: '2026-12-09T10:00:00.000Z' }) // a token never stored
+    assert.deepEqual(await importTokens({ storage, file }), { imported: 1 })
+    assert.equal((await storage.collection('token_names').get('name_73616d')).token, 'aaaaaaaaaaaa')
+    const book = new TokenBook({ storage })
+    await assert.rejects(book.issue({ name: 'sam', role: 'filer' }), /already/)
+    assert.equal((await book.revoke('Sam')).id, 'aaaaaaaaaaaa')
+  })
 }

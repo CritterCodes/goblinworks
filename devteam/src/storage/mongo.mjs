@@ -13,9 +13,9 @@ export async function open({ uri, prefix = '' }) {
   try { ({ MongoClient } = await import('mongodb')) } catch { fail('down', 'The mongo storage needs the mongodb driver: npm install mongodb (in devteam/).') }
   let client
   try { client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 }) } catch (e) { fail('down', `The database address is not usable: ${hide(e.message)}`) }
-  try { await client.connect() } catch (e) { fail('down', `The database cannot be reached: ${hide(e.message)}`) }
+  try { await client.connect() } catch (e) { await client.close().catch(() => {}); fail('down', `The database cannot be reached: ${hide(e.message)}`) }
   const db = client.db()
-  const made = new Set()
+  const made = new Set(), indexed = new Set()
   const call = async (fn) => {
     try { return await fn() } catch (e) {
       if (e instanceof StorageError) throw e
@@ -23,11 +23,19 @@ export async function open({ uri, prefix = '' }) {
       fail('down', `The database failed: ${hide(e.message)}`)
     }
   }
-  const collection = (name) => {
+  const collection = (name, { indexes = [] } = {}) => {
     if (!NAME.test(name)) fail('invalid', `A collection name: lowercase letters, digits and _ (not "${name}").`)
     const full = `${prefix}${name}`
     made.add(full)
     const c = db.collection(full)
+    // each index asked for made once per process, in the background: a find before it exists only reads more
+    for (const ix of indexes) {
+      const spec = ix.map(([f, d]) => [f === 'id' ? '_id' : f, d])
+      const key = `${full}\n${JSON.stringify(spec)}`
+      if (indexed.has(key) || !spec.every(([f, d]) => /^[A-Za-z_][\w]{0,63}$/.test(f) && (d === 1 || d === -1))) continue
+      indexed.add(key)
+      c.createIndex(spec).catch(() => indexed.delete(key))
+    }
     return {
       get: (id) => call(async () => out(await c.findOne({ _id: id }))),
       insert: (doc) => call(async () => { checkDoc(doc); const { id, ...rest } = doc; await c.insertOne({ _id: id, ...rest, v: 1 }); return { ...structuredClone(doc), v: 1 } }),

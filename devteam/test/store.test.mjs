@@ -319,10 +319,16 @@ for (const [kind, openKind] of storageKinds(TOP)) {
     assert.equal((await s.get('req_000000000001')).words, 'old 1')
     assert.equal((await s.file({ words: 'new', byName: 'a' })).n, 6) // past the file's next
     assert.equal(await importRequests({ storage, project: 'demo', file }), null) // once: the file is gone
-    // a stray copy put back is not imported over requests filed since
+    // a stray copy put back copies nothing over requests filed since
     writeFileSync(file, readFileSync(`${file}.imported`))
-    assert.match((await importRequests({ storage, project: 'demo', file })).skipped, /other request/)
-    assert.ok(existsSync(file))
+    assert.deepEqual(await importRequests({ storage, project: 'demo', file }), { imported: 0 })
+    assert.equal((await s.get(6)).words, 'new')
+    // a storage with a history of its own in the file's numbers: the file is left for a person
+    const other = oldFile([oldRequest(1, 'filed', 'req_0000000000ff')])
+    const mine = await new RequestStore({ storage, project: 'mine' }).file({ words: 'its own', byName: 'a' })
+    assert.equal(mine.n, 1)
+    assert.match((await importRequests({ storage, project: 'mine', file: other })).skipped, /other request/)
+    assert.ok(existsSync(other))
   })
 
   test(`${kind}: an import cut off midway runs again without copying twice`, async (t) => {
@@ -354,6 +360,25 @@ for (const [kind, openKind] of storageKinds(TOP)) {
     assert.deepEqual(await importRequests({ storage, project: 'demo', file }), { imported: 1 })
     assert.equal(existsSync(`${file}.lock`), false) // a dead hub's lock is cleared with it
   })
+  test(`${kind}: review 1 (S1f): a request filed on another hub while this one imports never takes an imported number`, async (t) => {
+    const { storage: real } = await open(t)
+    const B = new RequestStore({ storage: real, project: 'demo' })
+    for (const at of ['first counter call', 'after the counter']) {
+      const file = oldFile([oldRequest(1), oldRequest(2)])
+      let fired = false
+      const fire = async () => { if (!fired) { fired = true; await B.file({ words: `filed on hub B: ${at}`, byName: 'Sam' }) } }
+      // A's view of the shared database: B's filing lands as A starts moving the counter, or just after
+      const viewA = {
+        next: async (n) => { if (at === 'first counter call') await fire(); return real.next(n) },
+        collection: (n) => { const c = real.collection(n); return { ...c, find: async (q) => { if (at === 'after the counter') await fire(); return c.find(q) } } },
+      }
+      await importRequests({ storage: viewA, project: 'demo', file })
+      const all = await real.collection('requests').find({ where: { project: 'demo' } })
+      assert.equal(new Set(all.map((d) => d.n)).size, all.length, `${at}: ${all.map((d) => `${d.n}:${d.words}`).join(' | ')}`)
+      assert.equal(fired, true)
+      await real.collection('requests').find({}).then((ds) => Promise.all(ds.map((d) => real.collection('requests').remove(d.id, d.v))))
+    }
+  })
 }
 
 test('files: requests are kept across a reopen of the folder', async () => {
@@ -375,4 +400,11 @@ test('a storage that cannot be reached is broken (503), never a 500', async () =
   await code(new RequestStore({ storage: down, project: 'demo' }).file({ words: 'x', byName: 'a' }), 'broken')
   const failing = { collection: () => ({ find: async () => { throw new StorageError('down', 'no database') } }), next: async () => { throw new StorageError('down', 'no database') } }
   await code(new RequestStore({ storage: failing, project: 'demo' }).queue(), 'broken')
+})
+
+test('review 1 (S1f): the memory storage is for tests only: the settings refuse it unless asked', async () => {
+  const { storageFromEnv } = await import('../src/storage/index.mjs')
+  assert.throws(() => storageFromEnv({ GOBLIN_STORE: 'memory' }, '/x'), (e) => e instanceof StorageError && e.code === 'invalid' && /tests/.test(e.message))
+  assert.deepEqual(storageFromEnv({ GOBLIN_STORE: 'memory' }, '/x', { allowMemory: true }), { kind: 'memory' })
+  assert.deepEqual(storageFromEnv({}, '/x'), { kind: 'files', dir: '/x' })
 })
