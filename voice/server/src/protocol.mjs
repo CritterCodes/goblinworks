@@ -7,6 +7,9 @@
 //                  {type:"call", on}                    a call (conversation mode) started / ended on this phone: in a
 //                                                       call his words reach the session with call="1", and each text
 //                                                       block Claude writes is spoken as it lands (src/follow.mjs)
+//                  {type:"barge", session?, on?}        in a call he started talking over Claude: the old turn's
+//                                                       writing is not spoken from now until his words reach it;
+//                                                       on:false, it was nothing (no words came)
 //                  {type:"switch", session} {type:"jump"} {type:"back"}       change the active session
 //                  {type:"create", name, dir, from?}  {type:"remove", session}  manage sessions
 //                  {type:"projects"} {type:"conversations", dir}            find old conversations to bring back
@@ -24,7 +27,7 @@
 //                                                       live: a block spoken as Claude wrote it (a call; more may follow);
 //                                                       said: its words were heard already as Claude wrote them (shown only)
 //                  {type:"status", state}               "idle" | "thinking"
-//                  {type:"error", error}
+//                  {type:"error", error, id?}           id: a say the hub could not take (not acked; the phone keeps it)
 //                  {type:"sessions", active, previous, lastAnswered, list:[{name, dir, state, connected, rcUrl}]}
 //                  {type:"announce", said, kind?, session?, replaySeq?}   the hub's own short spoken answers
 //                  {type:"projects", list} {type:"conversations", dir, list}
@@ -64,6 +67,8 @@ export function parseClientFrame(raw) {
     }
     case 'call':
       return { type: 'call', on: j.on === true }
+    case 'barge':
+      return { type: 'barge', session: typeof j.session === 'string' && j.session ? j.session : null, on: j.on !== false }
     case 'interrupt':
       return { type: 'interrupt', session: typeof j.session === 'string' && j.session ? j.session : null }
     case 'history': {

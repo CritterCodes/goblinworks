@@ -60,3 +60,8 @@ test('say can be marked typed; interrupt and history pages parse', () => {
   assert.equal(parseClientFrame('{"type":"history","session":"demo","limit":5000}').limit, 200)
   assert.equal(parseClientFrame('{"type":"history","session":"demo","before":7}').before, undefined)
 })
+
+test('barge parses: on by default, on:false when it was nothing', () => {
+  assert.deepEqual(parseClientFrame('{"type":"barge","session":"demo"}'), { type: 'barge', session: 'demo', on: true })
+  assert.deepEqual(parseClientFrame('{"type":"barge","on":false}'), { type: 'barge', session: null, on: false })
+})

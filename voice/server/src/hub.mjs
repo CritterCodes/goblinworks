@@ -105,10 +105,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const spoken = spokenBy.get(name)
     const blocks = []
     for (const r of rows) {
-      // He talked over Claude: what it goes on writing for his old message is not said (counted as spoken), until his
-      // new message shows in the transcript (queued, or a new turn); what follows that answers him.
-      if (f.waitFor) {
-        if (r?.type !== 'assistant' && JSON.stringify(r).includes(f.waitFor)) f.waitFor = null
+      // He talked over Claude: what it goes on writing for his old message is not said (counted as spoken), from the
+      // moment he started (`muted`, the phone's barge) until his new message shows in the transcript (queued, or a new
+      // turn); what follows that answers him. Claude Code's queue-operation row (written ~40 ms after delivery, with the
+      // channel text) is not that: Claude hasn't seen his words yet (round 2, 2026-12-11).
+      if (f.waitFor || f.muted) {
+        if (f.waitFor && r?.type !== 'assistant' && r?.type !== 'queue-operation' && JSON.stringify(r).includes(f.waitFor)) { f.waitFor = null; f.muted = false }
         else { for (const b of textBlocks([r])) spoken.add(b); continue }
       }
       blocks.push(...textBlocks([r]))
@@ -138,6 +140,17 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (on) inCall.add(ws); else inCall.delete(ws)
     if (!was && inCall.size && stateOf(registry.active) === 'thinking') follow(registry.active)
     if (was && !inCall.size) for (const name of [...follows.keys()]) { clearInterval(follows.get(name).timer); follows.delete(name) }
+  }
+
+  /**
+   * The phone heard him start talking over Claude (`on`), or that it was nothing (`on: false`, no words came): from
+   * now the old turn's writing is not spoken, until his words show in the transcript (or the turn ends).
+   */
+  function barge(name, on) {
+    const f = follows.get(name)
+    if (!f) return
+    if (on) f.muted = true
+    else if (!f.waitFor) f.muted = false
   }
 
   /** Already spoken in this session's turn (by row id or words): the Stop hook or a reply must not say it again. */
@@ -348,11 +361,14 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, sessionsFrame())
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
             break
-          // acked by id whatever it was (words, a command, typed), so the phone stops tracking it (review 1)
+          // acked by id whatever it was (words, a command, typed), so the phone stops tracking it (review 1); words the
+          // hub could not take are not acked: an error naming the id, and the phone keeps them (round 2, 2026-12-11)
           case 'say':
             try { say(f.text, f.id, [], { typed: f.typed === true, session: f.session ?? null, call: inCall.has(ws) }) }
-            finally { if (f.id) send(ws, { type: 'ack', id: f.id }) }
+            catch (e) { log(`say ${f.id ?? ''} failed: ${e.message}`); send(ws, { type: 'error', error: `Not taken: ${e.message}`, ...(f.id ? { id: f.id } : {}) }); break }
+            if (f.id) send(ws, { type: 'ack', id: f.id })
             break
+          case 'barge': barge(f.session || registry.active, f.on); break
           case 'interrupt': {
             // The app's stop button: Escape in the session's pane stops Claude's turn (its Stop hook doesn't run then,
             // so the hub ends "thinking", and any "needs you", itself). Only a busy session: Escape twice at an empty
