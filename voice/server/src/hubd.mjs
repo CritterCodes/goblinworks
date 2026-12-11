@@ -21,6 +21,7 @@ import { ChatLog } from './chat.mjs'
 import { chatAdapterFromEnv } from './chat-mongo.mjs'
 import { liveSession, linkChecker } from './rclink.mjs'
 import { UsageMonitor, usageCommand } from './usage.mjs'
+import { CrashStore } from './crashes.mjs'
 import { homedir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -127,8 +128,10 @@ const usage = new UsageMonitor({
 // The project list, read off the event loop and kept 30 s (item 4, 2026-12-11).
 const projects = cachedProjects()
 
+// The app's crash reports (src/crashes.mjs): kept in the state folder, listed at GET /crashes.
+const crashes = new CrashStore({ dir: join(config.stateDir, 'crashes') })
 hub = createHub({
-  store, registry, log, rcUrl, chat, usage,
+  store, registry, log, rcUrl, chat, usage, crashes,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
   // prompts open in each session, kept on disk so a restart keeps their buttons and the words held behind them (round 4)
@@ -249,7 +252,7 @@ await startHttp({
   hub, store, token: config.token, hosts: config.hosts, port: config.port, appDir: config.appDir, uploadsDir, log,
   // the dev team's piece failing to start leaves the voice hub running without it, said in the log
   requestsApi: await requestsApi().catch(e => { log(`request API off: ${e.message}`); return null }),
-  sessions: () => ({ active: registry.active, sessions: registry.sessions }), usage,
+  sessions: () => ({ active: registry.active, sessions: registry.sessions }), usage, crashes,
 })
 usage.start()
 if (usage.enabled) log(`usage: from ${usage.cmd.join(' ')}`)

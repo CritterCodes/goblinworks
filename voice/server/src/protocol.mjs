@@ -1,3 +1,4 @@
+import { parseCrash } from './crashes.mjs'
 // The wire protocol between the phone and this server (JSON text frames on /ws). Version 1.
 //
 // phone → server   {type:"hello", since:<seq>, log?}  what I last saw (in message log `log`); send me what I missed
@@ -137,6 +138,11 @@ export function parseClientFrame(raw) {
       return typeof j.name === 'string' && j.name.trim() ? { type: 'newProject', name: j.name.trim(), github: j.github !== false } : { error: 'newProject needs a name' }
     case 'importRepo':
       return typeof j.url === 'string' && j.url.trim() ? { type: 'importRepo', url: j.url.trim() } : { error: 'importRepo needs a url' }
+    case 'crash': {
+      // the app's crash report, sent on its next connect (src/crashes.mjs)
+      const c = parseCrash(j)
+      return c ? { type: 'crash', ...c } : { error: 'crash needs id and trace' }
+    }
     default:
       return { error: `unknown type ${JSON.stringify(j.type)}` }
   }

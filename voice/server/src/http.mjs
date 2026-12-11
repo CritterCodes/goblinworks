@@ -24,7 +24,7 @@ function readJson(req, limit = 16_384) {
 }
 
 // requestsApi: the dev team's request API (devteam/src/api.mjs), when that piece is installed: /projects/… with its own tokens.
-export function createHttpHandler({ hub, store, token, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null }) {
+export function createHttpHandler({ hub, store, token, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null }) {
   const app = appDir ? releaseRoutes(appDir) : null
   return async (req, res) => {
     const url = new URL(req.url, 'http://x')
@@ -76,6 +76,7 @@ export function createHttpHandler({ hub, store, token, appDir = null, sessions =
       }
       if (url.pathname === '/sessions' && req.method === 'GET' && sessions) return json(res, 200, sessions())
       // Claude usage per account (src/usage.mjs); available:false when the hub has no source
+      if (url.pathname === '/crashes' && req.method === 'GET') return json(res, 200, { crashes: crashes ? crashes.list() : [] })
       if (url.pathname === '/usage' && req.method === 'GET') return json(res, 200, usage ? await usage.ask() : { type: 'usage', available: false })
       if (url.pathname === '/notify' && req.method === 'POST') {
         const b = await readJson(req)
@@ -88,8 +89,8 @@ export function createHttpHandler({ hub, store, token, appDir = null, sessions =
   }
 }
 
-export async function startHttp({ hub, store, token, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, log = () => {} }) {
-  const handler = createHttpHandler({ hub, store, token, appDir, sessions, uploadsDir, requestsApi, usage })
+export async function startHttp({ hub, store, token, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, log = () => {} }) {
+  const handler = createHttpHandler({ hub, store, token, appDir, sessions, uploadsDir, requestsApi, usage, crashes })
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
   const servers = []
   for (const host of hosts) {
