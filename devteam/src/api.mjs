@@ -14,11 +14,13 @@
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
 //
-// The projects (S1c, for the Goblinworks MCP):
-//   GET  /projects                    the projects this token may act on, and who it is: { you, projects: [{ name, board }] }
+// The projects (S1c, for the Goblinworks MCP; S1d, for the app's Questions page):
+//   GET  /projects                    the projects this token may act on, each with whether it keeps a questions board
+//                                     here, and who it is: { you, projects: [{ name, board }] }
 //                                     owner, filer, runner (a session: no)
 //
-// The questions board (S1b; the register is read from the project's main, answers kept until recorded in the docs):
+// The questions board (S1b; the register is read from the project's main, answers kept until recorded in the docs;
+// each answer says whether it is `yours`, the caller's to take back):
 //   GET  /questions                   open and parked, each with its answers     owner, filer, runner
 //   GET  /questions/<Q n>             one (a closed one too)                     owner, filer, runner
 //   POST /questions/<Q n>/answers     {stance?, words, via?}                     owner (teammates: not decided — OPEN-QUESTIONS)
@@ -234,7 +236,8 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     const step = async (fn) => { try { return await fn() } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e } }
     const view = await step(() => board.read())
     const rec = view.recorded
-    const shown = (x) => ({ id: x.id, question: x.question, stance: x.stance, words: x.words, byName: x.byName, via: x.via, at: x.at, recorded: x.recorded, ...(x.flag ? { flag: x.flag } : {}) })
+    const mine = who.role === 'owner' ? 'owner' : who.key
+    const shown = (x) => ({ id: x.id, question: x.question, stance: x.stance, words: x.words, byName: x.byName, via: x.via, at: x.at, recorded: x.recorded, yours: x.by === mine, ...(x.flag ? { flag: x.flag } : {}) })
     const answersOf = async (question = null) => (await step(() => board.answers.list({ recorded: rec, question }))).filter((x) => !x.takenBackAt).map(shown)
     const find = (id) => view.questions.find((q) => q.id === id) ?? (view.closed.some((q) => q.id === id) ? { ...view.closed.find((q) => q.id === id), state: 'closed' } : null)
     if (route === 'board') {
@@ -259,7 +262,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       const list = await step(() => board.answers.list({ recorded: rec, unrecorded }))
       return [200, { answers: list.map(shown), ...(unrecorded ? { prompt: list.length ? recordsPrompt({ project, board: view, answers: list }) : null } : {}) }]
     }
-    const back = await step(() => board.answers.takeBack(b, who.role === 'owner' ? 'owner' : who.key, rec))
+    const back = await step(() => board.answers.takeBack(b, mine, rec))
     return [200, { answer: shown({ ...back, recorded: false }) }]
   }
 
