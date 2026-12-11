@@ -14,18 +14,15 @@ play/pause button works the same way: the glasses are just the phone's headset.
 | The mic: beep, the glasses' call-style mic link only while you speak, always closed by a 20 s timer | `Mic.kt` |
 | The voice: chime, then text-to-speech as media audio; other audio ducks | `Speaker.kt` |
 | Tones that mix over the voice: link lost / back, the soft tick while a session works in a call | `Tones.kt`, `core/Chime.kt` |
-| The light connection: one WebSocket, a ping a minute, back-off 2 s → 5 min, retry at once when the network returns | `Connection.kt`, `core/Backoff.kt` |
+| The light connection: one WebSocket, a ping every 15 s, back-off 2 s → 5 min (in a call: every 0.5 s for 20 s), retry at once when the network returns | `Connection.kt`, `core/Backoff.kt`, `core/Liveness.kt` |
 | The backup: every 15 minutes, if the connection is down, fetch Claude's messages and notify | `CatchUpWorker.kt` |
 | Server address and token checks (plain `ws://` only to Tailscale/private addresses) | `core/Pairing.kt` |
 | Wire protocol | `core/Protocol.kt` (server side: `../server/src/protocol.mjs`) |
-| The chat's thread: Claude's record of the conversation, then the hub's messages it doesn't hold yet, matched by id; day dividers and times | `core/Chat.kt` |
+| The chat's thread: the hub's chat list as it is, changed items set in place; day dividers and times | `core/Chat.kt` |
 | What was seen and notified, shared by the service and the backup check, reset when the hub's message log is new | `core/Seen.kt` |
 
-**The chat** (2026-12-11). Each answer and each message of yours shows once: the hub's copy is matched with the
-record by id (your message id; the transcript row or `reply` call an answer came from), falling back to "the answer's
-text is part of a recent Claude item" only for an answer without an id. What the record doesn't have yet goes in its
-place by time. Your message stays on screen until the record has it, unless it is over 10 minutes older than the
-record's latest item (then it never arrived and is dropped); two "yes" in a row are two messages. Scrolled up to read, new messages don't pull you down: a "New messages ↓" button appears instead.
+**The chat** (2026-12-11). The hub keeps one list per session, each item under a stable id (see *Using the chat*);
+the app shows it as it is. Scrolled up to read, new messages don't pull you down: a "New messages ↓" button appears instead.
 Long-press a message to select and copy it; each day starts with a divider, and each message shows its time. An
 answer is notified once, even if the backup check saw it first.
 
@@ -54,6 +51,22 @@ the session's window only if it still shows that prompt; if it was answered at t
 and the card goes. A question with several parts can't be answered from here: the card offers the chat and *Open in
 Claude*. Code: `core/Prompts.kt`, `PromptCard` in `MainActivity.kt`, `Notifications.prompt`.
 
+## Round 3 (0.21.0, 2026-12-11)
+
+A critic's list after call mode, quiet, prompts and the chat list were combined (DECISIONS 56; details in
+`docs/RUN-2026-12-09.md`):
+
+- **A prompt is never answered by voice.** While the session waits on a prompt, nothing listens over Claude and the
+  working ticks stop; words you say then wait on the hub until the prompt is answered by its buttons.
+- **A hub restart mid-call keeps the call**: the app retries every half second for 20 s, words said meanwhile are sent
+  when it is back, and the hub's *ready* says the turn is still on when Claude Code is busy.
+- **Ending a call** no longer flashes quiet on and off; **starting a call while quiet** leaves quiet (what waited plays
+  first). The **mic button** on screen in a call cancels only that turn; the **phone button** ends the call.
+- **Settings**: one switch, *Interrupt by talking*, which also holds the glasses' call link for the call (off: the
+  link is opened each turn); a *Quiet* card with *Tick for waiting answers*; the battery test appears on a long press
+  of the version line. "Call" everywhere: the button, the line above the chat box, Settings, and the spoken
+  *Call started* / *Call ended*.
+
 ## Using the chat
 
 App 0.19.0 (2026-12-11, under DECISIONS 56), with a hub that keeps the chat list (`voice/server/src/chat.mjs`):
@@ -64,10 +77,11 @@ App 0.19.0 (2026-12-11, under DECISIONS 56), with a hub that keeps the chat list
   conversation's start (no 16 MB limit, no item lost where two share a time).
 - **Tool activity is one folded line per turn**: *Ran 6 commands, edited 2 files*. Tap it for the list of tools.
 - **Search**: the magnifier in the chat's top bar searches every session's chat as you type (all your words, any
-  order), newest first. Tap a result: its session opens, the chat loads down to the item, scrolls to it and lights it.
+  order), newest first. Tap a result: the chat loads down to the item, scrolls to it and lights it. A result in
+  another session opens that chat for reading only (0.21.0): a *Viewing demo · Switch* bar stands in for the chat box
+  and your voice stays with the session you were in; *Switch* moves it there, *Back* returns.
 - **Read up to here**: a *New* line above the first answer this phone hasn't seen at the bottom of the chat.
-- **An older hub** (no chat list): the chat works as before (the transcript's tail merged with the hub's messages);
-  the search button is hidden.
+- The hub and the app ship together (0.21.0): the older hub's merged chat is gone from the app.
 
 What changed on 2026-12-11 (branch `work/2026-12-11-ui-fixes`):
 
