@@ -76,8 +76,21 @@ its default:
 
 **Creating a repository** is a session's to do (DECISIONS 54). A session may connect a new, empty remote (no branches, no
 tags) and push its first `main` there, with a plain `git push <remote> <branch>:main`: no force, nothing else in the
-command, the remote's one address asked whether it is empty. The pinned rules stay as a floor: the remote's rules are taken
+command, the remote's one address asked whether it is empty (a remote on this machine shows all its refs then, whatever
+its own `uploadpack.hideRefs` hides). The pinned rules stay as a floor: the remote's rules are taken
 only if they are the same or stricter. Adding a remote that already has a `main`, or one with looser rules, needs a person.
+Until `origin`'s `main` is fetched, every push waits (to `origin` by any name or address, and to any other remote), except
+that first push to a new, empty repository. So push `main` first: if a work branch goes first, the repository has
+branches but no `main`, and pushing `main` there is a person's, from a terminal (then `git fetch origin && git remote
+set-head origin -a`).
+
+**How the guard reads a push.** It reads a push's options as git does: any unique start of a long option (`--rep` is
+`--repo`), a value option's value as git takes it (`-uo x`, `--push-opt x`), and the last of `--dry-run`/`--no-dry-run`
+or `--tags`/`--no-tags`. An option git would refuse (unknown, ambiguous or missing its value) is refused. A push without
+`src:dst` is refused when git's config could send it elsewhere: `remote.<name>.push` or `.mirror`, or `push.default`
+upstream, tracking or matching, set in the config files or in the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`
+…), or given by the command itself (`git -c`, `--config-env`, `GIT_CONFIG_*=`, `HOME=`, or a `git config` change beside
+the push). Name the destination (`git push origin HEAD:work/<topic>`) and make a config change in a command of its own.
 Like the rest of the guard it stops careless sessions, not determined ones: a session runs as the same user and could
 change the machine's git setup by routes the guard does not see.
 

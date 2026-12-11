@@ -291,8 +291,87 @@ const phraseTest = p => {
   return t => r.test(t)
 }
 
-// git push's options that take the next word as their value.
-const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec'])
+// git push's options, as `git push -h` lists them (git 2.43): [name, its value ('req': the next word or =…; 'opt': only
+// =…), the option it is another name for, not negatable]. Every long option also has a --no- form, unless marked.
+const PUSH_OPTS = [['verbose'], ['quiet'], ['repo', 'req'], ['all'], ['branches', null, 'all'], ['mirror'], ['delete'], ['tags'],
+  ['dry-run'], ['porcelain'], ['force'], ['force-with-lease', 'opt'], ['force-if-includes'], ['recurse-submodules', 'req'], ['thin'],
+  ['receive-pack', 'req'], ['exec', 'req'], ['set-upstream'], ['progress'], ['prune'], ['no-verify'], ['follow-tags'], ['signed', 'opt'],
+  ['atomic'], ['push-option', 'req'], ['ipv4', null, null, true], ['ipv6', null, null, true]]
+const PUSH_SHORT = { v: 'verbose', q: 'quiet', d: 'delete', n: 'dry-run', f: 'force', u: 'set-upstream', o: 'push-option', 4: 'ipv4', 6: 'ipv6' }
+// each spelling a long option has: --name, --no-name, and for "no-verify" also --verify (negated)
+const PUSH_FORMS = PUSH_OPTS.flatMap(([name, value, alias, noneg]) => {
+  const opt = { name: alias ?? name, value }
+  return [{ form: name, opt, neg: false }, ...(noneg ? [] : [{ form: `no-${name}`, opt, neg: true }]),
+    ...(name.startsWith('no-') ? [{ form: name.slice(3), opt, neg: true }] : [])]
+})
+
+/**
+ * A push's arguments read the way git's parse-options reads them: a long option may be any unique start of its name
+ * (--rep is --repo, --no-dr is --no-dry-run); a value option takes `=value` or the next word (-o's value may follow it
+ * in the cluster: -ox, -uo x); `--` ends the options. Returns { pos, opts: [{ name, neg, value }] }, or { error } for
+ * what git itself would refuse (an unknown or ambiguous option, a value missing or not allowed): nothing is pushed then.
+ */
+export function parsePush(args) {
+  const pos = [], opts = []
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k]
+    if (a === '--' || a === '--end-of-options') { pos.push(...args.slice(k + 1)); break }
+    if (a === '--help') return { pos, opts, help: true }                             // git shows the help and stops
+    if (!a.startsWith('-') || a === '-') { pos.push(a); continue }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('='), name = eq < 0 ? a.slice(2) : a.slice(2, eq), given = eq < 0 ? undefined : a.slice(eq + 1)
+      const exact = PUSH_FORMS.find(f => f.form === name)
+      const near = exact ? [exact] : PUSH_FORMS.filter(f => f.form.startsWith(name))
+      const one = [...new Map(near.map(f => [`${f.opt.name}/${f.neg}`, f])).values()]
+      if (!name || one.length !== 1) return { error: a }                       // unknown, or ambiguous: git refuses it
+      const { opt, neg } = one[0]
+      let value
+      if (given !== undefined && (neg || !opt.value)) return { error: a }      // "takes no value"
+      if (!neg && opt.value === 'req') { value = given ?? args[++k]; if (value === undefined) return { error: a } }
+      else value = given
+      opts.push({ name: opt.name, neg, value })
+      continue
+    }
+    for (let j = 1; j < a.length; j++) {                                       // a cluster of short options: -nu, -uo x, -ox
+      const name = PUSH_SHORT[a[j]]
+      if (!name) return { error: a }
+      if (name === 'push-option') {
+        const value = j + 1 < a.length ? a.slice(j + 1) : args[++k]
+        if (value === undefined) return { error: a }
+        opts.push({ name, neg: false, value }); break
+      }
+      opts.push({ name, neg: false })
+    }
+  }
+  return { pos, opts }
+}
+/** Whether a push option is on when the push runs: the last of its spellings decides (--dry-run --no-dry-run: off). */
+const lastSays = (opts, name) => { const o = opts.findLast(x => x.name === name); return !!o && !o.neg }
+
+// Settings that can decide where a push goes, or bring in settings that do (include): a push without src:dst is not
+// judged by its text when a command sets them.
+const PUSH_SETTING = /^(push|remote|branch|include|includeif)\./i
+/** Whether a command gives git settings for its push that the guard's look at the config files does not see: git -c or
+ *  --config-env before `push`, git's config in the environment (GIT_CONFIG_*, or HOME/XDG_CONFIG_HOME moved), or a
+ *  git config (or `git remote add --mirror`) write in the same command, or a redirect into a config file. */
+function oneOffSettings(command, parsed, w, i) {
+  const opts = w.slice(1, i)
+  for (let k = 0; k < opts.length; k++) {
+    const v = opts[k] === '-c' || opts[k] === '--config-env' ? opts[++k] : opts[k].startsWith('--config-env=') ? opts[k].slice(13) : null
+    if (v != null && (PUSH_SETTING.test(v) || /[$`]/.test(v.split('=')[0]))) return true
+  }
+  if (/(?:^|[\s;&|(`'"])(?:GIT_CONFIG\w*|HOME|XDG_CONFIG_HOME)=/.test(command) || /\b(?:export|declare|typeset)\b[^\n;&|]*\bGIT_CONFIG/.test(command)) return true
+  if (redirectTargets(command).some(t => /(^|\/)(config|\.gitconfig|config\.worktree)$/.test(t))) return true
+  return parsed.some(x => {
+    const g = gitSub(x); if (g <= 0) return false
+    const args = x.slice(g + 1)
+    if (x[g] === 'remote') return args[0] === 'add' && args.some(a => a.startsWith('--mirror'))
+    if (x[g] !== 'config') return false
+    const reads = args.some(a => ['--get', '--get-all', '--get-regexp', '-l', '--list', '--show-origin', 'get', 'list'].includes(a))
+    return !reads && args.some(a => PUSH_SETTING.test(a) || a === '-e' || a === '--edit' || a === 'edit')
+  })
+}
+
 // gh's global options that take a value, before the command.
 const GH_VALUE_OPTS = new Set(['-R', '--repo', '--hostname'])
 const GH_BODY_FILE = new Set(['-F', '--body-file'])
@@ -357,7 +436,8 @@ function movesRulesRef(sub, args, isProtected, localRules) {
   if (sub === 'fetch' || sub === 'pull' || sub === 'push') {
     const refmap = optValue('--refmap')
     if (refmap && specHits(refmap)) return say('fetch mapping (--refmap) into a rules ref')
-    const posArgs = args.filter((a, k) => !a.startsWith('-') && args[k - 1] !== '--refmap')
+    const posArgs = sub === 'push' && !parsePush(args).error ? parsePush(args).pos                  // option values are not the remote
+      : args.filter((a, k) => !a.startsWith('-') && args[k - 1] !== '--refmap')
     const [remote, ...specs] = posArgs
     for (const spec of specs) {
       const s = spec.replace(/^\+/, ''); const k = s.lastIndexOf(':')
@@ -388,7 +468,7 @@ function movesRulesRef(sub, args, isProtected, localRules) {
 }
 
 export const MAX_COMMAND = 200_000
-export function commandProblem(command, branch, cfg, { readFile = null, remoteIsEmpty = null, pushMapped = null, unverifiedRemote = null } = {}) {
+export function commandProblem(command, branch, cfg, { readFile = null, remoteIsEmpty = null, pushMapped = null, unverifiedRemote = null, unverifiedNoMain = false } = {}) {
   if (String(command).length > MAX_COMMAND) return `This command is too long for the guard to check (over ${MAX_COMMAND} characters): put it in a script file, or split it.`
   let parsed
   try { parsed = words(command) } catch (e) {
@@ -400,20 +480,24 @@ export function commandProblem(command, branch, cfg, { readFile = null, remoteIs
   const refuse = b => `A session never pushes to ${b}: push your own branch and open a pull request with \`gh pr create\`; the merge queue merges it.`
   const phrases = (cfg.ownerPhrases || []).map(p => ({ p, test: phraseTest(p) }))
   for (const w of parsed) {
-    if (w.some((a, n) => a === '--help' && n > 0 && !w[n - 1].startsWith('-'))) continue   // help changes nothing (not another option's value)
     const i = gitSub(w)
+    const isPush = i > 0 && w[i] === 'push'                                        // its --help: read with its options, below
+    if (!isPush && w.some((a, n) => a === '--help' && n > 0 && !w[n - 1].startsWith('-'))) continue   // help changes nothing (not another option's value)
     // with a remote (the rules from origin), local branches are not the rules; unknown: as if no remote (strictest)
     const localRules = !(typeof cfg.source === 'string' && /^origin\//.test(cfg.source))
     if (i > 0) { const moved = movesRulesRef(w[i], w.slice(i + 1), isProtected, localRules); if (moved) return moved }
-    if (i > 0 && w[i] === 'push' && prot.length) {
+    if (i > 0 && w[i] === 'push' && (prot.length || unverifiedRemote)) {
       const rest = w.slice(i + 1)
-      if (rest.some((a, k) => (a === '--dry-run' || a === '-n') && !PUSH_VALUE_OPTS.has(rest[k - 1] ?? ''))) continue   // changes nothing
-      // git takes any unique start of a long option (--mirr, --al): those that push every branch are refused however written
-      const longOpt = a => a.startsWith('--') && a.length > 3 ? a.split('=')[0] : null
-      if (rest.some(a => { const o = longOpt(a); return o && ['--all', '--mirror', '--branches'].some(x => x.startsWith(o)) })) return refuse((cfg.protectedBranches).join(' or '))
-      const pos = rest.filter((a, k) => !a.startsWith('-') && !PUSH_VALUE_OPTS.has(rest[k - 1] ?? ''))
+      // the options as git reads them (R7): unique starts of long options, values taken as git takes them
+      const parsedPush = parsePush(rest)
+      if (parsedPush.error) return `The guard reads a push's options as git does and cannot read \`${parsedPush.error}\` (unknown, ambiguous, or its value missing or not allowed; git would refuse it too): write the options out in full.`
+      const { opts } = parsedPush
+      if (parsedPush.help || lastSays(opts, 'dry-run')) continue                                          // changes nothing
+      // those that push every branch are refused however written (--mirr, --al, --b, -c remote.<name>.mirror below)
+      if (opts.some(o => ['all', 'mirror'].includes(o.name) && !o.neg)) return refuse((cfg.protectedBranches).join(' or ') || 'a protected branch')
+      const pos = parsedPush.pos
       const specs = pos.slice(1)                                                       // after the remote
-      const tagsOnly = rest.includes('--tags') && specs.length === 0
+      const tagsOnly = lastSays(opts, 'tags') && specs.length === 0
       const anyProtected = cfg.protectedBranches[0]
       const dest = s => {
         let d = s.replace(/^\+/, ''); const mapped = d.includes(':'); if (mapped) d = d.slice(d.lastIndexOf(':') + 1)
@@ -425,13 +509,19 @@ export function commandProblem(command, branch, cfg, { readFile = null, remoteIs
       if (isProtected(branch) && specs.some(sp => /[$`]/.test(sp.includes(':') ? sp.slice(sp.lastIndexOf(':') + 1) : sp)))
         return `This push's destination is known only when it runs, so it cannot be checked, and you are on ${branch}: name your own branch, e.g. \`git push -u origin HEAD:work/<topic>\`.`
       // the config may send a push elsewhere than its spec says (remote.<name>.push, push.default upstream): only a spec
-      // that names its destination (src:dst) is judged by its text then
-      if (!tagsOnly && (specs.length === 0 || specs.some(sp => !sp.includes(':'))) && pushMapped?.())
-        return 'This project\'s git config decides where a push goes (remote.<name>.push or .mirror, or push.default upstream, tracking or matching), so the guard cannot tell from the command: name the destination, e.g. `git push origin HEAD:work/<topic>`.'
+      // that names its destination (src:dst) is judged by its text then. Settings the command gives itself (git -c,
+      // GIT_CONFIG_*, a git config write beside the push) are not in the files the hook reads: the same (R7).
+      if (!tagsOnly && (specs.length === 0 || specs.some(sp => !sp.includes(':')))) {
+        if (oneOffSettings(command, parsed, w, i))
+          return 'This command gives git settings of its own (git -c, --config-env, GIT_CONFIG_…, HOME, or a `git config` change beside the push) that could decide where the push goes, and the guard cannot read them: name the destination, e.g. `git push origin HEAD:work/<topic>`, and make any git config change in a command of its own.'
+        if (pushMapped?.())
+          return 'This project\'s git config decides where a push goes (remote.<name>.push or .mirror, or push.default upstream, tracking or matching), so the guard cannot tell from the command: name the destination, e.g. `git push origin HEAD:work/<topic>`.'
+      }
       const hit = specs.length === 0 ? (tagsOnly ? null : isProtected(branch) ? branch : null) : specs.map(dest).find(isProtected) ?? null
-      // a remote added since the rules were pinned whose main is not fetched here (DECISIONS 54): pushes to it only as the
-      // first push to a new, empty repository; anything else waits until its main is fetched
-      const toUnverified = unverifiedRemote && (pos[0] ?? 'origin') === unverifiedRemote
+      // origin added since the rules were pinned, its main not fetched here (DECISIONS 54): the rules it holds are not
+      // known, and a push can reach it by another name or by its address, so every push waits (R7) — but the first push
+      // to a new, empty repository, which overwrites nothing
+      const held = !!unverifiedRemote
       // DECISIONS 54: the first push to a new, empty repository (no branches, no tags) overwrites nothing. Only a plain,
       // single `git push <remote> <spec>…` qualifies: no other command beside it (cd, a second push), no git options or
       // settings before `push`, no force of any kind, a configured remote by name; the hook asks that remote's one
@@ -441,9 +531,15 @@ export function commandProblem(command, branch, cfg, { readFile = null, remoteIs
         && rest.every(a => !a.startsWith('-') || ['-u', '--set-upstream', '-q', '--quiet', '-v', '--verbose', '--no-verify'].includes(a))   // these options only
         && !specs.some(sp => sp.startsWith('+') || sp.startsWith(':'))
         && !rest.some(a => a.startsWith('--recurse-submodules'))
-      const firstPush = () => plain && remoteIsEmpty?.(pos[0])
-      if (toUnverified && !firstPush()) return `${unverifiedRemote}'s main is not fetched here, so the guard does not know its rules yet: only a first push to it while it is a new, empty repository goes through. Fetch it first: \`git fetch ${unverifiedRemote} && git remote set-head ${unverifiedRemote} -a\`.`
-      if (hit && !toUnverified && !firstPush()) return refuse(hit)
+      let empty
+      const firstPush = () => (empty ??= !!(plain && remoteIsEmpty?.(pos[0])))
+      if (held && !firstPush()) {
+        const fetch = `\`git fetch ${unverifiedRemote} && git remote set-head ${unverifiedRemote} -a\``
+        return `${unverifiedRemote}'s main is not fetched here, so the guard does not know its rules yet: until it is, every push waits but a first push to a new, empty repository. ` + (unverifiedNoMain
+          ? `${unverifiedRemote} has branches but no main (a branch was pushed to it before main), so there are no rules to fetch, and pushing main to a repository that already has branches is a person's (DECISIONS 54): ask a person to push main from a terminal (\`git push ${unverifiedRemote} main\`), then run ${fetch}.`
+          : `Fetch it first: ${fetch}. If ${unverifiedRemote} turns out to have branches but no main, a person pushes main to it from a terminal.`)
+      }
+      if (hit && !firstPush()) return refuse(hit)
     }
     if (w[0] === 'gh') {
       let k = 1

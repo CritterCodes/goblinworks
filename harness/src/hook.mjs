@@ -84,11 +84,16 @@ export function decide(input) {
       if (existsSync(join(repo.root ?? cwd, '.gitmodules'))) return false
       const url = urls[0].slice(urls[0].indexOf(' ') + 1)
       if (!url || url.startsWith('-') || /^ext::/i.test(url)) return false
-      const out = execFileSync('git', ['-c', 'protocol.ext.allow=never', 'ls-remote', '--upload-pack=git-upload-pack', '--heads', '--tags', '--', url], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: left(), stdio: ['ignore', 'pipe', 'ignore'], env })
+      // a remote on this machine reads its own config when asked, and its uploadpack.hideRefs could hide a main it has
+      // (R7): its upload-pack runs with every ref shown (the last setting read wins); one over ssh or https is asked plainly
+      const local = /^file:\/\//i.test(url) || (!/^[A-Za-z][\w+.-]*:\/\//.test(url) && !/^[^/]*:/.test(url))
+      const show = ['transfer', 'uploadpack'].flatMap(s => ['!refs', '!^refs'].map(v => `-c ${s}.hideRefs=${v}`)).join(' ')
+      const uploadPack = local ? `git ${show} upload-pack` : 'git-upload-pack'
+      const out = execFileSync('git', ['-c', 'protocol.ext.allow=never', 'ls-remote', `--upload-pack=${uploadPack}`, '--heads', '--tags', '--', url], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: left(), stdio: ['ignore', 'pipe', 'ignore'], env })
       return out.trim() === ''
     } catch { return false }
   }
-  let unverifiedRemote = null
+  let unverifiedRemote = null, unverifiedNoMain = false
   if (repo) {
     const local = LOCAL_SOURCE.test(cfg.source)
     let problem = null
@@ -105,7 +110,11 @@ export function decide(input) {
         const sameOrStricter = c => (c.blob ?? 'none') === was || tighterThanPinned(was, c, repo.gitDir, deadline)
         if (/^defaults \(origin's main is not fetched/.test(cfg.source)) {
           const own = loadConfig(cwd, { deadline, repo, localOnly: true })
-          if (sameOrStricter(own)) { cfg = own; unverifiedRemote = 'origin' }     // pushes to it: only a first push to an empty one
+          if (sameOrStricter(own)) {                                       // pushes: only a first push to an empty repository
+            cfg = own; unverifiedRemote = 'origin'
+            // origin's refs here, none of them a main: it has branches and no main (R7: the refusal says what works then)
+            unverifiedNoMain = !!gitIn(repo.gitDir)(['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes/origin/'])
+          }
           else problem = `This project gained a remote, and its own main's rules loosened since a person last confirmed them on this machine.`
         } else if (!sameOrStricter(cfg))
           problem = `This project now takes the guard's rules from a remote (${cfg.source}), and they are looser than those pinned on this machine: a person confirms.`
@@ -114,14 +123,17 @@ export function decide(input) {
     if (problem) return refuse(`${problem} Until a person confirms at a terminal — \`node ${join(HARNESS, 'bin', 'confirm-rules.mjs')} ${repo.root ?? cwd}\` — or undoes the change, every command is refused (DECISIONS 39).`)
   }
   // a push whose destination the config decides (remote.<name>.push, push.default upstream/tracking): review 2 of DECISIONS 54
+  // git's config in the environment the session's commands inherit (GIT_CONFIG_COUNT/_KEY_n/_VALUE_n, _PARAMETERS,
+  // _GLOBAL …) counts too: the push reads it (R7)
   const pushMapped = () => {
     if (!repo) return false
+    const env = { ...cleanGitEnv(), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('GIT_CONFIG'))) }
     try {
-      const out = execFileSync('git', ['config', '--get-regexp', '^(remote\\..*\\.(push|mirror)|push\\.default)$'], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: cleanGitEnv() })
+      const out = execFileSync('git', ['config', '--get-regexp', '^(remote\\..*\\.(push|mirror)|push\\.default)$'], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env })
       return out.split('\n').some(l => /^remote\..*\.(push|mirror) /i.test(l) || /^push\.default (upstream|tracking|matching)$/i.test(l.trim()))
     } catch (e) { return e.status !== 1 }                                  // cannot tell: as if it were
   }
-  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote })
+  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain })
   if (problem) return refuse(problem)
   // DECISIONS 39: with no remote the rules come from the local main itself; a session committing a settings change
   // there would change its own guard's rules at once. Only a person does that.

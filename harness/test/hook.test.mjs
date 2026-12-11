@@ -591,3 +591,89 @@ test('decision 54, review 3: option clusters and abbreviations, matching and pat
   }
   assert.equal(run(bash(d, 'git push -u origin HEAD:work/y')).code, 0)
 })
+
+// R7, review 4 of decision 54: each bypass the review proved end to end (a protected branch on a remote moved)
+const bareRepo = () => { const b = mkdtempSync(join(tmpdir(), 'bare-')); git(b, 'init', '-q', '--bare', '-b', 'main'); return b }
+const withOrigin = (branch = 'work/x') => {
+  const o = bareRepo(), d = repo('main'); git(d, 'remote', 'add', 'origin', o); git(d, 'push', '-q', 'origin', 'main')
+  git(d, 'fetch', '-q', 'origin'); git(d, 'remote', 'set-head', 'origin', '-a')
+  if (branch !== 'main') git(d, 'checkout', '-qb', branch)
+  return d
+}
+
+test('R7: push options read as git reads them — --no-dry-run, abbreviated value options, --tags --no-tags, three-letter prefixes', () => {
+  const w = withOrigin('work/x'), m = withOrigin('main')
+  for (const [d, cmd] of [[w, 'git push --dry-run --no-dry-run origin main'], [w, 'git push -n --no-dry-run origin main'], [w, 'git push -n --no-dr origin main'],
+    [w, 'git push --rep --dry-run origin main'], [w, 'git push --repo=x --dry-run --no-dry-run origin main'], [w, 'git push --m origin'], [w, 'git push --b origin'],
+    [m, 'git push --rep main origin'], [m, 'git push --ex main origin'], [m, 'git push --rec check origin'], [m, 'git push --push-opt x origin'], [m, 'git push --rece x origin'],
+    [m, 'git push -o x origin'], [m, 'git push -qox origin'], [m, 'git push --tags --no-tags origin'], [m, 'git push --tag --no-t origin'],
+    [w, 'git push --re x origin HEAD:work/y'], [w, 'git push --a origin'], [w, 'git push --bogus origin HEAD:work/y'], [w, 'git push --dry-run=yes origin main'],
+    [w, 'git push origin -- main --help']])
+    assert.equal(run(bash(d, cmd)).code, 2, cmd)
+  // normal work still goes through
+  for (const [d, cmd] of [[w, 'git push -u origin work/x'], [w, 'git push origin HEAD:work/x'], [w, 'git push'], [w, 'git push --tags'], [w, 'git push origin --tags'],
+    [m, 'git push --no-tags --tags origin'], [w, 'git push --force-with-lease origin work/x'], [w, 'git push --force-with-lease=work/x origin HEAD:work/x'],
+    [w, 'git push -o ci.skip -u origin work/x'], [w, 'git push -q --no-verify -u origin HEAD:work/z'], [w, 'git push --set-up origin work/x'],
+    [w, 'git push --dry-run origin main'], [w, 'git push -nu origin main'], [w, 'git push --dry origin main'], [w, 'git push --no-dry-run --dry-run origin main'],
+    [w, 'git push --rep origin -n main'], [w, 'git push origin HEAD:main --help'], [w, 'git fetch origin'], [w, 'git status']])
+    assert.equal(run(bash(d, cmd)).code, 0, cmd)
+})
+
+test('R7: settings a command gives its push (git -c, GIT_CONFIG_*, a git config write beside it) make it name its destination', () => {
+  const d = withOrigin('work/x')
+  for (const cmd of ['git -c push.default=matching push origin', 'git -c remote.origin.mirror=true push origin', 'git -c remote.origin.push=refs/heads/main:refs/heads/main push origin',
+    'git -c remote.origin.push=+refs/heads/work/x:refs/heads/main push origin work/x', 'git --config-env=push.default=PD push origin', 'git --config-env push.default=PD push origin',
+    'git -c include.path=/x push origin work/x', 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=matching git push origin',
+    'GIT_CONFIG_PARAMETERS="\'remote.origin.mirror\'=\'true\'" git push origin', 'export GIT_CONFIG_GLOBAL=/tmp/x; git push origin', 'env HOME=/tmp/x git push origin',
+    'git config push.default matching && git push origin', 'git config remote.origin.push refs/heads/main:refs/heads/main && git push origin',
+    'git config remote.origin.mirror true; git push origin', 'git config set push.default matching && git push -u origin work/x', 'git remote add --mirror=push m /x && git push m',
+    'printf "[push]\\n\\tdefault = matching\\n" >> .git/config && git push origin'])
+    assert.equal(run(bash(d, cmd)).code, 2, cmd)
+  for (const cmd of ['git -c push.default=matching push origin HEAD:work/y', 'git -c user.name=x push -u origin work/x', 'git config user.name x && git push -u origin work/x',
+    'git -c remote.origin.mirror=true push origin --tags', 'git config --get push.default; git push -u origin work/x'])
+    assert.equal(run(bash(d, cmd)).code, 0, cmd)
+  // git's config in the environment the session runs in is read too
+  const env = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'push.default', GIT_CONFIG_VALUE_0: 'matching' }
+  assert.equal(run(bash(d, 'git push origin'), env).code, 2)
+  assert.equal(run(bash(d, 'git push origin HEAD:work/y'), env).code, 0)
+})
+
+test('R7: while origin is unfetched every push waits — by its address or another name too — but a first push to an empty repository', () => {
+  const src = repo('main', '{"protectedBranches":["main","release"]}'); git(src, 'branch', 'release')
+  const o = bareRepo(); git(src, 'push', '-q', o, 'main', 'release')
+  const d = repo('work/x'); assert.equal(run(bash(d, 'git status')).code, 0)
+  git(d, 'remote', 'add', 'origin', o); git(d, 'remote', 'add', 'o2', o)
+  const e = bareRepo(); git(d, 'remote', 'add', 'e', e)
+  for (const cmd of ['git push origin HEAD:release', `git push ${o} HEAD:release`, `git push file://${o} HEAD:release`, 'git push o2 HEAD:release',
+    'git push -n --no-dry-run origin HEAD:release', 'git push -u o2 work/x', 'git push e HEAD:work/x && git push e main']) {
+    const r = run(bash(d, cmd)); assert.equal(r.code, 2, cmd); assert.match(r.err, /not fetched here/, cmd)
+  }
+  assert.match(run(bash(d, 'git push o2 HEAD:release')).err, /Fetch it first: `git fetch origin && git remote set-head origin -a`/)
+  for (const cmd of ['git push -n o2 HEAD:release', 'git push e main', 'git fetch origin', 'git status']) assert.equal(run(bash(d, cmd)).code, 0, cmd)
+})
+
+test('R7: a work branch pushed first to a new, empty origin: the refusal names a step that works there', () => {
+  const d = repo('work/x'); assert.equal(run(bash(d, 'git status')).code, 0)
+  const o = bareRepo(); git(d, 'remote', 'add', 'origin', o)
+  assert.equal(run(bash(d, 'git push -u origin work/x')).code, 0)                        // a first push to an empty repository
+  git(d, 'push', '-q', '-u', 'origin', 'work/x'); git(d, 'fetch', '-q', 'origin')
+  assert.throws(() => git(d, 'remote', 'set-head', 'origin', '-a'))                      // origin's HEAD is a main it does not have
+  const r = run(bash(d, 'git push origin HEAD:work/y'))
+  assert.equal(r.code, 2); assert.match(r.err, /no main/); assert.match(r.err, /a person to push main from a terminal \(`git push origin main`\)/)
+  git(d, 'push', '-q', 'origin', 'main')                                                  // the person's step
+  git(d, 'fetch', '-q', 'origin'); git(d, 'remote', 'set-head', 'origin', '-a')
+  assert.equal(run(bash(d, 'git status')).code, 0)
+  assert.equal(run(bash(d, 'git push origin HEAD:work/y')).code, 0, 'the step worked')
+  assert.equal(run(bash(d, 'git push origin HEAD:main')).code, 2)
+})
+
+test('R7: a local remote\'s own uploadpack.hideRefs does not make it look empty', () => {
+  for (const [k, v] of [['uploadpack.hideRefs', 'refs/heads'], ['transfer.hideRefs', '^refs/heads'], ['uploadpack.hideRefs', 'refs']]) {
+    const o = bareRepo(), seed = repo('main'); git(seed, 'push', '-q', o, 'main'); git(o, 'config', k, v)
+    const d = repo('main'); assert.equal(run(bash(d, 'git status')).code, 0)
+    git(d, 'remote', 'add', 'origin', o)
+    assert.equal(run(bash(d, 'git push origin main')).code, 2, `${k}=${v}`)
+    git(d, 'remote', 'add', 'f', `file://${o}`)
+    assert.equal(run(bash(d, 'git push f main')).code, 2, `${k}=${v} (file://)`)
+  }
+})
