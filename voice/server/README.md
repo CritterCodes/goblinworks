@@ -89,6 +89,17 @@ account: if another is signed in, the launcher switches to the home account, wai
 and switches back (`bin/home-account.mjs`, log in `~/.local/state/goblinworks-voice/home-account.log`). The other
 accounts then only lend usage. With one account, leave it empty.
 
+**Usage on the dashboard** (optional, 2026-12-11, `src/usage.mjs`): with Claude Swap on this machine (`claude-swap` or
+`cswap` on PATH or in `~/.local/bin`), or `GOBLIN_USAGE_CMD` naming a command that prints the same JSON as
+`claude-swap list --json`, the hub reads every account's usage every 5 minutes (and when a phone asks, at most once a
+minute; run without a shell, 30 s timeout) and the app's Dashboard shows a "Claude usage" card: per account its 5-hour
+and weekly use with their resets, the weekly pace (when it would run out at this rate), per-model limits, and
+**today**. Claude has no daily limit, so today is derived: the rise in the weekly percentage since local midnight
+(after a weekly reset, counted from the reset), from readings kept in `usage.json` in the state folder (a week of days,
+for the 7-day row). Phones see each account's alias, or its email before the @, never the email or organization.
+Without a source the card is hidden and nothing is logged. Frames: `usage` (on hello and on change), `usage?` to ask;
+`GET /usage` with the token.
+
 ## Speak to the phone from a script
 
 ```sh

@@ -20,6 +20,7 @@ import { historyPage, transcriptPath } from './history.mjs'
 import { ChatLog } from './chat.mjs'
 import { chatAdapterFromEnv } from './chat-mongo.mjs'
 import { liveSession, linkChecker } from './rclink.mjs'
+import { UsageMonitor, usageCommand } from './usage.mjs'
 import { homedir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -116,11 +117,18 @@ async function history(name, { before = null, beforeSeq = null, fromSeq = null, 
   catch (e) { log(`chat ${name}: ${e.message}; read from the transcript`); return historyPage(conversationFile(name), { before, limit, imageUrl }) }
 }
 
+// Claude usage per account for the dashboard (src/usage.mjs, 2026-12-11): optional, on when Claude Swap is here or
+// GOBLIN_USAGE_CMD names a command; its readings beside outbox.json.
+const usage = new UsageMonitor({
+  cmd: usageCommand(process.env.GOBLIN_USAGE_CMD === undefined && process.env.GOBLIN_CSWAP ? { ...process.env, GOBLIN_USAGE_CMD: `${process.env.GOBLIN_CSWAP} list --json` } : process.env),
+  file: join(config.stateDir, 'usage.json'), log, onChange: f => hub?.publishUsage(f),
+})
+
 // The project list, read off the event loop and kept 30 s (item 4, 2026-12-11).
 const projects = cachedProjects()
 
 hub = createHub({
-  store, registry, log, rcUrl, chat,
+  store, registry, log, rcUrl, chat, usage,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
   // say ids already handled, kept on disk: a phone re-sending one after a restart does not run it again (2026-12-11)
@@ -239,8 +247,10 @@ await startHttp({
   hub, store, token: config.token, hosts: config.hosts, port: config.port, appDir: config.appDir, uploadsDir, log,
   // the dev team's piece failing to start leaves the voice hub running without it, said in the log
   requestsApi: await requestsApi().catch(e => { log(`request API off: ${e.message}`); return null }),
-  sessions: () => ({ active: registry.active, sessions: registry.sessions }),
+  sessions: () => ({ active: registry.active, sessions: registry.sessions }), usage,
 })
+usage.start()
+if (usage.enabled) log(`usage: from ${usage.cmd.join(' ')}`)
 // Keep every session running: start them now, and every minute start any that stopped ("start" is a no-op for a
 // running one).
 const keepRunning = async () => { for (const s of [...registry.sessions]) await launcher('start', s, { quiet: true }) }

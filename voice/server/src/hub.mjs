@@ -43,7 +43,7 @@ export const FOLLOW_MS = 400
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
-  transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null }) {
+  transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -617,6 +617,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             for (const m of store.since(f.log && f.log !== store.logId ? 0 : f.since)) send(ws, asWire(m))
             send(ws, sessionsFrame())
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
+            // Claude usage (src/usage.mjs), when the hub has a source and a reading
+            if (usage?.enabled && usage.frame) send(ws, usage.frame)
             break
           // acked by id whatever it was (words, a command, typed), so the phone stops tracking it (review 1); words the
           // hub could not take are not acked: an error naming the id, and the phone keeps them (round 2, 2026-12-11)
@@ -665,6 +667,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             break
           }
           case 'projects': send(ws, { type: 'projects', list: (await control.projects?.()) ?? [] }); break
+          case 'usage?': send(ws, usage ? await usage.ask() : { type: 'usage', available: false }); break
           case 'project': send(ws, { type: 'project', ...(await control.project?.(f.dir)) ?? { dir: f.dir } }); break
           case 'conversations': send(ws, { type: 'conversations', dir: f.dir, list: control.conversations?.(f.dir) ?? [] }); break
           case 'history': {
@@ -747,7 +750,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   return {
     attachPhone, attachBridge, say, reply, pingPhones, checkStuck, stateOf, forgetSession, endTurn,
-    get active() { return registry.active }, notice, publishChat, setState, setActivity, switchTo, publishSessions, answerPrompt,
+    get active() { return registry.active }, notice, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,
     get state() { return stateOf(registry.active) },
     get clients() { return phones.size },
     get lastAnswered() { return lastAnswered },
