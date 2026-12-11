@@ -351,6 +351,13 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
       reading ("Viewing demo · Switch"), the voice staying put; while a prompt waits nothing listens over Claude, no
       ticks play, and his words wait on the hub until the buttons answer it. The "Bolin" name tag stays where
       DECISIONS 30 put it.
+    - **Answers shaped for the ear** (2026-12-11, app 0.21.1; Claude's choices): every spoken answer is shaped on the
+      hub, the one place all three sources meet (`voice/server/src/ear.mjs`): code and tables are "on your phone",
+      a path is the file and where it is, a URL its site, ids and hashes are left out, versions and abbreviations are
+      said in words, short lists as one sentence; an answer without its own speak (the Stop hook, a call's block) is
+      its first two sentences (three in a call), then "The rest is on your phone." The session instructions ask for
+      the outcome first in 1-2 plain sentences. Settings → Voice picks the phone's text-to-speech voice (best quality
+      first) and its speed (0.7× to 1.6×, default 1.0×); pitch stays the engine's.
 57. **Keep building the voice piece around the clock** (2026-12-11). The owner, by voice: *"I want to keep working
     tirelessly around the clock, generating new ideas, finding problems, etc. Don't stop for me. Just keep building.
     Run some … agents. Keep looking through those other two repositories [VisionClaude and VisionClaw] to see things

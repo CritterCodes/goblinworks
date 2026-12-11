@@ -47,6 +47,14 @@ The list is `~/.local/state/goblinworks-voice/sessions.json`; each session's sta
 Either way Claude answers with the `reply` tool: `speak` (one or two short sentences for the ears) and `text` (the full
 answer for the screen). Without `in_reply_to` it is Claude **speaking first** ("the build finished").
 
+**For the ear** (2026-12-11, `src/ear.mjs`): everything the hub sends to be spoken — a reply's `speak`, the Stop
+hook's answer, a block spoken as Claude writes it in a call — is shaped there; the phone shows `text` as written. Code
+blocks and tables become "The code is on your phone." / "The table is on your phone."; `voice/server/src/hub.mjs:287`
+becomes "hub.mjs in voice server"; a URL becomes its site ("GitHub"); commit hashes and ids are left out; "0.19.2"
+becomes "0 point 19 point 2", "e.g." "for example", "PR" "pull request"; a short list is one sentence ("a, b, and c"),
+a long one an item at a time; emoji and markdown marks go. Without its own `speak`, an answer is its first two
+sentences (three for a call's block, about 300 characters), then "The rest is on your phone."
+
 ## One session: the Claude app and the glasses together
 
 The voice session starts with Remote Control on (`remoteControlAtStartup`, set for this session only through

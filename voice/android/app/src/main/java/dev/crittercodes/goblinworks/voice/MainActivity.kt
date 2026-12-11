@@ -1600,6 +1600,7 @@ class MainActivity : ComponentActivity() {
                      else "Your glasses read the first sentence or two; the whole answer is in Chat.",
                     style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
             }
+            KCard("Voice") { VoiceSettings(settings) }   // its own file: VoiceSettings.kt
             KCard("Call") {
                 Text("Tap the phone icon at the top right of the chat, or say \"let's talk\": after each answer the mic opens again by itself, " +
                     "like a phone call. To end it: say \"goodbye\" or \"hang up\", tap your glasses while it listens, tap the phone icon or End call " +

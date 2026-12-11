@@ -105,6 +105,20 @@ class Speaker(
         })
     }
 
+    /** Settings → Voice (2026-12-11): his chosen voice and speed, read at each answer so a change applies at the next. */
+    private val prefs = Settings(context)
+    private var voiceSet: String? = null
+
+    private fun applyVoice() {
+        tts.setSpeechRate(prefs.speechRate)
+        val want = prefs.ttsVoice
+        if (want == voiceSet) return
+        voiceSet = want
+        val v = if (want.isEmpty()) null else runCatching { tts.voices?.firstOrNull { it.name == want } }.getOrNull()
+        // gone (uninstalled, another engine) or the default: the phone's own voice for its language
+        if (v == null || tts.setVoice(v) != TextToSpeech.SUCCESS) tts.language = Locale.getDefault()
+    }
+
     /**
      * The chime says whose words follow: the active session (one tone), another session (two short), the hub (a click).
      * `plain` (round 2, core/Liveness.kt ChimeRule): no chime and no wait — a block continuing the same turn, or
@@ -132,6 +146,7 @@ class Speaker(
         val go = Runnable {
             if (current != id) return@Runnable
             if (!ready) { finished(id); return@Runnable }
+            applyVoice()
             // Sentence by sentence, so a pause knows where it stopped (core/Playback.kt splits the same way).
             parts = dev.crittercodes.goblinworks.voice.core.Playback.split(text)
             partNow = 0

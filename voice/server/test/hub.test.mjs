@@ -58,7 +58,7 @@ test('say goes to the active session; its reply comes back tagged with the sessi
   const p = await phone(base)
   p.send(JSON.stringify({ type: 'say', id: 'p-1', text: 'run the tests' }))
   const r = await p.next(f => f.type === 'message' && f.from === 'claude')
-  assert.equal(r.session, 'demo'); assert.equal(r.speak, 'demo heard run the tests.'); assert.equal(r.replyTo, 'p-1')
+  assert.equal(r.session, 'demo'); assert.equal(r.speak, 'Demo heard run the tests.'); assert.equal(r.replyTo, 'p-1')
   assert.ok(p.frames.some(f => f.type === 'sessions' && f.list.find(s => s.name === 'demo')?.state === 'thinking'))
   await srv.close()
 })
@@ -102,7 +102,7 @@ test('words for a session whose bridge is down wait, and arrive when it connects
   p.send(JSON.stringify({ type: 'say', id: 'w', text: 'still there?' }))
   await pause(50)
   await bridge(base, 'demo')
-  assert.equal((await p.next(f => f.type === 'message' && f.from === 'claude')).speak, 'demo heard still there?.')
+  assert.equal((await p.next(f => f.type === 'message' && f.from === 'claude')).speak, 'Demo heard still there?')
   await srv.close()
 })
 
