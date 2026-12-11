@@ -7,6 +7,7 @@ import { withAttachments } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
 import { Outbox, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
+import { wire } from './chat.mjs'
 
 /** How long Claude Code must say a session is idle before a "thinking" the hub still shows is ended (item 3). */
 export const STUCK_MS = 15_000
@@ -26,7 +27,7 @@ export const FOLLOW_MS = 400
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
-  transcriptOf = () => null, followEveryMs = FOLLOW_MS }) {
+  transcriptOf = () => null, followEveryMs = FOLLOW_MS, chat = null }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
   const phones = new Set()
@@ -43,6 +44,14 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   const toPhones = obj => { for (const ws of phones) send(ws, obj) }
   const stateOf = name => states.get(name) || 'idle'
   const asWire = m => ({ type: 'message', ...m })
+
+  /**
+   * The chat list (src/chat.mjs, DECISIONS 56): what the hub says itself goes in at once, under the id the transcript's
+   * copy will carry. Its failure never stops a message.
+   */
+  const toChat = (name, item) => { if (chat && name) chat.add(name, item).catch(e => log(`chat ${name}: ${e.message}`)) }
+  /** Items added or changed in a session's list, to every phone. */
+  const publishChat = (session, items) => toPhones({ type: 'chat', session, items: items.map(i => wire(i)) })
 
   function sessionsFrame() {
     return {
@@ -119,6 +128,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       // `live`: said mid-turn, more may follow (the phone waits for the turn's end before it listens again)
       const m = store.append({ ...normalizeReply({ text: b.text }), session: name, live: true, ...(b.id ? { src: b.id } : {}) })
       recordAnswer(name, m)
+      if (b.id) toChat(name, { id: b.id, role: 'claude', text: b.text, ts: m.ts })
       log(`→ ${name} (as it wrote): ${m.speak.slice(0, 80)}`)
     }
   }
@@ -205,6 +215,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const m = store.append({ from: 'you', id: msgId, text, session: name, unprompted: false,
       ...(images.length ? { images: images.map(p => `/upload/${name}/${p.split('/').pop()}`) } : {}) })
     toPhones(asWire(m))
+    toChat(name, { id: msgId, role: 'you', text, ts: m.ts, via: 'voice', ...(m.images ? { images: m.images } : {}) })
     const connected = bridges.get(name)?.readyState === 1, busy = stateOf(name) === 'thinking'
     // In a call the session is told (call="1"): it answers like a phone call, a short sentence before long work.
     deliver(name, { id: msgId, text: withAttachments(text, images), ...(images.length ? { files: images } : {}), ...(call ? { call: true } : {}) })
@@ -281,6 +292,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     spokenBy.get(name)?.add({ id: replyId, text: r.speak }); spokenBy.get(name)?.add({ text: r.text })
     const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}) })
     recordAnswer(name, m)
+    toChat(name, { id: replyId || `r-${m.seq}`, role: 'claude', text: m.text, ts: m.ts })
     log(`→ ${name}: ${m.speak.slice(0, 80)}`)
     return m
   }
@@ -304,6 +316,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}) })
     if (m.from === 'claude') recordAnswer(name, m, { endsTurn: true })
     else toPhones(asWire(m))
+    // The Stop hook's answer under its row's id (matched by words if the row turns out another); a script's, a note.
+    toChat(name, m.from === 'claude' ? { id: m.src || `n-${m.seq}`, role: 'claude', text: m.text, ts: m.ts }
+      : { id: `n-${m.seq}`, role: 'note', text: m.text, ts: m.ts })
     log(`→ ${m.from}${name ? ` ${name}` : ''}: ${m.speak.slice(0, 80)}`)
     return m
   }
@@ -392,12 +407,18 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           case 'conversations': send(ws, { type: 'conversations', dir: f.dir, list: control.conversations?.(f.dir) ?? [] }); break
           case 'history': {
             // control.history: a list, or a page {items, more}; `before` asks for the page before that time.
-            const opts = { ...(f.before ? { before: f.before } : {}), ...(f.limit ? { limit: f.limit } : {}) }
-            const h = control.history?.(f.session, opts) ?? []
+            const opts = { ...(f.before ? { before: f.before } : {}), ...(f.limit ? { limit: f.limit } : {}),
+              ...(f.beforeSeq ? { beforeSeq: f.beforeSeq } : {}), ...(f.fromSeq ? { fromSeq: f.fromSeq } : {}) }
+            const h = (await control.history?.(f.session, opts)) ?? []
             send(ws, { type: 'history', session: f.session, items: Array.isArray(h) ? h : h.items,
-              ...(f.before ? { before: f.before } : {}), more: !Array.isArray(h) && !!h.more })
+              ...(f.before ? { before: f.before } : {}), ...(f.beforeSeq ? { beforeSeq: f.beforeSeq } : {}),
+              ...(f.fromSeq ? { fromSeq: f.fromSeq } : {}), more: !Array.isArray(h) && !!h.more, ...(h.store ? { store: true } : {}) })
             break
           }
+          case 'search':
+            send(ws, { type: 'search', q: f.q, ...(f.session ? { session: f.session } : {}),
+              results: (await control.search?.(f.q, { session: f.session ?? null })) ?? [] })
+            break
         }
       } catch (e) {
         send(ws, { type: 'error', error: e.message })
@@ -447,7 +468,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   return {
     attachPhone, attachBridge, say, reply, pingPhones, checkStuck, stateOf, forgetSession,
-    get active() { return registry.active }, notice, setState, setActivity, switchTo, publishSessions,
+    get active() { return registry.active }, notice, publishChat, setState, setActivity, switchTo, publishSessions,
     get state() { return stateOf(registry.active) },
     get clients() { return phones.size },
     get lastAnswered() { return lastAnswered },

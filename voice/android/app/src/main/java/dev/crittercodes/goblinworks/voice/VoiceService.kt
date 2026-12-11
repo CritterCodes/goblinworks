@@ -335,9 +335,37 @@ class VoiceService : Service() {
     /** Scrolled to the top of the chat: the page before the oldest item shown. */
     fun loadEarlier(session: String) {
         if (AppState.historyEarlierLoading.value || !AppState.historyMore.value || AppState.historyOf.value != session) return
-        val before = AppState.history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() } ?: return
-        if (send(Protocol.history(session, before = before, limit = 60))) AppState.historyEarlierLoading.value = true
+        // The hub's list pages by item number (never lost at a page edge); an older hub by time.
+        val frame = if (AppState.historyStore.value) Protocol.history(session, limit = 60, beforeSeq = AppState.history.firstOrNull()?.seq?.takeIf { it > 0 } ?: return)
+            else Protocol.history(session, before = AppState.history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() } ?: return, limit = 60)
+        if (send(frame)) AppState.historyEarlierLoading.value = true
     }
+
+    /** The chat's search: every session's list (the hub answers with a `search` frame). */
+    fun search(q: String) {
+        if (q.isBlank()) { AppState.searchResults.clear(); AppState.searching.value = false; return }
+        if (send(Protocol.search(q.trim()))) AppState.searching.value = true
+    }
+
+    /** A search result tapped: go to its session, load down to it if it is older than what is shown, then scroll. */
+    fun jumpTo(hit: Protocol.SearchHit) {
+        AppState.jumpTo.value = hit
+        if (hit.session != AppState.active.value) switchTo(hit.session) else loadDownTo()
+    }
+
+    /** The search result's item isn't in the loaded window: ask for everything from it to the oldest shown. */
+    private fun loadDownTo() {
+        val hit = AppState.jumpTo.value ?: return
+        if (hit.session != AppState.historyOf.value || !AppState.historyStore.value || AppState.historyLoading.value) return
+        if (AppState.history.any { it.key == hit.item.key } || AppState.historyEarlierLoading.value) return
+        val oldest = AppState.history.firstOrNull()?.seq?.takeIf { it > 0 }
+        if (oldest != null && hit.item.seq >= oldest) { AppState.jumpTo.value = null; return }   // gone from the list
+        if (send(Protocol.history(hit.session, beforeSeq = oldest, fromSeq = hit.item.seq))) AppState.historyEarlierLoading.value = true
+    }
+
+    /** "Read up to here", on this phone: the chat calls this while its bottom is on screen. */
+    fun readUpTo(session: String): Long = settings.readUpTo(session)
+    fun markRead(session: String, seq: Long, reset: Boolean = false) = settings.setReadUpTo(session, seq, reset)
     private val historyAgain = Runnable { AppState.active.value?.let { loadHistory(it) } }
     private fun historySoon() { main.removeCallbacks(historyAgain); main.postDelayed(historyAgain, 1500) }
 
@@ -471,7 +499,8 @@ class VoiceService : Service() {
             is Protocol.Frame.Sessions -> {
                 AppState.sessions.clear(); AppState.sessions.addAll(f.list)
                 if (f.active != AppState.active.value) f.active?.let { loadHistory(it) }
-                else if (f.list.firstOrNull { it.name == f.active }?.working == false) historySoon()  // a turn ended
+                // a turn ended: an older hub's history is read again (the hub's list comes as it changes)
+                else if (!AppState.historyStore.value && f.list.firstOrNull { it.name == f.active }?.working == false) historySoon()
                 // Going to a session counts as seeing its answer: no badge for it when he leaves again.
                 if (f.active != AppState.active.value) AppState.markSessionHeard(f.active)
                 if (f.active != null && f.active == AppState.starting.value) AppState.starting.value = null
@@ -488,7 +517,27 @@ class VoiceService : Service() {
             }
             is Protocol.Frame.Projects -> { AppState.projects.clear(); AppState.projects.addAll(f.list); AppState.projectsLoaded.value = true }
             is Protocol.Frame.Conversations -> { AppState.conversations.clear(); AppState.conversations.addAll(f.list) }
-            is Protocol.Frame.History -> if (f.session == AppState.active.value) {
+            is Protocol.Frame.ChatItems -> if (AppState.historyStore.value && f.session == AppState.historyOf.value && !AppState.historyLoading.value) {
+                val next = dev.crittercodes.goblinworks.voice.core.Chat.upsert(AppState.history.toList(), f.items)
+                AppState.history.clear(); AppState.history.addAll(next)
+            }
+            is Protocol.Frame.Search -> { AppState.searchResults.clear(); AppState.searchResults.addAll(f.results); AppState.searching.value = false }
+            is Protocol.Frame.History -> if (f.session == AppState.active.value && f.store) {
+                AppState.historyStore.value = true
+                val held = if (AppState.historyOf.value == f.session) AppState.history.toList() else emptyList()
+                if (f.beforeSeq != null || f.fromSeq != null) {
+                    AppState.historyEarlierLoading.value = false
+                    AppState.history.clear(); AppState.history.addAll(dev.crittercodes.goblinworks.voice.core.Chat.withEarlierItems(held, f.items))
+                    AppState.historyMore.value = f.more   // older items remain above (a search hit's stretch too)
+                } else {
+                    val next = dev.crittercodes.goblinworks.voice.core.Chat.withLatestItems(held, f.items)
+                    if (next.size == f.items.size) AppState.historyMore.value = f.more
+                    AppState.history.clear(); AppState.history.addAll(next)
+                }
+                AppState.historyOf.value = f.session; AppState.historyLoading.value = false
+                loadDownTo()
+            } else if (f.session == AppState.active.value) {
+                AppState.historyStore.value = false
                 if (f.before != null) earlierPage(f)
                 else {
                     // The latest page; older pages he loaded stay above it (core/Chat.kt, matched by ids).
@@ -514,7 +563,8 @@ class VoiceService : Service() {
     private fun onMessage(m: Protocol.Message) {
         AppState.bySeq[m.seq] = m
         AppState.tick.intValue++
-        if (m.session != null && m.session == AppState.active.value) historySoon()
+        // An older hub: its history is read again; the hub's list sends its own changes (`chat` frames).
+        if (!AppState.historyStore.value && m.session != null && m.session == AppState.active.value) historySoon()
         if (m.seq <= settings.lastSeq) {
             // History, already handled before: show it, never speak or notify it again.
             if (m.fromClaude && m.session != null) AppState.answers[m.session] = Answer(m.seq, m.speak, m.text, m.ts, heard = true)

@@ -32,6 +32,13 @@ object AppState {
     /** Older items remain on the hub ("load earlier"); one such page is on its way. */
     val historyMore = mutableStateOf(false)
     val historyEarlierLoading = mutableStateOf(false)
+    /** The hub keeps the chat list (2026-12-11): shown as it is, paged by item number, searchable. False: an older hub. */
+    val historyStore = mutableStateOf(false)
+    /** What the chat's search found, and whether an answer is on its way. */
+    val searchResults = mutableStateListOf<Protocol.SearchHit>()
+    val searching = mutableStateOf(false)
+    /** A search result to show: the chat scrolls to it once its item is loaded. */
+    val jumpTo = mutableStateOf<Protocol.SearchHit?>(null)
     /** A session asked for and not in the list yet: the chat says "Starting <name>…" instead of the old one. */
     val starting = mutableStateOf<String?>(null)
     /** When words or pictures were last sent from the screen (ms): the Stop button ignores a tap just after. */

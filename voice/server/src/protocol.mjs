@@ -12,6 +12,10 @@
 //                  {type:"projects"} {type:"conversations", dir}            find old conversations to bring back
 //                  {type:"history", session, before?, limit?}            the session's real conversation; `before`
 //                                                       (an item's ts) asks for the page of older items
+//                                                       2026-12-11, the hub's chat list (src/chat.mjs): beforeSeq (an
+//                                                       item's seq) asks for the page before it, fromSeq for every item
+//                                                       from that one on (a search hit's place)
+//                  {type:"search", q, session?}                           items holding all of q's words, newest first
 //                  {type:"project", dir}                                  the project's dashboard facts
 //                  {type:"newProject", name, github}  {type:"importRepo", url}     start or bring in a project
 // server → phone   {type:"log", id}                     first after hello: the message log's id. A phone whose hello named
@@ -29,6 +33,11 @@
 //                  {type:"announce", said, kind?, session?, replaySeq?}   the hub's own short spoken answers
 //                  {type:"projects", list} {type:"conversations", dir, list}
 //                  {type:"history", session, items:[{role, text, ts, via?, kind?}], before?, more}
+//                                                       from the chat list (2026-12-11): store:true, beforeSeq?, fromSeq?,
+//                                                       items [{key, seq, role: you|claude|tools|note, text, ts, id?, ids?,
+//                                                       tools?:[{name, detail?}]}] (tools: one folded line per turn)
+//                  {type:"chat", session, items}         items added or changed in a session's list, as they happen
+//                  {type:"search", q, results:[{session, ...item}]}
 //                  {type:"project", dir, git, branch, changes, commits:[{sha, subject, ts}], github}
 //                  {type:"projectReady", dir, session, github}       a project made or brought in, its session started
 // Every message carries `session` (null for a script's notice). v1 phones ignore what they don't know.
@@ -71,7 +80,15 @@ export function parseClientFrame(raw) {
       const f = { type: 'history', session: j.session }
       if (typeof j.before === 'string' && j.before) f.before = j.before
       if (Number.isInteger(j.limit) && j.limit > 0) f.limit = Math.min(j.limit, 200)
+      // the chat list's own numbers (2026-12-11): the page before item `beforeSeq`, or everything from `fromSeq` on
+      if (Number.isInteger(j.beforeSeq) && j.beforeSeq > 0) f.beforeSeq = j.beforeSeq
+      if (Number.isInteger(j.fromSeq) && j.fromSeq > 0) f.fromSeq = j.fromSeq
       return f
+    }
+    case 'search': {
+      const q = typeof j.q === 'string' ? j.q.trim().slice(0, 200) : ''
+      if (!q) return { error: 'empty search' }
+      return { type: 'search', q, ...(typeof j.session === 'string' && /^[a-z0-9-]{1,24}$/.test(j.session) ? { session: j.session } : {}) }
     }
     case 'switch':
     case 'remove':
