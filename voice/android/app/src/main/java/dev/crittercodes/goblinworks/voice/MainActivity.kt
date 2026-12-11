@@ -71,6 +71,7 @@ import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.Call
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Close
@@ -1373,49 +1374,68 @@ class MainActivity : ComponentActivity() {
             Icon(Icons.Outlined.Refresh, "Refresh usage", Modifier.clip(CircleShape).clickable { service?.loadUsage() }.padding(4.dp).size(18.dp), tint = p.mutedForeground)
         }) {
             if (u.accounts.isEmpty()) CardEmpty("No reading yet")
-            for (a in u.accounts.sortedByDescending { it.active }) UsageAccountRow(a, now)
+            // the one in use first (2026-12-11: the sort and the "today" label kept across the 30 s clock ticks)
+            val accounts = remember(u) { u.accounts.sortedByDescending { it.active } }
+            val today = remember(u.day, now / 60_000) { Usage.todayLabel(u.day, now) }
+            for (a in accounts) UsageAccountRow(a, now, today, u.autoSwitch)
         }
     }
 
+    /**
+     * One account (review 2026-12-11, as the owner glances to pick an account): the one in use outlined and badged; its
+     * trouble said plainly (signed out, login running out, no fresh reading); an old reading dimmed with its age in amber;
+     * a window past its reset says so instead of a stale number; the auto-switch point under the one in use.
+     */
     @Composable
-    private fun UsageAccountRow(a: Protocol.UsageAccount, now: Long) {
+    private fun UsageAccountRow(a: Protocol.UsageAccount, now: Long, todayLabel: String, auto: Protocol.AutoSwitch?) {
         val p = LocalPalette.current
         val age = a.fetchedAt?.let { runCatching { (now - java.time.Instant.parse(it).toEpochMilli()) / 1000 }.getOrNull() }?.coerceAtLeast(0) ?: a.ageSeconds
-        Column(Modifier.fillMaxWidth().background(p.card, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+        val old = a.stale || (age ?: 0) > Usage.OLD_SECONDS
+        val outline = if (a.active) Modifier.border(1.5.dp, p.accent, RoundedCornerShape(12.dp)) else Modifier.border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+        Column(Modifier.fillMaxWidth().background(p.card, RoundedCornerShape(12.dp)).then(outline)
             .padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(a.label, style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(a.label, style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (a.plan != null) Text("  ${a.plan}", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1)
                 if (a.active) {
                     Spacer(Modifier.width(8.dp))
-                    Text("active", style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = p.onAccent,
+                    Text("in use", style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = p.onAccent, maxLines = 1,
                         modifier = Modifier.background(p.accent, CircleShape).padding(horizontal = 7.dp, vertical = 1.dp))
                 }
                 Spacer(Modifier.weight(1f))
-                Usage.age(age)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground) }
+                Usage.age(age)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (old) p.amber else p.mutedForeground, maxLines = 1) }
             }
-            if (a.stale) Text("Last reading kept${a.status?.let { " · ${it.replace('_', ' ')}" } ?: ""}", style = MaterialTheme.typography.bodySmall, color = p.amber)
-            if (a.fiveHour == null && a.sevenDay == null) { Text("No usage yet", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground); return@Column }
-            a.fiveHour?.let { UsageBar("5-hour", it.pct, Usage.countdown(it.resetsAt, now)?.let { c -> "resets in $c" }) }
-            a.sevenDay?.let { UsageBar("Weekly", it.pct, Usage.countdown(it.resetsAt, now)?.let { c -> "resets in $c" }, it.expectedPct) }
-            UsageBar("Today", a.today, "of the week")
-            for (s in a.scoped) UsageBar("${s.name ?: "Model"} weekly", s.pct, Usage.countdown(s.resetsAt, now)?.let { c -> "resets in $c" }, s.expectedPct)
+            Usage.trouble(a, now)?.let { n -> Text(n.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = if (n.urgent) p.red else p.amber) }
+            if (a.fiveHour == null && a.sevenDay == null) { Text("No reading yet", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground); return@Column }
+            Column(Modifier.alpha(if (old) 0.6f else 1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                a.fiveHour?.let { UsageBar("5-hour", it, now) }
+                a.sevenDay?.let { UsageBar("Weekly", it, now, pace = true) }
+                UsageBar(todayLabel, Protocol.UsageWindow(a.today, null), now, sub = "of the week, since midnight")
+                for (s in a.scoped) UsageBar("${s.name ?: "Model"} weekly", s, now, pace = true)
+            }
             Usage.paceWarning(a.sevenDay, now)?.let { w -> Text(w.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = if (w.urgent) p.red else p.amber) }
+            (if (a.active || a.disabled) Usage.switchHint(a, auto) else null)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground) }
             if (a.week.isNotEmpty()) UsageWeek(a.week)
         }
     }
 
-    /** A label, a thin bar (lime, amber from 70 %, red from 90 %) with a tick where the week's pace would be, and its words. */
+    /**
+     * A label, a thin bar (lime, amber from 70 %, red from 90 %) with a tick where the week's pace would be ([pace]), and
+     * its words: when it resets, or that it has since this reading (then the bar is empty: the number is from before).
+     */
     @Composable
-    private fun UsageBar(label: String, pct: Double?, sub: String?, expected: Double? = null) {
+    private fun UsageBar(label: String, w: Protocol.UsageWindow, now: Long, pace: Boolean = false, sub: String? = Usage.resetWords(w, now)) {
         val p = LocalPalette.current
+        val reset = Usage.hasReset(w, now)
+        val pct = if (reset) null else w.pct
+        val expected = if (pace && !reset) w.expectedPct else null
         val v = (pct ?: 0.0).coerceIn(0.0, 100.0)
         val color = when { v >= 90 -> p.red; v >= 70 -> p.amber; else -> p.accent }
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label, style = MaterialTheme.typography.bodySmall, color = p.foreground, modifier = Modifier.weight(1f))
-                if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
-                Text(if (pct == null) "  –" else "  ${"%.0f".format(v)}%", style = MaterialTheme.typography.labelMedium, color = p.foreground)
+                Text(label, style = MaterialTheme.typography.bodySmall, color = p.foreground, modifier = Modifier.weight(1f), maxLines = 1)
+                if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1)
+                Text("  " + Usage.pct(pct), style = MaterialTheme.typography.labelMedium, color = p.foreground)
             }
             Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(p.muted)) {
                 if (v > 0) Box(Modifier.fillMaxWidth((v / 100).toFloat()).height(6.dp).clip(CircleShape).background(color))

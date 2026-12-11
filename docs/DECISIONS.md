@@ -379,3 +379,11 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     wire), plan, an "active" badge, 5-hour, weekly and today bars, per-model limits, reset countdowns, a tick where
     the week's pace would be, and "At this pace runs out …" in amber (red inside a day) when Claude Swap projects the
     week will not last; a refresh button. No source: no card. No sidebar chip.
+    **Review the same day (2026-12-11, app 0.22.4), Claude's choices:** "today" starts at the phone's midnight (the
+    app sends its time zone; the hub keeps the rise by the hour); the account in use is outlined and badged "in use";
+    a reading that failed or is old is dimmed with its age in amber, and the account's trouble said plainly
+    ("Signed out: run claude-swap login 2", "Login expires tomorrow 9am" from `loginExpiresAt`); a window whose reset
+    has passed shows "reset since this reading" instead of an old number; 99.6 % shows 99 %, a little use "<1%"; under
+    the account in use, Claude Swap's auto-switch point ("Auto-switches away at 90%"). The hub reads every minute (was
+    5): Claude Swap only calls Anthropic when its own store says a reading is due, and the Remote Control check shares
+    the run.

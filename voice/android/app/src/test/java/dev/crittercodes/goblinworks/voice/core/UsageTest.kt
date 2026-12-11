@@ -71,6 +71,65 @@ class UsageTest {
 
     @Test fun `data age in words`() {
         assertEquals("just now", Usage.age(20)); assertEquals("5 min ago", Usage.age(300)); assertEquals("2 h ago", Usage.age(7300))
+        assertEquals("3 days ago", Usage.age(3 * 86400 + 5))
         assertNull(Usage.age(null))
+    }
+
+    // ---- 2026-12-11 review, read as the owner glances at it ----
+
+    @Test fun `percentages never round a nearly full window up to full, nor some use down to none`() {
+        assertEquals("–", Usage.pct(null)); assertEquals("0%", Usage.pct(0.0)); assertEquals("<1%", Usage.pct(0.4))
+        assertEquals("43%", Usage.pct(42.5)); assertEquals("99%", Usage.pct(99.6)); assertEquals("100%", Usage.pct(100.0))
+        assertEquals("120%", Usage.pct(120.0))
+    }
+
+    @Test fun `a window past its reset says so, with no stale number, and no pace warning`() {
+        val now = Instant.parse("2026-12-11T12:30:00Z").toEpochMilli()
+        val w = Protocol.UsageWindow(86.0, "2026-12-11T12:00:00Z", willLastToReset = false, projectedExhaustionAt = "2026-12-11T12:10:00Z")
+        assertTrue(Usage.hasReset(w, now)); assertEquals("reset since this reading", Usage.resetWords(w, now))
+        assertNull(Usage.paceWarning(w, now, ZoneOffset.UTC))
+        assertEquals("resets in <1m", Usage.resetWords(w.copy(resetsAt = "2026-12-11T12:30:30Z"), now))
+        assertEquals("At this pace runs out any minute",
+            Usage.paceWarning(w.copy(resetsAt = "2026-12-14T00:00:00Z"), now, ZoneOffset.UTC)!!.text)
+    }
+
+    private fun acct(status: String? = "ok", stale: Boolean = false, login: String? = null, five: Double? = 10.0) =
+        Protocol.UsageAccount(2, "home", null, false, status, stale, five?.let { Protocol.UsageWindow(it, null) }, null, emptyList(),
+            0.0, emptyList(), null, null, loginExpiresAt = login)
+
+    @Test fun `an account's trouble in plain words, signed out in red, a refreshing login in amber, a login running out`() {
+        val now = Instant.parse("2026-12-11T10:00:00Z").toEpochMilli()
+        assertNull(Usage.trouble(acct(), now, ZoneOffset.UTC))
+        assertNull(Usage.trouble(acct(login = "2026-12-27T00:00:00Z"), now, ZoneOffset.UTC))
+        val out = Usage.trouble(acct("relogin_required", true), now, ZoneOffset.UTC)!!
+        assertEquals("Signed out: run claude-swap login 2; showing the last reading", out.text); assertTrue(out.urgent)
+        val ref = Usage.trouble(acct("token_expired", true, five = null), now, ZoneOffset.UTC)!!
+        assertEquals("Login refreshing, retried by itself", ref.text); assertFalse(ref.urgent)
+        assertEquals("Could not read usage; showing the last reading", Usage.trouble(acct("unavailable", true), now, ZoneOffset.UTC)!!.text)
+        val soon = Usage.trouble(acct(login = "2026-12-12T09:00:00Z"), now, ZoneOffset.UTC)!!
+        assertEquals("Login expires tomorrow 9am: run claude-swap login 2", soon.text); assertTrue(soon.urgent)
+        assertFalse(Usage.trouble(acct(login = "2026-12-13T09:00:00Z"), now, ZoneOffset.UTC)!!.urgent)
+        assertTrue(Usage.trouble(acct(login = "2026-12-10T09:00:00Z"), now, ZoneOffset.UTC)!!.text.startsWith("Login expired"))
+    }
+
+    @Test fun `the auto-switch point, the account's own first, and the new frame fields parse`() {
+        val u = Protocol.parse("""{"type":"usage","available":true,"zone":"America/Chicago","day":"2026-12-10",
+            "autoSwitch":{"threshold":90,"weeklyThreshold":97},"accounts":[{"label":"a","active":true,"loginExpiresAt":"2026-12-27T00:00:00Z"},
+            {"label":"b","disabled":true,"threshold":85}]}""") as Protocol.Frame.Usage
+        assertEquals("America/Chicago", u.zone); assertEquals("2026-12-10", u.day); assertEquals(Protocol.AutoSwitch(90.0, 97.0), u.autoSwitch)
+        assertEquals("2026-12-27T00:00:00Z", u.accounts[0].loginExpiresAt)
+        assertTrue(u.accounts[1].disabled); assertEquals(85.0, u.accounts[1].threshold!!, 0.0)
+        assertEquals("Auto-switches away at 90% (weekly 97%)", Usage.switchHint(u.accounts[0], u.autoSwitch))
+        assertEquals("Out of auto-switch rotation", Usage.switchHint(u.accounts[1], u.autoSwitch))
+        assertEquals("Auto-switches away at 85% (weekly 97%)", Usage.switchHint(u.accounts[1].copy(disabled = false), u.autoSwitch))
+        assertNull(Usage.switchHint(u.accounts[0], null))
+        assertEquals("Europe/Berlin", JSONObject(Protocol.usage("Europe/Berlin")).getString("zone"))
+    }
+
+    @Test fun `today is labelled as the hub's day when the hub cut it elsewhere`() {
+        val now = Instant.parse("2026-12-11T03:00:00Z").toEpochMilli()
+        assertEquals("Today", Usage.todayLabel("2026-12-11", now, ZoneOffset.UTC))
+        assertEquals("Today", Usage.todayLabel(null, now, ZoneOffset.UTC))
+        assertEquals("Thu (hub's day)", Usage.todayLabel("2026-12-10", now, ZoneOffset.UTC))
     }
 }

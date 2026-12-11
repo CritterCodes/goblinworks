@@ -66,7 +66,11 @@ object Protocol {
     /** One Claude account's usage (voice/server/src/usage.mjs): `today` is derived, the rise in its weekly pct. */
     data class UsageAccount(val number: Int?, val label: String, val plan: String?, val active: Boolean, val status: String?,
                             val stale: Boolean, val fiveHour: UsageWindow?, val sevenDay: UsageWindow?, val scoped: List<UsageWindow>,
-                            val today: Double, val week: List<UsageDay>, val fetchedAt: String?, val ageSeconds: Long?)
+                            val today: Double, val week: List<UsageDay>, val fetchedAt: String?, val ageSeconds: Long?,
+                            /** When its login runs out (Claude Swap); held out of auto-switch; its own switch-away point. */
+                            val loginExpiresAt: String? = null, val disabled: Boolean = false, val threshold: Double? = null)
+    /** Claude Swap's auto-switch point: the 5-hour (and, unless [weeklyThreshold] is set, every) window's. */
+    data class AutoSwitch(val threshold: Double, val weeklyThreshold: Double?)
 
     sealed interface Frame {
         data class Msg(val message: Message) : Frame
@@ -96,7 +100,9 @@ object Protocol {
         /** A project made or brought in (DECISIONS 27); its session is started and active. */
         data class ProjectReady(val dir: String, val session: String?, val github: String?) : Frame
         /** Claude usage per account (2026-12-11); available false: the hub has no source, so the card hides. */
-        data class Usage(val available: Boolean, val accounts: List<UsageAccount>) : Frame
+        /** `day`: the hub's "today" (cut in `zone`, the one the phone named); `autoSwitch`: Claude Swap's, when read. */
+        data class Usage(val available: Boolean, val accounts: List<UsageAccount>, val zone: String? = null, val day: String? = null,
+                         val autoSwitch: AutoSwitch? = null) : Frame
         /** The hub kept a crash report this phone sent (2026-12-11): its copy here can go. */
         data class CrashSaved(val id: String) : Frame
     }
@@ -145,7 +151,8 @@ object Protocol {
             "project" -> Frame.ProjectInfo(j.optString("dir"), j.optBoolean("git"), j.str("branch"), j.optInt("changes"),
                 j.optJSONArray("commits").items { c -> Commit(c.optString("sha"), c.optString("subject"), c.optString("ts")) }, j.str("github"))
             "projectReady" -> Frame.ProjectReady(j.optString("dir"), j.str("session"), j.str("github"))
-            "usage" -> Frame.Usage(j.optBoolean("available", false), j.optJSONArray("accounts").items(::usageAccount))
+            "usage" -> Frame.Usage(j.optBoolean("available", false), j.optJSONArray("accounts").items(::usageAccount), j.str("zone"), j.str("day"),
+                j.optJSONObject("autoSwitch")?.let { s -> s.num("threshold")?.let { AutoSwitch(it, s.num("weeklyThreshold")) } })
             "crashSaved" -> j.str("id")?.let { Frame.CrashSaved(it) }
             else -> null
         }
@@ -165,7 +172,8 @@ object Protocol {
             a.optBoolean("active"), a.str("status"), a.optBoolean("stale"), usageWindow(a.optJSONObject("fiveHour")),
             usageWindow(a.optJSONObject("sevenDay")), a.optJSONArray("scoped").items { usageWindow(it) },
             a.num("today") ?: 0.0, a.optJSONArray("week").items { d -> d.str("day")?.let { UsageDay(it, d.num("pct") ?: 0.0) } },
-            a.str("fetchedAt"), if (a.has("ageSeconds") && !a.isNull("ageSeconds")) a.optLong("ageSeconds") else null)
+            a.str("fetchedAt"), if (a.has("ageSeconds") && !a.isNull("ageSeconds")) a.optLong("ageSeconds") else null,
+            a.str("loginExpiresAt"), a.optBoolean("disabled"), a.num("threshold"))
     }
 
     private val ROLES = setOf("you", "claude", "note", "tools")
@@ -248,6 +256,6 @@ object Protocol {
         frame("history", "session" to session, "before" to before, "limit" to limit, "beforeSeq" to beforeSeq, "fromSeq" to fromSeq)
     /** Items holding all of [q]'s words, in every session (or one). */
     fun search(q: String, session: String? = null) = frame("search", "q" to q, "session" to session)
-    /** Claude usage now (the hub reads it afresh at most once a minute). */
-    fun usage() = frame("usage?")
+    /** Claude usage now (the hub reads it afresh at most once a minute); [zone]: this phone's, where "today" starts. */
+    fun usage(zone: String? = null) = frame("usage?", "zone" to zone)
 }

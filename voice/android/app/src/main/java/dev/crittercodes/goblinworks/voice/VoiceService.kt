@@ -465,7 +465,7 @@ class VoiceService : Service() {
     fun remove(session: String) = send(Protocol.remove(session))
     fun loadProjects() = send(Protocol.projects())
     fun loadProject(dir: String) = send(Protocol.project(dir))
-    fun loadUsage() = send(Protocol.usage())
+    fun loadUsage() = send(Protocol.usage(java.time.ZoneId.systemDefault().id))
     fun newProject(name: String, github: Boolean) { AppState.projectBusy.value = true; send(Protocol.newProject(name, github)) }
     fun importRepo(url: String) { AppState.projectBusy.value = true; send(Protocol.importRepo(url)) }
     fun loadConversations(dir: String) { AppState.conversations.clear(); send(Protocol.conversations(dir)) }

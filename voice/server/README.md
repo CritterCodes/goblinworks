@@ -91,14 +91,26 @@ accounts then only lend usage. With one account, leave it empty.
 
 **Usage on the dashboard** (optional, 2026-12-11, `src/usage.mjs`): with Claude Swap on this machine (`claude-swap` or
 `cswap` on PATH or in `~/.local/bin`), or `GOBLIN_USAGE_CMD` naming a command that prints the same JSON as
-`claude-swap list --json`, the hub reads every account's usage every 5 minutes (and when a phone asks, at most once a
+`claude-swap list --json`, the hub reads every account's usage every minute (and when a phone asks, at most once a
 minute; run without a shell, 30 s timeout) and the app's Dashboard shows a "Claude usage" card: per account its 5-hour
 and weekly use with their resets, the weekly pace (when it would run out at this rate), per-model limits, and
-**today**. Claude has no daily limit, so today is derived: the rise in the weekly percentage since local midnight
-(after a weekly reset, counted from the reset), from readings kept in `usage.json` in the state folder (a week of days,
-for the 7-day row). Phones see each account's alias, or its email before the @, never the email or organization.
-Without a source the card is hidden and nothing is logged. Frames: `usage` (on hello and on change), `usage?` to ask;
-`GET /usage` with the token.
+**today**. Claude has no daily limit, so today is derived: the rise in the weekly percentage since midnight in the
+phone's time zone (the app names it in `usage?`; after a weekly reset, counted from the reset), from readings kept by
+the hour in `usage.json` in the state folder (about a week, for the 7-day row). Phones see each account's alias, or its
+email before the @, never the email or organization. Without a source the card is hidden and nothing is logged.
+Frames: `usage` (on hello and on change), `usage?` to ask; `GET /usage` with the token.
+
+Why every minute (2026-12-11): a run costs ~0.1 s of CPU, and Claude Swap goes to Anthropic only when its own usage
+store says a reading is due (it serves anything younger than ~3 minutes to every caller), so polling more often adds no
+requests. The Remote Control check (`GOBLIN_VOICE_HOME_ACCOUNT`) shares the same run instead of starting its own. With
+Claude Swap the hub also reads `claude-swap config list --json` every 15 minutes, for the auto-switch point the card
+shows under the account in use ("Auto-switches away at 90%"; an account's own `claude-swap threshold` wins); each
+account's `loginExpiresAt` and its reading status are passed on, so the card says "Signed out: run claude-swap login 2"
+or "Login expires tomorrow 9am" instead of a stale number.
+
+**Stopping** (2026-12-11): on SIGTERM or Ctrl-C the hub first finishes the chat-list writes still on their way (files
+or the database) and the message log, at most ~3 s, then exits; a second signal exits at once. The unit file's
+`TimeoutStopSec=15` leaves room for that.
 
 ## Speak to the phone from a script
 

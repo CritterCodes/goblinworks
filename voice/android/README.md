@@ -171,3 +171,11 @@ GOBLIN_VOICE_LIVE_ENV=$HOME/goblinworks/.env GOBLIN_VOICE_LIVE_URL=ws://<tailsca
 2. On the server: `cd voice/server && npm run pair`, and scan the QR code with the phone's camera → "Connect".
 3. Phone settings → Apps → Goblinworks Voice → Battery → **Unrestricted**, so Android doesn't stop the connection.
 4. Tap the glasses.
+
+## The Claude usage card (0.22.4, 2026-12-11)
+
+The Dashboard's "Claude usage" card (DECISIONS 59) asks the hub with the phone's time zone, so "Today" starts at the
+phone's midnight (an older hub that cut the day elsewhere shows it as "Thu (hub's day)"). The account in use is outlined
+and badged "in use"; an account's trouble is said plainly (signed out, login running out, no fresh reading); an old
+reading is dimmed with its age in amber; a window past its reset says "reset since this reading"; under the account in
+use, Claude Swap's auto-switch point. The words are in `core/Usage.kt` (tests: `UsageTest`).
