@@ -1227,7 +1227,7 @@ class MainActivity : ComponentActivity() {
             }
             KCard("Conversation") {
                 Text("Tap the phone icon in the chat box, or say \"let's talk\": after each answer the mic opens again by itself, " +
-                    "like a phone call. Say \"end the conversation\", tap, or stay quiet twice to stop. It keeps the glasses' call link " +
+                    "like a phone call. Say \"goodbye\", \"hang up\" or \"end the conversation\", tap while it listens, use End call on the notification, or stay quiet. It keeps the glasses' call link " +
                     "busier, so it uses more of their battery.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground,
                     modifier = Modifier.padding(horizontal = 6.dp))
             }

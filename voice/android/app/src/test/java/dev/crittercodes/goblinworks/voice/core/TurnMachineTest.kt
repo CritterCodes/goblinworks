@@ -120,4 +120,13 @@ class TurnMachineTest {
         m.on(Input.Incoming("Switched to demo.", TurnMachine.Cue.HUB))
         assertEquals(listOf(Action.Speak("Switched to demo.", TurnMachine.Cue.HUB)), m.on(Input.SpeechDone))
     }
+
+    @Test fun `a tone when the link drops and when it is back, not at the first connect`() {
+        val m = TurnMachine()
+        assertEquals(emptyList<Action>(), m.on(Input.Connection(true)))
+        assertEquals(listOf(Action.LinkLost), m.on(Input.Connection(false)))
+        assertEquals(emptyList<Action>(), m.on(Input.Connection(false)))
+        assertEquals(listOf(Action.LinkBack), m.on(Input.Connection(true)))
+        assertEquals(emptyList<Action>(), m.on(Input.Connection(true)))
+    }
 }

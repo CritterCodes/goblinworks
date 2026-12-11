@@ -21,7 +21,9 @@ import dev.crittercodes.goblinworks.voice.core.Utterance
  * One spoken message: open the glasses' call-style mic link (Bluetooth SCO), chime (two notes rising) when the
  * recognizer is really listening (not at the tap: the link takes up to a second to open, and words said before the
  * chime are lost), hear it, chime again (falling) when recording stops, close the link. With a grace period the mic stays open a moment after
- * a pause, and more speech joins the same message (core/Utterance.kt). A timer always closes the link.
+ * a pause, and more speech joins the same message (core/Utterance.kt); the recognizer's partial words restart that
+ * wait, so the message goes when he has been quiet that long. In a call (`patient`) silence before any word keeps
+ * listening, one long window up to the time limit. A timer always closes the link.
  * While the link is open a tap may not reach the app (the glasses switch to call controls).
  */
 class Mic(
@@ -58,11 +60,11 @@ class Mic(
 
     val isOpen: Boolean get() = openedAt != 0L
 
-    fun open() {
+    fun open(patient: Boolean = false) {
         close()
         val t = ++turn
         if (!SpeechRecognizer.isRecognitionAvailable(context)) { onNotHeard("Speech recognition is not available on this phone"); return }
-        utterance = Utterance(graceMs())
+        utterance = Utterance(graceMs(), patient)
         startBeeped = false
         openedAt = SystemClock.elapsedRealtime()
         main.postDelayed(limit, MAX_OPEN_MS)
@@ -112,7 +114,11 @@ class Mic(
 
     private fun listenIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        // Partial words drive the end of speech (the grace timer); the silence lengths are hints, honoured by some
+        // recognizers only: don't cut him off at the first short breath.
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
     }
 
     private fun startRecognizer(t: Int) {
@@ -131,12 +137,17 @@ class Mic(
                 }
                 override fun onError(error: Int) {
                     if (t != turn) return
-                    decide(utterance.failed(describe(error)))
+                    val silence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    decide(utterance.failed(describe(error), silence))
                 }
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
-                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (t != turn) return
+                    val words = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
+                    decide(utterance.partial(words))
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
             startListening(listenIntent())
@@ -146,11 +157,13 @@ class Mic(
     private fun decide(next: Utterance.Next) {
         when (next) {
             is Utterance.Next.ListenMore -> {
-                // Listen again for the grace period; speech within it joins the message.
+                // Listen again for the grace period (0: until the time limit); speech within it joins the message.
                 main.removeCallbacks(grace)
-                main.postDelayed(grace, next.ms)
+                if (next.ms > 0) main.postDelayed(grace, next.ms)
                 main.post { recognizer?.startListening(listenIntent()) }
             }
+            is Utterance.Next.Wait -> { main.removeCallbacks(grace); main.postDelayed(grace, next.ms) }
+            Utterance.Next.Nothing -> {}
             is Utterance.Next.Send -> finish { onHeard(next.text) }
             is Utterance.Next.NotHeard -> finish { onNotHeard(next.reason) }
             Utterance.Next.TimedOut -> finish { onTimeout() }

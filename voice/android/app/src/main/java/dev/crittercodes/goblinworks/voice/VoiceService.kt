@@ -1,11 +1,15 @@
 package dev.crittercodes.goblinworks.voice
 
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Handler
@@ -30,6 +34,12 @@ class VoiceService : Service() {
     companion object {
         const val ACTION_STOP = "stop"
         const val ACTION_TAP = "tap"
+        const val ACTION_END_CALL = "endCall"
+        /** Play one answer (from its notification): extra EXTRA_SEQ. */
+        const val ACTION_PLAY = "play"
+        const val EXTRA_SEQ = "seq"
+        /** In a call, while the session works: a soft tick this often. */
+        private const val TICK_MS = 8_000L
         /** Answers missed while away are spoken only if this recent; older ones wait as notifications. */
         private const val SPEAK_MISSED_WITHIN_MS = 10 * 60_000L
 
@@ -47,6 +57,7 @@ class VoiceService : Service() {
     private lateinit var buttons: ButtonClaim
     private lateinit var mic: Mic
     private lateinit var speaker: Speaker
+    private val tones = Tones()
     /** True from (re)connecting until the hub's "ready": messages then are ones missed while away. */
     private var catchingUp = true
 
@@ -54,6 +65,26 @@ class VoiceService : Service() {
 
     private val network = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(n: Network) { main.post { connection.kick() } }
+    }
+
+    // The glasses going away mid-answer must not move Claude's voice to the phone's speaker.
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            // While the mic has the glasses' call link, a route change is not the glasses leaving.
+            if (i.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !(mic.isOpen && bluetoothAudio())) feed(Input.GlassesGone)
+        }
+    }
+    private val devices = object : AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            if (removed.any { it.isSink && it.type in GLASSES_TYPES } && !bluetoothAudio()) feed(Input.GlassesGone)
+        }
+    }
+
+    /** In a call, while his message is with a busy session: a soft tick, so the air isn't dead. */
+    private val tick = object : Runnable {
+        override fun run() {
+            if (machine.shouldTick(activeWorking()) && canHear()) { tones.tick(); main.postDelayed(this, TICK_MS) }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -104,6 +135,9 @@ class VoiceService : Service() {
             },
         )
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
+        val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, noisyFilter, RECEIVER_NOT_EXPORTED) else registerReceiver(noisy, noisyFilter)
+        getSystemService(AudioManager::class.java).registerAudioDeviceCallback(devices, main)
         connection.start()
         AppState.running.value = true
     }
@@ -112,6 +146,8 @@ class VoiceService : Service() {
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
             ACTION_TAP -> feed(Input.Tap)
+            ACTION_END_CALL -> if (machine.conversation) setConversation(false)
+            ACTION_PLAY -> playSeq(intent.getLongExtra(EXTRA_SEQ, 0))
         }
         return START_STICKY
     }
@@ -119,6 +155,9 @@ class VoiceService : Service() {
     override fun onDestroy() {
         instance = null
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network) }
+        runCatching { unregisterReceiver(noisy) }
+        runCatching { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devices) }
+        main.removeCallbacks(tick)
         connection.stop()
         mic.release()
         speaker.shutdown()
@@ -168,6 +207,13 @@ class VoiceService : Service() {
         say(pb.text, Cue.ANSWER)
     }
 
+    /** "Play" on an answer's notification: that answer, from the start. */
+    private fun playSeq(seq: Long) {
+        val m = AppState.bySeq[seq] ?: return
+        feed(Input.StopSpeech)
+        say(spoken(m), Cue.ANSWER, m.seq)
+    }
+
     fun switchTo(session: String) = send(Protocol.switchTo(session))
     // Through the machine, not speaker.stop(): the speaker never reports a stop as done, so the turn would stay "speaking".
     fun jump() { feed(Input.StopSpeech); send(Protocol.jump()) }
@@ -200,7 +246,7 @@ class VoiceService : Service() {
 
     private fun perform(actions: List<Action>) {
         for (a in actions) when (a) {
-            Action.StartListening -> { speaker.stop(); mic.open() }
+            Action.StartListening -> { speaker.stop(); mic.open(patient = machine.patientListening) }
             Action.StopListening -> mic.close()
             Action.CancelListening -> mic.cancel()
             is Action.Send -> {
@@ -214,6 +260,7 @@ class VoiceService : Service() {
                 if (!connection.send(Protocol.say(id, a.text))) perform(listOf(Action.Problem("Not sent: offline")))
             }
             is Action.Speak -> {
+                if (a.cue == Cue.ANSWER) main.removeCallbacks(tick)
                 if (a.seq > 0) AppState.markHeard(a.seq)
                 buttons.speaking(true)
                 if (a.cue == Cue.ANSWER) {
@@ -235,8 +282,11 @@ class VoiceService : Service() {
             is Action.Problem -> { speaker.problemTone(); status(a.reason) }
             is Action.ConversationChanged -> {
                 AppState.conversation.value = a.on
+                if (!a.on) main.removeCallbacks(tick)
                 status(if (a.on) "Conversation on · say \"end the conversation\" to stop" else "Connected · tap your glasses to talk")
             }
+            Action.LinkLost -> if (canHear()) tones.linkLost()
+            Action.LinkBack -> if (canHear()) tones.linkBack()
         }
         if (machine.state != TurnMachine.State.SPEAKING && !speaker.isSpeaking) buttons.speaking(false)
         AppState.listening.value = machine.state == TurnMachine.State.LISTENING
@@ -287,12 +337,12 @@ class VoiceService : Service() {
             return
         }
         settings.lastSeq = m.seq
-        if (!m.fromClaude) return
+        if (!m.fromClaude) { if (m.from == "you") hubTook(); return }
 
         val session = m.session
         if (session != null) AppState.answers[session] = Answer(m.seq, m.speak, m.text, m.ts, heard = false)
         val rcUrl = AppState.sessions.firstOrNull { it.name == session }?.rcUrl
-        Notifications.answer(this, session, m.speak, m.text, rcUrl)
+        Notifications.answer(this, session, m.speak, m.text, rcUrl, m.seq)
         settings.notifiedSeq = maxOf(settings.notifiedSeq, m.seq)
 
         val recent = !catchingUp || age(m) < SPEAK_MISSED_WITHIN_MS
@@ -305,6 +355,16 @@ class VoiceService : Service() {
     /** What is read aloud for an answer: its summary, or the whole answer made speakable (Settings → Read aloud). */
     private fun spoken(m: Protocol.Message): String =
         if (settings.readWhole && m.text.isNotBlank()) dev.crittercodes.goblinworks.voice.core.Spoken.forSpeech(m.text).ifBlank { m.speak } else m.speak
+
+    /** His message reached the hub: in a call, a soft tick now, then every few seconds while the session works. */
+    private fun hubTook() {
+        if (!machine.conversation || machine.awaiting == 0 || !canHear()) return
+        main.removeCallbacks(tick)
+        tones.tick()
+        main.postDelayed(tick, TICK_MS)
+    }
+
+    private fun activeWorking() = AppState.sessions.firstOrNull { it.name == AppState.active.value }?.working == true
 
     /** Conversation mode from the app's button: said, then on (the mic opens) or off. */
     fun setConversation(on: Boolean) {
@@ -319,12 +379,17 @@ class VoiceService : Service() {
 
     /** Glasses (or any Bluetooth headset) connected for media audio. */
     private fun glassesConnected(): Boolean =
-        getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
-        }
+        getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in GLASSES_TYPES }
+
+    private val GLASSES_TYPES = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER)
+
+    /** Any Bluetooth audio output left, the call link included (some phones drop A2DP while the call link is open). */
+    private fun bluetoothAudio(): Boolean =
+        getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .any { it.type in GLASSES_TYPES || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
 
     private fun status(text: String) {
         AppState.status.value = text
-        Notifications.updateService(this, text)
+        Notifications.updateService(this, text, inCall = machine.conversation)
     }
 }
