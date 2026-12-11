@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -580,9 +581,14 @@ class MainActivity : ComponentActivity() {
         // Follow new messages only while he is at the bottom; scrolled up to read, a button offers them instead.
         var follow by remember(s.name) { mutableStateOf(true) }
         var unseen by remember(s.name) { mutableStateOf(false) }
+        // Only his own scrolling changes that: after a drag (and its fling) settles, is the list at the bottom?
+        val dragged by list.interactionSource.collectIsDraggedAsState()
         LaunchedEffect(list) {
-            androidx.compose.runtime.snapshotFlow { list.isScrollInProgress to list.canScrollForward }
-                .collect { (moving, more) -> if (moving) { follow = !more; if (!more) unseen = false } }
+            var touched = false
+            androidx.compose.runtime.snapshotFlow { list.isScrollInProgress to dragged }.collect { (moving, drag) ->
+                if (drag) touched = true
+                else if (!moving && touched) { touched = false; follow = !list.canScrollForward; if (follow) unseen = false }
+            }
         }
         val lastIndex = thread.size - 1 + if (s.working) 1 else 0
         LaunchedEffect(thread.size, s.working) {
@@ -592,7 +598,11 @@ class MainActivity : ComponentActivity() {
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val zone = remember { java.time.ZoneId.systemDefault() }
         val h24 = remember { android.text.format.DateFormat.is24HourFormat(this@MainActivity) }
-        val now = remember(thread.size) { java.time.Instant.now() }
+        // "Today" / "Yesterday" move on at midnight: the date is checked every minute.
+        var today by remember { mutableStateOf(java.time.LocalDate.now(zone)) }
+        LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(60_000); today = java.time.LocalDate.now(zone) } }
+        val now = remember(today, thread.size) { java.time.Instant.now() }
+        val keys = remember(thread) { dev.crittercodes.goblinworks.voice.core.Chat.keys(thread) }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 AppState.historyLoading.value && thread.isEmpty() -> Text("Loading the conversation…", style = MaterialTheme.typography.bodyMedium,
@@ -600,7 +610,7 @@ class MainActivity : ComponentActivity() {
                 thread.isEmpty() -> Greeting(s.name)
                 else -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = CHAT_TOP.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                    items(thread.size) { i ->
+                    items(thread.size, key = { keys[it] }) { i ->
                         val it = thread[i]
                         Column {
                             if (dev.crittercodes.goblinworks.voice.core.Chat.startsDay(thread, i, zone))

@@ -15,32 +15,58 @@ object Chat {
 
     private fun flat(s: String) = s.replace(Regex("\\s+"), " ").trim()
 
+    /** His message the record never got, this long before its latest item, is taken as lost and not shown. */
+    private const val LOST_AFTER_MS = 10 * 60_000L
+
     /**
-     * [history] (from the transcript) followed by the hub's messages of [session] that it doesn't hold yet. Matched by
-     * id: his message by its message id, Claude's answer by its source (a row uuid or a reply's tool-use id); an answer
-     * without a known source is left out if its text is part of one of the record's latest Claude items. Hub messages
-     * from before the record's first item are left out (the record's window has moved past them).
+     * [history] (from the transcript) with the hub's messages of [session] that it doesn't hold yet, each slotted in
+     * by its time. Matched by id: his message by its message id, Claude's answer by its source (a row uuid or a
+     * reply's tool-use id); only an answer without a source is matched by text (part of one of the record's latest
+     * Claude items). Hub messages from before the record's first item are left out (its window has moved past them),
+     * and so is his message more than 10 minutes older than the record's latest item (it never arrived).
      */
     fun merge(history: List<HistoryItem>, hub: Collection<Message>, session: String): List<HistoryItem> {
         val youIds = history.mapNotNullTo(HashSet()) { it.id }
         val claudeIds = history.flatMapTo(HashSet()) { it.ids }
         val recent = history.filter { it.role == "claude" }.takeLast(RECENT).map { flat(it.text) }
         val oldest = history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() }
+        val newest = history.lastOrNull { it.ts.isNotEmpty() }?.ts?.let(::instant)
         val live = hub.asSequence()
             .filter { it.session == session && (it.from == "you" || it.fromClaude) }
             .filter { oldest == null || it.ts.isEmpty() || it.ts >= oldest }
             .sortedBy { it.seq }
             .filter { m ->
-                if (m.from == "you") m.id == null || m.id !in youIds
+                if (m.from == "you") (m.id == null || m.id !in youIds) &&
+                    !(newest != null && (instant(m.ts)?.let { newest.toEpochMilli() - it.toEpochMilli() > LOST_AFTER_MS } ?: false))
                 else {
                     val text = flat(m.text.ifBlank { m.speak })
-                    (m.src == null || m.src !in claudeIds) && text.isNotEmpty() && recent.none { text in it }
+                    text.isNotEmpty() && if (m.src != null) m.src !in claudeIds else recent.none { text in it }
                 }
             }
             .map { HistoryItem(if (it.from == "you") "you" else "claude", it.text.ifBlank { it.speak }, it.ts, it.from == "you", it.images, id = it.id) }
             .filter { it.role == "claude" || it.images.isNotEmpty() || it.text.isNotBlank() }
             .toList()
-        return history + live
+        // Slot each in before the first record item that is later than it (no time: at the end).
+        val out = ArrayList<HistoryItem>(history.size + live.size)
+        var h = 0
+        for (item in live) {
+            val t = instant(item.ts)
+            if (t != null) while (h < history.size && (instant(history[h].ts)?.let { !it.isAfter(t) } ?: true)) out.add(history[h++])
+            else while (h < history.size) out.add(history[h++])
+            out.add(item)
+        }
+        while (h < history.size) out.add(history[h++])
+        return out
+    }
+
+    /** A key per item for the list, from its ids when it has them; a repeat gets a number, so keys never clash. */
+    fun keys(items: List<HistoryItem>): List<String> {
+        val seen = HashMap<String, Int>()
+        return items.map { item ->
+            val base = "${item.role}:" + (item.id ?: item.ids.firstOrNull() ?: "${item.ts}:${item.text.hashCode()}")
+            val n = seen.merge(base, 1, Int::plus)!!
+            if (n == 1) base else "$base#$n"
+        }
     }
 
     private fun instant(ts: String): Instant? = runCatching { Instant.parse(ts) }.getOrNull()

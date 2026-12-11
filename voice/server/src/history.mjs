@@ -4,7 +4,7 @@ import { statSync, openSync, readSync, closeSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECTS_DIR } from './projects.mjs'
 import { splitAttachments } from './uploads.mjs'
-import { queuedPrompt } from './transcript.mjs'
+import { queuedPrompt, startsTurn, turnToSpeak } from './transcript.mjs'
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 
@@ -70,6 +70,20 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
 
 export function transcriptPath(dir, id) {
   return join(PROJECTS_DIR, dir.replace(/[/.]/g, '-'), `${id}.jsonl`)
+}
+
+/**
+ * What to speak for the turn that just ended (see turnToSpeak), read from the end of the transcript: `bytes` first,
+ * then twice as much each time until the turn's start is in it, up to the whole file (a long turn is many MB).
+ */
+export function turnFromFile(file, lastText = '', bytes = 2 * 1024 * 1024) {
+  if (!existsSync(file)) return null
+  const size = statSync(file).size
+  for (;;) {
+    const rows = readTail(file, bytes)
+    if (bytes >= size || rows.some(startsTurn)) return turnToSpeak(rows, lastText)
+    bytes *= 2
+  }
 }
 
 /** The last part of a transcript (big ones are read from the end), as rows. */

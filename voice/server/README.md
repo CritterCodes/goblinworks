@@ -106,7 +106,7 @@ Since 2026-12-11:
   (a slow ack, a resend) once, and answers with the first one's number.
 - **Messages sent while Claude is busy** (Claude Code records them as `queued_command`) show in the history and
   start a turn, so the answer to one is spoken even after an earlier `reply` in the same turn.
-- The Stop hook reads only the end of the transcript (2 MB), not the whole file.
+- The Stop hook reads only the end of the transcript (2 MB, doubled until the turn's start is in it), not the whole file.
 
 ## Tests
 

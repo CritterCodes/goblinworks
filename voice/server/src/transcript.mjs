@@ -15,7 +15,7 @@ export function queuedPrompt(r) {
   return a.prompt ?? null
 }
 
-function startsTurn(row) {
+export function startsTurn(row) {
   // A message he sent while the turn was running (queued) starts the next turn, as the transcript shows it.
   if (queuedPrompt(row) != null) return true
   if (row?.type !== 'user') return false

@@ -38,7 +38,34 @@ class ChatTest {
         // He spoke while Claude was mid-answer: the record's last item is newer than his message.
         val history = listOf(you("fix it", "2026-12-11T10:00:00.000Z", "p-1"), claude("Fixing.", "2026-12-11T10:00:20.000Z", "u-1"))
         val live = listOf(hub(8, "you", "and the tests", "2026-12-11T10:00:10.000Z", id = "p-2"))
-        assertEquals(shown(history) + ("you" to "and the tests"), shown(Chat.merge(history, live, "demo")))
+        assertEquals(listOf("you" to "fix it", "you" to "and the tests", "claude" to "Fixing."), shown(Chat.merge(history, live, "demo")))
+    }
+
+    @Test fun `a hub item the record lacks goes in its place by time, not at the bottom`() {
+        val history = listOf(you("a", "2026-12-11T10:00:00.000Z", "p-1"), claude("A.", "2026-12-11T10:00:05.000Z", "u-1"),
+            you("b", "2026-12-11T10:02:00.000Z", "p-3"), claude("B.", "2026-12-11T10:02:05.000Z", "u-3"))
+        val live = listOf(hub(4, "claude", "Spoken first.", "2026-12-11T10:01:00.000Z", src = "toolu_7"))
+        assertEquals(listOf("you" to "a", "claude" to "A.", "claude" to "Spoken first.", "you" to "b", "claude" to "B."), shown(Chat.merge(history, live, "demo")))
+    }
+
+    @Test fun `his message that never reached the record, long before its latest item, is dropped`() {
+        val history = listOf(you("a", "2026-12-11T10:00:00.000Z", "p-1"), claude("A.", "2026-12-11T10:30:00.000Z", "u-1"))
+        val live = listOf(hub(4, "you", "lost", "2026-12-11T10:05:00.000Z", id = "p-2"), hub(5, "you", "recent", "2026-12-11T10:25:00.000Z", id = "p-3"))
+        assertEquals(listOf("you" to "a", "you" to "recent", "claude" to "A."), shown(Chat.merge(history, live, "demo")))
+    }
+
+    @Test fun `each item gets a stable key, unique even for two identical messages`() {
+        val items = listOf(you("yes", "t1", "p-1"), claude("A.", "t2", "u-1", "u-2"), you("yes", "t3"), you("yes", "t3"))
+        val keys = Chat.keys(items)
+        assertEquals(listOf("you:p-1", "claude:u-1"), keys.take(2))
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(keys, Chat.keys(items))
+    }
+
+    @Test fun `an answer with a source id is matched by id only, never by its text`() {
+        val history = listOf(claude("Done.", "2026-12-11T10:00:00.000Z", "u-1"))
+        val live = listOf(hub(6, "claude", "Done.", "2026-12-11T10:01:00.000Z", src = "toolu_new"))
+        assertEquals(listOf("claude" to "Done.", "claude" to "Done."), shown(Chat.merge(history, live, "demo")))
     }
 
     @Test fun `a repeated yes is two messages, matched by id not by text`() {

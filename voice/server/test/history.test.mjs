@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { historyFrom } from '../src/history.mjs'
+import { historyFrom, turnFromFile } from '../src/history.mjs'
 
 const user = (content, extra = {}) => ({ type: 'user', timestamp: '2026-12-09T20:00:00Z', message: { role: 'user', content }, ...extra })
 const said = (text) => ({ type: 'assistant', timestamp: '2026-12-09T20:00:05Z', message: { content: [{ type: 'text', text }] } })
@@ -82,4 +82,17 @@ test('Claude\'s items carry the ids of their rows and reply calls, so the phone 
   ])
   assert.equal(items[0].id, 'p-7')
   assert.deepEqual(items[1].ids, ['u-1', 'u-2', 'toolu_1', 'u-3'])
+})
+
+test('a turn longer than the first tail read is still found: the hook reads further back until its start', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const file = join(mkdtempSync(join(tmpdir(), 'gv-')), 't.jsonl')
+  const rows = [user('old'), said('old answer'), user('run the long job')]
+  for (let i = 0; i < 40; i++) rows.push(tool('Bash'), { type: 'user', message: { content: [{ type: 'tool_result', content: 'x'.repeat(500) }] } })
+  rows.push({ ...said('All done.'), uuid: 'u-last' })
+  writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  assert.deepEqual(turnFromFile(file, '', 1024), { text: 'All done.', id: 'u-last' }, 'the first 1 KB holds no turn start')
+  assert.equal(turnFromFile(join(file, '..', 'missing.jsonl'), 'x'), null)
 })
