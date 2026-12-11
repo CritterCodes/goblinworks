@@ -60,3 +60,30 @@ export class Outbox {
     renameSync(tmp, this.file)
   }
 }
+
+/**
+ * Say ids the hub has handled (words or a command), kept on disk so a phone re-sending one after a hub restart does not
+ * run it again (a replayed "go back" switched his session; test drive, 2026-12-11). The newest `max` only; written
+ * atomically, like the outbox.
+ */
+export class SeenIds {
+  constructor({ file = null, max = 500 } = {}) {
+    this.file = file
+    this.max = max
+    this.ids = new Set()
+    if (file) try { for (const id of JSON.parse(readFileSync(file, 'utf8')).slice(-max)) if (typeof id === 'string') this.ids.add(id) } catch {}
+  }
+
+  has(id) { return this.ids.has(id) }
+
+  add(id) {
+    if (!id || this.ids.has(id)) return
+    this.ids.add(id)
+    while (this.ids.size > this.max) this.ids.delete(this.ids.values().next().value)
+    if (!this.file) return
+    mkdirSync(dirname(this.file), { recursive: true })
+    const tmp = `${this.file}.tmp`
+    writeFileSync(tmp, JSON.stringify([...this.ids]), { mode: 0o600 })
+    renameSync(tmp, this.file)
+  }
+}

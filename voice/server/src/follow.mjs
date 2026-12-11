@@ -13,12 +13,36 @@ const SHORT = 24
 
 /** What was spoken in one followed turn of a session: row ids (and reply ids), and the words. */
 export class SpokenBlocks {
-  constructor() { this.ids = new Set(); this.texts = [] }
+  constructor() { this.ids = new Set(); this.texts = []; this.ahead = [] }
 
   add({ id = null, text = '' } = {}) {
     if (id) this.ids.add(id)
     const n = norm(text)
     if (n) this.texts.push(n)
+  }
+
+  /**
+   * Words said another way (the Stop hook, a `reply`) before the row that holds them lands: that one row is not spoken
+   * again. `texts`: the words in their forms (speak, text); one row matching any of them uses the entry up.
+   */
+  addSaid(...texts) {
+    const ns = [...new Set(texts.map(norm).filter(Boolean))]
+    if (!ns.length) return
+    this.texts.push(...ns)
+    this.ahead.push(ns)
+  }
+
+  /**
+   * Whether a transcript row is already spoken: decided by its row id, never by words alone — the same short words in
+   * two rows of one turn ("Done." … "Done.") are both said (test drive, 2026-12-11) — except words said ahead of it.
+   */
+  rowSpoken({ id = null, text = '' } = {}) {
+    if (id && this.ids.has(id)) return true
+    const n = norm(text)
+    const i = n ? this.ahead.findIndex(ns => ns.includes(n)) : -1
+    if (i < 0) return false
+    this.ahead.splice(i, 1)
+    return true
   }
 
   /**

@@ -9,6 +9,8 @@ import { Backoff } from './backoff.mjs'
 
 const KEEP_IDS = 500          // message ids remembered as put in
 const KEEP_REPLIES = 50       // replies kept while the hub is away
+/** The hub's close code for a bridge a newer one for the same session replaced (src/hub.mjs): final, no reconnect. */
+export const REPLACED = 4001
 
 export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = new Backoff(Backoff.LOCAL_HUB), replyTimeoutMs = 5000 }) {
   let ws = null, calls = 0, stopped = false, timer = null
@@ -53,7 +55,13 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
         if (w) { waiting.delete(j.call); w(j) }
       }
     })
-    ws.on('close', () => { ws = null; if (!stopped) timer = setTimeout(connect, backoff.next()) })
+    ws.on('close', code => {
+      ws = null
+      // A newer bridge for this session took over (an old Claude Code still running, say): reconnecting would take it
+      // back, and the two would take turns forever (test drive, 2026-12-11). This one stops.
+      if (code === REPLACED) { stopped = true; log('replaced by a newer bridge for this session; not reconnecting'); return }
+      if (!stopped) timer = setTimeout(connect, backoff.next())
+    })
     ws.on('error', () => {})
   }
 

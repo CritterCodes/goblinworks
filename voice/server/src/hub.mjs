@@ -5,8 +5,9 @@ import { parseClientFrame, normalizeReply } from './protocol.mjs'
 import { parseCommand } from './commands.mjs'
 import { withAttachments } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
-import { Outbox, payload } from './outbox.mjs'
+import { Outbox, SeenIds, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
+import { REPLACED } from './link.mjs'
 
 /** How long Claude Code must say a session is idle before a "thinking" the hub still shows is ended (item 3). */
 export const STUCK_MS = 15_000
@@ -15,6 +16,13 @@ export const RESEND_MS = 30_000
 export const MAX_TRIES = 3
 export const KEEP_MS = 60 * 60_000
 const SEEN_SAYS = 500
+/**
+ * The hub shows idle but Claude Code says busy (a hub restart, a bridge back mid-turn, a turn the hub missed): after
+ * two looks this far apart it shows thinking; never this soon after the hub itself ended a turn or he stopped one,
+ * while Claude Code's own record catches up (test drive, 2026-12-11).
+ */
+export const BUSY_MS = 4000
+export const IDLE_GRACE_MS = 10_000
 
 /** In a call, the followed transcript is read this often (a stat, and the new bytes only). */
 export const FOLLOW_MS = 400
@@ -26,14 +34,17 @@ export const FOLLOW_MS = 400
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
-  transcriptOf = () => null, followEveryMs = FOLLOW_MS }) {
+  transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds() }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
+  // `seen`: the same ids on disk (src/outbox.mjs), so a phone re-sending one after a hub restart is not run again
   const phones = new Set()
   const bridges = new Map()   // session name → ws
   const receipts = new WeakSet() // bridges that confirm each delivery ({type:'delivered', id})
   const states = new Map()    // session name → 'idle' | 'thinking'
   const idleSeen = new Map()  // session name → when Claude Code was first seen idle while the hub shows it thinking
+  const busySeen = new Map()  // session name → when Claude Code was first seen busy while the hub shows it idle
+  const idleAt = new Map()    // session name → when the hub last ended a turn (or he stopped one)
   let lastAnswered = null     // another session that answered since we left it
   const inCall = new Set()    // phones in a call (conversation mode): {type:'call', on}
   const follows = new Map()   // session name → { tail, timer }: its transcript, followed while a call is on
@@ -41,6 +52,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   const send = (ws, obj) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)) }
   const toPhones = obj => { for (const ws of phones) send(ws, obj) }
+  /** A block said mid-turn in a call: spoken by the phones in the call; others show it, marked said (test drive). */
+  const toPhonesLive = obj => { for (const ws of phones) send(ws, inCall.has(ws) || obj.said ? obj : { ...obj, said: true }) }
   const stateOf = name => states.get(name) || 'idle'
   const asWire = m => ({ type: 'message', ...m })
 
@@ -71,7 +84,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function setState(name, state) {
     if (!name || stateOf(name) === state) return
     states.set(name, state)
-    idleSeen.delete(name)
+    idleSeen.delete(name); busySeen.delete(name)
+    if (state === 'idle') idleAt.set(name, now())
     // A turn starts: nothing of it is spoken yet; in a call, Claude is heard as it writes. A turn ends: the last of it.
     if (state === 'thinking') { stopFollow(name); spokenBy.delete(name); if (name === registry.active && inCall.size) follow(name) }
     else stopFollow(name)
@@ -114,11 +128,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       blocks.push(...textBlocks([r]))
     }
     for (const b of blocks) {
-      if (spoken.has(b)) continue
+      // by row id (the same short words in two rows are both said), or words the hook or a reply said ahead of it
+      if (spoken.rowSpoken(b)) continue
       spoken.add(b)
       // `live`: said mid-turn, more may follow (the phone waits for the turn's end before it listens again)
       const m = store.append({ ...normalizeReply({ text: b.text }), session: name, live: true, ...(b.id ? { src: b.id } : {}) })
-      recordAnswer(name, m)
+      recordAnswer(name, m, { live: true })
       log(`→ ${name} (as it wrote): ${m.speak.slice(0, 80)}`)
     }
   }
@@ -154,8 +169,21 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const ws = bridges.get(name)
     const up = ws?.readyState === 1
     if (up && !receipts.has(ws)) return send(ws, { type: 'deliver', ...d })
-    outbox.add(name, { ...d, at: now(), tries: up ? 1 : 0, sent: up ? now() : 0 })
-    if (up) send(ws, { type: 'deliver', ...d })
+    outbox.add(name, { ...d, at: now(), tries: 0, sent: 0 })
+    pump(name)
+  }
+
+  /**
+   * In order (test drive, 2026-12-11: each item had its own re-send timer, so a later one could go in first): a bridge
+   * with receipts is sent only a session's first waiting words; the next go when those are confirmed (or dropped).
+   */
+  function pump(name) {
+    const ws = bridges.get(name)
+    if (ws?.readyState !== 1 || !receipts.has(ws)) return
+    const d = outbox.of(name)[0]
+    if (!d || d.tries) return
+    send(ws, { type: 'deliver', ...payload(d) })
+    outbox.update(name, d.id, { tries: 1, sent: now() })
   }
 
   /**
@@ -169,15 +197,27 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       const ws = bridges.get(name)
       if (ws?.readyState !== 1 || !receipts.has(ws)) continue
       const failed = outbox.removeWhere(name, d => d.tries >= MAX_TRIES && now() - d.sent >= RESEND_MS)
-      if (failed) { announce(`Couldn't deliver to ${name}.`, { kind: 'undelivered', session: name }); log(`${name}: ${failed} message(s) never confirmed`) }
-      for (const d of outbox.of(name)) if (now() - d.sent >= RESEND_MS) { send(ws, { type: 'deliver', ...payload(d) }); outbox.update(name, d.id, { tries: d.tries + 1, sent: now() }) }
+      if (failed) {
+        announce(`Couldn't deliver to ${name}.`, { kind: 'undelivered', session: name }); log(`${name}: ${failed} message(s) never confirmed`)
+        // Its "thinking" was for words that never got in: with nothing else behind it (no words waiting, Claude Code
+        // not busy) it ends now, not stuck until the watchdog (test drive, 2026-12-11).
+        if (!outbox.has(name) && stateOf(name) === 'thinking' && statusOf(name) !== 'busy') setState(name, 'idle')
+      }
+      const d = outbox.of(name)[0]                 // only the first: the rest wait for it (pump)
+      if (d && d.tries && now() - d.sent >= RESEND_MS) { send(ws, { type: 'deliver', ...payload(d) }); outbox.update(name, d.id, { tries: d.tries + 1, sent: now() }) }
+      else pump(name)
     }
   }
+
+  const statusOf = name => { try { return liveStatus(name) } catch { return null } }
+
+  /** Claude Code says busy while the hub shows idle, and the hub did not just end a turn: show thinking (item 1). */
+  const busyButIdle = name => stateOf(name) === 'idle' && statusOf(name) === 'busy' && now() - (idleAt.get(name) ?? -Infinity) >= IDLE_GRACE_MS
 
   /** A session removed: nothing waits for it any more (review 1). */
   function forgetSession(name) {
     stopFollow(name); spokenBy.delete(name)
-    outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name)
+    outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name); busySeen.delete(name); idleAt.delete(name)
   }
 
   /**
@@ -189,10 +229,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    */
   function say(text, id = null, images = [], { typed = false, session = null, call = false } = {}) {
     if (id && seenSays.has(id)) return seenSays.get(id)
-    const seen = id && store.messages.find(m => m.from === 'you' && m.id === id)
-    if (seen) { toPhones(asWire(seen)); return seen }
+    const stored = id && store.messages.find(m => m.from === 'you' && m.id === id)
+    if (stored) { toPhones(asWire(stored)); return stored }
+    if (id && seen.has(id)) { log(`say ${id}: handled before a restart, not run again`); return null }
     const r = sayOnce(text, id, images, typed, session, call)
-    if (id) { seenSays.set(id, r); if (seenSays.size > SEEN_SAYS) seenSays.delete(seenSays.keys().next().value) }
+    if (id) { seenSays.set(id, r); seen.add(id); if (seenSays.size > SEEN_SAYS) seenSays.delete(seenSays.keys().next().value) }
     return r
   }
 
@@ -261,10 +302,19 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   // A `reply` can come mid-turn: only the turn's end (the Stop hook's notice) or the watchdog ends "thinking" (item 3).
-  function recordAnswer(name, m, { endsTurn = false } = {}) {
-    toPhones(asWire(m))
+  function recordAnswer(name, m, { endsTurn = false, live = false } = {}) {
+    if (live) toPhonesLive(asWire(m)); else toPhones(asWire(m))
     if (name && name !== registry.active) { lastAnswered = name; publishSessions() }
-    if (endsTurn) setState(name, 'idle')
+    if (endsTurn) endTurn(name)
+  }
+
+  /**
+   * The Stop hook's turn end. In a call where he talked over Claude and his words are not in the transcript yet, the
+   * old turn ended first and Claude Code starts a new one for them next: "thinking" stays (no idle flash, test drive).
+   */
+  function endTurn(name) {
+    if (follows.get(name)?.waitFor) { log(`${name}: the old turn ended; his new words are next`); return }
+    setState(name, 'idle')
   }
 
   /**
@@ -278,7 +328,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const r = normalizeReply(args)
     // In a call its words may have been heard already as Claude wrote them: shown, not said again (`said`).
     const said = alreadySpoken(name, { text: r.speak })
-    spokenBy.get(name)?.add({ id: replyId, text: r.speak }); spokenBy.get(name)?.add({ text: r.text })
+    // said now (not before): the row that will hold these words must not say them again
+    spokenBy.get(name)?.add({ id: replyId })
+    if (!said) spokenBy.get(name)?.addSaid(r.speak, r.text)
     const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}) })
     recordAnswer(name, m)
     log(`→ ${name}: ${m.speak.slice(0, 80)}`)
@@ -294,12 +346,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // The Stop hook's answer, all heard already as Claude wrote it (a call): the turn ends, nothing is said again.
     // Matched by its words only: the hook can run before the final row is written, and then names an earlier row.
     if (from === 'claude' && name && alreadySpoken(name, { text: t || s })) {
-      setState(name, 'idle')
+      endTurn(name)
       log(`→ claude ${name}: the turn's end, already spoken`)
       return { spoken: true }
     }
     // Spoken now: the final row, landing after this, must not be spoken again as Claude's writing.
-    if (from === 'claude' && name) spokenBy.get(name)?.add({ text: t || s })
+    if (from === 'claude' && name) spokenBy.get(name)?.addSaid(t || s)
     const m = store.append({ ...normalizeReply({ speak: s, text: t }), from: from === 'claude' ? 'claude' : 'notice', session: name,
       ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}) })
     if (m.from === 'claude') recordAnswer(name, m, { endsTurn: true })
@@ -322,10 +374,18 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     tendOutbox()
     for (const s of registry.sessions) {
       const name = s.name
+      // Idle on the phone while Claude Code works (a missed turn start): thinking, after two looks (item 1, test drive).
+      if (busyButIdle(name)) {
+        if (!busySeen.has(name)) busySeen.set(name, now())
+        else if (now() - busySeen.get(name) >= BUSY_MS) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking') }
+        continue
+      }
+      busySeen.delete(name)
       if (stateOf(name) !== 'thinking' || outbox.has(name)) { idleSeen.delete(name); continue }
-      let status = null
-      try { status = liveStatus(name) } catch {}
-      if (status !== 'idle') { idleSeen.delete(name); continue }
+      const status = statusOf(name)
+      // no bridge and Claude Code not busy (gone, or idle): as good as idle; a bridge that left mid-turn kept "thinking"
+      const over = status === 'idle' || (!bridges.has(name) && status !== 'busy')
+      if (!over) { idleSeen.delete(name); continue }
       if (!idleSeen.has(name)) { idleSeen.set(name, now()); continue }
       if (now() - idleSeen.get(name) >= STUCK_MS) { log(`${name}: Claude Code is idle; the turn is over`); setState(name, 'idle') }
     }
@@ -408,22 +468,27 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /** `withReceipts`: the bridge confirms each delivery; until it does, the words stay in the outbox (item 2). */
   function attachBridge(ws, name, { withReceipts = false } = {}) {
     if (!registry.get(name)) { send(ws, { type: 'error', error: `unknown session ${name}` }); return ws.close() }
-    bridges.get(name)?.close()
+    // A newer bridge takes over; the old one is told it was replaced, so it does not reconnect and take it back.
+    bridges.get(name)?.close(REPLACED, 'replaced')
     bridges.set(name, ws)
     if (withReceipts) receipts.add(ws)
     log(`bridge up: ${name}`)
     ws.on('close', () => {
       if (bridges.get(name) !== ws) return
       bridges.delete(name)
-      // No bridge, no turn the hub can see end: "thinking" would stay forever (item 3).
-      if (stateOf(name) === 'thinking') setState(name, 'idle'); else publishSessions()
+      // No bridge, no turn the hub can see end: "thinking" would stay forever (item 3); unless Claude Code says it is
+      // still busy (its MCP server restarting mid-turn): then it stays, and the watchdog ends it if the session is gone.
+      if (stateOf(name) === 'thinking' && statusOf(name) !== 'busy') setState(name, 'idle'); else publishSessions()
       log(`bridge down: ${name}`)
     })
     ws.on('message', raw => {
       let j
       try { j = JSON.parse(String(raw)) } catch { return }
       // `again`: the bridge had already put it in (before a reconnect): no new turn starts (review 1)
-      if (j.type === 'delivered' && typeof j.id === 'string' && outbox.done(name, j.id) && !j.again) setState(name, 'thinking')
+      if (j.type === 'delivered' && typeof j.id === 'string') {
+        if (outbox.done(name, j.id) && !j.again) setState(name, 'thinking')
+        pump(name)                               // the next waiting words, in order
+      }
       if (j.type === 'reply') {
         const replyId = typeof j.replyId === 'string' && j.replyId ? j.replyId : null
         try {
@@ -434,14 +499,15 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         }
       }
     })
-    // Whatever waited, or was sent and never confirmed, goes (again) now; the bridge ignores an id it already put in.
+    // Whatever waited, or was sent and never confirmed, goes (again) now: in order, with receipts the first only (the
+    // rest follow each receipt); the bridge ignores an id it already put in.
     const waiting = outbox.of(name)
-    for (const d of waiting) {
-      send(ws, { type: 'deliver', ...payload(d) })
-      if (withReceipts) outbox.update(name, d.id, { tries: 1, sent: now() })   // a new bridge: its own tries
-    }
+    if (withReceipts) { for (const d of waiting) outbox.update(name, d.id, { tries: 0, sent: 0 }); pump(name) }   // its own tries
+    else for (const d of waiting) send(ws, { type: 'deliver', ...payload(d) })
     // An older bridge: sent is delivered, so a turn starts. With receipts, "thinking" waits for a new receipt.
     if (!withReceipts) { outbox.clear(name); if (waiting.length) setState(name, 'thinking') }
+    // Back mid-turn (a hub restart, the bridge reconnecting): Claude Code says busy, so the phone shows it (item 1).
+    if (busyButIdle(name)) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking') }
     publishSessions()
   }
 

@@ -83,6 +83,20 @@ test('a reply the hub was too slow to confirm is sent again after a reconnect, w
   l.stop(); await hub.close()
 })
 
+test('replaced by a newer bridge for the same session (close 4001), the link stops for good and says why', async () => {
+  const hub = await fakeHub()
+  const logged = []
+  const l = hubLink({ url: `ws://127.0.0.1:${hub.port}/bridge`, headers: { 'x-goblin-session': 'demo' }, deliver: async () => true,
+    backoff: new Backoff({ initialMs: 20, maxMs: 40 }), log: m => logged.push(m) })
+  l.connect(); await hub.connected()
+  hub.conns[0].close(4001, 'replaced')
+  await pause(200)
+  assert.equal(hub.conns.length, 1)                                          // no reconnect
+  assert.equal(l.connected, false)
+  assert.ok(logged.some(m => /replaced/.test(m)), logged.join(' | '))
+  l.stop(); await hub.close()
+})
+
 test('the bridge reconnects to a local hub within a few seconds, however long it was away', () => {
   assert.ok(new Backoff(Backoff.LOCAL_HUB).next() <= 1000)
   const b = new Backoff(Backoff.LOCAL_HUB)

@@ -15,7 +15,7 @@ import { projectInfo } from './projectinfo.mjs'
 import { createHub } from './hub.mjs'
 import { startHttp } from './http.mjs'
 import { cachedProjects, listConversations } from './projects.mjs'
-import { Outbox } from './outbox.mjs'
+import { Outbox, SeenIds } from './outbox.mjs'
 import { historyPage, transcriptPath } from './history.mjs'
 import { liveSession, linkChecker } from './rclink.mjs'
 import { homedir } from 'node:os'
@@ -107,6 +107,8 @@ const hub = createHub({
   store, registry, log, rcUrl,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
+  // say ids already handled, kept on disk: a phone re-sending one after a restart does not run it again (2026-12-11)
+  seen: new SeenIds({ file: join(config.stateDir, 'said-ids.json') }),
   // Claude Code's own word on whether the session is mid-turn, for the "thinking" watchdog (item 3)
   liveStatus: name => { const s = registry.get(name); return s ? liveSession(sessionId(s))?.status ?? null : null },
   // in a call, the session's transcript is followed so each text block is spoken as Claude writes it (2026-12-11)
