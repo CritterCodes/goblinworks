@@ -23,6 +23,12 @@ function done(code, message, stdout) {
 const groups = new Set()
 const killGroup = pid => { if (pid) try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ } }
 process.on('exit', () => { for (const g of groups) killGroup(g) })
+// stopped by a signal it can catch (Claude Code's own timeout, a ^C, a closed terminal): what it started goes, and the
+// command is refused; only SIGKILL ends it without this (R7 review 4)
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => {
+  for (const g of groups) killGroup(g)
+  done(2, `guard: stopped (${sig}) before it could check the command; refusing to be safe.`)
+})
 const { spawn } = await import('node:child_process')
 function runFor(m) {
   const head = new Int32Array(m.sab, 0, 3), body = new Uint8Array(m.sab, 12)

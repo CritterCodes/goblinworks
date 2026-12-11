@@ -255,6 +255,7 @@ const VALUE_OPTS = {
   exec: ['-a'],
   watch: ['-n', '--interval', '-q', '--equexit'],
   busybox: [],                                                         // its next word is the program it runs
+  ssh: ['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w', '-B'],   // then a host, then a command line
 }
 const PLAIN_BEFORE = { timeout: 1, flock: 1, taskset: 1, chrt: 1 }   // the duration, the lock file, the mask, the priority
 // Commands whose words are text, not a command they run: a "git" among them is not read as one (the scan below).
@@ -366,14 +367,19 @@ function gitRuns(w) {
  *  systemd-run … sh -c) — the words they take for themselves cannot hide a push. */
 function expand(orig, nested = false) {
   const w = [...orig]
-  let out = null, chdir
+  let out = null, chdir, fromStdin = false
   const moved = v => { chdir = chdir === undefined ? v : null }
   while (w.length) {
     const h = base(w[0])
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) { const a = w.shift(); ASSIGNS?.push(a); continue }
     if (KEYWORDS.has(h)) { w.shift(); while (w[0]?.startsWith('-')) w.shift(); continue }
+    if (h === 'ssh') {                                                   // ssh [opts] host cmd …: a command line, on another host
+      w.shift(); peel(h, w); w.shift(); moved(null)
+      out = w.length ? words(w.join(' ')) : []; break
+    }
     if (Object.hasOwn(VALUE_OPTS, h)) {
       w.shift()
+      if (h === 'xargs') fromStdin = true                                 // its command's last words come from its input
       const said = peel(h, w)
       if (said.chdir !== undefined) moved(said.chdir)
       if (said.split !== undefined) { out = words([said.split, ...w].join(' ')); break }   // env -S "cmd args": a command line
@@ -408,6 +414,7 @@ function expand(orig, nested = false) {
     out = w.length ? [w, ...gitRuns(w)] : []
   }
   if (chdir !== undefined) for (const x of out) x.chdir = Object.hasOwn(x, 'chdir') ? null : chdir
+  if (fromStdin) for (const x of out) x.stdinArgs = true
   if (nested) return out
   // a wrapper not listed above: every later word that would start a command is read as one (unless it is all text)
   const consumed = orig.length - w.length, head = w.length ? base(w[0]) : null
@@ -720,6 +727,56 @@ function movesRulesRef(sub, args, isProtected, localRules) {
 }
 
 export const MAX_COMMAND = 200_000
+const UNKNOWN = '\0unknown branch', HEAD_DST = '\0HEAD'
+/** The branch a command leaves checked out, when it switches (git checkout/switch <branch>, -b/-c <new>, rebase <upstream>
+ *  <branch>, branch -m <new>): the name, UNKNOWN when it cannot be told (-, --detach, gh pr checkout, a name known only when
+ *  it runs, a remote-tracking ref), or undefined when it does not switch (checkout <tree> -- <paths>, a new branch elsewhere). */
+function switchesTo(x, cur) {
+  if (x[0] === 'gh') { const k = x.indexOf('pr'); return k > 0 && x[k + 1] === 'checkout' ? UNKNOWN : undefined }
+  const i = gitSub(x); if (i < 0) return undefined
+  if (x.chdir !== undefined || x.slice(1, i).some(o => /^(-C|--git-dir|--work-tree)(=|$)/.test(o))) return undefined   // another checkout's
+  const sub = x[i], a = x.slice(i + 1)
+  const name = n => n === undefined || n === 'HEAD' ? undefined : n === '-' || /[$`~^:@{\\*?[]/.test(n) || /^(refs\/remotes\/|remotes\/|origin\/)/.test(n) ? UNKNOWN : n.replace(/^refs\/heads\//, '')
+  if (sub === 'checkout' || sub === 'switch') {
+    const pos = []; let made, detach = false
+    for (let k = 0; k < a.length; k++) {
+      const o = a[k]
+      if (o === '--') { if (sub === 'checkout') return undefined; pos.push(...a.slice(k + 1, k + 2)); break }   // checkout … -- paths
+      if (['-b', '-B', '-c', '-C', '--orphan', '--create', '--force-create'].includes(o)) { made = a[++k]; continue }
+      if (/^--(orphan|create|force-create)=/.test(o)) { made = o.slice(o.indexOf('=') + 1); continue }
+      if (/^-[bBcC]./.test(o)) { made = o.slice(2); continue }
+      if (o === '--detach' || (sub === 'switch' && o === '-d')) { detach = true; continue }
+      if (o === '-p' || o === '--patch' || o.startsWith('--pathspec-from-file')) return undefined
+      if (o === '--conflict') { k++; continue }
+      if (o.startsWith('-') && o !== '-') continue
+      pos.push(o)
+    }
+    if (made !== undefined) return name(made) ?? UNKNOWN
+    if (detach) return UNKNOWN
+    if (sub === 'checkout' && pos.length !== 1) return undefined                     // checkout <tree> <paths>: no switch
+    return pos.length ? name(pos[0]) : undefined
+  }
+  if (sub === 'rebase') {
+    if (a.some(o => ['--continue', '--abort', '--skip', '--quit', '--edit-todo', '--show-current-patch'].includes(o))) return undefined
+    const pos = []; let rootOpt = false
+    for (let k = 0; k < a.length; k++) {
+      const o = a[k]
+      if (o === '--') break
+      if (['--onto', '-s', '--strategy', '-X', '--strategy-option', '-x', '--exec'].includes(o)) { k++; continue }
+      if (o === '--root') rootOpt = true
+      if (o.startsWith('-')) continue
+      pos.push(o)
+    }
+    return name(rootOpt ? pos[0] : pos[1])
+  }
+  if (sub === 'branch' && a.some(o => o === '--move' || /^-[a-zA-Z]*[mM]$/.test(o))) {
+    const pos = a.filter(o => !o.startsWith('-'))
+    if (pos.length === 1) return name(pos[0]) ?? UNKNOWN
+    if (pos.length === 2 && pos[0] === cur) return name(pos[1]) ?? UNKNOWN
+  }
+  return undefined
+}
+
 /** The command read once: its simple commands, the files its redirections name, the variables it sets. */
 function analyse(command) {
   TARGETS = []; ASSIGNS = []
@@ -784,6 +841,15 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
       } else if (x[0] === 'popd') { prev = here; here = x.length > 1 ? null : stack.length ? stack.pop() : null }
     }
   }
+  // the branch checked out where each command runs, followed through the command as the folder is (R7 review 4: checkout
+  // main && merge && push); UNKNOWN when it cannot be told (checkout -, --detach, gh pr checkout, a name known only then)
+  const branchAt = new Map()
+  if (pushes) { let cur = branch; for (const x of parsed) { branchAt.set(x, cur); const next = switchesTo(x, cur); if (next !== undefined) cur = next } }
+  // values the command gives its variables (B=main; export B=main): a destination that uses one is judged by them (R7 review 4)
+  const vars = new Map()
+  const setVar = a => { const k = a.indexOf('='); if (k > 0) vars.set(a.slice(0, k), [...(vars.get(a.slice(0, k)) ?? []), a.slice(k + 1)]) }
+  A.assigns.forEach(setVar)
+  for (const x of parsed) if (['export', 'declare', 'typeset', 'readonly', 'local'].includes(x[0])) x.slice(1).filter(a => /^[A-Za-z_]\w*=/.test(a)).forEach(setVar)
   // any cd in the command into another checkout (or somewhere unknown) makes every push in it "elsewhere": a function or a
   // loop may run a push after it (R7 review 2)
   let cdAway
@@ -834,23 +900,38 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
       for (let k = 1; k < i; k++) if (w[k] === '-C') where = at(where, w[++k], { raw: true }); else if (GIT_VALUE_OPTS.has(w[k])) k++
       const elsewhere = gitMoves || w.slice(1, i).some(o => /^--(git-dir|work-tree)(=|$)/.test(o)) || checkoutOf(where) !== 'same' || cdElsewhere()
       const dstText = sp => sp.slice(specColon(sp) + 1)                                // the whole spec when it has no colon
+      // the branch checked out when this push runs (a checkout or switch earlier in the command moves it, R7 review 4)
+      const cur = branchAt.has(w) ? branchAt.get(w) : branch, curUnknown = cur === UNKNOWN
+      const curProtected = curUnknown || isProtected(cur)
       const dest = s => {
         let d = s.replace(/^\+/, ''); const k = specColon(d), mapped = k >= 0; if (mapped) d = d.slice(k + 1)
         if (mapped && d === '') return anyProtected                                   // ':' pushes every matching branch
         if (d.includes('*') || d.includes('{')) return anyProtected                   // a pattern, or braces the shell expands
         d = d.replace(/^refs\/heads\//, '').replace(/^heads\//, '')                  // git finds heads/main on the remote too
-        return d === 'HEAD' || d === '@' ? (elsewhere ? anyProtected : branch) : d
+        return d === 'HEAD' || d === '@' ? HEAD_DST : d
       }
       const named0 = specs.map(dest).find(isProtected)                                  // a protected destination: said as such
       if (elsewhere && named0) return refuse(named0)
-      if (elsewhere && !tagsOnly && (specs.length === 0 || specs.some(sp => specColon(sp) < 0 || /[$`]/.test(dstText(sp)))))
+      // HEAD, @ or nothing there: that checkout's branch, which the guard does not read (R7 review 4: said as such)
+      if (elsewhere && !tagsOnly && (specs.length === 0 || specs.some(sp => specColon(sp) < 0 || /[$`]/.test(dstText(sp)) || dest(sp) === HEAD_DST)))
         return 'This push runs in another folder or checkout (cd, pushd, git -C, --git-dir, GIT_DIR or env -C), whose branch and git config the guard does not read: name the destination, e.g. `git push origin HEAD:work/<topic>`, or run the push from the project\'s own folder.'
-      if (isProtected(branch) && specs.some(sp => /[$`]/.test(dstText(sp))))
-        return `This push's destination is known only when it runs, so it cannot be checked, and you are on ${branch}: name your own branch, e.g. \`git push -u origin HEAD:work/<topic>\`.`
+      const onWhat = curUnknown ? 'the branch checked out then is not known (a checkout or switch earlier in the command)' : `you are on ${cur}`
+      // xargs adds its input to the push's words: its destination is known only when it runs (R7 review 4)
+      const runTime = sp => /[$`]/.test(dstText(sp))
+      const fromInput = w.stdinArgs && !named0                                         // one that names main is refused as such below
+      if (curProtected && (specs.some(runTime) || fromInput))
+        return `This push's destination is known only when it runs, so it cannot be checked, and ${onWhat}: name your own branch, e.g. \`git push -u origin HEAD:work/<topic>\`.`
       // known only when it runs, but its text names a protected branch (HEAD:\${X:-main}): refused on any branch
       const named = sp => (cfg.protectedBranches || []).some(p => !p.includes('*') && new RegExp(`(^|[^\\w./])${escape(p)}($|[^\\w./-])`).test(dstText(sp).replace(/^refs\/heads\//, '')))
       if (specs.some(sp => /[$`]/.test(dstText(sp)) && named(sp)))
         return 'This push\'s destination is known only when it runs, and its text names a protected branch: name your own branch, e.g. `git push -u origin HEAD:work/<topic>`.'
+      // …or a variable the command sets to one (B=main; git push origin HEAD:$B), or it reads the remote's default branch
+      // ($(git symbolic-ref … origin/HEAD), git remote show), or xargs gives it words from a text naming one (R7 review 4)
+      const usesProtected = sp => [...dstText(sp).matchAll(/\$\{?([A-Za-z_]\w*)/g)].some(m => (vars.get(m[1]) ?? []).some(v => {
+        v = v.replace(/^["']|["']$/g, '').replace(/^refs\/heads\//, ''); return isProtected(v) || named(`x:${v}`) }))
+      const DEFAULT = /origin\/HEAD|refs\/remotes\/[^\s/]+\/HEAD|symbolic-ref|remote\s+show|ls-remote\s+--symref|defaultBranch/
+      if (specs.some(sp => runTime(sp) && (usesProtected(sp) || DEFAULT.test(dstText(sp)))) || (fromInput && named(`x:${command}`)))
+        return 'This push\'s destination is known only when it runs, and the command gives it a protected branch (a variable set to one, the remote\'s default branch, or xargs\'s input naming one): name your own branch, e.g. `git push -u origin HEAD:work/<topic>`.'
       // the config may send a push elsewhere than its spec says (remote.<name>.push, push.default upstream): only a spec
       // that names its destination (src:dst) is judged by its text then. Settings the command gives itself (git -c,
       // GIT_CONFIG_*, a git config write beside the push) are not in the files the hook reads: the same (R7).
@@ -860,7 +941,7 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
         if (pushMapped && (mapped ??= pushMapped()))
           return 'This project\'s git config decides where a push goes (remote.<name>.push or .mirror, or push.default upstream, tracking or matching), so the guard cannot tell from the command: name the destination, e.g. `git push origin HEAD:work/<topic>`.'
       }
-      const hit = specs.length === 0 ? (tagsOnly ? null : isProtected(branch) ? branch : null) : specs.map(dest).find(isProtected) ?? null
+      const hit = specs.length === 0 ? (tagsOnly ? null : curProtected ? cur : null) : specs.map(dest).map(x => x === HEAD_DST ? cur : x).find(x => x === UNKNOWN || isProtected(x)) ?? null
       // origin added since the rules were pinned, its main not fetched here (DECISIONS 54): the rules it holds are not
       // known, and a push can reach it by another name or by its address, so every push waits (R7) — but the first push
       // to a new, empty repository, which overwrites nothing
@@ -883,6 +964,7 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
           + `Fetch it first: \`git fetch ${unverifiedRemote}\`, then \`git remote set-head ${unverifiedRemote} -a\`. `
           + `If ${unverifiedRemote} has no main${unverifiedNoMain ? ' (a branch may have been pushed to it before main)' : ''}, that step fails and there are no rules to fetch; pushing main to a repository that already has branches is a person's (DECISIONS 54): ask a person to push main from a terminal (\`git push ${unverifiedRemote} main\`), then run ${fetch}.`
       }
+      if (hit === UNKNOWN) return 'This push sends the current branch after a checkout or switch earlier in the command, and the branch checked out then is not known (checkout -, --detach, gh pr checkout, a name known only when it runs), so it counts as protected: name the destination, e.g. `git push origin HEAD:work/<topic>`.'
       if (hit && !firstPush()) return refuse(hit)
     }
     if (w[0] === 'gh') {
