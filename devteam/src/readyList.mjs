@@ -44,15 +44,16 @@ export function readyWords(row, file, commit) {
  * problems }, or { problem } when there is none to read (no main, no register, no ready list) — said, never read as an
  * empty list.
  */
-export async function readReady(dir) {
+export async function readReady(dir, { fetchEvery, log } = {}) {
   let board
-  try { board = await readBoard(dir) } catch (e) { return { problem: e.message } }
+  try { board = await readBoard(dir, { ...(fetchEvery !== undefined ? { fetchEvery } : {}), ...(log ? { log } : {}) }) } catch (e) { return { problem: e.message } }
   return readyFromBoard(board)
 }
 
 /** The same from a board already read (readBoard's view). */
 export function readyFromBoard(board) {
   const file = board.settings.ready
+  if (board.readyProblem) return { problem: board.readyProblem } // a link, a folder: said as it is
   if (typeof board.readyText !== 'string') return { problem: `There is no ready list on main (${file}).` }
   const { rows, problems } = readyRows(board.readyText, board.questions)
   return { file, commit: board.commit, rows, problems }

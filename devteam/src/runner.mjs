@@ -34,7 +34,7 @@ const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !=
  * `o`: { machine, projects: [{ name, dir }], stateDir, hubUrl, reportCommand, maxSessions = 1, env = process.env,
  *        hub, sys, now = () => new Date(), log }
  * hub (as this machine's runner): queue(p), list(p), claim(p, n) → { status, request?, sessionToken? },
- *   report(p, id, body) → { status }, tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? } (api.mjs)
+ *   report(p, id, body) → { status }, tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
  * sys: freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
  *   trees(root) → [{ project, n }], runnerSettings(dir), identity(dir, settings) → { name, email } | { problem },
  *   worktreeFor(o), startSession(o) → child, procStart(pid) → its start (text) or null when gone, logAt(file) → ms,
@@ -111,15 +111,16 @@ export function createRunner(o) {
       const who = sys.identity(p.dir, got.settings)
       if (who.problem) { await block(`The runner cannot build it: ${who.problem}`, { for: 'owner', why: 'other' }); return false }
       let ready = null
-      if (typeof r.openKey === 'string' && r.openKey.startsWith('ready:')) { // a ready-list row: read again from main before it is built
+      if (typeof r.openKey === 'string' && r.openKey.startsWith('ready:')) { // a ready-list row: the hub checks it on its own main first
         const id = r.openKey.slice(6)
-        const list = await sys.readyList(p.dir)
-        if (list.problem) { await block(`The runner could not read the ready list on main: ${list.problem}`, { for: 'runner', why: 'ended' }); return false }
-        const onMain = list.rows.find((x) => x.id === id)
-        if (!onMain) { await block(`Row ${id} is no longer a ready row on main (${list.file}); it is not built.`, { for: 'owner', why: 'other' }); return false }
-        if (onMain.needs.length) { await block(`Ready-list row ${id} names ${onMain.needs.join(', ')}, open in the questions register; a build session never answers an open question. It is built once ${onMain.needs.length > 1 ? 'they are' : 'it is'} closed.`, { for: 'owner', why: 'waiting' }); return false }
-        if (r.key && onMain.key !== r.key) { await block(`Row ${id} was edited on main since it was filed; the runner files the new words.`, { for: 'runner', why: 'other' }); return false }
-        ready = { row: id, file: list.file }
+        let c
+        try { c = await hub.rowCheck(project, r.n) } catch (e) { c = { status: 0, error: e.message } }
+        if (c.status === 200 && c.go === false) { log(`${project}: request ${r.n} (row ${id}) is not built — the hub found it ${c.did === 'waiting' ? 'waiting on an open question' : c.did === 'replaced' ? 'edited on main, and filed the new words' : 'no longer a ready row'} on main`); return false }
+        if (c.status === 409) { log(`${project}: request ${r.n} moved before its session started`); return false }
+        if (c.status !== 200 || c.go !== true) { // main not read, or the hub not reached: tried again later, never counted against it
+          await block(`The hub could not check row ${id} on main (${c.error ?? `answered ${c.status}`}); it is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false
+        }
+        ready = { row: id, file: c.file }
       }
       const today = now()
       const job = { id: r.id, n: r.n, branch: branchOf(r.n, today), base: got.settings.base, words: r.words }
@@ -194,7 +195,8 @@ export function createRunner(o) {
       const held = open.get(row.openKey)
       if (held) {
         // only two reasons to name a held row again — the hub checks both on main: its question closed, or its words edited while it waits
-        const questionClosed = held.key === row.key && held.state === 'blocked' && held.stop?.for === 'owner' && held.stop?.why === 'waiting' && !row.needs.length
+        // the hub's own mark (waitsOn), never a stop's for/why — a session can report those (S1e review 2)
+        const questionClosed = held.key === row.key && held.state === 'blocked' && Array.isArray(held.waitsOn) && held.waitsOn.length > 0 && !row.needs.length
         const edited = held.key !== row.key && (held.state === 'blocked' || held.state === 'filed')
         if (!questionClosed && !edited) continue
       } else if (taken.has(row.key)) continue

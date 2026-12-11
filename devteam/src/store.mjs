@@ -34,6 +34,9 @@ const MAX_NAME = 100
 const COMMIT = /^[0-9a-f]{7,64}$/i
 const MACHINE = /^[A-Za-z0-9][\w.-]{0,63}$/
 const KEY = /^[\w.:-]{1,128}$/
+const QUESTION = /^Q[1-9]\d{0,8}$/
+/** The hub's question mark: a list of question ids (Q5), at least one. */
+const questionsIn = (v) => (Array.isArray(v) && v.length && v.length <= 50 && v.every((q) => typeof q === 'string' && QUESTION.test(q)) ? [...new Set(v)] : fail('invalid', 'waitsOn: the open questions it waits on (Q5, …).'))
 
 const text = (v, max, what) => {
   if (typeof v !== 'string') fail('invalid', `${what}: words expected.`)
@@ -60,6 +63,7 @@ function entryProblem(r) {
   if (r.claim !== undefined && r.claim !== null && (typeof r.claim !== 'object' || !Number.isSafeInteger(r.claim.k) || r.claim.k < 1 || typeof r.claim.machine !== 'string')) return 'bad claim'
   if (r.claims !== undefined && (!Number.isSafeInteger(r.claims) || r.claims < 0)) return 'bad claims'
   for (const k of ['key', 'openKey']) if (r[k] !== undefined && r[k] !== null && (typeof r[k] !== 'string' || !KEY.test(r[k]))) return `bad ${k}`
+  if (r.waitsOn !== undefined && r.waitsOn !== null && (!Array.isArray(r.waitsOn) || !r.waitsOn.length || !r.waitsOn.every((q) => typeof q === 'string' && QUESTION.test(q)))) return 'bad waitsOn'
   return null
 }
 
@@ -149,24 +153,66 @@ export class RequestStore {
    * Files a request: `words` what to build, `byName` who asked, `via` how it came (voice, phone, a runner…). `key`: filed
    * once ever under it; `openKey`: one request at a time that is not shipped or withdrawn (S1e: a ready-list row, so two
    * runners never file one row twice — conflict names the request that has it). The storage-backed store keeps the same
-   * two rules atomically (README: the reservation design). `waiting`: filed already stopped for the owner, with these
-   * words (a ready-list row that names an open question, S1e review 1) — no runner can claim it until it is sent back.
+   * two rules atomically (README: the reservation design). `waiting` and `waitsOn` (the hub's, S1e): filed already stopped
+   * for the owner, with those words, on those open questions — no runner can claim it until the hub sends it back once
+   * main has them closed. `waitsOn` is the hub's mark: no report sets or clears it.
    */
-  file({ words, byName, via = null, key = null, openKey = null, waiting = null }) {
+  file(args) {
+    const a = this.#checkNew(args)
+    return this.#transact(() => this.#add(a))
+  }
+
+  /**
+   * An edited ready-list row (S1e review 2): the new words filed and the old request (`ref`, filed or stopped) withdrawn,
+   * saying `why` — both or neither, the new words checked before anything moves. `working`: the hub's row check may
+   * replace one just claimed, whose session has not started (its claim ends with it).
+   */
+  fileReplacing(ref, args, why, { working = false } = {}) {
+    const a = this.#checkNew(args)
+    const said = text(why, MAX_UPDATE_WORDS, 'Why it is withdrawn')
+    return this.#transact(() => {
+      const old = this.#find(ref)
+      if (old.state !== 'filed' && old.state !== 'blocked' && !(working && old.state === 'working')) fail('conflict', `Request ${old.n} is ${word(old.state)}: the edit waits for it.`)
+      this.#move(old, 'withdrawn', said, { withdrawnBy: a.by })
+      return this.#add(a, old.id)
+    })
+  }
+
+  #checkNew({ words, byName, via = null, key = null, openKey = null, waiting = null, waitsOn = null } = {}) {
     const by = text(byName, MAX_NAME, 'Who asked')
     const said = text(words, MAX_WORDS, 'What to build')
     const how = via === null || via === undefined || via === '' ? null : text(via, MAX_NAME, 'How it came')
     for (const [k, v] of [['key', key], ['openKey', openKey]]) if (v !== null && (typeof v !== 'string' || !KEY.test(v))) fail('invalid', `${k}: letters, digits and . _ : - (up to 128).`)
     const wait = waiting === null || waiting === undefined ? null : text(waiting, MAX_UPDATE_WORDS, 'What it waits on')
+    const marks = waitsOn === null || waitsOn === undefined ? null : questionsIn(waitsOn)
+    if (marks && !wait) fail('invalid', 'waitsOn goes with the words of its stop (waiting).')
+    return { by, said, how, key, openKey, wait, marks }
+  }
+
+  /** Inside a transaction: the new request, after the key rules (`except`: a request being replaced does not hold its row). */
+  #add({ by, said, how, key, openKey, wait, marks }, except = null) {
+    const had = key !== null && this.data.requests.find((x) => x.key === key)
+    const open = openKey !== null && this.data.requests.find((x) => x.id !== except && x.openKey === openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
+    if (had || open) { const x = had || open; fail('conflict', `It is filed already: request ${x.n} (${word(x.state)}).`) }
+    const at = iso(this.now())
+    const r = { id: `req_${randomBytes(6).toString('hex')}`, n: this.data.next, byName: by, words: said, via: how, key, openKey, waitsOn: null, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
+    if (wait) { r.stop = stopWhen(null, { for: 'owner', why: 'waiting' }, wait, at); r.state = 'blocked'; r.updates.push({ at, state: 'blocked', words: wait }); r.waitsOn = marks }
+    this.data.requests.push(r)
+    this.data.next++
+    return r
+  }
+
+  /**
+   * The hub stops a ready-list row's request on open questions it found on main (S1e review 2: before its session starts):
+   * filed or working → blocked for the owner, with the hub's mark; the claim is over, so its session's token with it.
+   */
+  waitOn(ref, { waitsOn, words } = {}) {
+    const marks = questionsIn(waitsOn)
+    const said = text(words, MAX_UPDATE_WORDS, 'What it waits on')
     return this.#transact(() => {
-      const had = key !== null && this.data.requests.find((x) => x.key === key)
-      const open = openKey !== null && this.data.requests.find((x) => x.openKey === openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
-      if (had || open) { const x = had || open; fail('conflict', `It is filed already: request ${x.n} (${word(x.state)}).`) }
-      const at = iso(this.now())
-      const r = { id: `req_${randomBytes(6).toString('hex')}`, n: this.data.next, byName: by, words: said, via: how, key, openKey, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
-      if (wait) { r.stop = stopWhen(null, { for: 'owner', why: 'waiting' }, wait, at); r.state = 'blocked'; r.updates.push({ at, state: 'blocked', words: wait }) }
-      this.data.requests.push(r)
-      this.data.next++
+      const r = this.#find(ref)
+      if (r.state !== 'filed' && r.state !== 'working') fail('conflict', `It is ${word(r.state)}: only one not yet built is stopped on a question.`)
+      this.#move(r, 'blocked', said, { stop: stopWhen(r.stop, { for: 'owner', why: 'waiting' }, said, iso(this.now())), waitsOn: marks, claim: null })
       return r
     })
   }
@@ -259,10 +305,10 @@ export class RequestStore {
     return this.#transact(() => {
       const r = this.#find(ref)
       if (r.state !== 'blocked' && r.state !== 'ready') fail('conflict', `It is ${word(r.state)}: only a stuck or ready one is built again.`)
-      // questionClosed (the hub, having read main): a ready-list row filed stopped on an open question, now closed
-      const rowWait = questionClosed === true && r.state === 'blocked' && r.stop?.for === 'owner' && r.stop?.why === 'waiting' && typeof r.openKey === 'string'
+      // questionClosed (the hub, having read main): stopped with the hub's own mark (waitsOn), never a report's look-alike stop
+      const rowWait = questionClosed === true && r.state === 'blocked' && Array.isArray(r.waitsOn) && r.waitsOn.length > 0
       if (r.state === 'blocked' && !rowWait && stopFor(r) !== 'runner') fail('conflict', 'It is stopped for an answer or another job, not by the runner: it is left as it is.')
-      this.#move(r, 'filed', said)
+      this.#move(r, 'filed', said, { waitsOn: null })
       return r
     })
   }

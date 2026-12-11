@@ -19,6 +19,7 @@ import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn } fro
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
 import { prBodyFile } from '../src/session.mjs'
 import { readReady } from '../src/readyList.mjs'
+import { fetchOrigin } from '../src/board.mjs'
 import { stopTree, startOf } from '../src/procTree.mjs'
 
 const say = (m) => process.stderr.write(`[goblinworks runner] ${m}\n`)
@@ -58,20 +59,19 @@ const hub = {
   report: (p, id, body) => call('POST', `${P(p)}/requests/${id}/report`, body),
   // a ready-list row, named by its id: the hub reads its words from main (api.mjs fileRow)
   fileRow: (p, row) => call('POST', `${P(p)}/requests`, { row }),
+  rowCheck: (p, n) => call('POST', `${P(p)}/requests/${n}/row-check`, {}),
   tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused })),
 }
 
 // ── this machine ──
 const run = (cwd, cmd, args, timeout = 60_000) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] }); return r.status === 0 ? r.stdout.trim() : null }
 const TICKS = 100
-const fetchedAt = new Map()
-/** origin fetched at most every five minutes: the runner's settings and the ready list are read from origin's main. */
-function fetchSoon(dir) {
-  const t = Date.now()
-  if (t - (fetchedAt.get(dir) ?? 0) < 5 * 60_000) return
-  fetchedAt.set(dir, t)
-  if (run(dir, 'git', ['remote', 'get-url', 'origin']) !== null) run(dir, 'git', ['fetch', '-q', 'origin'], 120_000)
-}
+/**
+ * origin fetched at most every five minutes, in the background (a timeout, never blocking the loop): the runner's
+ * settings and the ready list are read from origin's main. Unreachable: said once, and the last-fetched main is used.
+ */
+const FETCH_EVERY = 5 * 60_000
+const fetchSoon = (dir) => { fetchOrigin(dir, { every: FETCH_EVERY, log: say }).catch((e) => say(`${dir}: fetching origin: ${e.message}`)) }
 const bootMs = (() => { try { return Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))[1]) * 1000 } catch { return null } })()
 
 /** Per worktree, whether any process works in it (a worktree in use is never cleared). Sessions themselves are the runner's records. */
@@ -132,7 +132,7 @@ const sys = {
   identity: (dir, settings) => gitIdentity(dir, settings),
   procStart: startOf,
   logAt: (file) => { try { return file ? statSync(file).mtimeMs : 0 } catch { return 0 } },
-  readyList: async (dir) => { fetchSoon(dir); return readReady(dir) },
+  readyList: async (dir) => readReady(dir, { fetchEvery: FETCH_EVERY, log: say }), // the fetch shared with fetchSoon's
   startSession: (o) => { mkdirSync(dirname(o.log), { recursive: true }); mkdirSync(join(stateDir, 'bodies'), { recursive: true }); return startSession(o) },
   // the session and every process under it, each process group, each only while still the same process (src/procTree.mjs)
   stop: (pid, start) => { stopTree(pid, start).then((r) => { if (!r.stopped) say(`process ${pid} was already gone (or is another process now): nothing stopped`) }, (e) => say(`stopping ${pid}: ${e.message}`)) },

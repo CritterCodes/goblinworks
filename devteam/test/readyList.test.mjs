@@ -69,4 +69,29 @@ test('read from main as committed — never the working folder; the docs setting
   // no ready list on main: none to build, said
   git(d, 'rm', '-q', 'plan/JOBS.md'); git(d, 'commit', '-qm', 'gone')
   assert.match((await readReady(d)).problem, /no ready list/)
+  // a folder where the list should be: said as it is
+  mkdirSync(join(d, 'plan', 'JOBS.md'), { recursive: true }); writeFileSync(join(d, 'plan', 'JOBS.md', 'x'), 'x'); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'folder')
+  assert.match((await readReady(d)).problem, /a folder/)
+})
+
+test('S1e review 2: the hub fetches origin itself (at most once a minute) and re-reads origin\'s default branch, so a moved origin/HEAD does not stay', async () => {
+  const up = join(TOP, 'up'); mkdirSync(join(up, 'docs'), { recursive: true })
+  git(up, 'init', '-q', '-b', 'main')
+  writeFileSync(join(up, 'docs', 'READY.md'), READY)
+  writeFileSync(join(up, 'docs', 'OPEN-QUESTIONS.md'), '# Open questions\n\n**Kind:** register\n\n## Open\n\n| # | Question | Kind | Status | Defined in |\n|---|---|---|---|---|\n')
+  git(up, 'add', '-A'); git(up, 'commit', '-qm', 'docs')
+  const d = join(TOP, 'down'); execFileSync('git', ['clone', '-q', up, d], { env: ENV })
+  assert.equal((await readReady(d, { fetchEvery: 0 })).rows[0].id, 'R6')
+  writeFileSync(join(up, 'docs', 'READY.md'), READY.replace('R6', 'R60')); git(up, 'commit', '-qam', 'edit')
+  // nobody fetched by hand: the read fetched
+  assert.equal((await readReady(d, { fetchEvery: 0 })).rows[0].id, 'R60')
+  // a session moves origin/HEAD to a branch of its own: the next fetch puts it back
+  git(d, 'branch', 'mine', 'origin/main~1'); git(d, 'update-ref', 'refs/remotes/origin/mine', 'mine'); git(d, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/mine')
+  assert.equal((await readReady(d, { fetchEvery: 0 })).rows[0].id, 'R60')
+  // origin out of reach: the last fetched main, and said once
+  git(d, 'config', 'remote.origin.url', join(TOP, 'nowhere'))
+  const { fetchOrigin } = await import('../src/board.mjs')
+  const f = await fetchOrigin(d, { every: 0 })
+  assert.equal(f.ok, false); assert.match(f.problem, /fetch/)
+  assert.equal((await readReady(d, { fetchEvery: 0 })).rows[0].id, 'R60')
 })

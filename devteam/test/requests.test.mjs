@@ -125,6 +125,17 @@ test('a stop not for the owner, untouched a week, is set aside — never left on
   assert.deepEqual(plan.map((a) => [a.n, a.do]), [[10, 'setAside'], [11, 'setAside']])
 })
 
+test('S1e review 2: a stop for "later" (the ready list could not be read) is tried again after ten minutes, never counted, set aside after a week', () => {
+  const plan = stopsToTidy([
+    blocked(20, stop({ why: 'later' }), { updatedAt: ago(0.1) }),     // six minutes: not yet
+    blocked(21, stop({ why: 'later' }), { updatedAt: ago(0.25) }),    // fifteen: again
+    blocked(22, { ...stop({ why: 'later' }), retried: 9 }, { updatedAt: ago(1) }), // never counted toward setting aside
+    blocked(23, stop({ why: 'later' }), { updatedAt: ago(24 * 8) }),
+  ], { requests: [], pulls: [] }, now)
+  assert.deepEqual(plan.map((a) => [a.n, a.do]), [[21, 'refile'], [22, 'refile'], [23, 'setAside']])
+  assert.equal(stopWhen(stop({ why: 'later' }), { for: 'runner', why: 'later' }, 'again', now.toISOString()).retried, 0)
+})
+
 test('each stop has its badge; the owner\'s says it needs him', () => {
   assert.match(stopBadge(blocked(1, stop({ for: 'owner', why: 'asked' }))), /needs your answer/)
   assert.equal(stopBadge(blocked(1, stop({ for: 'waiting', why: 'waiting', onRequest: 5 }))), 'Waiting on request 5')

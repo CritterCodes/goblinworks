@@ -59,9 +59,13 @@ Its settings are in `.env` (see [../.env.example](../.env.example)): `GOBLIN_RUN
 
 ### A project's runner settings: `.goblinworks/runner.json`
 
-Committed in the project, chosen by the project's user, and read from main as committed: origin's main when the
-project has that remote (fetched every few minutes), else the local main. A change in a working folder or on a branch
-counts for nothing until it is on main. Nothing is built until `permissionMode` is set.
+Committed in the project, chosen by the project's user, and read from main as committed. With an origin remote, that
+is origin's default branch (`origin/HEAD`, else `origin/main`): the runner fetches origin at most every five minutes, in
+the background with a timeout, and runs `git remote set-head origin -a` after each fetch, so a session that moved
+`origin/HEAD` in the project's folder is put right at the next fetch (until then, the moved one is read). With no
+remote, the local main. A change in a working folder or on a branch counts for nothing until it is on main. When origin
+cannot be reached, the runner says so once in its log (and once when it is back) and uses the last-fetched main's
+`runner.json` and ready list. Nothing is built until `permissionMode` is set.
 
 ```json
 { "permissionMode": "acceptEdits", "model": "opus", "base": "main",
@@ -114,8 +118,14 @@ With `"readyList": true`, the runner also builds the rows of the project's ready
 **The hub decides what is filed, from main.** A runner names only a row's id (`POST /projects/<p>/requests {"row": "R5"}`).
 The hub reads that project's ready list and register from main itself (the questions board's read). It takes the row's
 words from there and refuses a row that is not `ready` on main. A runner token cannot choose what a session builds, and
-it cannot file into a project whose main has no such row. Runner filing is limited to 30 rows an hour per runner, the
-same as a filer.
+it cannot file into a project whose main has no such row. Each runner may file 30 rows an hour: only filings count
+(a new row, or an edited row's new words), not a 404, a 409 or a sent-back row. The count is kept in the hub process's
+memory, so it starts again when the hub restarts, and each hub process counts on its own.
+
+**The hub fetches the project itself.** The hub reads the project's folder on its own machine, and before it reads main
+it fetches origin (at most once a minute per project, with a timeout; `set-head -a` after each fetch). So the hub's
+folder needs an origin it can fetch without a prompt (an SSH key or a credential helper for the user the hub runs as).
+When origin cannot be reached, the hub says so once in its log and reads the main it fetched last.
 
 **Two runners never take the same row.** The hub files the row with two keys: the row's id (`ready:R5`) and a hash of
 its words. It files a row only while no other request for it is open, and each set of words only once. A second runner
@@ -126,16 +136,32 @@ keys hold the row.
 
 - **A row that names an open question** (any `Q<n>` in the row that is open or parked in the register on main) is
   filed already stopped for the owner, naming the question. No runner can claim it, because a session never answers an
-  open question. Once main no longer has the question open, any runner names the row again and the hub sends it back to
-  be built. Before any ready-row session starts, the runner reads the row on main once more. A row that now names an
-  open question, is no longer ready, or has new words is not built.
-- **A row edited on main** while its old request waits unbuilt (filed, or stopped) is filed afresh: the hub withdraws the
-  old request, saying why, and files the new words. One being built, or done, is left alone; the edit waits for it.
+  open question. The hub marks it with the questions it waits on (`waitsOn`, stored with the request). Only the hub sets
+  that mark, when it files the row or checks it; no report can set or clear it. A session that stops itself
+  `{for: owner, why: waiting}` is the owner's to answer, and is never sent back by a runner. Once main no longer has
+  the questions open, any runner names the row again and the hub sends it back to be built.
+- **Before a ready-row session starts, the hub checks the row** on its own fetched main
+  (`POST /projects/<p>/requests/<n>/row-check`, by the runner that holds it). Go; or the hub moves it itself: stopped
+  on a question that is now open (with its mark), replaced by new words, or stopped for the owner when the row is no
+  longer ready. The runner's own copy of main never decides, so a runner whose fetch is behind never strands a row.
+  When the hub cannot read main, or cannot be reached, the runner stops the request "for later": tidy sends it back
+  after ten minutes, and that never counts toward setting it aside (after a week of it, it is set aside).
+- **A row edited on main** while its old request waits unbuilt (filed, or stopped) is filed afresh: the hub checks the
+  new words can be filed, then withdraws the old request, saying why, and files them, both in one step. One being
+  built, or done, is left alone; the edit waits for it.
 - A row whose request was withdrawn or set aside is not filed again with the same words. To build it again, edit them.
 - A row someone builds by hand should be marked `building` first, or a runner may take it.
 
 That a row naming any open question waits on it, and that the ready list is opt-in, are Claude's design for job S1e
 (2026-12-10), not the owner's rulings.
+
+**The trust model: main is the boundary.** Whoever can change the project's main decides what its sessions do. A ready
+row's words go into a build session's prompt word for word, and `runner.json` sets the session's permission mode
+(`bypassPermissions` included). Nothing a runner, a session or a branch says changes either: only main does. So a
+pull request that touches the ready list (`docs/READY.md`, or where `docs.json` puts it) or `.goblinworks/runner.json`
+changes what future sessions do and how freely, and the owner should read those lines before it ships, the way he
+would read a change to a deploy script. (Claude's description of the design, 2026-12-10. Flagging such pull requests
+on the review screen is an idea for later: [docs/IDEAS.md](../docs/IDEAS.md).)
 
 **For the storage-backed store (another branch, S1f).** The two key rules must hold across hubs sharing one database.
 Today's file store checks them inside one process. On storage, the design the review suggested (Claude's proposal,
@@ -149,6 +175,24 @@ Today's file store checks them inside one process. On storage, the design the re
 
 The request is written after its reservations, so a reservation that names a missing request is a half-done filing,
 not a lost row.
+
+**To carry over to `work/2026-12-10-next` (the storage branch), from review 2 of S1e (2026-12-10).** Not ported here;
+whoever combines the branches needs all of it:
+
+- The reservations above for `key` and `openKey`, and `waitsOn` as a stored field of the request (the hub's mark).
+- `byKey(key)`.
+- `refile(…, { questionClosed: true })`: allowed only for a blocked request with a non-empty `waitsOn`, and it clears
+  the mark.
+- `fileReplacing(old, args, why, { working })`: the new words checked, the old request withdrawn and the new one filed
+  together (on storage: a transaction, or the reservations' compare-and-set with the old request's withdrawal undone
+  on failure). `waitOn(ref, { waitsOn, words })`: filed or working → blocked for the owner, claim cleared.
+- `fileRow` and `rowCheck` in `api.mjs` check then act after an `await` (reading main). In the file store nothing waits
+  between the check and the write; on storage every write must re-check under its compare-and-set.
+- `entryProblem`: `key`, `openKey` and `waitsOn` checked on load, and `importRequests` must keep (and reserve) them.
+- `list`, `get` and `claim` must return `key`, `openKey` and `waitsOn` (the runner reads them).
+- The runner cap (30 filings an hour) is in memory, per hub process; across hubs it would need storage.
+- Tests to port: the S1e tests in `test/store.test.mjs` and `test/api.test.mjs` (keys, waiting rows, `waitsOn`,
+  edited rows, row-check, the cap), run against the storage-backed store too.
 
 ## The questions board's routes
 

@@ -12,6 +12,7 @@
 //   POST /requests/<ref>/withdraw     {words?}                      owner, the filer that filed it
 //   POST /requests/<ref>/refile       {words}                       owner, runner
 //   POST /requests/<ref>/move-on      {pull, commit}                runner
+//   POST /requests/<ref>/row-check    a ready row, on main again, before its session    runner (its holder)
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
 //
@@ -79,13 +80,16 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
   const seen = new Map() // x-report-id → the answer given
   const counts = new Map() // caller → times of its writes / files
 
-  const tooMany = (key, rule) => {
+  const tooMany = (key, rule, { count = true } = {}) => {
     const t = now(), xs = (counts.get(key) ?? []).filter((x) => t - x < rule.per)
     if (xs.length >= rule.max) { counts.set(key, xs); return true }
-    xs.push(t); counts.set(key, xs)
+    if (count) xs.push(t)
+    counts.set(key, xs)
     if (counts.size > 5000) for (const [k, v] of counts) if (!v.length || t - v.at(-1) > FILES.per) counts.delete(k)
     return false
   }
+  /** One more against `key` (a filing that happened). */
+  const counted = (key) => { const xs = counts.get(key) ?? []; xs.push(now()); counts.set(key, xs) }
 
   function caller(req, project) {
     const h = req.headers.authorization
@@ -107,53 +111,85 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
   const only = (who, roles, what) => { if (!roles.includes(who.role)) no(403, `${what} is not for ${who.role === 'session' ? 'a build session' : `a ${who.role} token`}.`) }
   const refOf = (s) => (/^\d{1,9}$/.test(s) ? Number(s) : /^req_[0-9a-f]{12}$/.test(s) ? s : no(400, 'A request: its number or its id.'))
 
-  /**
-   * S1e (review 1): a runner names only a row of the project's ready list. The hub reads that list from main itself (the
-   * board's read), takes the row's words and keys from there, and refuses a row that is not ready on main — a runner token
-   * never chooses what a session builds. A row naming an open question is filed already stopped for the owner. A row
-   * already filed: 409 — unless its question has closed (sent back to be built, by any runner) or its words were edited on
-   * main while the old request waits unbuilt (the old one withdrawn, saying why, and the new words filed).
-   */
-  async function fileRow(project, store, who, body) {
-    if (body.row === undefined) no(403, 'A runner files only ready-list rows: { row }.')
-    if (Object.keys(body).some((k) => k !== 'row')) no(400, 'A runner names only the row: { row }. Its words come from main.')
-    if (typeof body.row !== 'string' || !ROW_ID.test(body.row)) no(400, 'row: the ready-list row\'s id (R5).')
-    if (tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty rows in an hour from this runner; the rest wait an hour.')
+  /** The project's main as the hub reads it (board.mjs: origin fetched first, at most once a minute) and its ready list. */
+  async function mainOf(project) {
     let board
     try { board = boardFor(project) } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
     if (!board) no(404, `The hub reads no docs for ${project}: it has no ready list.`)
     let view
     try { view = await board.read() } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e }
-    const ready = readyFromBoard(view)
+    return readyFromBoard(view)
+  }
+  const waitWords = (row) => `Ready-list row ${row.id} names ${row.needs.join(', ')}, open in the questions register; a build session never answers an open question. It is built once ${row.needs.length > 1 ? 'they are' : 'it is'} closed.`
+  const rowArgs = (row, ready, who) => ({
+    words: readyWords(row, ready.file, ready.commit), byName: `the ready list (${row.id})`, via: `runner:${who.machine}`, key: row.key, openKey: row.openKey,
+    ...(row.needs.length ? { waiting: waitWords(row), waitsOn: row.needs } : {}),
+  })
+  const editedWhy = (row) => `Its row ${row.id} was edited on main; the new words are filed as the next request.`
+
+  /**
+   * S1e (reviews 1–2): a runner names only a row of the project's ready list. The hub reads that list from main itself
+   * (the board's read), takes the row's words and keys from there, and refuses a row that is not ready on main — a runner
+   * token never chooses what a session builds. A row naming an open question is filed already stopped for the owner, with
+   * the hub's own mark (waitsOn). A row already filed: 409 — unless its mark's questions are closed on main (sent back, by
+   * any runner) or its words were edited on main while the old request waits unbuilt (replaced: both or neither).
+   * Only filings count toward the runner's cap (30 an hour, in this hub process's memory).
+   */
+  async function fileRow(project, store, who, body) {
+    if (body.row === undefined) no(403, 'A runner files only ready-list rows: { row }.')
+    if (Object.keys(body).some((k) => k !== 'row')) no(400, 'A runner names only the row: { row }. Its words come from main.')
+    if (typeof body.row !== 'string' || !ROW_ID.test(body.row)) no(400, 'row: the ready-list row\'s id (R5).')
+    const cap = `f:${who.key}`
+    if (tooMany(cap, FILES, { count: false })) no(429, 'Thirty rows filed in an hour by this runner; the rest wait an hour.')
+    const ready = await mainOf(project)
     if (ready.problem) no(404, ready.problem)
     const row = ready.rows.find((x) => x.id === body.row) ?? no(404, `${body.row} is not a ready row on main (${ready.file}).`)
-    const name = `the ready list (${row.id})`
-    const fileIt = () => store.file({
-      words: readyWords(row, ready.file, ready.commit), byName: name, via: `runner:${who.machine}`, key: row.key, openKey: row.openKey,
-      waiting: row.needs.length ? `Ready-list row ${row.id} names ${row.needs.join(', ')}, open in the questions register; a build session never answers an open question. It is built once ${row.needs.length > 1 ? 'they are' : 'it is'} closed.` : null,
-    })
     // from here to the answer nothing waits: two runners' calls cannot interleave in the store
     const held = store.list().find((x) => x.openKey === row.openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
     if (held && held.key === row.key) {
-      if (held.state === 'blocked' && held.stop?.for === 'owner' && held.stop?.why === 'waiting' && !row.needs.length) {
-        const r = store.refile(held.id, { words: `The question row ${row.id} waited on is closed on main; it goes back to be built.`, questionClosed: true })
-        log(`request #${r.n} in ${project}: ready-list row ${row.id}'s question closed — refiled by the runner on ${who.machine}`)
+      if (held.state === 'blocked' && Array.isArray(held.waitsOn) && held.waitsOn.length && !row.needs.length) {
+        const r = store.refile(held.id, { words: `The questions row ${row.id} waited on (${held.waitsOn.join(', ')}) are closed on main; it goes back to be built.`, questionClosed: true })
+        log(`request #${r.n} in ${project}: ready-list row ${row.id}'s questions closed — refiled by the runner on ${who.machine}`)
         return [200, { request: r, did: 'refiled' }]
       }
       no(409, `It is filed already: request ${held.n}.`)
     }
     if (held) { // the row's words changed on main
       if (held.state !== 'blocked' && held.state !== 'filed') no(409, `Row ${row.id} was edited on main, but request ${held.n} is being built or done; the edit waits for it.`)
-      const had = store.byKey(row.key)
-      if (had) no(409, `It is filed already: request ${had.n}.`)
-      store.withdraw(held.id, { by: name, words: `Its row ${row.id} was edited on main; the new words are filed as the next request.` })
-      const r = fileIt()
+      const r = store.fileReplacing(held.id, rowArgs(row, ready, who), editedWhy(row))
+      counted(cap)
       log(`request #${r.n} filed in ${project} from edited ready-list row ${row.id} (replacing #${held.n}) by the runner on ${who.machine}`)
       return [201, { request: r, replaced: held.n }]
     }
-    const r = fileIt()
+    const r = store.file(rowArgs(row, ready, who))
+    counted(cap)
     log(`request #${r.n} filed in ${project} from ready-list row ${row.id} by the runner on ${who.machine}${r.state === 'blocked' ? ', stopped on an open question' : ''}`)
     return [201, { request: r }]
+  }
+
+  /**
+   * S1e review 2: before a ready-row request's session starts, its holder asks the hub, which reads the row on its own
+   * fetched main — the one truth, so a runner whose own copy of main differs never strands a row. go (with the ready
+   * list's path); or the hub has moved it: stopped on open questions (its mark), replaced by edited words, or gone from
+   * main (stopped for the owner). Main not readable: 503 (the runner stops it for later).
+   */
+  async function rowCheck(project, store, ref) {
+    const r = store.get(ref)
+    if (typeof r.openKey !== 'string' || !r.openKey.startsWith('ready:')) no(400, 'It is not a ready-list row\'s request.')
+    if (r.state !== 'working' && r.state !== 'filed') no(409, `It is ${r.state}.`)
+    const id = r.openKey.slice(6)
+    const ready = await mainOf(project)
+    if (ready.problem) no(503, ready.problem)
+    const row = ready.rows.find((x) => x.id === id)
+    const fresh = store.get(ref) // read again after the wait: it may have moved meanwhile
+    if (fresh.state !== 'working' && fresh.state !== 'filed') no(409, `It is ${fresh.state}.`)
+    if (!row) return [200, { go: false, did: 'gone', request: store.report(ref, { state: 'blocked', words: `Row ${id} is no longer a ready row on main (${ready.file}); it is not built.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] }) }]
+    if (row.key !== fresh.key) {
+      const n = store.fileReplacing(fresh.id, rowArgs(row, ready, { machine: fresh.claim?.machine ?? 'hub' }), editedWhy(row), { working: true })
+      return [200, { go: false, did: 'replaced', request: n, replaced: fresh.n }]
+    }
+    if (row.needs.length) return [200, { go: false, did: 'waiting', request: store.waitOn(ref, { waitsOn: row.needs, words: waitWords(row) }) }]
+    return [200, { go: true, file: ready.file, commit: ready.commit }]
   }
 
   async function route(req, res, url, project, rest) {
@@ -239,6 +275,7 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
         return [200, { request: store.withdraw(ref, { by: who.name, words: body.words ?? null }) }]
       }
       if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); own(); return [200, { request: store.refile(ref, { words: body.words }) }] }
+      if (c === 'row-check') { only(who, ['runner'], 'Checking a row'); own(); const r = store.get(ref); if (!r.claim || r.claim.machine !== who.machine) no(403, 'Only the runner holding it checks it.'); return await rowCheck(project, store, ref) }
       if (c === 'move-on') { only(who, ['runner'], 'Moving it on'); own(); return [200, { request: store.moveOnWithPull(ref, { pull: body.pull, commit: body.commit }) }] }
     }
     if (a === 'runner' && write && rest.length === 2) {

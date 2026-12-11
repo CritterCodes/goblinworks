@@ -72,6 +72,38 @@ async function blobs(dir, shas) {
   return out
 }
 
+const fetched = new Map()    // dir → { at, failing } — the last fetch of origin, and whether it failed
+const fetching = new Map()   // dir → the fetch in flight
+const FETCH_ENV = () => ({ ...GIT_ENV(), GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes' })
+const gitRun = (dir, args, timeout) => new Promise((resolve) => {
+  execFile('git', args, { cwd: dir, timeout, env: FETCH_ENV(), maxBuffer: 1 << 20 }, (e, _out, err) => resolve(e ? String(err || e.message).trim().split('\n')[0] || (e.killed ? 'timed out' : 'failed') : null))
+})
+
+/**
+ * S1e review 2: fetches `dir`'s origin, at most once per `every` ms, never blocking for more than `timeoutMs`; then
+ * `git remote set-head origin -a`, so origin/HEAD is origin's own default branch again even if a session moved it. A
+ * project with no origin is not fetched. When origin cannot be reached, `log` says once (not on every pass) that the
+ * last-fetched main is in use, and once more when it is back. Returns { ok, fetched, problem }.
+ */
+export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log = (m) => console.error(m), now = Date.now } = {}) {
+  const last = fetched.get(dir)
+  if (last && now() - last.at < every) return { ok: !last.failing, fetched: false, problem: last.failing }
+  if (fetching.has(dir)) return fetching.get(dir)
+  const p = (async () => {
+    if ((await gitRun(dir, ['remote', 'get-url', 'origin'], 10_000)) !== null) { fetched.set(dir, { at: now(), failing: null }); return { ok: true, fetched: false, problem: null } }
+    let problem = await gitRun(dir, ['fetch', '-q', 'origin'], timeoutMs)
+    if (problem === null) problem = await gitRun(dir, ['remote', 'set-head', 'origin', '-a'], timeoutMs)
+    problem = problem && `git could not fetch origin (${problem})`
+    const was = last?.failing ?? null
+    if (problem && !was) log(`${dir}: ${problem} — the last-fetched main (its runner.json and ready list) is used until it can be reached`)
+    if (!problem && was) log(`${dir}: origin can be reached again`)
+    fetched.set(dir, { at: now(), failing: problem })
+    return { ok: !problem, fetched: !problem, problem }
+  })()
+  fetching.set(dir, p)
+  try { return await p } finally { fetching.delete(dir) }
+}
+
 const isFile = (e) => e && e.type === 'blob' && (e.mode === '100644' || e.mode === '100755')
 const cache = new Map()      // dir → { commit, board, at }
 const reading = new Map()    // dir → the read in flight, shared by everyone who asks meanwhile
@@ -79,9 +111,10 @@ const reading = new Map()    // dir → the read in flight, shared by everyone w
 /**
  * The board of the project checked out at `dir`: { ref, commit, settings, questions (open and parked), closed, readyText,
  * recorded (a Set of answer ids whose marker is in the docs on main), problems (the register's own) }. Reads of one
- * folder at once share one read; `fresh`: give a board read this many ms ago again.
+ * folder at once share one read; `fresh`: give a board read this many ms ago again. Origin is fetched first, at most once
+ * per `fetchEvery` ms (null: never) — the hub reads main as origin has it, not as a folder nothing fetches left it.
  */
-export async function readBoard(dir, { fresh = 0, now = Date.now } = {}) {
+export async function readBoard(dir, { fresh = 0, now = Date.now, fetchEvery = 60_000, log } = {}) {
   const kept = cache.get(dir)
   if (kept && now() - kept.at < fresh) return kept.board      // `fresh` ms: the hub's polling costs no git at all
   if (reading.has(dir)) return reading.get(dir)
@@ -89,6 +122,7 @@ export async function readBoard(dir, { fresh = 0, now = Date.now } = {}) {
     if (!dir || !existsSync(dir)) fail('missing', `The project's folder (${dir}) is not on this machine.`)
     const top = await git(dir, ['rev-parse', '--show-toplevel'], { no: [128] })
     if (top === null || realpathSync(top.toString('utf8').trim()) !== realpathSync(dir)) fail('missing', `${dir} is not a git repository of its own.`)
+    if (fetchEvery !== null) await fetchOrigin(dir, { every: fetchEvery, ...(log ? { log } : {}) }) // main as origin has it; unreachable: the last fetched
     const { ref, commit } = await mainOf(dir)
     const board = kept?.commit === commit ? kept.board : await boardAt(dir, ref, commit)
     cache.set(dir, { commit, board, at: now() })
@@ -112,8 +146,8 @@ async function boardAt(dir, ref, commit) {
   if (reg === null) fail('missing', `The project keeps no questions register on main: ${settings.register} is not there (the docs kit's \`docs init\` makes one).`)
   const open = parseRegister(reg)
   const closedText = await fileAt(settings.closed, 'the closed questions')
-  let readyText = null // the ready list as main has it (S1e: the hub files a runner's row from it, never from the runner's words)
-  try { readyText = await fileAt(settings.ready, 'the ready list') } catch { readyText = null }
+  let readyText = null, readyProblem = null // the ready list as main has it (S1e: the hub files a runner's row from it)
+  try { readyText = await fileAt(settings.ready, 'the ready list') } catch (e) { readyProblem = e.message } // a link or a folder, said as it is
   const closed = closedText === null ? { questions: [], problems: [{ line: 1, message: `${settings.closed} is not on main` }] } : parseClosed(closedText)
 
   // the markers in the docs: Markdown files under the docs root, read as prose
@@ -128,7 +162,7 @@ async function boardAt(dir, ref, commit) {
   for (const text of texts.values()) for (const m of proseOf(text).matchAll(MARK)) recorded.add(m[1])
   const qid = (q) => /^Q[1-9]\d*$/.test(q.id)
   return {
-    ref, commit, settings, recorded, readyText,
+    ref, commit, settings, recorded, readyText, readyProblem,
     questions: open.questions.filter(qid),
     closed: closed.questions.filter(qid),
     problems: [...open.problems.map((p) => ({ file: settings.register, ...p })), ...closed.problems.map((p) => ({ file: settings.closed, ...p }))],

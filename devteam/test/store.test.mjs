@@ -334,7 +334,7 @@ test('S1e: a ready-list row is filed once — its key once ever, its row one ope
 
 test('S1e review 1: a row on an open question is filed already stopped for the owner — no runner can claim it; sent back once it closes', () => {
   const { s } = open()
-  const r = s.file({ words: 'Job R3', byName: 'the ready list (R3)', key: 'ready:R3:0123456789ab', openKey: 'ready:R3', waiting: 'Row R3 names Q5, open in the register.' })
+  const r = s.file({ words: 'Job R3', byName: 'the ready list (R3)', key: 'ready:R3:0123456789ab', openKey: 'ready:R3', waiting: 'Row R3 names Q5, open in the register.', waitsOn: ['Q5'] })
   assert.equal(r.state, 'blocked'); assert.equal(r.stop.for, 'owner'); assert.equal(r.stop.why, 'waiting')
   assert.match(r.updates.at(-1).words, /names Q5/)
   code(() => s.claim(1, { machine: 'bench' }), 'conflict')
@@ -345,5 +345,42 @@ test('S1e review 1: a row on an open question is filed already stopped for the o
   s.claim(q.n, { machine: 'bench' }); s.report(q.n, { state: 'blocked', words: 'Which colour?', stop: { for: 'owner' } })
   code(() => s.refile(q.n, { words: 'x', questionClosed: true }), 'conflict')
   code(() => s.file({ words: 'x', byName: 'y', waiting: 42 }), 'invalid')
+  s.close()
+})
+
+test('S1e review 2: the mark a closed question sends back is the hub\'s own (waitsOn) — a report\'s stop can never pass for it', () => {
+  const { s, file } = open()
+  const r = s.file({ words: 'Job R3', byName: 'the ready list (R3)', key: 'ready:R3:0123456789ab', openKey: 'ready:R3', waiting: 'Row R3 names Q5.', waitsOn: ['Q5'] })
+  assert.deepEqual(r.waitsOn, ['Q5'])
+  code(() => s.file({ words: 'x', byName: 'y', waiting: 'w', waitsOn: ['not a question'] }), 'invalid')
+  code(() => s.file({ words: 'x', byName: 'y', waitsOn: ['Q1'] }), 'invalid') // the mark goes with a stop
+  // a ready-row request a session stopped with the same for/why: not the hub's mark, never sent back by that door
+  const t = s.file({ words: 'Job R4', byName: 'the ready list (R4)', key: 'ready:R4:0123456789ab', openKey: 'ready:R4' })
+  s.claim(t.n, { machine: 'bench' })
+  s.report(t.n, { state: 'blocked', words: 'Which colour? I wait.', stop: { for: 'owner', why: 'waiting' }, waitsOn: ['Q9'] })
+  assert.equal(s.get(t.n).waitsOn ?? null, null) // a report cannot set it
+  code(() => s.refile(t.n, { words: 'x', questionClosed: true }), 'conflict')
+  // refiled, the mark is cleared
+  assert.equal(s.refile(r.n, { words: 'Q5 closed', questionClosed: true }).waitsOn, null)
+  // the hub stops a claimed one on a question it finds on main (row-check): working → blocked, marked
+  const u = s.file({ words: 'Job R6', byName: 'the ready list (R6)', key: 'ready:R6:0123456789ab', openKey: 'ready:R6' })
+  s.claim(u.n, { machine: 'bench' })
+  const w = s.waitOn(u.n, { waitsOn: ['Q2'], words: 'Row R6 names Q2.' })
+  assert.equal(w.state, 'blocked'); assert.deepEqual(w.waitsOn, ['Q2']); assert.equal(w.claim, null); assert.deepEqual([w.stop.for, w.stop.why], ['owner', 'waiting'])
+  s.close()
+  const again = new RequestStore({ file })
+  assert.deepEqual(again.get(u.n).waitsOn, ['Q2'])
+  again.close()
+})
+
+test('S1e review 2: an edited row\'s new words are filed and the old request withdrawn together — or neither', () => {
+  const { s } = open()
+  const old = s.file({ words: 'Job R3', byName: 'the ready list (R3)', key: 'ready:R3:0123456789ab', openKey: 'ready:R3' })
+  code(() => s.fileReplacing(old.n, { words: '   ', byName: 'the ready list (R3)', key: 'ready:R3:ffffffffffff', openKey: 'ready:R3' }, 'edited'), 'invalid')
+  assert.equal(s.get(old.n).state, 'filed') // not withdrawn
+  code(() => s.fileReplacing(old.n, { words: 'x', byName: 'y', key: 'ready:R3:0123456789ab', openKey: 'ready:R3' }, 'edited'), 'conflict') // those words were filed
+  assert.equal(s.get(old.n).state, 'filed')
+  const n = s.fileReplacing(old.n, { words: 'Job R3, edited', byName: 'the ready list (R3)', key: 'ready:R3:ffffffffffff', openKey: 'ready:R3' }, 'Its row R3 was edited on main.')
+  assert.equal(n.n, 2); assert.equal(s.get(old.n).state, 'withdrawn'); assert.match(s.get(old.n).updates.at(-1).words, /edited on main/)
   s.close()
 })

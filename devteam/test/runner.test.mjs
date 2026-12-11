@@ -34,6 +34,8 @@ function world(o = {}) {
       const n = nextN++; o.filedReq = { ...(o.filedReq ?? {}), [n]: req(n, { words: `Ready-list job ${id} (docs/READY.md on main at abcdef012345): x`, openKey: `ready:${id}`, key: `ready:${id}:0123456789ab`, state: a?.state ?? 'filed' }) }
       return { status: 201, request: o.filedReq[n] }
     },
+    // S1e review 2: the hub checks a ready row on its own fetched main before the session starts
+    rowCheck: async (p, n) => { calls.push(['rowCheck', p, n]); const a = (o.rowChecks ?? {})[n]; if (a instanceof Error) throw a; return a ?? { status: 200, go: true, file: o.ready?.file ?? 'docs/READY.md' } },
   }
   const sys = {
     freeBytes: () => o.free ?? 100 * G,
@@ -227,27 +229,39 @@ test('S1e: a row the hub has (409) is not asked again; one it filed stopped on a
 })
 
 test('S1e review 1: a row stopped on a question that main has closed, or edited while it waits, is named again — by any runner', async () => {
-  const blocked = (o = {}) => req(5, { state: 'blocked', openKey: 'ready:R3', key: 'ready:R3:0123456789ab', stop: { for: 'owner', why: 'waiting' }, claim: null, ...o })
+  const blocked = (o = {}) => req(5, { state: 'blocked', openKey: 'ready:R3', key: 'ready:R3:0123456789ab', stop: { for: 'owner', why: 'waiting' }, waitsOn: ['Q5'], claim: null, ...o })
   const closed = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [blocked()], rowAnswers: { R3: { status: 200, did: 'refiled' } } })
   await closed.runner.pass(); assert.deepEqual(closed.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
   const still = world({ queue: [], settings: READY_ON, ready: READY, list: [blocked()] })
   await still.runner.pass(); assert.equal(still.calls.filter((x) => x[0] === 'fileRow' && x[2] === 'R3').length, 0) // Q5 still open
   const edited = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3', [], 'ready:R3:ffffffffffff')] }, list: [blocked()] })
   await edited.runner.pass(); assert.deepEqual(edited.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
-  const asked = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [blocked({ stop: { for: 'owner', why: 'asked' } })] })
+  const asked = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [blocked({ stop: { for: 'owner', why: 'asked' }, waitsOn: null })] })
   await asked.runner.pass(); assert.equal(asked.calls.filter((x) => x[0] === 'fileRow').length, 0) // a session's own question is the owner's
+  // review 2: the same for/why from a session's report, without the hub's mark, is the owner's too
+  const lookalike = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [blocked({ waitsOn: null })] })
+  await lookalike.runner.pass(); assert.equal(lookalike.calls.filter((x) => x[0] === 'fileRow').length, 0)
 })
 
-test('S1e review 1: launch refuses a ready-row request whose row on main names an open question, or is no longer ready', async () => {
+test('S1e review 2: before a ready row is built the hub checks it on its own main — the runner\'s own copy never strands it', async () => {
   const filed = req(7, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', words: 'Ready-list job R3 (x on main at abc): y' })
-  const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: READY })
-  await w.runner.pass() // then it goes on to the next row (R6), which it may build
-  assert.equal(w.calls.some((x) => x[0] === 'worktree' && x[1] === 7), false) // request 7 gets no worktree, no session
-  assert.equal(w.reports()[0][2], filed.id)
-  const r = w.reports()[0][3]
-  assert.deepEqual(r.stop, { for: 'owner', why: 'waiting' }); assert.match(r.words, /names Q5/)
-  const gone = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { ...READY, rows: [row('R6')] } })
-  await gone.runner.pass(); assert.equal(gone.calls.some((x) => x[0] === 'worktree' && x[1] === 7), false); assert.match(gone.reports()[0][3].words, /no longer a ready row on main/)
+  // the hub moved it (a question, an edit, gone): no worktree, and nothing for the runner to stop — the hub said it
+  for (const did of ['waiting', 'replaced', 'gone']) {
+    const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: false, did } } })
+    await w.runner.pass()
+    assert.deepEqual(w.calls.find((x) => x[0] === 'rowCheck'), ['rowCheck', 'demo', 7])
+    assert.equal(w.calls.some((x) => x[0] === 'worktree' && x[1] === 7), false); assert.equal(w.reports().length, 0)
+  }
+  // main not readable, or the hub not reached: stopped for later (tidy tries it again) — never counted toward setting it aside
+  for (const a of [{ status: 503, error: 'git could not fetch origin' }, new Error('hub down')]) {
+    const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: a } })
+    await w.runner.pass()
+    assert.equal(w.calls.some((x) => x[0] === 'worktree' && x[1] === 7), false)
+    assert.deepEqual(w.reports()[0][3].stop, { for: 'runner', why: 'later' })
+  }
+  // go: the ready list's path is the hub's
+  const go = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'x.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: true, file: 'plan/JOBS.md' } } })
+  await go.runner.pass(); assert.match(go.children[0].args.prompt, /row R3 of the project's ready list \(plan\/JOBS\.md\)/)
 })
 
 test('review 1 nits: a non-200 answer to a stop report is retried like a throw; a stop names the process\'s start', async () => {

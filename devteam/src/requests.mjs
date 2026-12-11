@@ -32,7 +32,7 @@ export function reportProblem(from, to) {
 // this field, never the wording.
 export const STOP_FOR = Object.freeze(['owner', 'runner', 'waiting'])
 /** Why it stopped — what the runner does with its own (`stopsToTidy`). */
-export const STOP_WHY = Object.freeze(['asked', 'conflict', 'red', 'ended', 'waiting', 'usage', 'other'])
+export const STOP_WHY = Object.freeze(['asked', 'conflict', 'red', 'ended', 'waiting', 'usage', 'later', 'other'])
 const DEFAULT_WHY = Object.freeze({ owner: 'asked', runner: 'other', waiting: 'waiting' })
 const posInt = (v) => (Number.isSafeInteger(v) && v > 0 ? v : null)
 /** A request or pull number from the wire: a positive integer, or its digits as text ("128", "#7"). */
@@ -80,6 +80,8 @@ export function stopFor(r) {
 }
 
 const WEEK_MS = 7 * 86_400_000
+/** How long a stop for "later" (the runner could not read what it needed — the hub's main, say) waits before it is tried again. */
+export const LATER_MS = 10 * 60_000
 /**
  * What the runner does with the stops that are not the owner's, each time it looks: a session that ended without a report
  * is tried once more, then set aside; a job waiting on another goes back to be built when that one merges; a red check
@@ -98,6 +100,12 @@ export function stopsToTidy(rs, merged, now, o = {}) {
     if (!f || f === 'owner') continue
     const s = storedStop(r.stop)
     if (s?.why === 'usage') { if (!o.usagePaused) act(r, 'refile', 'Usage is back; this goes back to be built.'); continue }
+    if (s?.why === 'later') { // never counted toward setting it aside: what failed was a read, not the build
+      const age = now.getTime() - time(r.updatedAt)
+      if (age >= WEEK_MS) act(r, 'setAside', 'Set aside: what it needed could not be read for a week. The runner\'s log says why.')
+      else if (age >= LATER_MS) act(r, 'refile', 'Tried again: what the runner could not read before may be readable now.')
+      continue
+    }
     if (s?.why === 'ended') {
       if (s.retried < 1) act(r, 'refile', 'The build session ended early; the runner tries it once more.')
       else act(r, 'setAside', 'Set aside: the build session ended early twice. Its logs are on the runner.')
