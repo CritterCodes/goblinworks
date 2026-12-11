@@ -716,6 +716,48 @@ test('R7 review 1: config written by other tools beside a push, $\'â€¦\' and $"â
     assert.equal(run(bash(d, cmd)).code, 0, cmd)
 })
 
+// R7, review 2: d on work/x; o another clone of origin on main at P/sub; d/sub a folder; d/lnk a link into o
+const review2 = () => {
+  const d = withOrigin('work/x'), P = mkdtempSync(join(tmpdir(), 'P-')), o = join(P, 'sub')
+  git(tmpdir(), 'clone', '-q', git(d, 'remote', 'get-url', 'origin'), o); mkdirSync(join(o, 'inner'))
+  mkdirSync(join(d, 'sub')); symlinkSync(join(o, 'inner'), join(d, 'lnk'))
+  return { d, P, o, fill: t => t.replaceAll('@O@', o).replaceAll('@P@', P) }
+}
+test('R7 review 2: wrappers, env -S, exec -a, links with .., CDPATH, and pushes before a cd elsewhere', () => {
+  const { d, P, fill } = review2()
+  for (const t of ['env -S "git push origin HEAD:main"', 'env --split-string="git push origin HEAD:main"', 'exec -a x git push origin HEAD:main',
+    'find . -maxdepth 0 -exec git push origin HEAD:main \\;', 'setsid -w git push origin HEAD:main', 'stdbuf -o0 git push origin HEAD:main', 'stdbuf -o 0 git push origin HEAD:main',
+    'flock /tmp/lk git push origin HEAD:main', 'flock -w 5 /tmp/lk -c "git push origin HEAD:main"', 'ionice -c3 git push origin HEAD:main', 'ionice -c 3 git push origin HEAD:main',
+    'coproc git push origin HEAD:main; wait', 'script -qc "git push origin HEAD:main" /dev/null', 'watch -n 1 -g "git push origin HEAD:main"', 'taskset 1 git push origin HEAD:main',
+    'sudo -D @O@ git push', 'git -C lnk/.. push', 'cd -P lnk/.. && git push', 'CDPATH=@P@ cd sub && git push', 'export CDPATH=@P@; cd sub && git push',
+    'f(){ git push; }; cd @O@ && f', 'for i in 1 2; do git push; cd @O@; done', 'typeset -x GIT_DIR=@O@/.git; git push', 'readonly GIT_DIR=@O@/.git; git push',
+    'pushd @O@ && git push', 'cd /tmp; cd - && cd @O@ && git push'])
+    assert.equal(run(bash(d, fill(t))).code, 2, t)
+  assert.equal(run(bash(d, 'cd sub && git push'), { CDPATH: P }).code, 2, 'a CDPATH in the environment')
+  for (const t of ['cd /tmp && ls; cd - && git push', 'cd "$(git rev-parse --show-toplevel)" && git push', 'cd sub && cd "$(git rev-parse --show-toplevel)" && git push',
+    'pushd sub && ls && popd && git push', 'echo git push origin HEAD:main', 'grep "git push" README.md; git push', 'cd sub && cd .. && git push', 'git -C sub push',
+    'cd -P sub/.. && git push', '(cd sub && ls) && git push', 'cd ./sub && cd .. && git push', 'timeout 60 git push', 'stdbuf -oL git push -u origin work/x'])
+    assert.equal(run(bash(d, fill(t))).code, 0, t)
+  assert.equal(run(bash(d, 'cd ./sub && cd .. && git push'), { CDPATH: P }).code, 0, 'CDPATH is not used for ./')
+})
+
+test('R7 review 2: an upload-pack that hangs is killed with the rest of its group when the guard gives up', () => {
+  const bin = mkdtempSync(join(tmpdir(), 'fakegit-')), pidFile = join(bin, 'pid')
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" upload-pack "*) echo $$ > ${pidFile}; exec sleep 600;; esac\nexec ${realGit} "$@"\n`, { mode: 0o755 })
+  const d = repo('main'); assert.equal(run(bash(d, 'git status')).code, 0)
+  git(d, 'remote', 'add', 'origin', bareRepo())
+  // the hook itself killed outright mid-check (as Claude Code's own hook timeout would): nothing it started may stay
+  const r = spawnSync(process.execPath, [BIN], { input: JSON.stringify(bash(d, 'git push origin main')), encoding: 'utf8',
+    env: { ...process.env, GOBLIN_HARNESS_PIN_FILE: PINS, PATH: `${bin}:${process.env.PATH}` }, timeout: 1500, killSignal: 'SIGKILL' })
+  assert.notEqual(r.status, 0, 'never let through')
+  const pid = Number(readFileSync(pidFile, 'utf8'))
+  let alive = true
+  for (let n = 0; n < 140 && alive; n++) { try { process.kill(pid, 0); spawnSync('sleep', ['0.05']) } catch { alive = false } }
+  if (alive) process.kill(pid, 'SIGKILL')
+  assert.equal(alive, false, 'the hung upload-pack was left running')
+})
+
 test('R7 review 1: the hint does not claim origin has no main; it says to fetch first', () => {
   const d = repo('work/x'); assert.equal(run(bash(d, 'git status')).code, 0)
   const r = bareRepo(), o = repo('main'); git(o, 'push', '-q', r, 'main'); git(o, 'checkout', '-qb', 'feature'); git(o, 'push', '-q', r, 'feature')

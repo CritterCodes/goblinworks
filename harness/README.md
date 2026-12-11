@@ -92,8 +92,14 @@ upstream, tracking or matching, set in the config files or in the environment (`
 …), or given by the command itself (`git -c`, `--config-env`, `GIT_CONFIG_*=`, `HOME=`, or a `git config` change beside
 the push, or a word naming a git config file such as `.git/config` or `~/.gitconfig`). Name the destination (`git push
 origin HEAD:work/<topic>`) and make a config change in a command of its own. A push run in another checkout (`cd`,
-`pushd`, `git -C`, `--git-dir`, `GIT_DIR`, `env -C`) must name a `src:dst` whose destination is not protected: the
-guard does not read that checkout's branch or config. A git alias given in the command itself (`git -c alias.…`) is
+`pushd`, `git -C`, `--git-dir`, `GIT_DIR`, `env -C`, `sudo -D`) must name a `src:dst` whose destination is not
+protected: the guard does not read that checkout's branch or config. So must every push in a command that `cd`s into
+another checkout anywhere (a function or a loop may push after it). The guard follows `cd -`, `pushd`/`popd`, `cd -P`
+and `git -C` through links, and `cd "$(git rev-parse --show-toplevel)"`. A `CDPATH` set in the command, or in the
+environment the hook runs in, makes `cd <name>` unknown; one set only in your shell profile is invisible to the guard,
+so with one there, write `cd ./name`. Commands run through `env -S`, `exec -a`, `setsid`, `stdbuf`, `ionice`, `flock`,
+`taskset`, `chrt`, `coproc`, `find -exec`, `script -c` and `watch` are read as the commands they run; a `git` later in any
+other command that is not text (`echo`, `grep` …) is read as a git command too. A git alias given in the command itself (`git -c alias.…`) is
 refused; `$'…'` and `$"…"` are read as the shell reads them, and a destination known only when it runs is refused when
 its text names a protected branch. Making a local branch a symbolic ref to a protected one is refused too.
 Like the rest of the guard it stops careless sessions, not determined ones: a session runs as the same user and could
