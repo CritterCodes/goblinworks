@@ -34,6 +34,43 @@ mic link only after a tap, and takes the button back quietly after another app's
 With no glasses (or headphones) connected, a message from Claude waits on the phone as a notification instead of
 playing out loud (Setup → "Speak on the phone…" changes that).
 
+## Answers as a conversation, and the connection's states (0.20.0, 2026-12-11)
+
+Built from IDEAS 8 and 10 (Claude's proposals, under DECISIONS 55–56: day-to-day use first).
+
+- **An answer's notification is a conversation with Claude** (`Notification.MessagingStyle`), one per session, titled
+  with the session's name. Each answer is added to it (its short spoken line, then the full text when it says more,
+  700 characters at most), so a run of answers waits together. It goes when you open that session's chat in the app
+  or hear its answer in your glasses, and when you swipe it away.
+- **Reply** right on it: type (or, on a watch or in Android Auto, say) your words; they go to *that* session as a typed
+  message, never read as a voice command, by the same path as the app's chat box. Your reply then shows in the
+  conversation, saying where it is: sent; *(sends when the hub is back)*; *(sends when Goblinworks Voice is on)* when
+  the voice service is off (a Reply never starts it: you may have pressed Exit, and from a car or a watch Android would
+  refuse it the mic); or *(not sent: …)* when the key was refused or it waited over 10 minutes. Held replies are kept
+  in the app's storage and the line is redrawn once they go.
+- Play, Open in Claude, and the permission notifications' Approve / Deny are as before; in quiet mode answers still
+  arrive without a sound.
+- Each session is a long-lived **conversation shortcut**, so Android 11+ files it under Conversations, and Android Auto
+  and a Wear watch can read it aloud and take a spoken reply (the app declares itself to Auto for notifications;
+  a hidden *Mark as read* action is there for it).
+- **The hub refusing this phone's key** (401 or 403 when it connects) **stops the retries**: the status line says *The
+  hub refused this phone's key; pair again*, and the service's notification offers **Pair** (it opens Settings, where
+  a new QR code from `npm run pair` or a new key goes in). Reconnect in Settings still tries once more on request.
+- **Each connection problem is its own plain state**, in the status line, the notification and Settings: *Offline: no
+  network*, *Hub unreachable · retry in N s*, *The hub refused this phone's key*, and, once connected, *Connected · tap
+  your glasses to talk* or *Connected · glasses not connected*. Settings shows the hub and the glasses on their own
+  lines, with the last error's words underneath while down. The line above the chat box says the same; tapping it
+  retries, or opens Settings when the key was refused.
+- **The status line is worked out from the state every time** (a critic's finding, 2026-12-11: it said *Connected*
+  after the hub dropped mid-call, and *demo needs your OK* or *Queued for demo.* stayed in it long after). In order:
+  the connection's problem, the call, quiet (*Quiet · 2 waiting*), then connected with or without the glasses. One-off
+  events show over it for 6 seconds, then it goes back. With no sessions while offline, the chat says *Can't reach the
+  hub · Tap to retry* instead of *No voice session yet*, and the app tries the hub at once whenever it comes into view.
+
+Code: `Notifications.answer` / `replied` / `seen`, `NotificationReceiver.kt`, `VoiceService.reply` / `refreshStatus` /
+`flash`, `core/NotifyThreads.kt`, `core/HeldReplies.kt`, `core/LinkState.kt`, `Connection.kt` (`refused`). Tests: `core/NotifyRoundTest.kt`.
+Not tried yet on a car or a watch: only built and unit-tested on 2026-12-11.
+
 ## Permission prompts and Claude's questions (0.19.0, 2026-12-11)
 
 When a session asks for permission ("may I run this command?") or asks you a question with choices, Goblinworks says

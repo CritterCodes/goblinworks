@@ -188,7 +188,9 @@ object Protocol {
 
     fun hello(since: Long, log: String? = null) = frame("hello", "since" to since, "log" to log)
     /** `typed`: written in the app, so the hub never reads it as a voice command ("back" typed is for Claude). */
-    fun say(id: String, text: String, typed: Boolean = false) = frame("say", "id" to id, "text" to text, "typed" to (if (typed) true else null))
+    /** `session`: the one it is for (a reply from a notification); none: the hub's active session. */
+    fun say(id: String, text: String, typed: Boolean = false, session: String? = null) =
+        frame("say", "id" to id, "text" to text, "typed" to (if (typed) true else null), "session" to session)
     /** Stop the session's current turn (the hub presses Escape in its pane). */
     fun interrupt(session: String) = frame("interrupt", "session" to session)
     /** A call started / ended here: in a call the hub tells the session, and speaks each block as Claude writes it. */

@@ -27,8 +27,8 @@ The owner, 2026-12-09, in a Claude Code session: *"I kind of see it all as one e
 7. **Start a call from a glasses hold** without a tap: tupo_vision's trick (hold → Music in Meta AI, caught through
    `MediaSessionManager`; MIT; README only, needs notification access). Size M.
 8. **Answer notifications as `MessagingStyle` with inline reply**, so Android Auto and a watch read answers and take a
-   spoken reply. Size M.
+   spoken reply. Size M. *Built 2026-12-11: app 0.20.0, branch `work/2026-12-11-notify` (see `voice/android/README.md`).*
 9. **An offline wake word** (Vosk, as rayban-meta-god-mode does, MIT) — only in a call or as an option, for the battery.
    Size M.
 10. **Reconnect polish**: stop retrying after the hub refuses the token; say each glasses problem as its own plain state
-    (VisionClaw's pattern). Size S.
+    (VisionClaw's pattern). Size S. *Built 2026-12-11: app 0.20.0, branch `work/2026-12-11-notify`.*

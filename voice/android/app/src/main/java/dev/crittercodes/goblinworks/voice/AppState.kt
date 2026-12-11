@@ -58,6 +58,13 @@ object AppState {
     val themeMode = mutableStateOf("system")
 
     val status = mutableStateOf("Not started")
+    /** The connection's own state (IDEAS 10): null until the service has one. Its last reason, for Settings. */
+    val link = mutableStateOf<dev.crittercodes.goblinworks.voice.core.LinkState.Link?>(null)
+    val linkDetail = mutableStateOf<String?>(null)
+    /** Settings' line for the hub ("Hub connected", "Hub unreachable · retry in 8 s", …). */
+    val hubLine = mutableStateOf("Not started")
+    /** Glasses (or a Bluetooth headset) connected for audio. */
+    val glasses = mutableStateOf(false)
     val connected = mutableStateOf(false)
     val listening = mutableStateOf(false)
     /** What is (or was last) read aloud, where it is, and "speaking" / "paused" / "done". */

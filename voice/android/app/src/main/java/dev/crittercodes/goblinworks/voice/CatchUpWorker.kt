@@ -51,7 +51,7 @@ class CatchUpWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val since = maxOf(settings.lastSeq, settings.notifiedSeq)
         for (m in Protocol.parseMessages(body).filter { it.fromClaude && it.seq > since }) {
             if (!Seen.shouldNotify(m.seq, settings.notifiedSeq)) continue
-            Notifications.answer(applicationContext, m.session, m.speak, m.text, null)
+            Notifications.answer(applicationContext, m.session, m.speak, m.text, null, m.seq, play = false)
             settings.notifiedSeq = maxOf(settings.notifiedSeq, m.seq)
         }
         Result.success()

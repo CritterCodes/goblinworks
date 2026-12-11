@@ -27,7 +27,8 @@ class Connection(
     private val log: () -> String? = { null },
     private val onFrame: (Protocol.Frame) -> Unit,
     private val onUp: () -> Unit,
-    private val onDown: (String) -> Unit,
+    /** Down: why, whether the hub refused this phone's key (no retry then), and when the next try is (ms; null: none). */
+    private val onDown: (reason: String, refused: Boolean, retryMs: Long?) -> Unit,
     /** In a call: the hub is tried every half second, not on the back-off (round 3: a hub restart ended the call). */
     private val inCall: () -> Boolean = { false },
 ) {
@@ -52,6 +53,13 @@ class Connection(
     var isUp = false
         private set
 
+    /**
+     * The hub refused this phone's key (401/403 on the upgrade, IDEAS 10): no more tries, by the clock or the network
+     * coming back, until he pairs again (a new service) or asks with Reconnect (`kick(force = true)`).
+     */
+    var refused = false
+        private set
+
     fun start() { stopped = false; open() }
 
     fun stop() {
@@ -63,9 +71,13 @@ class Connection(
         isUp = false
     }
 
-    /** The network came back, or the owner tapped while offline: try now instead of waiting out the back-off. */
-    fun kick() {
-        if (stopped || isUp) return
+    /**
+     * The network came back, or the owner tapped while offline: try now instead of waiting out the back-off. `force`:
+     * his own Reconnect, which tries even a refused key again.
+     */
+    fun kick(force: Boolean = false) {
+        if (stopped || isUp || (refused && !force)) return
+        refused = false
         main.removeCallbacks(retry)
         backoff.reset()
         open()
@@ -76,12 +88,12 @@ class Connection(
      * dropped without waiting for it to fail. Its down and up are reported as any (a blip keeps the turn).
      */
     fun reconnect(reason: String) {
-        if (stopped) return
+        if (stopped || refused) return
         main.removeCallbacks(retry); main.removeCallbacks(ackCheck)
         generation++                     // the old socket's callbacks are ignored from now
         socket?.cancel()
         socket = null
-        if (isUp) { isUp = false; onDown(reason) }
+        if (isUp) { isUp = false; onDown(reason, false, null) }
         backoff.reset()
         open()
     }
@@ -101,7 +113,7 @@ class Connection(
     private fun open() {
         if (stopped) return
         main.removeCallbacks(retry)
-        val s = settings() ?: run { onDown("Not set up: pair with the server"); return }
+        val s = settings() ?: run { onDown("Not set up: pair with the server", false, null); return }
         val gen = ++generation
         socket?.cancel()
         val req = Request.Builder().url(s.url).header("Authorization", s.authHeader).build()
@@ -128,7 +140,8 @@ class Connection(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                down(gen, if (response?.code == 401) "The server refused the token" else (t.message ?: "connection failed"))
+                val refusedNow = dev.crittercodes.goblinworks.voice.core.LinkState.refused(response?.code)
+                down(gen, if (refusedNow) "The hub refused this phone's key (${response?.code})" else (t.message ?: "connection failed"), refusedNow)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -137,17 +150,18 @@ class Connection(
         })
     }
 
-    private fun down(gen: Int, reason: String) {
-        main.post { downOnMain(gen, reason) }
+    private fun down(gen: Int, reason: String, refusedNow: Boolean = false) {
+        main.post { downOnMain(gen, reason, refusedNow) }
     }
 
-    private fun downOnMain(gen: Int, reason: String) {
+    private fun downOnMain(gen: Int, reason: String, refusedNow: Boolean) {
         if (gen != generation) return
         isUp = false
         socket = null
         if (stopped) return
+        if (refusedNow) { refused = true; main.removeCallbacks(retry); onDown(reason, true, null); return }
         val delay = Redial.retryMs(inCall(), backoff)
-        onDown(if (delay < 1_000) "$reason · retrying" else "$reason · retry in ${delay / 1000} s")
+        onDown(reason, false, delay)
         main.postDelayed(retry, delay)
     }
 }
