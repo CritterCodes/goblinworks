@@ -123,6 +123,20 @@ object Board {
     }
 
     /**
+     * A save whose reply was lost: is it on the board now, as his own answer to [question], not yet recorded, with this
+     * stance and these words? (Recorded ones are older answers, never this save.)
+     */
+    fun savedAlready(view: View?, question: String, stance: String, words: String): Boolean =
+        view?.questions?.firstOrNull { it.id == question }?.answers?.any { it.yours && !it.recorded && it.stance == stance && it.words == words.trim() } == true
+
+    /** The draft after a save: only the words that were sent are cleared; anything added after them stays. */
+    fun afterSave(current: String, sent: String): String =
+        if (current.trimStart().startsWith(sent.trim())) current.trimStart().removePrefix(sent.trim()).trim() else current
+
+    /** The Questions tab is offered only while the hub keeps a board for some project (the dev team piece is optional). */
+    fun offered(projects: List<Project>): Boolean = projects.any { it.board }
+
+    /**
      * Which project to show first: the one already picked if it is still there, else the one named like the folder of
      * the session being talked to, else the first that keeps a board.
      */

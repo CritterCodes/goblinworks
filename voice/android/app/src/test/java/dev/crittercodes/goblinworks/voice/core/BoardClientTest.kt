@@ -70,6 +70,25 @@ class BoardClientTest {
         assertEquals(BoardClient.Kind.UNREACHABLE, p.kind); assertTrue(p.message, p.message.startsWith("Can't reach the hub"))
     }
 
+    // ---- review 1 (2026-12-10) ----
+    @Test fun `review 1 - a save whose reply never comes may have been saved, never a plain failure`() {
+        hub.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        val quick = okhttp3.OkHttpClient.Builder().readTimeout(300, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+        val p = failed(BoardClient(ServerSettings("ws://127.0.0.1:${hub.port}/ws", key), quick).answer("demo", "Q1", "answer", "MIT"))
+        assertEquals(BoardClient.Kind.MAYBE_SAVED, p.kind); assertTrue(p.message, p.message.contains("may have been saved"))
+    }
+
+    @Test fun `review 1 - a save that could not connect was not sent - a read that times out is unreachable`() {
+        val port = hub.port; hub.shutdown()
+        assertEquals(BoardClient.Kind.UNREACHABLE, failed(BoardClient(ServerSettings("ws://127.0.0.1:$port/ws", key)).answer("demo", "Q1", "answer", "MIT")).kind)
+    }
+
+    @Test fun `review 1 - any failure inside the call is a problem, never thrown`() {
+        val broken = okhttp3.OkHttpClient.Builder().addInterceptor { throw IllegalStateException("boom") }.build()
+        val p = failed(BoardClient(ServerSettings("ws://127.0.0.1:${hub.port}/ws", key), broken).board("demo"))
+        assertEquals(BoardClient.Kind.HUB_FAILED, p.kind)
+    }
+
     @Test fun `an answer that is not the board's is a problem, not an empty board`() {
         hub.enqueue(MockResponse().setBody("<html>a proxy page</html>"))
         assertEquals(BoardClient.Kind.HUB_FAILED, failed(client().board("demo")).kind)

@@ -86,6 +86,28 @@ class BoardTest {
         assertEquals("short", Board.brief("short"))
     }
 
+    // ---- review 1 (2026-12-10) ----
+    @Test fun `review 1 - a save whose reply was lost is found in the list as his own unrecorded answer, or not`() {
+        val v = Board.parseView(board)!!
+        assertTrue(Board.savedAlready(v, "Q2", "agree", "  Yes, those "))
+        assertFalse(Board.savedAlready(v, "Q2", "disagree", "Yes, those"))   // another stance
+        assertFalse(Board.savedAlready(v, "Q3", "answer", "Yes"))             // recorded: an older one, not this save
+        assertFalse(Board.savedAlready(v, "Q4", "answer", "Yes, those"))
+        assertFalse(Board.savedAlready(null, "Q2", "agree", "Yes, those"))
+    }
+
+    @Test fun `review 1 - after a save only the words that were sent are cleared`() {
+        assertEquals("", Board.afterSave("Yes, MIT", "Yes, MIT"))
+        assertEquals("and one more thing", Board.afterSave("Yes, MIT and one more thing", "Yes, MIT"))
+        assertEquals("Something else", Board.afterSave("Something else", "Yes, MIT"))
+    }
+
+    @Test fun `review 1 - the Questions tab shows only while the hub keeps a board`() {
+        assertTrue(Board.offered(listOf(Board.Project("a", false), Board.Project("b", true))))
+        assertFalse(Board.offered(listOf(Board.Project("a", false))))
+        assertFalse(Board.offered(emptyList()))
+    }
+
     @Test fun `the project shown first - the one picked, else the session's folder, else the first with a board`() {
         val ps = listOf(Board.Project("alpha", false), Board.Project("beta", true), Board.Project("goblinworks", true))
         assertEquals("goblinworks", Board.pick(ps, null, "/home/me/goblinworks"))

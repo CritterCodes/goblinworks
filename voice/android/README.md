@@ -36,7 +36,9 @@ on "Save this answer?". Your answers that wait to be recorded show **Take back**
 by a records session) are marked; an answer taken back after it was written in is flagged at the top. The hub out of
 reach, its store not serving (503) and a refused key (401) are said plainly, with Try again or Settings.
 
-A project shows here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
+If a save's reply is lost, the page reads the board again rather than inviting a second send: an answer found there is
+said to be saved; otherwise it says it may have been saved, to check the list first. The tab is there only while the
+hub keeps a board (the dev team piece is optional); it appears once one does. A project shows here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
 uses the pairing key (the owner's), and the hub's `GET /projects` (added for this page).
 
 ## Build

@@ -21,14 +21,15 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
         data class Failed(val problem: Problem) : Reply<Nothing>
     }
 
-    enum class Kind { UNREACHABLE, KEY_REFUSED, NOT_SERVING, NO_BOARD, REFUSED, HUB_FAILED }
+    /** MAYBE_SAVED: a save was sent but its reply was lost — it may be on the hub; look before sending it again. */
+    enum class Kind { UNREACHABLE, KEY_REFUSED, NOT_SERVING, NO_BOARD, REFUSED, HUB_FAILED, MAYBE_SAVED }
     data class Problem(val kind: Kind, val message: String)
 
     fun projects(): Reply<List<Board.Project>> = call(url("projects"), null, projectsList = true) { Board.parseProjects(it) }
     fun board(project: String): Reply<Board.View> = call(url("projects", project, "questions"), null) { Board.parseView(it) }
     fun question(project: String, id: String): Reply<Board.Question> = call(url("projects", project, "questions", id), null) { Board.parseOneQuestion(it) }
     fun answer(project: String, id: String, stance: String, words: String): Reply<Board.Answer> =
-        call(url("projects", project, "questions", id, "answers"), Board.answerBody(stance, words)) { Board.parseOneAnswer(it) }
+        call(url("projects", project, "questions", id, "answers"), Board.answerBody(stance, words), save = true) { Board.parseOneAnswer(it) }
     fun takeBack(project: String, answerId: String): Reply<Board.Answer> =
         call(url("projects", project, "answers", answerId, "take-back"), "{}") { Board.parseOneAnswer(it) }
 
@@ -37,7 +38,7 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
         return base.newBuilder().apply { for (p in parts) addPathSegment(p) }.build()
     }
 
-    private fun <T> call(url: HttpUrl?, post: String?, projectsList: Boolean = false, parse: (String) -> T?): Reply<T> {
+    private fun <T> call(url: HttpUrl?, post: String?, projectsList: Boolean = false, save: Boolean = false, parse: (String) -> T?): Reply<T> {
         url ?: return Reply.Failed(Problem(Kind.UNREACHABLE, "The hub's address is not a valid one: pair again (Settings, Server)."))
         val req = Request.Builder().url(url).header("Authorization", server.authHeader)
             .apply { if (post != null) post(post.toRequestBody(JSON)) }.build()
@@ -49,11 +50,21 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
                 else Reply.Failed(problem(res.code, text, projectsList))
             }
         } catch (e: IOException) {
-            Reply.Failed(Problem(Kind.UNREACHABLE, "Can't reach the hub (${e.message ?: "no connection"}). Check the phone is online and on the hub's network, then try again."))
+            // a save that never connected was not sent; one that connected and lost its reply may be on the hub
+            if (save && !notSent(e)) Reply.Failed(Problem(Kind.MAYBE_SAVED, "It may have been saved: the hub's reply was lost (${e.message ?: "no reply"}). Check the list before sending again."))
+            else Reply.Failed(Problem(Kind.UNREACHABLE, "Can't reach the hub (${e.message ?: "no connection"}). Check the phone is online and on the hub's network, then try again."))
+        } catch (e: Exception) {
+            if (save) Reply.Failed(Problem(Kind.MAYBE_SAVED, "It may have been saved: something failed after sending (${e.message ?: e.javaClass.simpleName}). Check the list before sending again."))
+            else Reply.Failed(Problem(Kind.HUB_FAILED, "Reading the board failed (${e.message ?: e.javaClass.simpleName}). Try again."))
         }
     }
 
     companion object {
+        /** Failures before anything reached the hub. */
+        private fun notSent(e: IOException): Boolean =
+            e is java.net.ConnectException || e is java.net.UnknownHostException || e is java.net.NoRouteToHostException ||
+                e is javax.net.ssl.SSLHandshakeException
+
         private val JSON = "application/json".toMediaType()
         private val DEFAULT = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
 
