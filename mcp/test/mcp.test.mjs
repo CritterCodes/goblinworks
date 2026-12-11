@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync, readdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync, readdirSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -599,4 +599,28 @@ test('review 5: a key file that stays empty is refused (after one more look); on
   const umask = process.umask(); process.umask(umask)
   assert.equal(statSync(join(top, 'a')).mode & 0o777, 0o777 & ~umask)            // parents at the normal mode
   assert.equal(statSync(join(top, 'a', 'b')).mode & 0o777, 0o777 & ~umask)
+})
+
+// ── final check ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+test('final: on a filesystem without hard links the key is written directly', () => {
+  for (const code of ['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV']) {
+    const d = mkdtempSync(join(TOP, 'nolink-'))
+    const k = new KnownTokens({ file: join(d, 'known.json'), link: () => { throw Object.assign(new Error(code), { code }) } })
+    assert.equal(readFileSync(join(d, 'key'), 'utf8').trim(), k.secret.toString('hex'), code)
+    assert.equal(statSync(join(d, 'key')).mode & 0o077, 0)
+    assert.deepEqual(readdirSync(d).filter((f) => f.endsWith('.tmp')), [])
+  }
+  const d = mkdtempSync(join(TOP, 'linkfail-'))
+  assert.throws(() => new KnownTokens({ file: join(d, 'known.json'), link: () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }) } }), /EIO/)
+})
+
+test('final: leftover key temporary files older than a minute are removed at start; newer ones are left', () => {
+  const d = mkdtempSync(join(TOP, 'leftover-'))
+  const old = join(d, 'key.123.abcd1234.tmp'), fresh = join(d, 'key.456.ef567890.tmp'), other = join(d, 'notes.tmp')
+  for (const f of [old, fresh, other]) writeFileSync(f, 'x', { mode: 0o600 })
+  const then = (Date.now() - 120_000) / 1000
+  utimesSync(old, then, then); utimesSync(other, then, then)
+  new KnownTokens({ file: join(d, 'known.json') })
+  assert.equal(existsSync(old), false); assert.equal(existsSync(fresh), true); assert.equal(existsSync(other), true)
 })

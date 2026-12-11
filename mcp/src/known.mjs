@@ -9,7 +9,7 @@
 // what is on disk, and read again when another process has changed it. A broken known.json is said in the log and read
 // as empty; a broken key, or a folder or file others may write (the key: read), stops the MCP at start.
 import { createHmac, randomBytes } from 'node:crypto'
-import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 export const KNOWN_MS = 24 * 3600_000
@@ -32,9 +32,11 @@ const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 /**
  * This install's secret: read from `file`, or made there on first run (private, never overwritten). Made whole: written
  * to a temporary file beside it, then linked into place, so another copy starting at the same moment either makes it
- * first (EEXIST: theirs is read) or reads a whole key, never a half-written one. An empty key is looked at once more.
+ * first (EEXIST: theirs is read) or reads a whole key, never a half-written one. An empty key is looked at once more. On
+ * a filesystem without hard links, the key is written in place instead (`wx`: never over another's).
  */
-function installKey(file) {
+const NO_LINKS = ['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV']
+function installKey(file, link = linkSync) {
   if (checkPrivate(file, 'The key file', 0o077)) {
     let k = readFileSync(file, 'utf8').trim()
     if (!k) { pause(100); k = readFileSync(file, 'utf8').trim() }
@@ -45,14 +47,18 @@ function installKey(file) {
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   try {
     writeFileSync(tmp, `${k}\n`, { mode: 0o600, flag: 'wx' })
-    try { linkSync(tmp, file) } catch (e) { if (e.code === 'EEXIST') return installKey(file); throw e }
+    try { link(tmp, file) } catch (e) {
+      if (e.code === 'EEXIST') return installKey(file, link)
+      if (!NO_LINKS.includes(e.code)) throw e
+      try { writeFileSync(file, `${k}\n`, { mode: 0o600, flag: 'wx' }) } catch (x) { if (x.code === 'EEXIST') return installKey(file, link); throw x }
+    }
   } finally { rmSync(tmp, { force: true }) }
   return Buffer.from(k, 'hex')
 }
 
 export class KnownTokens {
   /** `file`: known.json (its folder holds the key too; null: memory only, with a key for this process); `now`; `log`. */
-  constructor({ file = null, now = Date.now, log = () => {}, writeDelayMs = 1000 } = {}) {
+  constructor({ file = null, now = Date.now, log = () => {}, writeDelayMs = 1000, link = linkSync } = {}) {
     this.file = file; this.now = now; this.log = log; this.writeDelayMs = writeDelayMs
     this.at = new Map()       // key → when last checked good, oldest first
     this.gone = new Map()     // key → when it was refused (kept on disk too, so a merge does not bring it back)
@@ -65,7 +71,12 @@ export class KnownTokens {
       try { mkdirSync(dir, { mode: 0o700 }) } catch (e) { if (e.code !== 'EEXIST') throw e }
       checkPrivate(dir, 'The state folder')
       checkPrivate(file, 'The known-tokens file')
-      this.secret = installKey(join(dir, 'key'))
+      // key temporary files a copy left when it was killed mid-start: a minute old is long past any start
+      for (const f of readdirSync(dir)) {
+        if (!/^key\.\d+\.[0-9a-f]{8}\.tmp$/.test(f)) continue
+        try { if (Date.now() - statSync(join(dir, f)).mtimeMs > 60_000) rmSync(join(dir, f), { force: true }) } catch { /* gone meanwhile */ }
+      }
+      this.secret = installKey(join(dir, 'key'), link)
     } else this.secret = randomBytes(32)
     this.#reload()
   }
