@@ -46,13 +46,13 @@ test('today is the rise in the weekly pct since midnight; a new reading of the s
   const s = {}
   recordSample(s, 'a', { pct: 20, resetsAt: RESET1 }, T('2026-12-10T22:00:00Z'), utcDay)   // yesterday: the first look, no rise
   recordSample(s, 'a', { pct: 24, resetsAt: RESET1 }, T('2026-12-10T23:00:00Z'), utcDay)   // +4 yesterday
-  recordSample(s, 'a', { pct: 25, resetsAt: RESET1 }, T('2026-12-11T01:00:00Z'), utcDay)   // +1 today
+  recordSample(s, 'a', { pct: 25, resetsAt: RESET1 }, T('2026-12-11T01:00:00Z'), utcDay)   // +1 over midnight: half each day
   recordSample(s, 'a', { pct: 31, resetsAt: RESET1 }, T('2026-12-11T05:00:00Z'), utcDay)   // +6 today
   recordSample(s, 'a', { pct: 31, resetsAt: RESET1 }, T('2026-12-11T05:00:00Z'), utcDay)   // the same reading again
   recordSample(s, 'a', { pct: 30, resetsAt: RESET1 }, T('2026-12-11T06:00:00Z'), utcDay)   // a dip is not negative use
   recordSample(s, 'a', { pct: 33, resetsAt: RESET1 }, T('2026-12-11T07:00:00Z'), utcDay)   // +3 from the dip
-  assert.equal(s.a.days['2026-12-10'], 4)
-  assert.equal(s.a.days['2026-12-11'], 10)
+  assert.equal(s.a.days['2026-12-10'], 4.5)
+  assert.equal(s.a.days['2026-12-11'], 9.5)
 })
 
 test('a weekly reset in between: today counts from the reset (the new pct is all new use)', () => {
@@ -67,6 +67,26 @@ test('a weekly reset in between: today counts from the reset (the new pct is all
   assert.equal(s.a.days['2026-12-14'], 13)
 })
 
+test('a gap in readings across midnight is shared out over the days by time, not all put on the last day (review)', () => {
+  const s = {}
+  recordSample(s, 'a', { pct: 20, resetsAt: RESET1 }, T('2026-12-08T18:00:00Z'), utcDay)
+  recordSample(s, 'a', { pct: 56, resetsAt: RESET1 }, T('2026-12-10T06:00:00Z'), utcDay)   // 36 h off: 6 h, 24 h, 6 h
+  assert.equal(s.a.days['2026-12-08'], 6); assert.equal(s.a.days['2026-12-09'], 24); assert.equal(s.a.days['2026-12-10'], 6)
+})
+
+test('a bad listing or a damaged usage.json never throws out of the poller (review)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-bad-')), file = join(dir, 'usage.json')
+  writeFileSync(file, JSON.stringify({ accounts: { k: { days: null, last: 'x' } } }))
+  const logs = []
+  const m = new UsageMonitor({ cmd: ['fake'], file, log: l => logs.push(l), run: async () => JSON.stringify({ accounts: [null, 'x', 7, listing().accounts[0]] }) })
+  await m.poll()
+  assert.equal(m.frame.accounts.length, 1)
+  writeFileSync(file, JSON.stringify({ accounts: 'x' }))
+  const m2 = new UsageMonitor({ cmd: ['fake'], file, run: async () => JSON.stringify(listing()) })
+  await m2.poll()
+  assert.equal(m2.frame.accounts.length, 2)
+})
+
 test('days are kept for about a week; the 7-day row is oldest first, today last, empty days 0', () => {
   const s = {}
   for (let d = 1; d <= 12; d++) {
@@ -77,7 +97,7 @@ test('days are kept for about a week; the 7-day row is oldest first, today last,
   assert.ok(!('2026-12-02' in s.a.days))
   const week = weekOf(s.a, T('2026-12-14T08:00:00Z'), utcDay)
   assert.deepEqual(week.map(w => w.day), ['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14'])
-  assert.deepEqual(week.map(w => w.pct), [2, 2, 2, 2, 2, 0, 0])
+  assert.deepEqual(week.map(w => w.pct), [2, 2, 2, 2, 1, 0, 0])   // noon to noon: half of each rise on each day
 })
 
 test('the frame: one row per account, labels not emails, pace and scoped limits, last-good usage marked stale', () => {

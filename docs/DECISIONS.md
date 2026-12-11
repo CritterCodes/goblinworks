@@ -374,7 +374,7 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     names a command, off and silent otherwise; it reads `claude-swap list --json` every 5 minutes and when a phone asks
     (at most once a minute), without a shell. Claude has no daily limit, so **today** is derived: the rise in each
     account's weekly percentage since local midnight, counted from the reset when the week resets, from readings kept
-    a week in the hub's state folder (which also gives a 7-day row). A "Claude usage" card tops the Dashboard whatever
+    a week in the hub's state folder (which also gives a 7-day row; a gap in readings is shared over its days by time). A "Claude usage" card tops the Dashboard whatever
     the project: per account its name (alias, else the email before the @; never the email or organization on the
     wire), plan, an "active" badge, 5-hour, weekly and today bars, per-model limits, reset countdowns, a tick where
     the week's pace would be, and "At this pace runs out …" in amber (red inside a day) when Claude Swap projects the

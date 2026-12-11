@@ -47,18 +47,28 @@ const round1 = x => Math.round(x * 10) / 10
  * reading only sets where counting starts; the same reading again, or a dip, adds nothing.
  */
 export function recordSample(state, key, sevenDay, at, dayOf = localDay) {
-  if (!sevenDay || !Number.isFinite(sevenDay.pct)) return
-  const e = state[key] ??= { last: null, days: {} }
-  const last = e.last
+  if (!sevenDay || !Number.isFinite(sevenDay.pct) || !Number.isFinite(at)) return
+  // a damaged entry (a hand-edited usage.json) starts again rather than throwing
+  if (!state[key] || typeof state[key] !== 'object' || !state[key].days || typeof state[key].days !== 'object') state[key] = { last: null, days: {} }
+  const e = state[key]
+  const last = e.last && typeof e.last === 'object' && Number.isFinite(e.last.at) && Number.isFinite(e.last.pct) ? e.last : null
   if (last && at <= last.at) return
   const day = dayOf(at)
-  let rise = 0
   if (last) {
     const was = Date.parse(last.resetsAt), is = Date.parse(sevenDay.resetsAt)
     const reset = Number.isFinite(was) && Number.isFinite(is) ? is - was > NEW_WINDOW_MS : sevenDay.pct < last.pct - 5
-    rise = reset ? sevenDay.pct : Math.max(0, sevenDay.pct - last.pct)
+    const rise = reset ? sevenDay.pct : Math.max(0, sevenDay.pct - last.pct)
+    // A gap in readings (the hub down, an account in error) is shared over its days by time, not all put on the last
+    // (review, 2026-12-11); after a reset, from the reset on. At most KEEP_DAYS back.
+    const from = Math.max(reset && Number.isFinite(was) && was < at ? Math.max(last.at, was) : last.at, at - KEEP_DAYS * 86_400_000)
+    if (rise > 0) {
+      const share = new Map(), STEP = 15 * 60_000
+      for (let t = from; t < at; t += STEP) share.set(dayOf(t), (share.get(dayOf(t)) ?? 0) + Math.min(STEP, at - t))
+      if (!share.size) share.set(day, 1)
+      const total = [...share.values()].reduce((x, y) => x + y, 0)
+      for (const [d, ms] of share) e.days[d] = round1((e.days[d] ?? 0) + rise * ms / total)
+    }
   }
-  if (rise > 0) e.days[day] = round1((e.days[day] ?? 0) + rise)
   e.last = { pct: sevenDay.pct, resetsAt: sevenDay.resetsAt ?? null, at }
   const oldest = addDays(day, -(KEEP_DAYS - 1))
   for (const d of Object.keys(e.days)) if (d < oldest) delete e.days[d]
@@ -81,7 +91,7 @@ const PACE = ['expectedPct', 'aheadOfPace', 'projectedExhaustionAt', 'willLastTo
 
 /** Claude Swap's listing → the phones' frame; records each account's weekly reading on the way. */
 export function buildFrame(raw, state, now, dayOf = localDay) {
-  const accounts = (Array.isArray(raw?.accounts) ? raw.accounts : []).map(a => {
+  const accounts = (Array.isArray(raw?.accounts) ? raw.accounts : []).filter(a => a && typeof a === 'object' && !Array.isArray(a)).map(a => {
     const fresh = a.usage && typeof a.usage === 'object'
     const usage = fresh ? a.usage : (a.lastGoodUsage && typeof a.lastGoodUsage === 'object' ? a.lastGoodUsage : null)
     const fetched = Date.parse(fresh ? a.usageFetchedAt : a.lastGoodFetchedAt)
@@ -129,7 +139,7 @@ export class UsageMonitor {
     this.inflight = null
     this.timer = null
     this.state = {}
-    if (file) try { const s = JSON.parse(readFileSync(file, 'utf8')); if (s && typeof s === 'object' && s.accounts) this.state = s.accounts } catch {}
+    if (file) try { const s = JSON.parse(readFileSync(file, 'utf8')); if (s?.accounts && typeof s.accounts === 'object' && !Array.isArray(s.accounts)) this.state = s.accounts } catch {}
   }
 
   get enabled() { return Array.isArray(this.cmd) && this.cmd.length > 0 }
@@ -154,7 +164,10 @@ export class UsageMonitor {
     try { raw = JSON.parse(await this.run(this.cmd)) }
     catch (e) { this.log(`usage: ${String(e.message || e).split('\n')[0].slice(0, 200)}`); return this.frame }
     if (!Array.isArray(raw?.accounts)) { this.log('usage: the command gave no accounts'); return this.frame }
-    const frame = buildFrame(raw, this.state, this.now(), this.dayOf)
+    let frame
+    // never thrown out of here: the poll runs from a timer, and a throw there would stop the hub (review, 2026-12-11)
+    try { frame = buildFrame(raw, this.state, this.now(), this.dayOf) }
+    catch (e) { this.log(`usage: could not read the listing: ${e.message}`); return this.frame }
     const changed = !sameNumbers(frame, this.frame)
     this.frame = frame
     this.save()
