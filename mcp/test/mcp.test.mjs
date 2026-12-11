@@ -15,7 +15,7 @@ import { TokenBook, hubSecret } from '../../devteam/src/tokens.mjs'
 import { RequestStore } from '../../devteam/src/store.mjs'
 import { AnswerStore } from '../../devteam/src/answers.mjs'
 import { readBoard } from '../../devteam/src/board.mjs'
-import { openStorage } from '../../devteam/src/storage/index.mjs'
+import { openStorage, StorageError } from '../../devteam/src/storage/index.mjs'
 import { createMcpHandler, createMcpHttpServer, viaOf, unspecified, clientAddress, addressKey } from '../src/server.mjs'
 import { KnownTokens } from '../src/known.mjs'
 import { createHash } from 'node:crypto'
@@ -52,10 +52,12 @@ function repo() {
 }
 
 let hub, mcp, book, closeAll, clock = 0   // clock: added to the MCP's time, to pass its sign-in cache
+let bookBroken = null   // set: the token book's storage fails with this error (its words name the hub's files)
 before(async () => {
   const dir = repo()
-  book = new TokenBook({ file: join(TOP, 'state', 'tokens.json') })
   const storage = await openStorage({ kind: 'memory' })
+  // the hub's storage (S1f): tokens, requests and answers in one place; the book's can be broken on demand
+  book = new TokenBook({ storage: () => (bookBroken ? Promise.reject(bookBroken) : storage) })
   const stores = new Map(), answers = new Map()
   const projects = [{ name: 'demo', dir }, { name: 'other', dir: null }]
   const api = createRequestsApi({
@@ -63,7 +65,7 @@ before(async () => {
     listProjects: () => projects,
     storeFor: (p) => {
       if (!projects.some((x) => x.name === p)) return null
-      if (!stores.has(p)) stores.set(p, new RequestStore({ file: join(TOP, 'state', p, 'requests.json') }))
+      if (!stores.has(p)) stores.set(p, new RequestStore({ storage, project: p }))
       return stores.get(p)
     },
     boardFor: (p) => {
@@ -80,7 +82,7 @@ before(async () => {
   const ms = createServer((req, res) => { handle(req, res) })
   await new Promise((r) => ms.listen(0, '127.0.0.1', r))
   mcp = `http://127.0.0.1:${ms.address().port}`
-  closeAll = () => { hs.close(); ms.close(); hs.closeAllConnections(); ms.closeAllConnections(); for (const s of stores.values()) s.close() }
+  closeAll = () => { hs.close(); ms.close(); hs.closeAllConnections(); ms.closeAllConnections(); storage.close() }
 })
 const clients = []   // closed at the end even when a test fails, so a failure never hangs the run
 after(async () => { for (const c of clients) await c.close().catch(() => {}); closeAll?.(); rmSync(TOP, { recursive: true, force: true }) })
@@ -108,9 +110,9 @@ test('sign-in: no token, a malformed one, an unknown one or a withdrawn one is r
     assert.equal(r.status, 401, String(t))
     assert.match(r.headers.get('www-authenticate'), /^Bearer /)
   }
-  const { token } = book.issue({ name: 'Gone', role: 'filer' })
+  const { token } = await book.issue({ name: 'Gone', role: 'filer' })
   assert.equal((await raw(token)).status, 200)
-  book.revoke('Gone')
+  await book.revoke('Gone')
   clock += 6_000   // past the few seconds a good sign-in is kept
   const r = await raw(token)
   assert.equal(r.status, 401); assert.match(r.headers.get('www-authenticate'), /invalid_token/)
@@ -118,10 +120,10 @@ test('sign-in: no token, a malformed one, an unknown one or a withdrawn one is r
 })
 
 test('a token withdrawn while an app is connected is refused on its next call', async () => {
-  const { token } = book.issue({ name: 'Brief', role: 'filer' })
+  const { token } = await book.issue({ name: 'Brief', role: 'filer' })
   const c = await connect(token)
   assert.equal((await c.call('list_projects')).error, false)
-  book.revoke('Brief')
+  await book.revoke('Brief')
   clock += 6_000
   await assert.rejects(c.call('list_projects'), /401|Unauthorized|withdrawn/i)
   await c.close().catch(() => {})
@@ -189,7 +191,7 @@ test('the owner: projects, the board, an answer saved as theirs via the app, tak
 })
 
 test('role checks are the hub\'s: a filer reads and files as itself but does not answer; a token stays in its projects', async () => {
-  const { token } = book.issue({ name: 'Sam', role: 'filer', projects: ['demo'] })
+  const { token } = await book.issue({ name: 'Sam', role: 'filer', projects: ['demo'] })
   const c = await connect(token)
   assert.deepEqual((await c.call('list_projects')).value, { you: { name: 'Sam', role: 'filer' }, projects: [{ name: 'demo', board: true }] })
   assert.equal((await c.call('list_questions', { project: 'demo' })).error, false)
@@ -205,7 +207,7 @@ test('role checks are the hub\'s: a filer reads and files as itself but does not
   assert.match((await c.call('take_back_answer', { project: 'demo', answer_id: ans.id })).text, /No answer .* of yours/)
   await o.close(); await c.close()
 
-  const runner = book.issue({ name: 'bench runner', role: 'runner', machine: 'bench' }).token
+  const runner = (await book.issue({ name: 'bench runner', role: 'runner', machine: 'bench' })).token
   const r = await connect(runner)
   assert.match((await r.call('request_build', { project: 'demo', words: 'x' })).text, /^Not for this token: Filing is not for a runner token/)
   await r.close()
@@ -256,15 +258,13 @@ test('review 1: a hub that cannot serve says nothing of itself to callers (a bro
   assert.equal(tr.status, 200); assert.doesNotMatch(tr.text, /secret/); assert.match(tr.text, /can't serve just now/)
   assert.match(g.logged.join('\n'), /\/srv\/secret/)
 
-  // and for real: the hub's book broken on disk
-  const file = join(TOP, 'state', 'tokens.json')
-  const kept = readFileSync(file)
-  writeFileSync(file, '{ not json')
+  // and for real: the hub's token book broken (on the S1f storage, the storage cannot read it whole)
+  bookBroken = new StorageError('broken', '/home/someone/.local/state/x/tokens is broken (Unexpected token)')
   try {
     const rr = await raw('gw_000000000000_' + 'b'.repeat(32))
     const text = await rr.text()
-    assert.equal(rr.status, 503); assert.doesNotMatch(text, /tokens\.json|state/)
-  } finally { writeFileSync(file, kept) }
+    assert.equal(rr.status, 503); assert.doesNotMatch(text, /tokens|state|someone|Unexpected/)
+  } finally { bookBroken = null }
 })
 
 test('review 1: the hub\'s 429 is passed on as 429 with Retry-After, at sign-in and in a tool', async (t) => {
