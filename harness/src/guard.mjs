@@ -6,8 +6,11 @@
 // It reads commands the way a cooperative but careless session writes them: through `cd x && …`, subshells, `env`,
 // `sudo`, `timeout`, `xargs`, variable prefixes, `bash -c "…"`, `if …; then …`, `$(…)`, backticks, `2>&1`, and
 // heredocs (their bodies are text unless a shell reads them). It is not a sandbox: a session set on getting round it
-// can (a script file, `eval`, an alias, a variable holding a command, a body piped in with `--body-file -`). A push
-// whose destination is known only when it runs ("$BR", "$(…)") is refused from a protected branch, allowed elsewhere.
+// can (a script file, `eval`, a git alias set by an earlier command — one given in the command itself is refused —, a
+// variable holding a command, a body piped in with `--body-file -`). A push whose destination is known only when it runs
+// ("$BR", "$(…)") is refused from a protected branch, and from any branch when its text names a protected one.
+import { posix } from 'node:path'
+import { homedir } from 'node:os'
 
 /** A shell command as its simple commands, each a list of words, what runs it peeled off (see expand). */
 export const words = command => rawWords(String(command)).flatMap(expand)
@@ -18,6 +21,32 @@ let TARGETS = null
 export function redirectTargets(command) {
   TARGETS = []
   try { words(String(command)); return TARGETS } finally { TARGETS = null }       // words(): opens bash -c strings too
+}
+/** The variables a command sets for what it runs (VAR=… before a command, env VAR=…), as NAME=value words. */
+let ASSIGNS = null
+export function assignments(command) {
+  ASSIGNS = []
+  try { words(String(command)); return ASSIGNS } finally { ASSIGNS = null }
+}
+
+/** The text of an ANSI-C quoted string ($'…') whose body starts at `k`: [its text, the index of its closing quote]. */
+function ansiC(s, k) {
+  const SIMPLE = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' }
+  let out = ''
+  for (let i = k; i < s.length; i++) {
+    const ch = s[i]
+    if (ch === "'") return [out, i]
+    if (ch !== '\\' || i + 1 >= s.length) { out += ch; continue }
+    const n = s[++i]
+    let m
+    if (n in SIMPLE) out += SIMPLE[n]
+    else if ((m = /^[0-7]{1,3}/.exec(s.slice(i)))) { out += String.fromCharCode(parseInt(m[0], 8)); i += m[0].length - 1 }
+    else if (n === 'x' && (m = /^[0-9a-fA-F]{1,2}/.exec(s.slice(i + 1)))) { out += String.fromCharCode(parseInt(m[0], 16)); i += m[0].length }
+    else if ((n === 'u' || n === 'U') && (m = new RegExp(`^[0-9a-fA-F]{1,${n === 'u' ? 4 : 8}}`).exec(s.slice(i + 1)))) { out += String.fromCodePoint(parseInt(m[0], 16)); i += m[0].length }
+    else if (n === 'c' && i + 1 < s.length) out += String.fromCharCode(s[++i].charCodeAt(0) & 31)
+    else out += `\\${n}`
+  }
+  return [out, s.length]
 }
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
@@ -122,6 +151,8 @@ function rawWords(s) {
       continue
     }
     if (ch === '\\' && i + 1 < s.length) { if (s[i + 1] !== '\n') { word += s[i + 1]; has = true } i++; continue }
+    if (ch === '$' && s[i + 1] === "'") { const [text, j] = ansiC(s, i + 2); word += text; has = true; i = j; continue }   // $'…': its escapes decoded
+    if (ch === '$' && s[i + 1] === '"') continue                        // $"…": a translated string, its text as written
     if (ch === '"' || ch === "'") { q = ch; has = true; continue }
     if (ch === '#' && !has) { while (i + 1 < s.length && s[i + 1] !== '\n') i++; continue }
     if (ch === '$' && s.startsWith('((', i + 1) && arithmeticEnd(s, i + 1) >= 0) {   // arithmetic: one word, its << a shift
@@ -186,11 +217,14 @@ function expand(w) {
   w = [...w]
   while (w.length) {
     const h = base(w[0])
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) { w.shift(); continue }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) { const a = w.shift(); ASSIGNS?.push(a); continue }
     if (KEYWORDS.has(w[0])) { w.shift(); while (w[0]?.startsWith('-')) w.shift(); continue }
     if (h in VALUE_OPTS && Object.hasOwn(VALUE_OPTS, h)) {
       w.shift()
-      while (w.length && (w[0].startsWith('-') || (h === 'env' && /^[A-Za-z_]\w*=/.test(w[0])))) { if (VALUE_OPTS[h].includes(w.shift())) w.shift() }
+      while (w.length && (w[0].startsWith('-') || (h === 'env' && /^[A-Za-z_]\w*=/.test(w[0])))) {
+        const a = w.shift()
+        if (VALUE_OPTS[h].includes(a)) w.shift(); else if (!a.startsWith('-')) ASSIGNS?.push(a)
+      }
       if (h === 'timeout') w.shift()                                    // its duration
       continue
     }
@@ -205,7 +239,9 @@ function expand(w) {
 }
 
 // git's own options that take the next word as their value.
-const GIT_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--exec-path'])
+// git 2.43's own options that take the next word (git(1); --exec-path alone prints a path and stops, so it takes none;
+// --super-prefix is older gits')
+const GIT_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source', '--shallow-file'])
 /** The index of git's subcommand in a `git …` word list (its own options skipped), or -1. */
 export function gitSub(w) {
   if (w[0] !== 'git') return -1
@@ -333,6 +369,7 @@ export function parsePush(args) {
       continue
     }
     for (let j = 1; j < a.length; j++) {                                       // a cluster of short options: -nu, -uo x, -ox
+      if (a[j] === 'h') return { pos, opts, help: true }                       // -h: git prints the usage and stops
       const name = PUSH_SHORT[a[j]]
       if (!name) return { error: a }
       if (name === 'push-option') {
@@ -355,13 +392,10 @@ const PUSH_SETTING = /^(push|remote|branch|include|includeif)\./i
  *  --config-env before `push`, git's config in the environment (GIT_CONFIG_*, or HOME/XDG_CONFIG_HOME moved), or a
  *  git config (or `git remote add --mirror`) write in the same command, or a redirect into a config file. */
 function oneOffSettings(command, parsed, w, i) {
-  const opts = w.slice(1, i)
-  for (let k = 0; k < opts.length; k++) {
-    const v = opts[k] === '-c' || opts[k] === '--config-env' ? opts[++k] : opts[k].startsWith('--config-env=') ? opts[k].slice(13) : null
-    if (v != null && (PUSH_SETTING.test(v) || /[$`]/.test(v.split('=')[0]))) return true
-  }
-  if (/(?:^|[\s;&|(`'"])(?:GIT_CONFIG\w*|HOME|XDG_CONFIG_HOME)=/.test(command) || /\b(?:export|declare|typeset)\b[^\n;&|]*\bGIT_CONFIG/.test(command)) return true
-  if (redirectTargets(command).some(t => /(^|\/)(config|\.gitconfig|config\.worktree)$/.test(t))) return true
+  if (gitSettings(w, i).some(v => PUSH_SETTING.test(v) || /[$`]/.test(v.split('=')[0]))) return true
+  if (setsGitEnv(command, parsed, /^(GIT_CONFIG\w*|HOME|XDG_CONFIG_HOME)$/)) return true
+  // another tool writing a git config file (tee, sed -i, cp …): any word naming one, or a redirect into one (R7 review 1)
+  if (redirectTargets(command).some(namesGitConfig) || parsed.some(x => x !== w && x.some(namesGitConfig))) return true
   return parsed.some(x => {
     const g = gitSub(x); if (g <= 0) return false
     const args = x.slice(g + 1)
@@ -371,6 +405,37 @@ function oneOffSettings(command, parsed, w, i) {
     return !reads && args.some(a => PUSH_SETTING.test(a) || a === '-e' || a === '--edit' || a === 'edit')
   })
 }
+
+/** Where a push spec's src:dst colon is: the first one outside ${…}, $(…) and backticks (refs have none), or -1. */
+function specColon(sp) {
+  let depth = 0, tick = false
+  for (let k = 0; k < sp.length; k++) {
+    const c = sp[k]
+    if (c === '`') tick = !tick
+    else if (c === '$' && (sp[k + 1] === '{' || sp[k + 1] === '(')) { depth++; k++ }
+    else if ((c === '}' || c === ')') && depth) depth--
+    else if (c === ':' && !depth && !tick) return k
+  }
+  return -1
+}
+/** The settings git's own options give one git command (-c k=v, --config-env k=ENV), as written. */
+function gitSettings(w, i) {
+  const out = [], opts = w.slice(1, i)
+  for (let k = 0; k < opts.length; k++) {
+    const v = opts[k] === '-c' || opts[k] === '--config-env' ? opts[++k] : opts[k].startsWith('--config-env=') ? opts[k].slice(13) : null
+    if (v != null) out.push(v)
+  }
+  return out
+}
+/** Whether a command sets (VAR=… before a command, env VAR=…, export/declare) a variable whose name matches `name`. */
+function setsGitEnv(command, parsed, name) {
+  const set = a => name.test(a.split('=')[0])
+  return assignments(command).some(set) || parsed.some(x => ['export', 'declare', 'typeset', 'readonly', 'local'].includes(x[0]) && x.slice(1).some(set))
+}
+/** Whether a word names a git config file: a repository's (.git/config, a worktree's, $GIT_DIR/config, $(git rev-parse
+ *  --git-dir)/config), config.worktree, or the user's (~/.gitconfig, ~/.config/git/config). */
+const namesGitConfig = t => /(^|\/)\.git\/(worktrees\/[^/]+\/)?config$|(^|\/)config\.worktree$|(^|\/)\.gitconfig$|(^|\/)\.config\/git\/config$/.test(t)
+  || (/\/config$/.test(t) && /GIT_DIR|GIT_COMMON_DIR|git-dir|git-common-dir/.test(t)) || /git-path\s+config/.test(t)
 
 // gh's global options that take a value, before the command.
 const GH_VALUE_OPTS = new Set(['-R', '--repo', '--hostname'])
@@ -436,8 +501,8 @@ function movesRulesRef(sub, args, isProtected, localRules) {
   if (sub === 'fetch' || sub === 'pull' || sub === 'push') {
     const refmap = optValue('--refmap')
     if (refmap && specHits(refmap)) return say('fetch mapping (--refmap) into a rules ref')
-    const posArgs = sub === 'push' && !parsePush(args).error ? parsePush(args).pos                  // option values are not the remote
-      : args.filter((a, k) => !a.startsWith('-') && args[k - 1] !== '--refmap')
+    const asPush = sub === 'push' ? parsePush(args) : null                                         // option values are not the remote
+    const posArgs = asPush && !asPush.error ? asPush.pos : args.filter((a, k) => !a.startsWith('-') && args[k - 1] !== '--refmap')
     const [remote, ...specs] = posArgs
     for (const spec of specs) {
       const s = spec.replace(/^\+/, ''); const k = s.lastIndexOf(':')
@@ -468,7 +533,7 @@ function movesRulesRef(sub, args, isProtected, localRules) {
 }
 
 export const MAX_COMMAND = 200_000
-export function commandProblem(command, branch, cfg, { readFile = null, remoteIsEmpty = null, pushMapped = null, unverifiedRemote = null, unverifiedNoMain = false } = {}) {
+export function commandProblem(command, branch, cfg, { readFile = null, remoteIsEmpty = null, pushMapped = null, unverifiedRemote = null, unverifiedNoMain = false, cwd = null, sameCheckoutAs = null } = {}) {
   if (String(command).length > MAX_COMMAND) return `This command is too long for the guard to check (over ${MAX_COMMAND} characters): put it in a script file, or split it.`
   let parsed
   try { parsed = words(command) } catch (e) {
@@ -479,10 +544,40 @@ export function commandProblem(command, branch, cfg, { readFile = null, remoteIs
   const isProtected = b => b != null && prot.some(t => t(b))
   const refuse = b => `A session never pushes to ${b}: push your own branch and open a pull request with \`gh pr create\`; the merge queue merges it.`
   const phrases = (cfg.ownerPhrases || []).map(p => ({ p, test: phraseTest(p) }))
+  // where each git command runs (R7 review 1): the hook's folder, or another (cd, pushd, git -C …) — null when unknown
+  const START = cwd ?? '/.the-hooks-folder'
+  let here = START
+  const at = (from, p) => {
+    if (from === null || p === undefined || /[$`*?]/.test(p) || p === '-') return null
+    p = p.replace(/^~(?=\/|$)/, homedir())
+    return posix.resolve(from, p).replace(/\/+$/, '') || '/'
+  }
+  const sameCheckout = d => d !== null && (d === START || (cwd != null && !!sameCheckoutAs?.(d)))
+  const gitMoves = assignments(command).some(a => /^GIT_(DIR|WORK_TREE)=/.test(a)) || parsed.some(x => ['export', 'declare'].includes(x[0]) && x.some(a => /^GIT_(DIR|WORK_TREE)(=|$)/.test(a)))
+    || /(^|[\s;&|(])env(\s[^;&|\n]*)?\s(-C|--chdir)\b/.test(command)
+  // a git alias given in the command itself could run a push the guard does not see as one (R7 review 1)
+  const aliasInEnv = setsGitEnv(command, parsed, /^GIT_CONFIG\w*$/) && /alias\./i.test(command)
+  const gitWords = parsed.filter(x => gitSub(x) > 0).length
   for (const w of parsed) {
+    if (['cd', 'pushd', 'popd'].includes(w[0])) {
+      const arg = w.slice(1).find(a => !a.startsWith('-') || a === '-')
+      here = w[0] === 'popd' ? null : at(here, arg ?? homedir())
+      continue
+    }
     const i = gitSub(w)
     const isPush = i > 0 && w[i] === 'push'                                        // its --help: read with its options, below
     if (!isPush && w.some((a, n) => a === '--help' && n > 0 && !w[n - 1].startsWith('-'))) continue   // help changes nothing (not another option's value)
+    if (i > 0) {
+      const alias = 'A git alias given in the command itself (git -c alias.…, --config-env, GIT_CONFIG_…, or `git config alias.…` beside another git command) could run a push the guard cannot see: set the alias in a command of its own, or run the git command itself.'
+      if (gitSettings(w, i).some(v => /^alias\./i.test(v)) || aliasInEnv) return alias
+      if (w[i] === 'config' && gitWords > 1 && w.slice(i + 1).some(a => /^alias\./i.test(a))) return alias
+      // a local branch made a symbolic ref to a protected one pushes to it under its own name (R7 review 1)
+      if (w[i] === 'symbolic-ref') {
+        const p = w.slice(i + 1).filter((a, k, all) => !a.startsWith('-') && all[k - 1] !== '-m')
+        if (p.length >= 2 && /^refs\/heads\//.test(p[0]) && isProtected(p[1].replace(/^refs\/heads\//, '')))
+          return `This makes ${p[0]} a symbolic ref to ${p[1]}, so a push of it would push to ${p[1].replace(/^refs\/heads\//, '')}: a session never does that.`
+      }
+    }
     // with a remote (the rules from origin), local branches are not the rules; unknown: as if no remote (strictest)
     const localRules = !(typeof cfg.source === 'string' && /^origin\//.test(cfg.source))
     if (i > 0) { const moved = movesRulesRef(w[i], w.slice(i + 1), isProtected, localRules); if (moved) return moved }
@@ -499,19 +594,33 @@ export function commandProblem(command, branch, cfg, { readFile = null, remoteIs
       const specs = pos.slice(1)                                                       // after the remote
       const tagsOnly = lastSays(opts, 'tags') && specs.length === 0
       const anyProtected = cfg.protectedBranches[0]
+      // run in another checkout (cd, pushd, git -C/--git-dir/--work-tree, GIT_DIR, env -C): its branch and config are not
+      // the ones read here, so only src:dst specs with a destination that is not protected go (R7 review 1)
+      let where = here
+      for (let k = 1; k < i; k++) if (w[k] === '-C') where = at(where, w[++k]); else if (GIT_VALUE_OPTS.has(w[k])) k++
+      const elsewhere = gitMoves || w.slice(1, i).some(o => /^--(git-dir|work-tree)(=|$)/.test(o)) || !sameCheckout(where)
+      const dstText = sp => sp.slice(specColon(sp) + 1)                                // the whole spec when it has no colon
       const dest = s => {
-        let d = s.replace(/^\+/, ''); const mapped = d.includes(':'); if (mapped) d = d.slice(d.lastIndexOf(':') + 1)
+        let d = s.replace(/^\+/, ''); const k = specColon(d), mapped = k >= 0; if (mapped) d = d.slice(k + 1)
         if (mapped && d === '') return anyProtected                                   // ':' pushes every matching branch
         if (d.includes('*') || d.includes('{')) return anyProtected                   // a pattern, or braces the shell expands
         d = d.replace(/^refs\/heads\//, '').replace(/^heads\//, '')                  // git finds heads/main on the remote too
-        return d === 'HEAD' || d === '@' ? branch : d
+        return d === 'HEAD' || d === '@' ? (elsewhere ? anyProtected : branch) : d
       }
-      if (isProtected(branch) && specs.some(sp => /[$`]/.test(sp.includes(':') ? sp.slice(sp.lastIndexOf(':') + 1) : sp)))
+      const named0 = specs.map(dest).find(isProtected)                                  // a protected destination: said as such
+      if (elsewhere && named0) return refuse(named0)
+      if (elsewhere && !tagsOnly && (specs.length === 0 || specs.some(sp => specColon(sp) < 0 || /[$`]/.test(dstText(sp)))))
+        return 'This push runs in another folder or checkout (cd, pushd, git -C, --git-dir, GIT_DIR or env -C), whose branch and git config the guard does not read: name the destination, e.g. `git push origin HEAD:work/<topic>`, or run the push from the project\'s own folder.'
+      if (isProtected(branch) && specs.some(sp => /[$`]/.test(dstText(sp))))
         return `This push's destination is known only when it runs, so it cannot be checked, and you are on ${branch}: name your own branch, e.g. \`git push -u origin HEAD:work/<topic>\`.`
+      // known only when it runs, but its text names a protected branch (HEAD:\${X:-main}): refused on any branch
+      const named = sp => (cfg.protectedBranches || []).some(p => !p.includes('*') && new RegExp(`(^|[^\\w./])${escape(p)}($|[^\\w./-])`).test(dstText(sp).replace(/^refs\/heads\//, '')))
+      if (specs.some(sp => /[$`]/.test(dstText(sp)) && named(sp)))
+        return 'This push\'s destination is known only when it runs, and its text names a protected branch: name your own branch, e.g. `git push -u origin HEAD:work/<topic>`.'
       // the config may send a push elsewhere than its spec says (remote.<name>.push, push.default upstream): only a spec
       // that names its destination (src:dst) is judged by its text then. Settings the command gives itself (git -c,
       // GIT_CONFIG_*, a git config write beside the push) are not in the files the hook reads: the same (R7).
-      if (!tagsOnly && (specs.length === 0 || specs.some(sp => !sp.includes(':')))) {
+      if (!tagsOnly && (specs.length === 0 || specs.some(sp => specColon(sp) < 0))) {
         if (oneOffSettings(command, parsed, w, i))
           return 'This command gives git settings of its own (git -c, --config-env, GIT_CONFIG_…, HOME, or a `git config` change beside the push) that could decide where the push goes, and the guard cannot read them: name the destination, e.g. `git push origin HEAD:work/<topic>`, and make any git config change in a command of its own.'
         if (pushMapped?.())
@@ -535,9 +644,10 @@ export function commandProblem(command, branch, cfg, { readFile = null, remoteIs
       const firstPush = () => (empty ??= !!(plain && remoteIsEmpty?.(pos[0])))
       if (held && !firstPush()) {
         const fetch = `\`git fetch ${unverifiedRemote} && git remote set-head ${unverifiedRemote} -a\``
-        return `${unverifiedRemote}'s main is not fetched here, so the guard does not know its rules yet: until it is, every push waits but a first push to a new, empty repository. ` + (unverifiedNoMain
-          ? `${unverifiedRemote} has branches but no main (a branch was pushed to it before main), so there are no rules to fetch, and pushing main to a repository that already has branches is a person's (DECISIONS 54): ask a person to push main from a terminal (\`git push ${unverifiedRemote} main\`), then run ${fetch}.`
-          : `Fetch it first: ${fetch}. If ${unverifiedRemote} turns out to have branches but no main, a person pushes main to it from a terminal.`)
+        // what this machine has of origin cannot say whether it has a main (a branch fetched by name is not all of it): say both
+        return `${unverifiedRemote}'s main is not fetched here, so the guard does not know its rules yet: until it is, every push waits but a first push to a new, empty repository. `
+          + `Fetch it first: \`git fetch ${unverifiedRemote}\`, then \`git remote set-head ${unverifiedRemote} -a\`. `
+          + `If ${unverifiedRemote} has no main${unverifiedNoMain ? ' (a branch may have been pushed to it before main)' : ''}, that step fails and there are no rules to fetch; pushing main to a repository that already has branches is a person's (DECISIONS 54): ask a person to push main from a terminal (\`git push ${unverifiedRemote} main\`), then run ${fetch}.`
       }
       if (hit && !firstPush()) return refuse(hit)
     }

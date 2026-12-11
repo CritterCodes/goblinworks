@@ -133,7 +133,20 @@ export function decide(input) {
       return out.split('\n').some(l => /^remote\..*\.(push|mirror) /i.test(l) || /^push\.default (upstream|tracking|matching)$/i.test(l.trim()))
     } catch (e) { return e.status !== 1 }                                  // cannot tell: as if it were
   }
-  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain })
+  // a folder a command moves to (cd, git -C) is the same checkout when git finds this one's own git folder there (R7 review 1)
+  const seen = new Map()
+  const sameCheckoutAs = dir => {
+    if (!repo) return false
+    if (!seen.has(dir)) {
+      let same = false
+      try {
+        same = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: dir, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: cleanGitEnv() }).trim() === repo.gitDir
+      } catch { /* not there, not a checkout, or git failed: another folder */ }
+      seen.set(dir, same)
+    }
+    return seen.get(dir)
+  }
+  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs })
   if (problem) return refuse(problem)
   // DECISIONS 39: with no remote the rules come from the local main itself; a session committing a settings change
   // there would change its own guard's rules at once. Only a person does that.
@@ -185,6 +198,7 @@ function touchesPins(command, cwd, root) {
   return redirect || writer ? said : null
 }
 
+const realOrSame = p => { try { return realpathSync(p) } catch { return p } }
 const resolvePath = p => { try { return realpathSync(p) } catch { return posix.resolve(p) } }
 
 /**

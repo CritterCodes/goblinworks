@@ -90,7 +90,12 @@ or `--tags`/`--no-tags`. An option git would refuse (unknown, ambiguous or missi
 `src:dst` is refused when git's config could send it elsewhere: `remote.<name>.push` or `.mirror`, or `push.default`
 upstream, tracking or matching, set in the config files or in the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`
 …), or given by the command itself (`git -c`, `--config-env`, `GIT_CONFIG_*=`, `HOME=`, or a `git config` change beside
-the push). Name the destination (`git push origin HEAD:work/<topic>`) and make a config change in a command of its own.
+the push, or a word naming a git config file such as `.git/config` or `~/.gitconfig`). Name the destination (`git push
+origin HEAD:work/<topic>`) and make a config change in a command of its own. A push run in another checkout (`cd`,
+`pushd`, `git -C`, `--git-dir`, `GIT_DIR`, `env -C`) must name a `src:dst` whose destination is not protected: the
+guard does not read that checkout's branch or config. A git alias given in the command itself (`git -c alias.…`) is
+refused; `$'…'` and `$"…"` are read as the shell reads them, and a destination known only when it runs is refused when
+its text names a protected branch. Making a local branch a symbolic ref to a protected one is refused too.
 Like the rest of the guard it stops careless sessions, not determined ones: a session runs as the same user and could
 change the machine's git setup by routes the guard does not see.
 

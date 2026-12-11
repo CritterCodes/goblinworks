@@ -648,7 +648,7 @@ test('R7: while origin is unfetched every push waits — by its address or anoth
     'git push -n --no-dry-run origin HEAD:release', 'git push -u o2 work/x', 'git push e HEAD:work/x && git push e main']) {
     const r = run(bash(d, cmd)); assert.equal(r.code, 2, cmd); assert.match(r.err, /not fetched here/, cmd)
   }
-  assert.match(run(bash(d, 'git push o2 HEAD:release')).err, /Fetch it first: `git fetch origin && git remote set-head origin -a`/)
+  assert.match(run(bash(d, 'git push o2 HEAD:release')).err, /Fetch it first: `git fetch origin`, then `git remote set-head origin -a`/)
   for (const cmd of ['git push -n o2 HEAD:release', 'git push e main', 'git fetch origin', 'git status']) assert.equal(run(bash(d, cmd)).code, 0, cmd)
 })
 
@@ -676,4 +676,50 @@ test('R7: a local remote\'s own uploadpack.hideRefs does not make it look empty'
     git(d, 'remote', 'add', 'f', `file://${o}`)
     assert.equal(run(bash(d, 'git push f main')).code, 2, `${k}=${v} (file://)`)
   }
+})
+
+// R7, review 1: older holes the brief covers
+const otherCheckout = origin => {                                   // another checkout of the same origin, on main
+  const o = join(mkdtempSync(join(tmpdir(), 'other-')), 'o'); git(tmpdir(), 'clone', '-q', origin, o)
+  git(o, 'config', 'user.email', 't@t'); git(o, 'config', 'user.name', 't'); git(o, 'commit', '-q', '--allow-empty', '-m', 'ahead'); return o
+}
+test('R7 review 1: git options that take a value, and aliases given in the command, do not hide a push', () => {
+  const d = withOrigin('work/x')
+  for (const cmd of ['git --attr-source HEAD push origin HEAD:main', 'git --attr-source=HEAD push origin HEAD:main', 'git --shallow-file x push origin HEAD:main',
+    'git --namespace x push origin HEAD:main', 'git -c alias.p=push p origin HEAD:main', 'git -c alias.p="push origin HEAD:main" p', 'git -c Alias.p="!git push origin HEAD:main" p',
+    'git --config-env=alias.p=P p origin HEAD:main', 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p origin HEAD:main',
+    'git config alias.p push && git p origin HEAD:main', 'git -c alias.st=status status'])
+    assert.equal(run(bash(d, cmd)).code, 2, cmd)
+  for (const cmd of ['git --no-pager push origin HEAD:work/y', 'git config alias.st status', 'git --exec-path']) assert.equal(run(bash(d, cmd)).code, 0, cmd)
+})
+
+test('R7 review 1: a push run in another checkout must name a destination that is not protected', () => {
+  const d = withOrigin('work/x'), o = otherCheckout(git(d, 'remote', 'get-url', 'origin'))
+  for (const t of ['cd O && git push', 'cd O && git push origin', 'cd O && git push origin HEAD', 'cd O && git push -u origin HEAD', 'git -C O push', 'git -C O push origin HEAD',
+    'git --git-dir=O/.git --work-tree=O push origin HEAD', 'GIT_DIR=O/.git git push origin', '(cd O; git push)', 'pushd O && git push', 'cd O; git push origin @',
+    'env -C O git push', 'cd O && git push origin HEAD:HEAD', 'cd O && git push origin HEAD:main'])
+    assert.equal(run(bash(d, t.replaceAll('O', o))).code, 2, t)
+  for (const t of ['cd O && git push origin HEAD:work/o', 'git -C O push origin main:work/o', 'cd . && git push', 'git -C . push origin HEAD:work/x', `cd ${d} && git push`,
+    'mkdir -p sub && cd sub && cd .. && git push', 'cd .git && cd .. && git push -u origin work/x'])
+    assert.equal(run(bash(d, t.replaceAll('O', o))).code, 0, t)
+})
+
+test('R7 review 1: config written by other tools beside a push, $\'…\' and $"…" destinations, a branch made a link to main', () => {
+  const d = withOrigin('work/x')
+  for (const cmd of ["printf '[push]\\n\\tdefault = matching\\n' | tee -a .git/config && git push origin",
+    "sed -i '$a [push]\\n\\tdefault = matching' .git/config && git push origin", 'cp /tmp/c .git/config && git push origin', 'cp /tmp/c "$(git rev-parse --git-dir)/config" && git push',
+    'cat /tmp/c >> ~/.gitconfig; git push', "git push origin HEAD:$'main'", "git push origin HEAD:$'ma\\x69n'", 'git push origin HEAD:$"main"', 'git push origin HEAD:${X:-main}',
+    'git symbolic-ref refs/heads/alias refs/heads/main && git push origin alias', 'git symbolic-ref refs/heads/alias refs/heads/main'])
+    assert.equal(run(bash(d, cmd)).code, 2, cmd)
+  for (const cmd of ['git commit --allow-empty -m "note HOME=foo GIT_CONFIG_COUNT=1" && git push', 'echo x > config && git push', 'cat .git/config', 'git push -h', "git push origin HEAD:$'work/q'",
+    'git symbolic-ref HEAD refs/heads/work/x', 'git push origin "$BR"'])
+    assert.equal(run(bash(d, cmd)).code, 0, cmd)
+})
+
+test('R7 review 1: the hint does not claim origin has no main; it says to fetch first', () => {
+  const d = repo('work/x'); assert.equal(run(bash(d, 'git status')).code, 0)
+  const r = bareRepo(), o = repo('main'); git(o, 'push', '-q', r, 'main'); git(o, 'checkout', '-qb', 'feature'); git(o, 'push', '-q', r, 'feature')
+  git(d, 'remote', 'add', 'origin', r); git(d, 'fetch', '-q', 'origin', 'feature:refs/remotes/origin/feature')
+  const err = run(bash(d, 'git push origin HEAD:work/x')).err
+  assert.doesNotMatch(err, /origin has branches but no main/); assert.match(err, /If origin has no main/); assert.match(err, /git fetch origin/)
 })
