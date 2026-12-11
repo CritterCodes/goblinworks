@@ -34,14 +34,24 @@ object Updater {
         val settings = Settings(app)
         if (!force && System.currentTimeMillis() - settings.lastUpdateCheck < CHECK_EVERY_MS) return
         settings.lastUpdateCheck = System.currentTimeMillis()
-        thread(name = "update-check") { runCatching { check(app, settings) }.onFailure { AppState.update.value = "Update check failed: ${it.message}" } }
+        thread(name = "update-check") {
+            runCatching { check(app, settings) }.onFailure {
+                AppState.update.value = if (it is java.io.IOException && !downloading) "Can't reach the hub" else "Update check failed: ${it.message}"
+            }
+            downloading = false
+        }
     }
 
+    @Volatile private var downloading = false
+
     private fun check(context: Context, settings: Settings) {
-        val server = settings.server ?: return
-        val http = OkHttpClient.Builder().callTimeout(5, TimeUnit.MINUTES).build()
+        val server = settings.server ?: run { AppState.update.value = "Not connected to a hub"; return }
+        val http = OkHttpClient.Builder().callTimeout(5, TimeUnit.MINUTES).connectTimeout(10, TimeUnit.SECONDS).build()
+        // No app offered (404) means nothing newer to install: up to date.
         val latest = http.newCall(Request.Builder().url("${server.httpBase}/app/latest").header("Authorization", server.authHeader).build())
-            .execute().use { if (it.isSuccessful) it.body?.string() else null } ?: return
+            .execute().use { r -> if (r.isSuccessful) r.body?.string() else if (r.code == 404) null else error("the hub said HTTP ${r.code}") }
+            ?: run { AppState.update.value = "Up to date"; return }
+        downloading = true
         val release = Release.newerThan(currentCode(context), latest) ?: run { AppState.update.value = "Up to date"; return }
         AppState.update.value = "Downloading ${release.versionName}…"
         val file = File(context.cacheDir, "update.apk")

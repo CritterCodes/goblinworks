@@ -29,6 +29,19 @@ object AppState {
     val history = mutableStateListOf<Protocol.HistoryItem>()
     val historyOf = mutableStateOf<String?>(null)
     val historyLoading = mutableStateOf(false)
+    /** Older items remain on the hub ("load earlier"); one such page is on its way. */
+    val historyMore = mutableStateOf(false)
+    val historyEarlierLoading = mutableStateOf(false)
+    /** A session asked for and not in the list yet: the chat says "Starting <name>…" instead of the old one. */
+    val starting = mutableStateOf<String?>(null)
+    /** When words or pictures were last sent from the screen (ms): the Stop button ignores a tap just after. */
+    val lastSendMs = androidx.compose.runtime.mutableLongStateOf(0L)
+    /** When he started each session from this phone (ms): "Starting session…" for a while, then "not running". */
+    val startedAt = mutableStateMapOf<String, Long>()
+    /** The microphone permission was refused: the chat offers to ask again. */
+    val micDenied = mutableStateOf(false)
+    /** The hub has answered "projects" at least once (so an empty list means none, not "still loading"). */
+    val projectsLoaded = mutableStateOf(false)
     /** Pictures picked for the next message, not sent yet. */
     val picked = mutableStateListOf<android.net.Uri>()
     val conversations = mutableStateListOf<Protocol.Conversation>()
@@ -45,6 +58,11 @@ object AppState {
     val playState = mutableStateOf("done")
     /** Conversation mode (like a phone call) is on. */
     val conversation = mutableStateOf(false)
+    /** Quiet mode (do-not-disturb, DECISIONS 56) is on, and how many answers wait to be heard. */
+    val quiet = mutableStateOf(false)
+    val held = androidx.compose.runtime.mutableIntStateOf(0)
+    /** A session to open, from an answer's notification, waiting for the service and the hub (a cold start). */
+    val pendingSession = mutableStateOf<String?>(null)
     val speaking = mutableStateOf(false)
     val running = mutableStateOf(false)
     val update = mutableStateOf("")
@@ -60,5 +78,11 @@ object AppState {
     fun markHeard(seq: Long) {
         val e = answers.entries.firstOrNull { it.value.seq == seq } ?: return
         answers[e.key] = e.value.copy(heard = true)
+    }
+
+    /** He went to the session, or its chat is on screen: its last answer counts as seen (no badge when he leaves). */
+    fun markSessionHeard(session: String?) {
+        val a = answers[session ?: return] ?: return
+        if (!a.heard) answers[session] = a.copy(heard = true)
     }
 }

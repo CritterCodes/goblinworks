@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activityOf } from '../src/activity.mjs'
+import { activityOf, clearsActivity, shouldPost, forgetPosted, REPOST_MS, ACTIVITIES } from '../src/activity.mjs'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const tool = (tool_name, tool_input = {}) => activityOf({ hook_event_name: 'PreToolUse', tool_name, tool_input })
 
@@ -38,6 +41,30 @@ test('notifications: he needs you', () => {
   assert.equal(activityOf({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'x' }), 'needs_approval')
   assert.equal(activityOf({ hook_event_name: 'Notification', message: 'Claude is waiting for your input' }), 'needs_input')
   assert.equal(activityOf({ hook_event_name: 'Notification', notification_type: 'idle_prompt', message: '' }), 'needs_input')
+})
+
+// Item 9 (2026-12-11): a compaction looked like a lost turn.
+test('compacting: shown while it runs, cleared when it is done', () => {
+  assert.equal(activityOf({ hook_event_name: 'PreCompact', trigger: 'auto' }), 'compacting')
+  assert.ok(ACTIVITIES.includes('compacting'))
+  assert.equal(activityOf({ hook_event_name: 'PostCompact' }), null)
+  assert.equal(clearsActivity({ hook_event_name: 'PostCompact' }), true)
+  assert.equal(clearsActivity({ hook_event_name: 'PreToolUse', tool_name: 'Read' }), false)
+})
+
+// Item 8 (2026-12-11): each tool call waited on a post to the hub. Now the hook runs in the background, and posts
+// only when what the session does changes (again after a while, in case the hub forgot it at a turn's end).
+test('the activity hook posts only on a change, or when the last post is old', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'act-')), 'last-activity')
+  assert.equal(shouldPost(file, 'reading', 1000), true)
+  assert.equal(shouldPost(file, 'reading', 2000), false)
+  assert.equal(shouldPost(file, 'coding', 3000), true)
+  assert.equal(shouldPost(file, 'coding', 3000 + REPOST_MS + 1), true)
+  assert.equal(shouldPost(join(file, 'no', 'such'), 'coding', 1), true)      // no record: post
+  // review (2026-12-11): the hub clears the activity at a turn's end, so the hook forgets its last post then
+  forgetPosted(file)
+  assert.equal(shouldPost(file, 'coding', 3000 + REPOST_MS + 2), true)
+  forgetPosted(join(file, 'no', 'such'))                                     // nothing to forget: fine
 })
 
 test('anything else: nothing', () => {

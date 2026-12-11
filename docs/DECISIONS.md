@@ -99,6 +99,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     *"we need to be able to pause, resume, and repeat long messages. we need a goblin mascot and logo, maybe you can make
     one in blender?. like muse has the little pet. links need to be clickable."* How pause/resume works on the glasses
     (Claude's proposal): a tap while Claude talks pauses it and opens the mic; "continue" resumes, "repeat that" starts over.
+    *Superseded by 55 (2026-12-11):* that tap opening the mic put whatever he said to stop Claude into the chat. Now a
+    tap while Claude talks only stops the voice (its place and what waits are kept); the next tap talks.
 24. **The mascot: the owner's own character sheet, made 3D with a free tool** (2026-12-09). He supplied a character sheet
     (`art/reference/goblin-character-sheet.png`: the goblin with goggles, ear rings, gear apron, five expressions, and the
     "GOBLIN WORKS" gear wordmark) in place of Claude's first Blender goblin. Asked how to bring it to life smoothly:
@@ -287,3 +289,36 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     the pin stays as a floor, and a remote's rules looser than it need a person). Built after a review found holes in the
     first version: only a plain `git push <remote> <spec>` with no force, the remote's one address asked. Pushing to a
     main that exists, merging, and changing the rules stay as they were.
+55. **The focus moves to the voice piece: the glasses and the chat, day-to-day quality first** (2026-12-11). The owner,
+    by voice, after pausing the work the night before: *"I think I don't need to rebuild right now. I don't need to move
+    [another project] over … This app was primarily created at first just to get you access to my glasses. We're going
+    to shift your focus. You can save all that work, put it on a branch … and we'll come back to it at a certain point.
+    For now we need to focus on making the glasses integration in this app better … general quality-of-life things: any
+    small bugs."* What he named: *"The natural phone call thing is super whack"*; *"there's no do-not-disturb mode"*; a
+    tap to stop Claude talking *"gets them to stop talking but it turns on the mic. Whatever I'm saying to them gets put
+    into the chat log"*; *"I think I'm still getting double messages in the chat log"*; anything that makes the chat
+    better with the database. How: *"Maybe run a critic team, kind of like how we have it set up in [another project],
+    where we have the night shift. Let's do the same thing on this app."* Priorities: *"I'm not worried about security as
+    much as I am worried about day-to-day features, UI, all that stuff. I want to get all that built as fast as
+    possible."* On the review rounds: *"it seems to take a long time. Whatever we can do to speed that up but not
+    sacrifice too much would be great."* So the dev team work (storage, the MCP, the Questions page, the runner, the
+    guard) is parked on its pushed `work/2026-12-10-*` branches and pull request 1, unmerged; and (Claude's way of
+    doing it, not his ruling) each voice fix gets one fresh review, a second only when the first finds a real bug,
+    with tests first only for bugs.
+56. **Claude decides the open voice questions by its best judgment; the owner changes what he doesn't like by using it**
+    (2026-12-11). The owner, by voice, asked five questions: *"Just answer all these questions for me. I don't really
+    have time to be answering this right now. Just go with your best judgment and maybe leave the questions there or
+    document them later if we want to make changes. If I bring up 'I don't like how it works,' then we can go off of
+    that."* Claude's choices under that ruling (each is Claude's, open to change when he says so):
+    - **Quiet mode:** turned on and off by a Quiet button (notification and app), by voice ("go quiet" / "quiet mode" / "do not disturb", and "I'm back"; changed
+      from a lone "quiet" on 2026-12-11, Claude's call, so a "quiet" answering Claude's own question doesn't trigger it), and
+      automatically during any phone or video call that isn't ours; no glasses tap pattern (taps are taken). Held
+      answers tick once each; leaving quiet says how many wait, and a tap plays them.
+    - **Call mode:** one call link held for the whole call, answers played over it (phone-call audio quality), ended
+      by voice ("hang up", "that's all", "goodbye", "bye"), the notification's End call, or two empty turns.
+    - **Permission prompts:** said and shown ("demo needs your OK") with Approve / Deny buttons in the app; never
+      approved by voice, where a misheard word could approve.
+    - **Tapping a notification** opens Goblinworks on that session; an "Open in Claude" action stays beside it.
+    - **Chat history in the storage layer** (files by default, the database when one is set): one list keyed by
+      stable ids, full scroll-back, search later; built after the id fixes. Tool activity shows as one folded line
+      per turn.

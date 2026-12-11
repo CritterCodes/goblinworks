@@ -21,6 +21,16 @@ class Settings(context: Context) {
         get() = p.getLong("lastSeq", 0)
         set(v) = p.edit().putLong("lastSeq", v).apply()
 
+    /** The hub's message log those numbers belong to (core/Seen.kt): a new one starts the counts again. */
+    var logId: String?
+        get() = p.getString("logId", null)
+        set(v) = p.edit().putString("logId", v).apply()
+
+    /** The marks as one value, read and written together. */
+    var marks: dev.crittercodes.goblinworks.voice.core.Seen.Marks
+        get() = dev.crittercodes.goblinworks.voice.core.Seen.Marks(logId, lastSeq, notifiedSeq)
+        set(v) { p.edit().putString("logId", v.log).putLong("lastSeq", v.lastSeq).putLong("notifiedSeq", v.notifiedSeq).apply() }
+
     /** The last message number a notification was posted for (by the service or the backup check). */
     var notifiedSeq: Long
         get() = p.getLong("notifiedSeq", 0)
@@ -35,6 +45,16 @@ class Settings(context: Context) {
     var graceMs: Long
         get() = p.getLong("graceMs", 1_500)
         set(v) = p.edit().putLong("graceMs", v).apply()
+
+    /** In a call, open the glasses' call link once for the whole call (DECISIONS 56); off: once per turn (the old way). */
+    var holdCallLink: Boolean
+        get() = p.getBoolean("holdCallLink", true)
+        set(v) = p.edit().putBoolean("holdCallLink", v).apply()
+
+    /** While quiet (or with answers held behind a tap), one soft tick for each answer that comes in. */
+    var heldTicks: Boolean
+        get() = p.getBoolean("heldTicks", true)
+        set(v) = p.edit().putBoolean("heldTicks", v).apply()
 
     /** "system", "light" or "dark" (BARF's Light mode toggle). */
     var themeMode: String

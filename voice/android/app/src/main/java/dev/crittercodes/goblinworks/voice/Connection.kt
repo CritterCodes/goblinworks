@@ -5,6 +5,7 @@ import android.os.Looper
 import dev.crittercodes.goblinworks.voice.core.Backoff
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
+import dev.crittercodes.goblinworks.voice.core.Unechoed
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -19,6 +20,8 @@ import java.util.concurrent.TimeUnit
 class Connection(
     private val settings: () -> ServerSettings?,
     private val since: () -> Long,
+    /** The hub's message log the app last heard of (null: none yet). */
+    private val log: () -> String? = { null },
     private val onFrame: (Protocol.Frame) -> Unit,
     private val onUp: () -> Unit,
     private val onDown: (String) -> Unit,
@@ -57,7 +60,10 @@ class Connection(
         open()
     }
 
-    fun send(text: String): Boolean = isUp && socket?.send(text) == true
+    /** His words and commands not yet acked by the hub: sent again after a reconnect (item 11, review 1). */
+    private val unechoed = Unechoed()
+
+    fun send(text: String): Boolean = (isUp && socket?.send(text) == true).also { if (it) unechoed.sent(text) }
 
     private fun open() {
         if (stopped) return
@@ -68,14 +74,20 @@ class Connection(
         val req = Request.Builder().url(s.url).header("Authorization", s.authHeader).build()
         socket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(Protocol.hello(since()))
+                webSocket.send(Protocol.hello(since(), log()))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val f = Protocol.parse(text) ?: return
+                val f = Protocol.parse(text)
                 main.post {
                     if (gen != generation) return@post
-                    if (f is Protocol.Frame.Ready && !isUp) { isUp = true; backoff.reset(); onUp() }
+                    unechoed.received(text)          // before the parse check: "ack" is not a frame the screen uses
+                    if (f == null) return@post
+                    if (f is Protocol.Frame.Ready && !isUp) {
+                        isUp = true; backoff.reset(); onUp()
+                        // What the hub never acked goes again, to the session it was spoken to (it runs an id once).
+                        for (w in unechoed.toResend()) socket?.send(w)
+                    }
                     onFrame(f)
                 }
             }

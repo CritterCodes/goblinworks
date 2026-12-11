@@ -8,14 +8,26 @@ play/pause button works the same way: the glasses are just the phone's headset.
 
 | Piece | File |
 |---|---|
-| The turn logic (tap → listen → send → speak; a reply never talks over the open mic) | `core/TurnMachine.kt` |
+| The turn logic (tap → listen → send → speak; a reply never talks over the open mic; a tap while Claude talks only stops it; the call) | `core/TurnMachine.kt`, `core/CallWords.kt` |
 | The tap: a media session that owns the play/pause button — **the battery fix** | `ButtonClaim.kt` |
+| Quiet mode and the call (DECISIONS 56): answers held while quiet; the glasses' call link held for a whole call | `core/TurnMachine.kt`, `CallLink.kt` |
 | The mic: beep, the glasses' call-style mic link only while you speak, always closed by a 20 s timer | `Mic.kt` |
 | The voice: chime, then text-to-speech as media audio; other audio ducks | `Speaker.kt` |
+| Tones that mix over the voice: link lost / back, the soft tick while a session works in a call | `Tones.kt`, `core/Chime.kt` |
 | The light connection: one WebSocket, a ping a minute, back-off 2 s → 5 min, retry at once when the network returns | `Connection.kt`, `core/Backoff.kt` |
 | The backup: every 15 minutes, if the connection is down, fetch Claude's messages and notify | `CatchUpWorker.kt` |
 | Server address and token checks (plain `ws://` only to Tailscale/private addresses) | `core/Pairing.kt` |
 | Wire protocol | `core/Protocol.kt` (server side: `../server/src/protocol.mjs`) |
+| The chat's thread: Claude's record of the conversation, then the hub's messages it doesn't hold yet, matched by id; day dividers and times | `core/Chat.kt` |
+| What was seen and notified, shared by the service and the backup check, reset when the hub's message log is new | `core/Seen.kt` |
+
+**The chat** (2026-12-11). Each answer and each message of yours shows once: the hub's copy is matched with the
+record by id (your message id; the transcript row or `reply` call an answer came from), falling back to "the answer's
+text is part of a recent Claude item" only for an answer without an id. What the record doesn't have yet goes in its
+place by time. Your message stays on screen until the record has it, unless it is over 10 minutes older than the
+record's latest item (then it never arrived and is dropped); two "yes" in a row are two messages. Scrolled up to read, new messages don't pull you down: a "New messages ↓" button appears instead.
+Long-press a message to select and copy it; each day starts with a divider, and each message shows its time. An
+answer is notified once, even if the backup check saw it first.
 
 **The battery fix.** The earlier app (Glasses Claude v3) kept its media session "playing" a silent loop all day, so the
 glasses streamed audio nonstop and never slept. This app plays ~150 ms of silence once to own the button, then sits
@@ -24,6 +36,29 @@ mic link only after a tap, and takes the button back quietly after another app's
 
 With no glasses (or headphones) connected, a message from Claude waits on the phone as a notification instead of
 playing out loud (Setup → "Speak on the phone…" changes that).
+
+## Using the chat
+
+What changed on 2026-12-11 (branch `work/2026-12-11-ui-fixes`):
+
+- **Offline or starting.** The line above the chat box says *Offline · reconnecting… (tap to retry)* when the phone can't
+  reach the hub (tap it to try at once), and *Starting session…* for a minute and a half after you start a session
+  (after that, or for one you didn't just start, *Session not running*). Offline, Bolin
+  dozes instead of looking busy. *Start session* shows *Starting <name>…* until the new session is there.
+- **Stop.** While Claude works and the box is empty, the send button is a ■: tap it to stop Claude's turn (the hub
+  presses Escape in the session's window, only while it is busy; "Couldn't stop it" if the key didn't go in). A tap
+  within a second of sending is ignored, so a double tap on Send never stops the turn it started. Typed words are sent as they are: typing "goodbye" or "back" goes to
+  Claude, it is never taken for a voice command.
+- **Typed words are kept** if they could not be sent (offline): only a sent message clears the box.
+- **What Claude is doing**: *Running tests…*, *Editing code…*, *Running a command…* while the session says so; the
+  playful words only when nothing specific is known.
+- **Code blocks** (``` or ~~~ fences, any length of three or more) in answers are boxes in a fixed-width font that scroll sideways, lines and indentation as written.
+- **Load earlier**: scroll to the top of the chat and the conversation before it loads above.
+- **Badges**: an answer counts as seen once you go to its session or its chat is on screen, so its dot doesn't come back.
+- **Small things**: Settings has a back arrow (and the back gesture works); *Start listening for taps* comes back after
+  *Stop*; *Check for update* says *Up to date* or *Can't reach the hub* instead of staying on *Checking…*; a refused
+  microphone shows a line to tap that asks again or opens the app's Android settings; the theme switch goes round
+  *follows the phone → light → dark*; *Pick a folder* says *No folders* or *Offline* instead of *Loading…*.
 
 ## Build
 

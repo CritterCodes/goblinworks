@@ -32,7 +32,7 @@ export function createHttpHandler({ hub, store, token, appDir = null, sessions =
     if (!checkBearer(req.headers.authorization, token)) return json(res, 401, { error: 'unauthorized' })
     try {
       if (url.pathname === '/messages' && req.method === 'GET') {
-        return json(res, 200, { lastSeq: store.lastSeq, state: hub.state, messages: store.since(url.searchParams.get('since')) })
+        return json(res, 200, { lastSeq: store.lastSeq, log: store.logId, state: hub.state, messages: store.since(url.searchParams.get('since')) })
       }
       if (app && url.pathname === '/app/latest' && req.method === 'GET') return app.latest(res)
       if (app && url.pathname === '/app/apk' && req.method === 'GET') return app.apk(res)
@@ -95,7 +95,9 @@ export async function startHttp({ hub, store, token, hosts, port, appDir = null,
         return socket.destroy()
       }
       const name = String(req.headers['x-goblin-session'] || '')
-      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name) : hub.attachPhone(ws)))
+      // x-goblin-receipts: a bridge that confirms each delivery (older bridges, still running in a session, do not)
+      const withReceipts = req.headers['x-goblin-receipts'] === '1'
+      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts }) : hub.attachPhone(ws)))
     })
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
     servers.push(server)

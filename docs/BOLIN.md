@@ -21,7 +21,7 @@ should still be working. If the connection drops, his animation should reflect t
 
 | Event (where it comes from) | Bolin |
 |---|---|
-| Hub not reachable (app's connection) | disconnected → reconnecting while it retries |
+| Hub not reachable (app's connection) | disconnected → reconnecting while it retries; until those moves exist he dozes (the asleep clip and face, `core/Bolin.kt`, 2026-12-11), never the thinking clip, which would say Claude is working |
 | Session's bridge not up (hub: `connected: false`) | connecting |
 | Mic open (app: `listening`) | listening / voice_listening |
 | Turn running (hub: UserPromptSubmit → Stop hooks) | working, refined by the tool in use ↓ |

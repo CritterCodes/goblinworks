@@ -28,21 +28,47 @@ class TurnMachineTest {
         assertEquals(State.IDLE, m.state)
     }
 
-    @Test fun `second tap while listening cancels and closes the mic`() {
+    @Test fun `second tap while listening cancels, with its own tone, and closes the mic`() {
         val m = online()
         m.on(Input.Tap)
-        assertEquals(listOf(Action.StopListening), m.on(Input.Tap))
+        assertEquals(listOf(Action.CancelListening), m.on(Input.Tap))
         assertEquals(State.IDLE, m.state)
         assertEquals(emptyList<Action>(), m.on(Input.Heard("late result")))
     }
 
-    @Test fun `tap while speaking stops Claude and listens, dropping what was waiting`() {
+    // DECISIONS 55 (2026-12-11): the tap that stopped Claude also opened the mic, and what he said went into the chat.
+    @Test fun `tap while speaking only stops the voice, the queue is held and the next tap talks`() {
         val m = online()
         m.on(Input.Incoming("one"))
         m.on(Input.Incoming("two"))
         assertEquals(1, m.waitingToSpeak)
-        assertEquals(listOf(Action.StopSpeaking, Action.StartListening), m.on(Input.Tap))
-        assertEquals(0, m.waitingToSpeak)
+        assertEquals(listOf(Action.StopSpeaking), m.on(Input.Tap))
+        assertEquals(State.IDLE, m.state)
+        assertEquals(1, m.heldCount)
+        assertEquals(listOf(Action.StartListening), m.on(Input.Tap))
+        // what was held plays after his message
+        assertEquals(listOf(Action.StopListening, Action.Send("hi"), Action.Speak("two")), m.on(Input.Heard("hi")))
+    }
+
+    @Test fun `a tap while the stop chime plays lets the message go`() {
+        val m = online()
+        m.on(Input.Tap)
+        m.on(Input.MicStopping(heard = true))
+        assertEquals(emptyList<Action>(), m.on(Input.Tap))
+        assertEquals(State.LISTENING, m.state)
+        assertEquals(listOf(Action.StopListening, Action.Send("deploy it")), m.on(Input.Heard("deploy it")))
+        // the next turn starts fresh: a tap while listening cancels again
+        m.on(Input.Tap)
+        assertEquals(listOf(Action.CancelListening), m.on(Input.Tap))
+    }
+
+    @Test fun `an answer keeps its message number, whatever the machine said before it`() {
+        val m = online()
+        m.on(Input.Conversation(true))
+        // a tap while it listens ends the call: the machine's own "Conversation ended." has no message
+        assertEquals(Action.Speak("Conversation ended.", TurnMachine.Cue.HUB, seq = 0), m.on(Input.Tap).last())
+        m.on(Input.Incoming("second", seq = 5))
+        assertEquals(listOf(Action.Speak("second", seq = 5)), m.on(Input.SpeechDone))
     }
 
     @Test fun `a reply never talks over the open mic, it waits`() {
@@ -93,5 +119,14 @@ class TurnMachineTest {
         assertEquals(1, m.awaiting)
         m.on(Input.Incoming("Switched to demo.", TurnMachine.Cue.HUB))
         assertEquals(listOf(Action.Speak("Switched to demo.", TurnMachine.Cue.HUB)), m.on(Input.SpeechDone))
+    }
+
+    @Test fun `a tone when the link drops and when it is back, not at the first connect`() {
+        val m = TurnMachine()
+        assertEquals(emptyList<Action>(), m.on(Input.Connection(true)))
+        assertEquals(listOf(Action.LinkLost), m.on(Input.Connection(false)))
+        assertEquals(emptyList<Action>(), m.on(Input.Connection(false)))
+        assertEquals(listOf(Action.LinkBack), m.on(Input.Connection(true)))
+        assertEquals(emptyList<Action>(), m.on(Input.Connection(true)))
     }
 }

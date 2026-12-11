@@ -238,3 +238,112 @@ test('what a session is doing reaches the phone, and a turn\'s end or start clea
   assert.equal(act(), null)                             // he answered: a new turn
   p.close(); await srv.close()
 })
+
+test('a reply sent again with the same replyId (a slow ack, a retry) is stored once', async () => {
+  const { srv, base, store } = await setup()
+  const k = await bridge(base, 'demo')
+  const acks = []
+  k.on('message', d => { const j = JSON.parse(d); if (j.type === 'replied') acks.push(j) })
+  for (const call of [1, 2]) k.send(JSON.stringify({ type: 'reply', call, replyId: 'toolu_x', args: { speak: 'Once.' } }))
+  await pause(80)
+  assert.equal(store.since(0).filter(m => m.speak === 'Once.').length, 1)
+  assert.equal(acks.length, 2)
+  assert.equal(acks[1].seq, acks[0].seq)
+  assert.equal(store.since(0).at(-1).src, 'toolu_x', 'the reply carries its source id for the phone')
+  await srv.close()
+})
+
+test('the hub names its message log on hello; a phone that knew another log gets everything again', async () => {
+  const { srv, base, hub, store } = await setup()
+  hub.reply('demo', { speak: 'One.' }); hub.reply('demo', { speak: 'Two.' })
+  const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await ws.opened
+  ws.send(JSON.stringify({ type: 'hello', since: 40, log: 'an-older-log' }))
+  await ws.next(f => f.type === 'ready')
+  assert.equal(ws.frames[0].type, 'log', 'the log id comes before any message')
+  assert.equal(ws.frames[0].id, store.logId)
+  assert.deepEqual(ws.frames.filter(f => f.type === 'message').map(m => m.speak), ['One.', 'Two.'])
+  const same = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await same.opened
+  same.send(JSON.stringify({ type: 'hello', since: 1, log: store.logId }))
+  await same.next(f => f.type === 'ready')
+  assert.deepEqual(same.frames.filter(f => f.type === 'message').map(m => m.speak), ['Two.'])
+  await srv.close()
+})
+
+test('/notify keeps the source id the hook sends; /messages names the log', async () => {
+  const { srv, base, store } = await setup()
+  const auth = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }
+  await fetch(`http://${base}/notify`, { method: 'POST', headers: auth, body: JSON.stringify({ speak: 'Done.', from: 'claude', session: 'demo', src: 'u-9' }) })
+  const m = await (await fetch(`http://${base}/messages?since=0`, { headers: auth })).json()
+  assert.equal(m.messages.at(-1).src, 'u-9')
+  assert.equal(m.log, store.logId)
+  await srv.close()
+})
+
+test('typed words reach Claude as they are: "goodbye" or "back" typed in the app is not a voice command', async () => {
+  const { srv, base, registry } = await setup()
+  const delivered = []
+  const k = await bridge(base, 'demo'); k.on('message', d => { const j = JSON.parse(d); if (j.type === 'deliver') delivered.push(j.text) })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'say', id: 't1', text: 'goodbye', typed: true }))
+  await p.next(f => f.type === 'message' && f.from === 'claude' && f.replyTo === 't1')
+  p.send(JSON.stringify({ type: 'say', id: 't2', text: 'switch to goblin', typed: true }))
+  await p.next(f => f.type === 'message' && f.from === 'claude' && f.replyTo === 't2')
+  assert.deepEqual(delivered, ['goodbye', 'switch to goblin'])
+  assert.equal(registry.active, 'demo')
+  // "Queued for demo." (hub fixes, item 2) is said, not a command: a reply mid-turn no longer ends "thinking"
+  assert.ok(!p.frames.some(f => f.type === 'announce' && f.kind !== 'queued'), 'no command ran')
+  p.close(); await srv.close()
+})
+
+test('stop: an interrupt goes to the session\'s control (Escape in its pane) and ends its turn', async () => {
+  const stopped = []
+  const { srv, base, hub } = await setup(['demo', 'goblin'], { interrupt: async name => { stopped.push(name); return true } })
+  const p = await phone(base)
+  hub.setState('goblin', 'thinking')
+  p.send(JSON.stringify({ type: 'interrupt', session: 'goblin' }))
+  await p.next(f => f.type === 'sessions' && f.list.find(s => s.name === 'goblin')?.state === 'idle')
+  hub.setState('demo', 'thinking')
+  p.send(JSON.stringify({ type: 'interrupt' }))   // no session named: the active one
+  await pause(50)
+  assert.deepEqual(stopped, ['goblin', 'demo'])
+  p.send(JSON.stringify({ type: 'interrupt', session: 'nope' }))
+  assert.match((await p.next(f => f.type === 'error')).error, /no session/i)
+  p.close(); await srv.close()
+})
+
+test('stop is ignored for an idle session (two Escapes there open Claude Code\'s rewind menu)', async () => {
+  const stopped = []
+  const { srv, base } = await setup(['demo'], { interrupt: async name => { stopped.push(name); return true } })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'interrupt', session: 'demo' }))
+  await pause(50)
+  assert.deepEqual(stopped, [])
+  p.close(); await srv.close()
+})
+
+test('stop at a permission prompt clears "needs approval"; a key press that fails says so', async () => {
+  let works = true
+  const { srv, base, hub } = await setup(['demo'], { interrupt: async () => works })
+  const p = await phone(base)
+  const act = () => p.frames.filter(f => f.type === 'sessions').at(-1).list[0]
+  hub.setState('demo', 'thinking'); hub.setActivity('demo', 'needs_approval')
+  p.send(JSON.stringify({ type: 'interrupt', session: 'demo' }))
+  await p.next(f => f.type === 'sessions' && f.list[0].state === 'idle' && f.list[0].activity === null)
+  assert.equal(act().activity, null)
+  hub.setState('demo', 'thinking'); works = false
+  p.send(JSON.stringify({ type: 'interrupt', session: 'demo' }))
+  assert.match((await p.next(f => f.type === 'error')).error, /couldn.t stop it/i)
+  assert.equal(hub.state, 'thinking')
+  p.close(); await srv.close()
+})
+
+test('history pages: the phone asks for what came before an item, a page at a time, and hears whether there is more', async () => {
+  const asked = []
+  const { srv, base } = await setup(['demo'], { history: (name, o) => { asked.push([name, o]); return { items: [{ role: 'you', text: 'old', ts: 't0' }], more: true } } })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'history', session: 'demo', before: '2026-12-11T10:00:00Z', limit: 30 }))
+  const h = await p.next(f => f.type === 'history')
+  assert.deepEqual([h.items, h.before, h.more], [[{ role: 'you', text: 'old', ts: 't0' }], '2026-12-11T10:00:00Z', true])
+  assert.deepEqual(asked, [['demo', { before: '2026-12-11T10:00:00Z', limit: 30 }]])
+  p.close(); await srv.close()
+})

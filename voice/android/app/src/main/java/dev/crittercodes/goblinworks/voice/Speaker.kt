@@ -16,14 +16,33 @@ import java.util.Locale
 /**
  * Claude's voice: a short chime (the glasses' speakers take a moment to wake, and would clip the first word),
  * then Android's text-to-speech as media audio. Other audio ducks while it speaks. Nothing stays open after.
+ * In a call with the call link held (`overCall`), the chime and the words go over that link as call audio instead.
  */
-class Speaker(context: Context, private val onDone: () -> Unit, private val onSpokeMs: (Long) -> Unit) {
+class Speaker(
+    context: Context,
+    private val onDone: () -> Unit,
+    private val onSpokeMs: (Long) -> Unit,
+    /** The call link is held: speak over it (call audio), not as media. */
+    private val overCall: () -> Boolean = { false },
+    /** Another app took the audio for good (a call, a video): stop the voice. */
+    private val onFocusLost: () -> Unit = {},
+) {
     private val main = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
     private val chime = ToneGenerator(AudioManager.STREAM_MUSIC, 60)
-    private val attrs = AudioAttributes.Builder()
+    private val callChime = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 60)
+    private val mediaAttrs = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).build()
+    private val callAttrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS && current != null) main.post { onFocusLost() }
+    }
+    private fun focusFor(attrs: AudioAttributes) = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        .setAudioAttributes(attrs).setOnAudioFocusChangeListener(focusListener, main).build()
+    private val mediaFocus = focusFor(mediaAttrs)
+    private val callFocus = focusFor(callAttrs)
+    private var focus = mediaFocus
     private var ready = false
     /** The utterance being read: "u<n>", its sentences queued as "u<n>-<i>". */
     private var current: String? = null
@@ -39,7 +58,7 @@ class Speaker(context: Context, private val onDone: () -> Unit, private val onSp
 
     private fun setup() {
         tts.language = Locale.getDefault()
-        tts.setAudioAttributes(attrs)
+        tts.setAudioAttributes(mediaAttrs)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String) = main.post { started(id) }.let {}
             override fun onDone(id: String) = main.post { done(id, last = false) }.let {}
@@ -55,11 +74,15 @@ class Speaker(context: Context, private val onDone: () -> Unit, private val onSp
         current = id
         onSentence = sentence
         startedAt = SystemClock.elapsedRealtime()
+        val call = overCall()
+        focus = if (call) callFocus else mediaFocus
+        if (ready) tts.setAudioAttributes(if (call) callAttrs else mediaAttrs)
         audio.requestAudioFocus(focus)
+        val tone = if (call) callChime else chime
         when (cue) {
-            Cue.ANSWER -> chime.startTone(ToneGenerator.TONE_PROP_ACK, 150)
-            Cue.OTHER_SESSION -> chime.startTone(ToneGenerator.TONE_PROP_BEEP2, 200)
-            Cue.HUB -> chime.startTone(ToneGenerator.TONE_PROP_PROMPT, 100)
+            Cue.ANSWER -> tone.startTone(ToneGenerator.TONE_PROP_ACK, 150)
+            Cue.OTHER_SESSION -> tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 200)
+            Cue.HUB -> tone.startTone(ToneGenerator.TONE_PROP_PROMPT, 100)
         }
         main.postDelayed({
             if (current != id) return@postDelayed
@@ -106,5 +129,5 @@ class Speaker(context: Context, private val onDone: () -> Unit, private val onSp
 
     val isSpeaking: Boolean get() = current != null
 
-    fun shutdown() { stop(); tts.shutdown(); chime.release() }
+    fun shutdown() { stop(); tts.shutdown(); chime.release(); callChime.release() }
 }
