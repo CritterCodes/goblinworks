@@ -121,6 +121,7 @@ export function createRunner(o) {
           await block(`The hub could not check row ${id} on main (${c.error ?? `answered ${c.status}`}); it is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false
         }
         ready = { row: id, file: c.file }
+        if (typeof c.request?.editedOnMain === 'string') r = { ...r, editedOnMain: c.request.editedOnMain } // an edit the check found: the session is told (S1e final check)
       }
       const today = now()
       const job = { id: r.id, n: r.n, branch: branchOf(r.n, today), base: got.settings.base, words: r.words }
@@ -186,6 +187,7 @@ export function createRunner(o) {
   }
 
   /** The next ready-list row of project `p` that nobody has filed: named to the hub (which files it from main), claimed, started. */
+  const askedBack = new Set() // project:row:commit — a row edited back, named to the hub once for each copy of main
   async function fromReady(p, list) {
     let got
     try { got = await sys.readyList(p.dir) } catch (e) { got = { problem: e.message } }
@@ -202,8 +204,12 @@ export function createRunner(o) {
         const questionClosed = known && held.state === 'blocked' && marks.length > 0 && !row.needs.length
         const edited = !known && (held.state === 'blocked' || held.state === 'filed' || !!held.startedAt)
         const rewait = known && held.state === 'blocked' && marks.length > 0 && row.needs.length > 0 && !(marks.length === row.needs.length && marks.every((q) => row.needs.includes(q)))
-        const unedited = held.key === row.key && !!held.editedOnMain // edited back to its built words: the hub clears the mark (S1e review 7)
+        // edited back to its built words: the hub clears the mark (S1e review 7) — asked once for each copy of main this
+        // runner has, so a runner whose main differs from the hub's does not ask every pass (S1e final check)
+        const backKey = `${p.name}:${row.id}:${got.commit}`
+        const unedited = held.key === row.key && !!held.editedOnMain && !askedBack.has(backKey)
         if (!questionClosed && !edited && !rewait && !unedited) continue
+        if (unedited && !questionClosed && !rewait) { askedBack.add(backKey); if (askedBack.size > 1000) askedBack.delete(askedBack.values().next().value) }
       } else if (taken.has(row.key)) continue
       const f = await hub.fileRow(p.name, row.id)
       if (f.status === 409) { if (!held) taken.add(row.key); continue } // filed already, by this runner or another

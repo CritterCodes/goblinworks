@@ -27,7 +27,7 @@ async function hub({ projects = ['demo', 'other'], storeFor = null, now, mains =
     return stores.get(p)
   })
   // a project's main as the board reads it (readBoard's view): `mains[p]` — { readyText, questions }, changeable mid-test
-  const boardFor = (p) => (mains[p] ? { read: async (o) => { if (mains[p].sawRead) mains[p].sawRead.push(o ?? null); if (mains[p].gate) await mains[p].gate; if (mains[p].fails) throw new RequestError('broken', mains[p].fails); return { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', settings: { ready: 'docs/READY.md' }, questions: mains[p].questions ?? [], closed: [], recorded: new Set(), problems: [], readyText: mains[p].readyText ?? null, readyProblem: mains[p].readyProblem ?? null } }, answers: null } : null)
+  const boardFor = (p) => (mains[p] ? { read: async (o) => { if (mains[p].sawRead) mains[p].sawRead.push(o ?? null); const at = { questions: mains[p].questions ?? [], readyText: mains[p].readyText ?? null }; const gate = mains[p].gate; if (mains[p].once) delete mains[p].gate; if (gate) await gate; if (mains[p].fails) throw new RequestError('broken', mains[p].fails); return { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', settings: { ready: 'docs/READY.md' }, questions: at.questions, closed: [], recorded: new Set(), problems: [], readyText: at.readyText, readyProblem: mains[p].readyProblem ?? null } }, answers: null } : null)
   const handle = createRequestsApi({ book, storeFor: open, boardFor, owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}) })
   const server = createServer(async (req, res) => { if (!(await handle(req, res, new URL(req.url, 'http://x')))) { res.writeHead(418); res.end() } })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -533,4 +533,41 @@ test('S1e review 7: a row edited back to the words its request was built on clea
   assert.equal(back.status, 200); assert.equal(back.body.did, 'unedited'); assert.equal(back.body.request.editedOnMain, null)
   assert.match(back.body.request.updates.at(-1).words, /back to the words it was built on/)
   assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409)
+})
+
+test('S1e final check (pQ): a stale read never clears an edit mark a newer read set — the clearing reads main afresh first', async (t) => {
+  const mains = { demo: { readyText: READY_MD('**A**'), questions: [], sawRead: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' }).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  let open; mains.demo.gate = new Promise((r) => { open = r }); mains.demo.once = true
+  const stale = h.call('POST', '/projects/demo/requests', a, { row: 'R5' }) // its read began on main A
+  await new Promise((r) => setTimeout(r, 50))
+  mains.demo.readyText = READY_MD('**B**')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted')
+  open()
+  const s = await stale
+  assert.equal(s.status, 409)
+  const r = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request
+  assert.equal(typeof r.editedOnMain, 'string')
+  assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).status, 409)
+  assert.equal((await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request.updates.filter((u) => /edited on main/.test(u.words)).length, 1)
+  assert.ok(mains.demo.sawRead.some((o) => o && o.waitFetchMs > 0)) // the clearing asked for a fresh read
+})
+
+test('S1e final check: a row check that finds the edit answers the request as it now is', async (t) => {
+  const mains = { demo: { readyText: READY_MD(), questions: [] } }
+  const h = await hub({ mains }); t.after(h.close)
+  const a = h.book.issue({ name: 'ra', role: 'runner', machine: 'bench' }).token
+  await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })
+  const c = await h.call('POST', '/projects/demo/requests/1/claim', a)
+  await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'blocked', words: 'red', stop: { for: 'runner', why: 'other' } })
+  await h.call('POST', '/projects/demo/requests/1/refile', OWNER, { words: 'again' })
+  await h.call('POST', '/projects/demo/requests/1/claim', a)
+  mains.demo.readyText = READY_MD('**The runner, edited**')
+  const rc = await h.call('POST', '/projects/demo/requests/1/row-check', a)
+  assert.equal(rc.body.go, true); assert.equal(rc.body.noted, true); assert.equal(typeof rc.body.request.editedOnMain, 'string')
 })

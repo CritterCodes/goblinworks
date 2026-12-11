@@ -175,6 +175,12 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       }
       let unedited = null
       if (held.key === row.key && held.editedOnMain) { // edited back to the words it was built on (S1e review 7)
+        // only on main read afresh (a fetch now, never a board read before it): a stale read must not clear a mark a
+        // newer read set (S1e final check)
+        const again = await mainOf(project, { waitFetchMs: 10_000 })
+        const onMain = again.problem ? null : again.rows.find((x) => x.id === row.id)
+        const now = store.get(held.id)
+        if (!onMain || onMain.key !== now.key || now.editedOnMain !== held.editedOnMain || now.state === 'shipped' || now.state === 'withdrawn') no(409, `Row ${row.id}: main read again does not have it back to request ${held.n}'s words; nothing changed.`)
         unedited = store.clearEdited(held.id, { words: `Its row ${row.id} is back to the words it was built on; the earlier note of an edit no longer holds.` })
         log(`request #${unedited.n} in ${project}: ready-list row ${row.id} back to its built words — the edit's mark cleared`)
       }
@@ -235,8 +241,8 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       }
       // the question rules by the row's words on main — the new ones too, when they were only noted (S1e review 6)
       if (row.needs.length) return [200, { go: false, did: 'waiting', request: store.waitOn(ref, { waitsOn: row.needs, words: waitWords(row) }), ...(noted ? { noted } : {}) }]
-      store.started(ref)
-      return [200, { go: true, file: ready.file, commit: ready.commit, ...(noted ? { noted } : {}) }]
+      const now = store.started(ref) // the request as it now is: its session is told of an edit noted just now (S1e final check)
+      return [200, { go: true, file: ready.file, commit: ready.commit, request: now, ...(noted ? { noted } : {}) }]
     } finally { if (giveBack && !replaced) giveBack() }
   }
 

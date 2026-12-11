@@ -304,3 +304,21 @@ test('S1e review 7: a row edited back to the words its request was built on is n
   const w = world({ queue: [], settings: READY_ON, ready: { ...READY, rows: [row('R3')] }, list: [held], rowAnswers: { R3: { status: 200, did: 'unedited' } } })
   await w.runner.pass(); assert.deepEqual(w.calls.filter((x) => x[0] === 'fileRow').map((x) => x[2]), ['R3'])
 })
+
+test('S1e final check (pH7): the row check found the edit — the session is told, from the request as the hub now has it', async () => {
+  const filed = req(7, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', words: 'Ready-list job R3 (x on main at abc): y', startedAt: '2026-12-10T10:00:00.000Z' })
+  const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: true, noted: true, file: 'docs/READY.md', request: { ...filed, state: 'working', editedOnMain: 'ready:R3:ffffffffffff' } } } })
+  await w.runner.pass()
+  assert.match(w.children[0].args.prompt, /Row R3 was edited on main since an earlier session/)
+})
+
+test('S1e final check: a row edited back is named at most once for each copy of main the runner has', async () => {
+  const held = req(5, { state: 'ready', openKey: 'ready:R3', key: 'ready:R3:0123456789ab', startedAt: '2026-12-10T10:00:00.000Z', editedOnMain: 'ready:R3:ffffffffffff' })
+  const o = { queue: [], settings: READY_ON, ready: { ...READY, commit: 'c1', rows: [row('R3')] }, list: [held], rowAnswers: { R3: { status: 409 } } }
+  const w = world(o)
+  await w.runner.pass(); await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'fileRow').length, 1)
+  o.ready = { ...o.ready, commit: 'c2' }
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'fileRow').length, 2)
+})

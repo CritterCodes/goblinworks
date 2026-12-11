@@ -176,9 +176,12 @@ keys hold the row.
   being built, ready or shipping): its branch or pull request may be out there. It is left as it is, and the owner is
   told on it, once for each new set of words: "its row was edited on main since this session ran; the open branch or
   pull request was built on the old words". The request's status says so too (`statusText`, `requestText`) until it
-  is shipped. If it is built again, it is built on the old words, and its session is told so: it moves the row to
-  the list's in-progress state, not built, and says in its pull request that it builds the row's earlier words. A row
-  edited back to the words the request was built on clears the mark, with a note. The question rules still follow main: the new
+  is shipped. If it is built again, it is built on the old words, and its session is told so (from the request as the
+  row check left it, so an edit the check itself finds is told too): it moves the row to the list's in-progress state,
+  not built, and says in its pull request that it builds the row's earlier words. A row edited back to the words the
+  request was built on clears the mark, with a note, but only after the hub reads main afresh (a fetch then): a read
+  begun before a newer edit never clears the mark that edit set. A runner names such a row at most once for each copy
+  of main it has. The question rules still follow main: the new
   words' open questions stop it (with the hub's mark), and send it back once they close, as for any row. A request
   claimed but not yet started is left alone; the edit waits for it.
 - A row whose request was withdrawn or set aside is not filed again with the same words. To build it again, edit them.
