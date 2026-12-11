@@ -11,6 +11,10 @@ test('/projects/… goes to the request API; everything else keeps the hub token
   const h = createHttpHandler({ hub: {}, store: {}, token: 'x'.repeat(40), requestsApi })
   const a = fakeRes(); await h({ url: '/projects/demo/requests', headers: {}, method: 'GET' }, a)
   assert.equal(a.status, 200); assert.deepEqual(seen, ['/projects/demo/requests'])
+  const p = fakeRes(); await h({ url: '/projects', headers: {}, method: 'GET' }, p)   // the list of projects (S1c, the MCP)
+  assert.equal(p.status, 200); assert.deepEqual(seen, ['/projects/demo/requests', '/projects'])
+  const q = fakeRes(); await h({ url: '/projectsx', headers: {}, method: 'GET' }, q)
+  assert.equal(q.status, 401)
   const b = fakeRes(); await h({ url: '/messages', headers: {}, method: 'GET' }, b)
   assert.equal(b.status, 401)
   const none = createHttpHandler({ hub: {}, store: {}, token: 'x'.repeat(40) }) // no dev team here: the hub's own rules

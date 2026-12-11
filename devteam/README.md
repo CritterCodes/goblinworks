@@ -87,6 +87,7 @@ copy it to each, or a session token made by one hub is refused by the others.
 
 | Route | What | Who |
 |---|---|---|
+| `GET /projects` | The projects the token may use (`{ name, board }`, no folders) and who it is; the [MCP](../mcp/README.md)'s `list_projects` | owner, filer, runner |
 | `GET /projects/<p>/questions` | Open and parked questions, each with its answers | owner, filer, runner |
 | `GET /projects/<p>/questions/Q<n>` | One question | owner, filer, runner |
 | `POST /projects/<p>/questions/Q<n>/answers` | `{ stance, words, via }`: `stance` is one of answer, agree, disagree, talk or note; `via` is voice, phone or `mcp:<app>` | owner |

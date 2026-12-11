@@ -33,7 +33,7 @@ async function hub({ projects = ['demo', 'other'], storeFor = null, now } = {}) 
     if (!stores.has(p)) stores.set(p, new RequestStore({ storage, project: p }))
     return stores.get(p)
   })
-  const handle = createRequestsApi({ book, storeFor: open, owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}) })
+  const handle = createRequestsApi({ book, storeFor: open, listProjects: () => projects.map((name) => ({ name, dir: name === 'demo' ? '/somewhere/demo' : null })), owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}) })
   const server = createServer(async (req, res) => { if (!(await handle(req, res, new URL(req.url, 'http://x')))) { res.writeHead(418); res.end() } })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${server.address().port}`
@@ -318,6 +318,30 @@ test(`${kind}: review 2: a withdrawn runner's claim is anyone's to clear; readin
   assert.equal((await h.call('POST', '/projects/demo/requests/1/refile', b, { words: 'again' })).status, 200)
   const big = await fetch(`${h.base}/projects/demo/requests`, { method: 'POST', headers: { authorization: `Bearer ${OWNER}` }, body: 'x'.repeat(2 * 1024 * 1024) }).then((r) => r.status, (e) => e.cause?.code ?? 'cut')
   assert.equal(big, 413)
+})
+
+test(`${kind}: S1c: GET /projects lists the projects a token may act on, with who it is; a session token lists none`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  assert.equal((await h.call('GET', '/projects')).status, 401)
+  assert.equal((await h.call('GET', '/projects', 'gw_000000000000_' + 'a'.repeat(32))).status, 401)
+  const all = await h.call('GET', '/projects', OWNER)
+  assert.equal(all.status, 200)
+  assert.deepEqual(all.body, { you: { name: 'The owner', role: 'owner' }, projects: [{ name: 'demo', board: true }, { name: 'other', board: false }] })
+  assert.equal(JSON.stringify(all.body).includes('/somewhere'), false) // folders stay on the hub
+  const { token } = await h.book.issue({ name: 'Sam', role: 'filer', projects: ['other'] })
+  assert.deepEqual((await h.call('GET', '/projects/', token)).body, { you: { name: 'Sam', role: 'filer' }, projects: [{ name: 'other', board: false }] })
+  assert.equal((await h.call('POST', '/projects', OWNER, {})).status, 405)
+  await h.book.revoke('Sam')
+  assert.equal((await h.call('GET', '/projects', token)).status, 401)
+  const runner = (await h.book.issue({ name: 'r', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'x' })
+  const claim = await h.call('POST', '/projects/demo/requests/1/claim', runner)
+  assert.equal((await h.call('GET', '/projects', claim.body.sessionToken)).status, 403)
+  // the token book's storage down (combined with S1f): a plain 503, its own words kept to the hub's log
+  h.state.down = true
+  const down = await h.call('GET', '/projects', runner)
+  assert.equal(down.status, 503)
+  assert.equal(down.body.error.includes('database'), false)
 })
 }
 

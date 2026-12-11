@@ -194,6 +194,7 @@ async function requestsApi() {
   return api.createRequestsApi({
     book: new tokens.TokenBook({ storage: bookStorage }),
     secret: tokens.hubSecret(f.secret),
+    listProjects: () => files.readProjects(f.projects),
     owner: { token: config.token, name: process.env.GOBLIN_OWNER_NAME || 'The owner' },
     storeFor: p => (files.readProjects(f.projects).some(x => x.name === p) ? storeOf(p) : null),
     // the questions board (S1b): a project added with its folder on this machine; its register read from that
