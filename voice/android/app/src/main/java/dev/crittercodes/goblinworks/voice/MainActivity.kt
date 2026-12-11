@@ -144,6 +144,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.crittercodes.goblinworks.voice.core.ChatText
 import dev.crittercodes.goblinworks.voice.core.Pairing
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
@@ -914,11 +915,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val session = activeSession()
+            // A session whose Claude isn't up: "Starting session…" just after he started it, else "Session not running".
+            var now by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+            LaunchedEffect(session?.name, session?.connected) {
+                while (session?.connected == false) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(5_000) }
+            }
+            val sessionLine = session?.let { ChatText.sessionLine(it.connected, AppState.startedAt[it.name], now) }
             val status = when {
                 sending -> "Sending…" to p.mutedForeground
                 AppState.micDenied.value -> "The microphone isn't allowed · tap to allow it" to p.amber
                 !AppState.connected.value -> "Offline · reconnecting… (tap to retry)" to p.amber
-                session != null && !session.connected -> "Starting session…" to p.mutedForeground
+                sessionLine != null -> sessionLine to (if (sessionLine.startsWith("Starting")) p.mutedForeground else p.amber)
                 listening -> "Listening" to p.amber
                 AppState.speaking.value -> "Speaking · tap the mic to stop" to p.mutedForeground
                 calling -> "In conversation" to p.accentInk
@@ -954,7 +961,8 @@ class MainActivity : ComponentActivity() {
                 val can = stop || (text.isNotBlank() || picked.isNotEmpty()) && !sending
                 Box(Modifier.size(52.dp).clip(CircleShape).background(p.accent)
                     .clickable(enabled = can) {
-                        if (stop) session?.let { service?.interrupt(it.name) }
+                        // A quick second tap after Send was meant for Send: it never stops the turn just started.
+                        if (stop) { if (ChatText.canStop(System.currentTimeMillis(), AppState.lastSendMs.longValue)) session?.let { service?.interrupt(it.name) } }
                         // The words stay in the box unless they went (offline: the toast says so).
                         else if (picked.isEmpty()) { if (service?.sendText(text) == true) text = "" else if (service == null) AppState.error.value = "Not connected to the server" }
                         else {
@@ -963,7 +971,7 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pictures.send(this@MainActivity, words, uris) } }
                                 sending = false
-                                r.onSuccess { text = ""; picked.clear() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
+                                r.onSuccess { text = ""; picked.clear(); AppState.lastSendMs.longValue = System.currentTimeMillis() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
                             }
                         }
                     }, contentAlignment = Alignment.Center) {

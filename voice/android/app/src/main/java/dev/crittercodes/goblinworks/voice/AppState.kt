@@ -35,6 +35,10 @@ object AppState {
     val historyPrepended = androidx.compose.runtime.mutableIntStateOf(0)
     /** A session asked for and not in the list yet: the chat says "Starting <name>…" instead of the old one. */
     val starting = mutableStateOf<String?>(null)
+    /** When words or pictures were last sent from the screen (ms): the Stop button ignores a tap just after. */
+    val lastSendMs = androidx.compose.runtime.mutableLongStateOf(0L)
+    /** When he started each session from this phone (ms): "Starting session…" for a while, then "not running". */
+    val startedAt = mutableStateMapOf<String, Long>()
     /** The microphone permission was refused: the chat offers to ask again. */
     val micDenied = mutableStateOf(false)
     /** The hub has answered "projects" at least once (so an empty list means none, not "still loading"). */

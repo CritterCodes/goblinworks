@@ -32,6 +32,26 @@ class ChatTextTest {
         assertEquals(listOf(ChatText.Block.Prose("Look:"), ChatText.Block.Code("  a\nb", null)), ChatText.blocks("Look:\n```\n  a\nb"))
     }
 
+    @Test fun `a second tap right after sending never stops the turn it just started`() {
+        assertEquals(false, ChatText.canStop(nowMs = 10_500, lastSendMs = 10_000))
+        assertEquals(true, ChatText.canStop(nowMs = 11_000, lastSendMs = 10_000))
+        assertEquals(true, ChatText.canStop(nowMs = 10_000, lastSendMs = 0))
+    }
+
+    @Test fun `a session not up - starting only just after he started it, else not running`() {
+        assertNull(ChatText.sessionLine(connected = true, startedAtMs = null, nowMs = 0))
+        assertEquals("Starting session…", ChatText.sessionLine(connected = false, startedAtMs = 1_000, nowMs = 30_000))
+        assertEquals("Session not running", ChatText.sessionLine(connected = false, startedAtMs = 1_000, nowMs = 200_000))
+        assertEquals("Session not running", ChatText.sessionLine(connected = false, startedAtMs = null, nowMs = 5_000))
+    }
+
+    @Test fun `tilde fences and longer fences, which can hold a shorter one`() {
+        assertEquals(listOf(ChatText.Block.Code("x = 1", "py")), ChatText.blocks("~~~py\nx = 1\n~~~"))
+        assertEquals(listOf(ChatText.Block.Code("```js\nf()\n```", "md"), ChatText.Block.Prose("after")),
+            ChatText.blocks("````md\n```js\nf()\n```\n````\nafter"))
+        assertEquals(listOf(ChatText.Block.Code("```", null)), ChatText.blocks("~~~\n```\n~~~"))
+    }
+
     @Test fun `an indented fence (inside a list) still counts`() {
         assertEquals(listOf(ChatText.Block.Prose("- step"), ChatText.Block.Code("npm test", "sh")), ChatText.blocks("- step\n  ```sh\n  npm test\n  ```"))
     }

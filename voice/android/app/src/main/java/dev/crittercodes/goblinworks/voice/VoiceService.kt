@@ -142,7 +142,9 @@ class VoiceService : Service() {
      */
     fun sendText(text: String): Boolean {
         val t = text.trim()
-        return t.isNotEmpty() && send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true))
+        val sent = t.isNotEmpty() && send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true))
+        if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
+        return sent
     }
 
     /** The chat's stop button: the hub stops the session's current turn. */
@@ -181,7 +183,7 @@ class VoiceService : Service() {
     fun jump() { speaker.stop(); send(Protocol.jump()) }
     fun back() { speaker.stop(); send(Protocol.back()) }
     fun create(name: String, dir: String, from: String?) {
-        if (send(Protocol.create(name, dir, from))) AppState.starting.value = name
+        if (send(Protocol.create(name, dir, from))) { AppState.starting.value = name; AppState.startedAt[name] = System.currentTimeMillis() }
     }
     fun remove(session: String) = send(Protocol.remove(session))
     fun loadProjects() = send(Protocol.projects())
@@ -281,7 +283,10 @@ class VoiceService : Service() {
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
             }
             is Protocol.Frame.ProjectInfo -> AppState.projectInfo[f.dir] = f
-            is Protocol.Frame.ProjectReady -> { AppState.projectBusy.value = false; AppState.projectReady.value = f }
+            is Protocol.Frame.ProjectReady -> {
+                AppState.projectBusy.value = false; AppState.projectReady.value = f
+                f.session?.let { AppState.startedAt[it] = System.currentTimeMillis() }
+            }
             is Protocol.Frame.Sessions -> {
                 AppState.sessions.clear(); AppState.sessions.addAll(f.list)
                 if (f.active != AppState.active.value) f.active?.let { loadHistory(it) }
