@@ -11,6 +11,7 @@ import { loadEnvFile } from './config.mjs'
 import { validateToken } from './auth.mjs'
 import { tmuxDelivery, channelDelivery, DELIVERY_MODES } from './delivery.mjs'
 import { Backoff } from './backoff.mjs'
+import { randomUUID } from 'node:crypto'
 
 loadEnvFile()
 const name = process.env.GOBLIN_VOICE_SESSION_NAME || 'default'
@@ -68,12 +69,13 @@ function connect() {
   ws.on('error', () => {})
 }
 
-function toHub(args) {
+/** `replyId` names this one call of the tool, so the hub stores it once however often it is sent. */
+function toHub(args, replyId) {
   return new Promise(resolve => {
     if (ws?.readyState !== 1) return resolve({ error: 'the voice hub is not running; the owner will not hear this' })
     const call = ++calls
     waiting.set(call, resolve)
-    ws.send(JSON.stringify({ type: 'reply', call, args }))
+    ws.send(JSON.stringify({ type: 'reply', call, replyId, args }))
     setTimeout(() => { if (waiting.delete(call)) resolve({ error: 'the voice hub did not answer' }) }, 5000)
   })
 }
@@ -97,7 +99,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 
 mcp.setRequestHandler(CallToolRequestSchema, async req => {
   if (req.params.name !== 'reply') return { content: [{ type: 'text', text: `unknown tool ${req.params.name}` }], isError: true }
-  const r = await toHub(req.params.arguments ?? {})
+  // Claude Code gives each tool call its tool-use id; the history finds the same id in the transcript.
+  const replyId = String(req.params._meta?.['claudecode/toolUseId'] || '') || `r-${randomUUID()}`
+  const r = await toHub(req.params.arguments ?? {}, replyId)
   if (r.error) return { content: [{ type: 'text', text: `reply: ${r.error}` }], isError: true }
   const heard = r.phones > 0 ? `delivered to ${r.phones} phone(s)` : 'no phone connected now; it waits and the phone picks it up when it reconnects'
   return { content: [{ type: 'text', text: `sent (#${r.seq}), ${heard}` }] }

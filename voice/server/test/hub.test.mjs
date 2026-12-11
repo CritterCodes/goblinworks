@@ -238,3 +238,43 @@ test('what a session is doing reaches the phone, and a turn\'s end or start clea
   assert.equal(act(), null)                             // he answered: a new turn
   p.close(); await srv.close()
 })
+
+test('a reply sent again with the same replyId (a slow ack, a retry) is stored once', async () => {
+  const { srv, base, store } = await setup()
+  const k = await bridge(base, 'demo')
+  const acks = []
+  k.on('message', d => { const j = JSON.parse(d); if (j.type === 'replied') acks.push(j) })
+  for (const call of [1, 2]) k.send(JSON.stringify({ type: 'reply', call, replyId: 'toolu_x', args: { speak: 'Once.' } }))
+  await pause(80)
+  assert.equal(store.since(0).filter(m => m.speak === 'Once.').length, 1)
+  assert.equal(acks.length, 2)
+  assert.equal(acks[1].seq, acks[0].seq)
+  assert.equal(store.since(0).at(-1).src, 'toolu_x', 'the reply carries its source id for the phone')
+  await srv.close()
+})
+
+test('the hub names its message log on hello; a phone that knew another log gets everything again', async () => {
+  const { srv, base, hub, store } = await setup()
+  hub.reply('demo', { speak: 'One.' }); hub.reply('demo', { speak: 'Two.' })
+  const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await ws.opened
+  ws.send(JSON.stringify({ type: 'hello', since: 40, log: 'an-older-log' }))
+  await ws.next(f => f.type === 'ready')
+  assert.equal(ws.frames[0].type, 'log', 'the log id comes before any message')
+  assert.equal(ws.frames[0].id, store.logId)
+  assert.deepEqual(ws.frames.filter(f => f.type === 'message').map(m => m.speak), ['One.', 'Two.'])
+  const same = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await same.opened
+  same.send(JSON.stringify({ type: 'hello', since: 1, log: store.logId }))
+  await same.next(f => f.type === 'ready')
+  assert.deepEqual(same.frames.filter(f => f.type === 'message').map(m => m.speak), ['Two.'])
+  await srv.close()
+})
+
+test('/notify keeps the source id the hook sends; /messages names the log', async () => {
+  const { srv, base, store } = await setup()
+  const auth = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }
+  await fetch(`http://${base}/notify`, { method: 'POST', headers: auth, body: JSON.stringify({ speak: 'Done.', from: 'claude', session: 'demo', src: 'u-9' }) })
+  const m = await (await fetch(`http://${base}/messages?since=0`, { headers: auth })).json()
+  assert.equal(m.messages.at(-1).src, 'u-9')
+  assert.equal(m.log, store.logId)
+  await srv.close()
+})

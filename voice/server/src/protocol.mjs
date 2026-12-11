@@ -1,6 +1,6 @@
 // The wire protocol between the phone and this server (JSON text frames on /ws). Version 1.
 //
-// phone → server   {type:"hello", since:<seq>}        what I last saw; send me what I missed
+// phone → server   {type:"hello", since:<seq>, log?}  what I last saw (in message log `log`); send me what I missed
 //                  {type:"say", id:<string>, text}      something the owner said (or typed)
 //                  {type:"switch", session} {type:"jump"} {type:"back"}       change the active session
 //                  {type:"create", name, dir, from?}  {type:"remove", session}  manage sessions
@@ -8,9 +8,13 @@
 //                  {type:"history", session}                              the session's real conversation
 //                  {type:"project", dir}                                  the project's dashboard facts
 //                  {type:"newProject", name, github}  {type:"importRepo", url}     start or bring in a project
-// server → phone   {type:"ready", lastSeq, state}       after hello (missed messages come first)
-//                  {type:"message", seq, from, text, speak?, replyTo?, unprompted, ts}
-//                                                       from: "you" | "claude" | "notice"
+// server → phone   {type:"log", id}                     first after hello: the message log's id. A phone whose hello named
+//                                                       another log gets all of this one (since 0) and counts again
+//                  {type:"ready", lastSeq, state, log}  after hello (missed messages come first)
+//                  {type:"message", seq, from, text, speak?, replyTo?, unprompted, ts, id?, src?}
+//                                                       from: "you" | "claude" | "notice"; id: the owner's message id;
+//                                                       src: where Claude's answer is in the transcript (a row uuid or the
+//                                                       reply's tool-use id), so the phone can match it with the history
 //                  {type:"status", state}               "idle" | "thinking"
 //                  {type:"error", error}
 //                  {type:"sessions", active, previous, lastAnswered, list:[{name, dir, state, connected, rcUrl}]}
@@ -33,7 +37,8 @@ export function parseClientFrame(raw) {
     case 'hello': {
       const since = Number(j.since ?? 0)
       if (!Number.isInteger(since) || since < 0) return { error: 'bad since' }
-      return { type: 'hello', since }
+      const log = typeof j.log === 'string' && /^[\w-]{1,80}$/.test(j.log) ? j.log : null
+      return { type: 'hello', since, log }
     }
     case 'say': {
       const text = typeof j.text === 'string' ? j.text.trim() : ''
