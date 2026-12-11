@@ -40,13 +40,17 @@ A save outlives the screen being rebuilt (dark mode, split screen, folding), and
 said to be saved; otherwise it says it may have been saved, to check the list first. An outcome that comes while you are elsewhere in the app is said in the message line, and a failed save's words come back on the question. Saves not yet shown to you outlive the app being stopped by Android: one that was under way is judged on return (the board read and looked at), never sent again — the judging is unit-tested; the restore itself on a device is not. The tab is there only while the
 hub keeps a board (the dev team piece is optional); it appears once one does. A project shows here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
 uses the pairing key (the owner's), and the hub's `GET /projects` (added for this page). Pairing with another hub drops the
-old one's settled saves and warnings (never one still under way; disconnecting drops nothing); the "may have been saved" warning clears once your answer shows in the list.
+old one's settled saves and warnings (never one still under way; disconnecting drops nothing); the "may have been saved" warning clears once your answer shows in the list, or once the question is no
+longer on a fresh board. A save that finishes after a switch to another hub never shows its board on the new one, and its
+message names the hub it was saved on.
 
 Known limits (2026-12-10): a save's "answers before" list is the board as the page last read it, so an answer that landed
 between that read and the send (from the MCP, say) is counted as already there — a lost reply may then end in "may have
 been saved" where a fresh read would have found it; and words with an unpaired surrogate (a broken emoji half) are not
 handled specially: the hub's copy may differ from the app's, and the lookup after a lost reply may then not match them.
 A hub-side key on each answer would end most of this (docs/IDEAS.md 5).
+A hub is known by the address it was paired with: one hub reached by two addresses (say, its name and its IP) counts as
+two hubs, so a save or warning kept under one is not seen under the other.
 
 ## Build
 

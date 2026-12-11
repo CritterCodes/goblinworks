@@ -26,7 +26,7 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
     data class Problem(val kind: Kind, val message: String)
 
     fun projects(): Reply<List<Board.Project>> = call(url("projects"), null, projectsList = true) { Board.parseProjects(it) }
-    fun board(project: String): Reply<Board.View> = call(url("projects", project, "questions"), null) { Board.parseView(it)?.copy(project = project) }
+    fun board(project: String): Reply<Board.View> = call(url("projects", project, "questions"), null) { Board.parseView(it)?.copy(project = project, hub = server.httpBase) }
     fun question(project: String, id: String): Reply<Board.Question> = call(url("projects", project, "questions", id), null) { Board.parseOneQuestion(it) }
     fun answer(project: String, id: String, stance: String, words: String): Reply<Board.Answer> =
         call(url("projects", project, "questions", id, "answers"), Board.answerBody(stance, words), save = true) { Board.parseOneAnswer(it) }

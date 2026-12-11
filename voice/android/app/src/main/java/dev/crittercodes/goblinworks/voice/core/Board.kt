@@ -29,8 +29,8 @@ object Board {
         val definedIn: String, val answers: List<Answer>,
     )
 
-    /** One project's board; [project] is set by the client that read it ("" when not known). */
-    data class View(val questions: List<Question>, val closed: Int, val flagged: List<Answer>, val problems: List<String>, val project: String = "") {
+    /** One project's board; [project] and [hub] (the hub's address) are set by the client that read it ("" when not known). */
+    data class View(val questions: List<Question>, val closed: Int, val flagged: List<Answer>, val problems: List<String>, val project: String = "", val hub: String = "") {
         val open: List<Question> get() = questions.filter { it.state == "open" }
         val parked: List<Question> get() = questions.filter { it.state == "parked" }
         /** Open questions the owner has given no answer to that still stands. */
@@ -136,6 +136,10 @@ object Board {
      */
     fun savedAlready(view: View?, question: String, stance: String, words: String, before: Set<String>): Boolean =
         view?.questions?.firstOrNull { it.id == question }?.answers?.any { it.yours && it.id !in before && it.stance == stance && it.words == hubTrim(words) } == true
+
+    /** Whether [view] may be shown now: only on the hub ([hub]) and project ([project]) it was read from. */
+    fun showable(view: View, hub: String?, project: String?): Boolean =
+        hub != null && project != null && view.hub == hub && view.project == project
 
     /** The ids of the answers to [question] on the board: taken just before a send, so a lost reply is judged against them. */
     fun answerIds(view: View?, question: String): Set<String> =

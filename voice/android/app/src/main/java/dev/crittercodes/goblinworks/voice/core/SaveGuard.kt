@@ -100,12 +100,24 @@ object SaveGuard {
     fun unsureAfterPairing(unsure: Map<String, Sent>, hub: String?): Map<String, Sent> =
         if (hub == null) unsure else forHub(unsure, hub)
 
-    /** The unsure warnings left once [view] (a project's board on [hub]) is read: his answer found there clears one. */
-    fun stillUnsure(unsure: Map<String, Sent>, hub: String, view: Board.View): Map<String, Sent> {
-        if (view.project.isEmpty()) return unsure
-        val prefix = "$hub|${view.project}/"
-        return unsure.filter { (k, s) -> !(k.startsWith(prefix) && Board.savedAlready(view, k.removePrefix(prefix), s.stance, s.words, s.before)) }
+    /**
+     * The unsure warnings left once [view] (a fresh board of one project on one hub) is read: for that hub and project,
+     * his answer found there clears one, and so does the question no longer being on the board. Others are untouched.
+     */
+    fun stillUnsure(unsure: Map<String, Sent>, view: Board.View): Map<String, Sent> {
+        if (view.project.isEmpty() || view.hub.isEmpty()) return unsure
+        val prefix = key(view.hub, view.project, "")
+        val ids = view.questions.map { it.id }.toSet()
+        return unsure.filter { (k, s) ->
+            if (!k.startsWith(prefix)) return@filter true
+            val q = k.removePrefix(prefix)
+            q in ids && !Board.savedAlready(view, q, s.stance, s.words, s.before)
+        }
     }
+
+    /** The message-line text for a save's outcome said while he is elsewhere: names the hub when it is not the current one. */
+    fun told(hub: String, current: String?, project: String, question: String, message: String): String =
+        if (hub == current) "$project $question: $message" else "$project $question (on $hub): $message"
 
     /** The unsure warnings, for the activity's saved state. */
     fun encodeSent(unsure: Map<String, Sent>): String = encode(unsure.mapValues { (_, s) -> Pending(s.stance, s.words, s.before, Outcome.Unsure(UNSURE)) })

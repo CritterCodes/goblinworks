@@ -322,9 +322,9 @@ class MainActivity : ComponentActivity() {
         // a board read: an "it may have been saved" warning clears once his answer shows in the list
         LaunchedEffect(AppState.boardView.value) {
             val v = AppState.boardView.value ?: return@LaunchedEffect
-            val hub = settings.server?.httpBase ?: return@LaunchedEffect
-            // the board says whose it is: a warning is never cleared against another project's board
-            val left = SaveGuard.stillUnsure(AppState.unsure.toMap(), hub, v).keys
+            // the board says whose it is (hub and project): a warning is never cleared against another's board, and one
+            // for a question no longer on its own project's board goes
+            val left = SaveGuard.stillUnsure(AppState.unsure.toMap(), v).keys
             AppState.unsure.keys.filter { it !in left }.forEach { AppState.unsure.remove(it) }
         }
     }
@@ -1202,7 +1202,10 @@ class MainActivity : ComponentActivity() {
             if (!newest() || AppState.boardProject.value != name) return
             when (b) {
                 is BoardClient.Reply.Failed -> AppState.boardProblem.value = b.problem
-                is BoardClient.Reply.Ok -> { AppState.boardView.value = b.value; AppState.boardProblem.value = null }
+                // shown only if the pairing did not change meanwhile (the board's hub and project are the current ones)
+                is BoardClient.Reply.Ok -> if (Board.showable(b.value, settings.server?.httpBase, AppState.boardProject.value)) {
+                    AppState.boardView.value = b.value; AppState.boardProblem.value = null
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -1518,6 +1521,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun startSave(key: String, project: String, id: String, sent: SaveGuard.Sent, send: Boolean): Boolean {
         val c = boardClient() ?: return false
+        val hub = settings.server?.httpBase ?: return false
         AppState.saves[key] = SaveGuard.Pending(sent.stance, sent.words, sent.before, null)
         AppState.scope.launch {
             var fresh: Board.View? = null
@@ -1529,9 +1533,11 @@ class MainActivity : ComponentActivity() {
                 if (fresh == null) fresh = (runCatching { c.board(project) }.getOrNull() as? BoardClient.Reply.Ok)?.value
                 judged
             }
-            fresh?.let { if (AppState.boardProject.value == project) AppState.boardView.value = it }
+            // shown only on the hub and project it is of: a save that finishes after a switch to another hub never
+            // writes its board onto the new hub's page, even with the same project name
+            fresh?.let { if (Board.showable(it, settings.server?.httpBase, AppState.boardProject.value)) AppState.boardView.value = it }
             val elsewhere = AppState.questionOnScreen.value != key
-            if (elsewhere) AppState.error.value = "$project $id: ${o.message}"
+            if (elsewhere) AppState.error.value = SaveGuard.told(hub, settings.server?.httpBase, project, id, o.message)
             AppState.saves[key] = SaveGuard.Pending(sent.stance, sent.words, sent.before, o, told = elsewhere)
         }
         return true

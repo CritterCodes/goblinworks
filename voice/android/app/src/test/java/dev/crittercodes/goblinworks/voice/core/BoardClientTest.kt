@@ -28,6 +28,7 @@ class BoardClientTest {
         val view = ok(client().board("demo"))
         assertEquals("Q1", view.open.single().id)
         assertEquals("demo", view.project)   // the board knows whose it is (final check of review 5)
+        assertEquals(ServerSettings("ws://127.0.0.1:${hub.port}/ws", key).httpBase, view.hub)   // and which hub it came from
         val a = hub.takeRequest(); val b = hub.takeRequest()
         assertEquals("/projects", a.path); assertEquals("Bearer $key", a.getHeader("Authorization")); assertEquals("GET", a.method)
         assertEquals("/projects/demo/questions", b.path)

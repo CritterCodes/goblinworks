@@ -1,6 +1,7 @@
 package dev.crittercodes.goblinworks.voice.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,8 +16,12 @@ class SaveGuardTest {
     private val lost = BoardClient.Reply.Failed(BoardClient.Problem(BoardClient.Kind.MAYBE_SAVED, "may have been saved"))
     private val notSent = BoardClient.Reply.Failed(BoardClient.Problem(BoardClient.Kind.UNREACHABLE, "Can't reach the hub"))
     private fun board(vararg answers: Board.Answer) = boardOf("demo", *answers)
-    private fun boardOf(project: String, vararg answers: Board.Answer) =
-        BoardClient.Reply.Ok(Board.View(listOf(Board.Question("Q1", "open", "owner", "t", "", "", "", answers.toList())), 0, emptyList(), emptyList(), project))
+    /** A board of [project] on [hub]: Q1 with [answers], Q2 with none. */
+    private fun boardOf(project: String, vararg answers: Board.Answer, hub: String = "http://h") =
+        BoardClient.Reply.Ok(Board.View(listOf(
+            Board.Question("Q1", "open", "owner", "t", "", "", "", answers.toList()),
+            Board.Question("Q2", "open", "owner", "t", "", "", "", emptyList()),
+        ), 0, emptyList(), emptyList(), project, hub))
     private val noBoard: () -> BoardClient.Reply<Board.View> = { throw AssertionError("the board is read only when the reply was lost") }
 
     @Test fun `nothing sent - nothing to do`() {
@@ -85,18 +90,60 @@ class SaveGuardTest {
             SaveGuard.key(hub, "other", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()),   // another project's board
             SaveGuard.key("http://elsewhere", "demo", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()),   // another hub
         )
-        val left = SaveGuard.stillUnsure(unsure, hub, (board(answer) as BoardClient.Reply.Ok).value)
+        val left = SaveGuard.stillUnsure(unsure, (board(answer) as BoardClient.Reply.Ok).value)
         assertEquals(unsure.keys - SaveGuard.key(hub, "demo", "Q1"), left.keys)
         // only an identical answer from before the send: still unsure
         val before = mapOf(SaveGuard.key(hub, "demo", "Q1") to SaveGuard.Sent("answer", "MIT", setOf(answer.id)))
-        assertEquals(before, SaveGuard.stillUnsure(before, hub, (board(answer) as BoardClient.Reply.Ok).value))
+        assertEquals(before, SaveGuard.stillUnsure(before, (board(answer) as BoardClient.Reply.Ok).value))
     }
 
     @Test fun `final check - a warning never clears against another project's board`() {
         val hub = "http://h"
         val unsure = mapOf(SaveGuard.key(hub, "other", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()))
-        assertEquals(unsure, SaveGuard.stillUnsure(unsure, hub, (boardOf("demo", answer) as BoardClient.Reply.Ok).value))
-        assertEquals(emptyMap<String, SaveGuard.Sent>(), SaveGuard.stillUnsure(unsure, hub, (boardOf("other", answer) as BoardClient.Reply.Ok).value))
+        assertEquals(unsure, SaveGuard.stillUnsure(unsure, (boardOf("demo", answer) as BoardClient.Reply.Ok).value))
+        assertEquals(emptyMap<String, SaveGuard.Sent>(), SaveGuard.stillUnsure(unsure, (boardOf("other", answer) as BoardClient.Reply.Ok).value))
+    }
+
+    // ---- final check of 7eece83 (2026-12-10) ----
+    @Test fun `final check 2 - a board is shown only on the hub and project it is of`() {
+        val v = (boardOf("demo", hub = "http://hub-a:8790") as BoardClient.Reply.Ok).value
+        assertTrue(Board.showable(v, "http://hub-a:8790", "demo"))
+        assertFalse(Board.showable(v, "http://hub-b:8790", "demo"))   // a save finishing after a switch: same project name, another hub
+        assertFalse(Board.showable(v, "http://hub-a:8790", "other"))
+        assertFalse(Board.showable(v, null, "demo"))
+        assertFalse(Board.showable(v, "http://hub-a:8790", null))
+    }
+
+    @Test fun `final check 2 - a warning clears only against its own hub's board`() {
+        val unsure = mapOf(SaveGuard.key("http://hub-a:8790", "demo", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()))
+        assertEquals(unsure, SaveGuard.stillUnsure(unsure, (boardOf("demo", answer, hub = "http://hub-b:8790") as BoardClient.Reply.Ok).value))
+        assertEquals(emptyMap<String, SaveGuard.Sent>(), SaveGuard.stillUnsure(unsure, (boardOf("demo", answer, hub = "http://hub-a:8790") as BoardClient.Reply.Ok).value))
+    }
+
+    @Test fun `final check 2 - a warning for a question gone from a fresh board of its project is dropped`() {
+        val hub = "http://h"
+        val unsure = mapOf(
+            SaveGuard.key(hub, "demo", "Q2") to SaveGuard.Sent("answer", "Not there", emptySet()),   // on the board, his answer not: kept
+            SaveGuard.key(hub, "demo", "Q7") to SaveGuard.Sent("answer", "MIT", emptySet()),   // closed or gone: dropped
+            SaveGuard.key(hub, "other", "Q7") to SaveGuard.Sent("answer", "MIT", emptySet()),   // another project: kept
+        )
+        assertEquals(setOf(SaveGuard.key(hub, "demo", "Q2"), SaveGuard.key(hub, "other", "Q7")),
+            SaveGuard.stillUnsure(unsure, (board() as BoardClient.Reply.Ok).value).keys)
+    }
+
+    @Test fun `final check 2 - warnings after the pairing changes - all kept on disconnecting, only the new hub's on a switch`() {
+        val unsure = mapOf(
+            SaveGuard.key("http://hub-a:8790", "demo", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()),
+            SaveGuard.key("http://hub-b:8790", "demo", "Q1") to SaveGuard.Sent("answer", "Yes", emptySet()),
+        )
+        assertEquals(unsure, SaveGuard.unsureAfterPairing(unsure, null))
+        assertEquals(setOf(SaveGuard.key("http://hub-b:8790", "demo", "Q1")), SaveGuard.unsureAfterPairing(unsure, "http://hub-b:8790").keys)
+    }
+
+    @Test fun `final check 2 - a save that finishes after a switch names its hub in the message line`() {
+        assertEquals("demo Q1: Saved.", SaveGuard.told("http://hub-a:8790", "http://hub-a:8790", "demo", "Q1", "Saved."))
+        assertEquals("demo Q1 (on http://hub-a:8790): Saved.", SaveGuard.told("http://hub-a:8790", "http://hub-b:8790", "demo", "Q1", "Saved."))
+        assertEquals("demo Q1 (on http://hub-a:8790): Saved.", SaveGuard.told("http://hub-a:8790", null, "demo", "Q1", "Saved."))
     }
 
     @Test fun `review 5 - the unsure warnings outlive the process`() {
