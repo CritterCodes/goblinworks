@@ -21,6 +21,10 @@ object Protocol {
         val id: String? = null,
         /** Where Claude's answer is in the transcript (a row uuid or the reply's tool-use id), to match the history. */
         val src: String? = null,
+        /** In a call: a block spoken as Claude wrote it, mid-turn (more may follow; the turn's end opens the mic). */
+        val live: Boolean = false,
+        /** Its words were already heard as Claude wrote them: shown, not spoken again. */
+        val said: Boolean = false,
     ) {
         val fromClaude: Boolean get() = from == "claude" || from == "notice"
     }
@@ -123,6 +127,8 @@ object Protocol {
             images = j.optJSONArray("images").strings(),
             id = j.str("id"),
             src = j.str("src"),
+            live = j.optBoolean("live", false),
+            said = j.optBoolean("said", false),
         )
     }
 
@@ -143,6 +149,8 @@ object Protocol {
     fun say(id: String, text: String, typed: Boolean = false) = frame("say", "id" to id, "text" to text, "typed" to (if (typed) true else null))
     /** Stop the session's current turn (the hub presses Escape in its pane). */
     fun interrupt(session: String) = frame("interrupt", "session" to session)
+    /** A call started / ended here: in a call the hub tells the session, and speaks each block as Claude writes it. */
+    fun call(on: Boolean) = frame("call", "on" to on)
     fun switchTo(session: String) = frame("switch", "session" to session)
     fun jump() = frame("jump")
     fun back() = frame("back")

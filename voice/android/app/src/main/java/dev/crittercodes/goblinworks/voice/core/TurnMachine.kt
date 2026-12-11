@@ -12,6 +12,9 @@ package dev.crittercodes.goblinworks.voice.core
  * In a call (conversation mode) the mic opens again after each answer and waits one long window; "goodbye", "hang up",
  * "that's all", "end the conversation" (core/CallWords.kt), a tap while it listens, or two empty turns end it.
  * Quiet (DECISIONS 56): nothing is spoken; answers are held (a tick each); leaving says how many wait, a tap plays them.
+ * A call that feels like a conversation (2026-12-11): the hub speaks each block as Claude writes it (`more`: mid-turn,
+ * the mic waits for the turn's end, TurnOver), and in a call he can talk over Claude (BargeIn): it stops at once and
+ * his words are the next turn. Outside a call, taps work as before.
  */
 class TurnMachine {
     enum class State { IDLE, LISTENING, SPEAKING }
@@ -26,7 +29,12 @@ class TurnMachine {
         data object MicTimeout : Input
         /** `seq`: the hub message it reads (0 = none), carried to its Speak so the right one is marked heard. */
         /** `replay`: asked for again (continue, repeat, Play): not a new answer, never held behind a stop. */
-        data class Incoming(val speak: String, val cue: Cue = Cue.ANSWER, val seq: Long = 0, val replay: Boolean = false) : Input
+        /** `more`: a block spoken as Claude wrote it, mid-turn (a call): not the answer yet, more may follow. */
+        data class Incoming(val speak: String, val cue: Cue = Cue.ANSWER, val seq: Long = 0, val replay: Boolean = false, val more: Boolean = false) : Input
+        /** The active session's turn ended (the hub says it is idle). */
+        data object TurnOver : Input
+        /** In a call, he talked over Claude (his words passed the echo guard; the mic is already hearing them). */
+        data object BargeIn : Input
         data object SpeechDone : Input
         data class Connection(val up: Boolean) : Input
         /** Conversation mode: the mic opens again after each answer, like a phone call. */
@@ -56,7 +64,9 @@ class TurnMachine {
         data object CancelListening : Action
         data class Send(val text: String) : Action
         /** Chime, then speak as media. */
-        data class Speak(val text: String, val cue: Cue = Cue.ANSWER, val seq: Long = 0) : Action
+        data class Speak(val text: String, val cue: Cue = Cue.ANSWER, val seq: Long = 0, val more: Boolean = false) : Action
+        /** He talked over Claude: the mic that heard him goes on as this turn's listening (no chime, his words kept). */
+        data object TakeOverListening : Action
         data object StopSpeaking : Action
         data object SayOffline : Action
         data class Problem(val reason: String) : Action
@@ -87,6 +97,8 @@ class TurnMachine {
     private var wasUp = false
     /** What was spoken last: only the active session's answer reopens the mic. */
     private var lastCue: Cue? = null
+    /** A block came mid-turn (a call) and the turn has not ended: the mic waits for TurnOver, not for the voice to stop. */
+    private var liveTurn = false
     /** Conversation turned on while something was being said: listen once it is done. */
     private var listenAfter = false
     /** The stop chime is playing: the mic has finished and its result is on the way. */
@@ -161,19 +173,22 @@ class TurnMachine {
             listOf(Action.StopListening, Action.Speak(DEAF_LINK, Cue.HUB))
         } else emptyList()
         is Input.Incoming -> {
-            if (awaiting > 0 && input.cue == Cue.ANSWER && !input.replay) awaiting--
+            if (input.cue == Cue.ANSWER && !input.replay) {
+                if (input.more) liveTurn = true else { liveTurn = false; if (awaiting > 0) awaiting-- }
+            }
             val text = input.speak.trim()
+            val speak = Action.Speak(text, input.cue, input.seq, input.more)
             when {
                 text.isEmpty() -> emptyList()
                 quiet && input.cue == Cue.HUB -> emptyList()
                 // A replay is his own request ("repeat that", Play): it beats quiet.
-                quiet && input.replay && state == State.IDLE -> { state = State.SPEAKING; lastCue = input.cue; listOf(Action.Speak(text, input.cue, input.seq)) }
-                quiet && input.replay -> { waiting.addLast(Action.Speak(text, input.cue, input.seq)); emptyList() }
-                quiet -> { held.addLast(Action.Speak(text, input.cue, input.seq)); listOf(Action.HeldTick) }
+                quiet && input.replay && state == State.IDLE -> { state = State.SPEAKING; lastCue = input.cue; listOf(speak) }
+                quiet && input.replay -> { waiting.addLast(speak); emptyList() }
+                quiet -> { held.addLast(speak); listOf(Action.HeldTick) }
                 // Answers held behind a tap stay held: a new one joins them, in order.
-                held.isNotEmpty() && !input.replay && input.cue != Cue.HUB -> { held.addLast(Action.Speak(text, input.cue, input.seq)); listOf(Action.HeldTick) }
-                state == State.IDLE -> { state = State.SPEAKING; lastCue = input.cue; listOf(Action.Speak(text, input.cue, input.seq)) }
-                else -> { waiting.addLast(Action.Speak(text, input.cue, input.seq)); emptyList() }
+                held.isNotEmpty() && !input.replay && input.cue != Cue.HUB -> { held.addLast(speak); listOf(Action.HeldTick) }
+                state == State.IDLE -> { state = State.SPEAKING; lastCue = input.cue; listOf(speak) }
+                else -> { waiting.addLast(speak); emptyList() }
             }
         }
         Input.SpeechDone -> if (state == State.SPEAKING) {
@@ -182,15 +197,30 @@ class TurnMachine {
             when {
                 next.isNotEmpty() -> next
                 listenAfter && conversation -> { listenAfter = false; startListening() }
-                // After an answer, this session's or another's, the mic opens again; the hub's own words don't.
-                conversation && lastCue != Cue.HUB -> startListening()
+                // After an answer, this session's or another's, the mic opens again; the hub's own words don't. A block
+                // said mid-turn doesn't: Claude is still working, the turn's end opens it (TurnOver).
+                conversation && lastCue != Cue.HUB && !liveTurn -> startListening()
                 else -> emptyList()
             }
         } else emptyList()
-        is Input.Connection -> {
+        Input.TurnOver -> if (liveTurn) {
+            // The turn ended with all of it heard as Claude wrote it: that was the answer.
+            liveTurn = false
+            if (awaiting > 0) awaiting--
+            if (conversation && state == State.IDLE && waiting.isEmpty()) startListening() else emptyList()
+        } else emptyList()
+        Input.BargeIn -> if (state == State.SPEAKING && conversation) {
+            state = State.LISTENING
+            closing = false; closingEmpty = false; emptyTurns = 0
+            // The rest of what Claude was saying is dropped (it is in the chat); another session's line, or the hub's, is held.
+            waiting.removeAll { it.cue == Cue.ANSWER }
+            held.addAll(waiting); waiting.clear()
+            listOf(Action.StopSpeaking, Action.TakeOverListening)
+        } else emptyList()
+            is Input.Connection -> {
             val was = connected
             connected = input.up
-            if (!input.up) awaiting = 0
+            if (!input.up) { awaiting = 0; liveTurn = false }
             when {
                 input.up && !was && wasUp -> listOf(Action.LinkBack)
                 input.up -> { wasUp = true; emptyList() }

@@ -29,6 +29,9 @@ import java.util.UUID
  *
  * Taps: one = talk (or, while Claude talks, stop the voice only: the next tap talks), two = jump to the session that just answered and hear it,
  * three = back to the session before.
+ *
+ * In a call (2026-12-11): an "mm-hm" the moment the hub has his words, each block spoken as Claude writes it (the hub
+ * follows the transcript), and, over the held call link, talking over Claude stops it (Settings → Interrupt by talking).
  */
 class VoiceService : Service() {
     companion object {
@@ -75,6 +78,10 @@ class VoiceService : Service() {
     private var phoneMicThisCall = false
     /** True from (re)connecting until the hub's "ready": messages then are ones missed while away. */
     private var catchingUp = true
+    /** Each answer spoken once, by its transcript id (the hub marks repeats too; this is the phone's own check). */
+    private val saidOnce = dev.crittercodes.goblinworks.voice.core.SaidOnce()
+    /** What was spoken just before the current line: its echo is Claude's too (core/EchoGuard.kt). */
+    private var spokeBefore: String? = null
 
     val isConnected: Boolean get() = ::connection.isInitialized && connection.isUp
 
@@ -105,7 +112,7 @@ class VoiceService : Service() {
     private val tick = object : Runnable {
         override fun run() {
             if (!machine.conversation || machine.awaiting == 0) return
-            if (machine.shouldTick(activeWorking()) && canHear()) tones.tick()
+            if (machine.shouldTick(activeWorking()) && canHear()) tones.tick(callLink.held)
             main.postDelayed(this, TICK_MS)
         }
     }
@@ -155,6 +162,7 @@ class VoiceService : Service() {
             onStopping = { feed(Input.MicStopping(it)) },
             linkHeld = { callLink.held },
             onDeaf = { callLink.release(); phoneMicThisCall = true; feed(Input.LinkDeaf) },
+            onBargeIn = { feed(Input.BargeIn) },
         )
         speaker = Speaker(this, onDone = {
             if (AppState.playState.value == "speaking") AppState.playState.value = "done"
@@ -180,6 +188,8 @@ class VoiceService : Service() {
             onFrame = ::onFrame,
             onUp = {
                 feed(Input.Connection(true))
+                // Back in a call after a blip: the hub must know, to tell the session and follow it.
+                if (machine.conversation) connection.send(Protocol.call(true))
                 status("Connected · tap your glasses to talk")
             },
             onDown = { reason ->
@@ -344,6 +354,8 @@ class VoiceService : Service() {
     private fun perform(actions: List<Action>) {
         for (a in actions) when (a) {
             Action.StartListening -> { speaker.stop(); mic.open(patient = machine.patientListening, phoneMic = phoneMicThisCall && machine.conversation) }
+            // He talked over Claude: the mic that heard him goes on as this turn's (his first words kept).
+            Action.TakeOverListening -> mic.takeOver(patient = machine.patientListening)
             Action.StopListening -> mic.close()
             Action.CancelListening -> mic.cancel()
             is Action.Send -> {
@@ -357,7 +369,8 @@ class VoiceService : Service() {
                 if (!connection.send(Protocol.say(id, a.text))) perform(listOf(Action.Problem("Not sent: offline")))
             }
             is Action.Speak -> {
-                if (a.cue == Cue.ANSWER) main.removeCallbacks(tick)
+                // A block said mid-turn: Claude is still working, the ticks go on after it.
+                if (a.cue == Cue.ANSWER && !a.more) main.removeCallbacks(tick)
                 if (a.seq > 0) AppState.markHeard(a.seq)
                 // The machine's own lines ("Conversation ended.", hub lines) are never said out of the phone's speaker.
                 if (a.cue == Cue.HUB && !canHear()) { val t = speakToken; main.post { if (t == speakToken) feed(Input.SpeechDone) }; continue }
@@ -379,6 +392,7 @@ class VoiceService : Service() {
             is Action.Problem -> { speaker.problemTone(); status(a.reason) }
             is Action.ConversationChanged -> {
                 AppState.conversation.value = a.on
+                connection.send(Protocol.call(a.on))
                 phoneMicThisCall = false
                 if (a.on) { mic.newCall(); if (settings.holdCallLink && glassesConnected()) callLink.hold() }
                 else {
@@ -397,8 +411,10 @@ class VoiceService : Service() {
                 AppState.quiet.value = a.on
                 status(if (a.on) "Quiet · answers wait without a sound" else "Connected · tap your glasses to talk")
             }
-            Action.HeldTick -> if (settings.heldTicks && canHear()) tones.tick()
+            Action.HeldTick -> if (settings.heldTicks && canHear()) tones.tick(callLink.held)
         }
+        // Claude stopped talking (done, a tap, his own words): stop listening over it.
+        if (machine.state != TurnMachine.State.SPEAKING) mic.stopWatch()
         if (machine.state != TurnMachine.State.SPEAKING && !speaker.isSpeaking) buttons.speaking(false)
         AppState.held.intValue = machine.heldCount
         AppState.listening.value = machine.state == TurnMachine.State.LISTENING
@@ -415,6 +431,9 @@ class VoiceService : Service() {
     }
 
     private fun speak(a: Action.Speak) {
+        // In a call over the held link, listen while Claude talks: he can talk over it (Settings → Interrupt by talking).
+        if (machine.conversation && callLink.held && settings.bargeIn && !machine.quiet) mic.watch(listOfNotNull(spokeBefore, a.text))
+        spokeBefore = a.text
         if (a.cue == Cue.ANSWER) {
             // An answer is tracked sentence by sentence (pause keeps the place); a resume continues the same one.
             val (pb, offset) = resuming?.takeIf { it.first.remaining() == a.text || it.first.text == a.text } ?: (dev.crittercodes.goblinworks.voice.core.Playback(a.text) to 0)
@@ -424,14 +443,15 @@ class VoiceService : Service() {
         } else speaker.speak(a.text, a.cue)
     }
 
-    private fun say(text: String, cue: Cue, seq: Long = 0, replay: Boolean = false) = feed(Input.Incoming(text, cue, seq, replay))
+    private fun say(text: String, cue: Cue, seq: Long = 0, replay: Boolean = false, more: Boolean = false) = feed(Input.Incoming(text, cue, seq, replay, more))
 
     // ---- from the hub ----
 
     private fun onFrame(f: Protocol.Frame) {
         when (f) {
             is Protocol.Frame.Msg -> onMessage(f.message)
-            is Protocol.Frame.Status -> {}
+            // The active session's turn ended: in a call, if all of it was heard as Claude wrote it, the mic opens.
+            is Protocol.Frame.Status -> if (!f.thinking) feed(Input.TurnOver)
             is Protocol.Frame.Log -> {
                 // A new log: its numbers start again, so forget the old ones (they'd hide every new answer).
                 val before = settings.marks
@@ -505,8 +525,9 @@ class VoiceService : Service() {
 
         val session = m.session
         if (session != null) AppState.answers[session] = Answer(m.seq, m.speak, m.text, m.ts, heard = false)
-        // The backup check may have notified this one already, while the service was away.
-        if (dev.crittercodes.goblinworks.voice.core.Seen.shouldNotify(m.seq, settings.notifiedSeq)) {
+        // The backup check may have notified this one already, while the service was away. A block said mid-turn (a call)
+        // gets none: he is listening, and the turn's answer would be a dozen notifications.
+        if (!m.live && dev.crittercodes.goblinworks.voice.core.Seen.shouldNotify(m.seq, settings.notifiedSeq)) {
             val rcUrl = AppState.sessions.firstOrNull { it.name == session }?.rcUrl
             Notifications.answer(this, session, m.speak, m.text, rcUrl, m.seq, quiet = machine.quiet)
             settings.notifiedSeq = m.seq
@@ -514,20 +535,22 @@ class VoiceService : Service() {
 
         val recent = !catchingUp || age(m) < SPEAK_MISSED_WITHIN_MS
         if (!recent || !canHear()) return  // off the face, in the case, or long ago: it waits as a notification
+        // Heard already as Claude wrote it (the hub's mark, or the same transcript id): shown, never said twice.
+        if (m.said || !saidOnce.first(m.src)) return
         val elsewhere = session != null && session != AppState.active.value
-        if (elsewhere) say("$session has an answer.", Cue.OTHER_SESSION)  // double tap to hear it
-        else say(spoken(m), Cue.ANSWER, m.seq)
+        if (elsewhere) { if (!m.live) say("$session has an answer.", Cue.OTHER_SESSION) }  // double tap to hear it
+        else say(spoken(m), Cue.ANSWER, m.seq, more = m.live)
     }
 
     /** What is read aloud for an answer: its summary, or the whole answer made speakable (Settings → Read aloud). */
     private fun spoken(m: Protocol.Message): String =
         if (settings.readWhole && m.text.isNotBlank()) dev.crittercodes.goblinworks.voice.core.Spoken.forSpeech(m.text).ifBlank { m.speak } else m.speak
 
-    /** His message reached the hub: in a call, a soft tick now, then every few seconds while the session works. */
+    /** His message reached the hub: in a call, a soft "mm-hm" at once, then a tick every few seconds while the session works. */
     private fun hubTook() {
         if (!machine.conversation || machine.awaiting == 0 || !canHear()) return
         main.removeCallbacks(tick)
-        tones.tick()
+        tones.mmHm(callLink.held)
         main.postDelayed(tick, TICK_MS)
     }
 

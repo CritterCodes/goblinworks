@@ -322,3 +322,12 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     - **Chat history in the storage layer** (files by default, the database when one is set): one list keyed by
       stable ids, full scroll-back, search later; built after the id fixes. Tool activity shows as one folded line
       per turn.
+    - **A call that feels like a conversation** (2026-12-11, after he tried call mode: *"it still just feels like … if
+      I were to tap and send a message and then wait for you to respond"*; *"whenever I say something to you it takes
+      you a long time to say something back and then the interrupting … it doesn't let me interrupt you right now"*;
+      the beeps are fine). Claude's choices: a hummed, tonal "mm-hm" (four variants, never the same twice in a row)
+      the moment the hub has his words, not a spoken one; each text block Claude writes spoken as it lands, the
+      session told it is a call (`call="1"`) and asked to say one short sentence before long work; talking over Claude
+      stops it and his words are the next turn, with the rest of that answer dropped (it is in the chat) and other
+      lines held; the recognizer listens while Claude talks, with a level detector as the fallback where it can't;
+      on by default (Settings → Interrupt by talking), only over the held call link; no "Queued for …" in a call.

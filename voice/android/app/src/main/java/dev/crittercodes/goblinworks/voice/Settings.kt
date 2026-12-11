@@ -51,6 +51,11 @@ class Settings(context: Context) {
         get() = p.getBoolean("holdCallLink", true)
         set(v) = p.edit().putBoolean("holdCallLink", v).apply()
 
+    /** In a call over the held call link, talking over Claude stops it and his words are the next turn (2026-12-11). */
+    var bargeIn: Boolean
+        get() = p.getBoolean("bargeIn", true)
+        set(v) = p.edit().putBoolean("bargeIn", v).apply()
+
     /** While quiet (or with answers held behind a tap), one soft tick for each answer that comes in. */
     var heldTicks: Boolean
         get() = p.getBoolean("heldTicks", true)

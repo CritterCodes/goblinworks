@@ -1396,6 +1396,10 @@ class MainActivity : ComponentActivity() {
                 SettingRow("Hold the call link", "One call link for the whole call, Claude's voice over it. Off: open it each turn, if your glasses misbehave") {
                     Switch(hold, { hold = it; settings.holdCallLink = it })
                 }
+                var barge by remember { mutableStateOf(settings.bargeIn) }
+                SettingRow("Interrupt by talking", "In a call, talk over Claude to stop it and say something new. Needs Hold the call link") {
+                    Switch(barge, { barge = it; settings.bargeIn = it })
+                }
                 var ticks by remember { mutableStateOf(settings.heldTicks) }
                 SettingRow("Tick for waiting answers", "While quiet, or after a tap stopped Claude: a soft tick for each answer that comes") {
                     Switch(ticks, { ticks = it; settings.heldTicks = it })
