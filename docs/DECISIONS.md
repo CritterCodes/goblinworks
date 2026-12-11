@@ -341,3 +341,5 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     loop of critic rounds and builders runs on the voice piece; each builder's work gets one fresh review (a second
     only when the first finds a real bug) and goes live on the hub's branch; open questions get Claude's best judgment
     under decision 56, written here for him to change.
+58. **Claude may restart the voice hub itself when an update is ready** (2026-12-11). The owner, by voice, asked
+    whether Claude may restart it whenever an update is ready or should ask each time: *"yes restart when you need to"*.
