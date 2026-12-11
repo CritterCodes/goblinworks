@@ -104,6 +104,18 @@ A critic's list after call mode, quiet, prompts and the chat list were combined 
   of the version line. "Call" everywhere: the button, the line above the chat box, Settings, and the spoken
   *Call started* / *Call ended*.
 
+## Crash reports, and the crash of 2026-12-11 (0.22.3)
+
+0.22.0 or 0.22.1 crashed on the owner's phone ("closed because this app has a bug") with no log. From 0.22.3 the app
+keeps one (`CrashCapture.kt`, `core/CrashReport.kt`): an uncaught exception on any thread is written to the app's files
+(stack trace, app version, time, thread) before Android's own handler runs; on the next connect it goes to the hub,
+which keeps it (`GET /crashes`) and says `crashSaved`, and the copy here is deleted. What was made safe, without the log
+to say which one it was: chat list keys that could repeat (a numbered repeat meeting a real key: a repeated key crashes
+the list); the voice picker's keys (a voice listed twice, or one named ""); the Waiting page reading an answer that had
+gone; a "read up to here" mark taken from an emptied list; a notification Android refuses (it is skipped, not fatal);
+and a microphone service Android 14+ refuses from the background (a sticky restart after a crash, which made one crash
+a loop): media only then, else the service stops quietly.
+
 ## Using the chat
 
 App 0.19.0 (2026-12-11, under DECISIONS 56), with a hub that keeps the chat list (`voice/server/src/chat.mjs`):

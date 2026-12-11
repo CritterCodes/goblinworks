@@ -45,7 +45,7 @@ export const FOLLOW_MS = 400
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts() }) {
+  savedPrompts = new SavedPrompts(), crashes = null }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -742,6 +742,15 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           case 'projects': send(ws, { type: 'projects', list: (await control.projects?.()) ?? [] }); break
           // the phone names its time zone, so "today" starts at its midnight (2026-12-11)
           case 'usage?': send(ws, usage ? await usage.ask({ zone: typeof f.zone === 'string' ? f.zone : null }) : { type: 'usage', available: false }); break
+          // The app crashed (2026-12-11): logged, kept in crashes/, and acked so the phone deletes its copy. A failed
+          // write is not acked: the phone sends it again on its next connect.
+          case 'crash': {
+            log(`app crash ${f.id} (app ${f.version ?? '?'}, ${f.at ?? 'time unknown'}, thread ${f.thread ?? '?'}):\n${f.trace.split('\n').slice(0, 12).join('\n')}`)
+            try { crashes?.save({ id: f.id, version: f.version, at: f.at, thread: f.thread, trace: f.trace }) }
+            catch (e) { log(`crash ${f.id}: could not save: ${e.message}`); break }
+            send(ws, { type: 'crashSaved', id: f.id })
+            break
+          }
           case 'project': send(ws, { type: 'project', ...(await control.project?.(f.dir)) ?? { dir: f.dir } }); break
           case 'conversations': send(ws, { type: 'conversations', dir: f.dir, list: control.conversations?.(f.dir) ?? [] }); break
           case 'history': {

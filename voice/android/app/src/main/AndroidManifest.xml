@@ -21,6 +21,7 @@
     <!-- Cleartext (ws://) is allowed so the app can reach the server over Tailscale, which encrypts it.
          The app itself refuses plain ws:// to any address that is not private or Tailscale (core/Pairing.kt). -->
     <application
+        android:name=".VoiceApp"
         android:label="Goblinworks Voice"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"

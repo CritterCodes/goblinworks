@@ -97,6 +97,8 @@ object Protocol {
         data class ProjectReady(val dir: String, val session: String?, val github: String?) : Frame
         /** Claude usage per account (2026-12-11); available false: the hub has no source, so the card hides. */
         data class Usage(val available: Boolean, val accounts: List<UsageAccount>) : Frame
+        /** The hub kept a crash report this phone sent (2026-12-11): its copy here can go. */
+        data class CrashSaved(val id: String) : Frame
     }
 
     private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifEmpty { null }
@@ -144,6 +146,7 @@ object Protocol {
                 j.optJSONArray("commits").items { c -> Commit(c.optString("sha"), c.optString("subject"), c.optString("ts")) }, j.str("github"))
             "projectReady" -> Frame.ProjectReady(j.optString("dir"), j.str("session"), j.str("github"))
             "usage" -> Frame.Usage(j.optBoolean("available", false), j.optJSONArray("accounts").items(::usageAccount))
+            "crashSaved" -> j.str("id")?.let { Frame.CrashSaved(it) }
             else -> null
         }
     }

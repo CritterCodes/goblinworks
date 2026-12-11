@@ -247,6 +247,15 @@ and never approved by voice. How it works (`src/approvals.mjs`, `src/hub.mjs`; c
 - Voice sessions run in the machine's default permission mode; with *bypass permissions* (`docs/RUN-2026-12-09.md`,
   question 2) Claude Code asks for nothing, and none of this shows.
 
+## The app's crash reports (2026-12-11)
+
+The app 0.22.x crashed on the owner's phone with no log (no crash reporting, no adb). From app 0.22.3 (what the code
+does, `src/crashes.mjs`): the app writes any crash to its own files as it dies and sends it on its next connect as
+`{type:"crash", id, version, at, thread, trace}`. The hub logs its first lines, keeps it in `crashes/` in the state
+folder (one JSON file each, the newest 50), and answers `{type:"crashSaved", id}`, after which the phone deletes its
+copy (a write that fails is not answered: the phone sends it again next time). `GET /crashes` (with the token) lists
+them, newest first. No third-party SDK. Restart needed: the hub.
+
 ## Tests
 
 `npm test` — the token check, config (never listens on every interface), protocol, store, delivery, and an end-to-end

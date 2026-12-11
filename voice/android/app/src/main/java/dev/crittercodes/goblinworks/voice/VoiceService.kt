@@ -198,6 +198,9 @@ class VoiceService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** Android let it run in the foreground (false: refused from the background; it stops at once). */
+    private var foreground = true
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -205,10 +208,17 @@ class VoiceService : Service() {
         AppState.hubLine.value = "Connecting…"
         machine = TurnMachine()
         Notifications.channels(this)
-        startForeground(
-            Notifications.SERVICE_ID, Notifications.service(this, Notifications.ServiceView("Connecting…")),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        )
+        // Android 14+ refuses a microphone service started from the background (a sticky restart after a crash, a
+        // notification button with the app gone) with an exception: that turned one crash into a crash loop
+        // (2026-12-11). Refused: media only; refused again: the service stops quietly.
+        val shown = Notifications.service(this, Notifications.ServiceView("Connecting…"))
+        foreground = runCatching {
+            startForeground(Notifications.SERVICE_ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        }.recoverCatching { startForeground(Notifications.SERVICE_ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) }.isSuccess
+        // Both refused: a short service only, so a start by startForegroundService still calls startForeground before it
+        // stops (Android kills an app whose service stops without it).
+        if (!foreground && android.os.Build.VERSION.SDK_INT >= 34)
+            runCatching { startForeground(Notifications.SERVICE_ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE) }
         callLink = CallLink(this, onLost = { if (machine.conversation) linkTrouble("lost") })
         mic = Mic(this,
             graceMs = { settings.graceMs },
@@ -278,6 +288,7 @@ class VoiceService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!foreground) { stopSelf(); return START_NOT_STICKY }
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
             ACTION_TAP -> feed(Input.Tap)
@@ -370,6 +381,14 @@ class VoiceService : Service() {
 
     /** Notification replies sent, until the hub refuses one for good (round 4: its session was removed). */
     private val sentReplies = HeldReplies.Sent()
+
+    /** Crashes written since the last connect (CrashCapture.kt) go to the hub; each is deleted when it says crashSaved. */
+    private fun sendCrashes() {
+        for (r in CrashCapture.pending(this)) {
+            val f = r.frame() ?: run { CrashCapture.taken(this, r.id); null } ?: continue
+            if (!connection.send(f)) break
+        }
+    }
 
     /** The hub will never take a reply (no session by that name now): its line says "not sent", not "sent". */
     private fun replyRefused(id: String) {
@@ -656,14 +675,16 @@ class VoiceService : Service() {
                 if (before.log != null && before.log != f.id) { AppState.bySeq.clear(); AppState.answers.clear(); AppState.tick.intValue++ }
             }
             // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
-            is Protocol.Frame.Ready -> { catchingUp = false; flushReplies(); if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
-            is Protocol.Frame.Error -> {
+            is Protocol.Frame.Ready -> { catchingUp = false; sendCrashes(); flushReplies(); if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
+            // A hub not yet restarted for crash reports (2026-12-11) doesn't know the frame: no banner for that; sent again later.
+            is Protocol.Frame.Error -> if (!f.error.startsWith("unknown type \"crash\"")) {
                 if (f.final && f.id != null) replyRefused(f.id)
                 AppState.error.value = f.error; AppState.projectBusy.value = false
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
             }
             is Protocol.Frame.ProjectInfo -> AppState.projectInfo[f.dir] = f
             is Protocol.Frame.Usage -> AppState.usage.value = f
+            is Protocol.Frame.CrashSaved -> CrashCapture.taken(this, f.id)
             is Protocol.Frame.ProjectReady -> {
                 AppState.projectBusy.value = false; AppState.projectReady.value = f
                 f.session?.let { AppState.startedAt[it] = System.currentTimeMillis() }

@@ -69,13 +69,17 @@ object Chat {
     fun toolTitle(item: HistoryItem): String =
         item.text.ifBlank { if (item.tools.size == 1) "Used 1 tool" else "Used ${item.tools.size} tools" }.replaceFirstChar { it.uppercase() }
 
-    /** A key per item for the list, from its ids when it has them; a repeat gets a number, so keys never clash. */
+    /**
+     * A key per item for the list, from its ids when it has them; a repeat gets a number, so keys never clash (a clash
+     * crashes the LazyColumn). The numbered key is checked too: "a" twice makes "a#2", which an item keyed "a#2" also is.
+     */
     fun keys(items: List<HistoryItem>): List<String> {
-        val seen = HashMap<String, Int>()
+        val used = HashSet<String>(items.size * 2)
         return items.map { item ->
             val base = "${item.role}:" + (item.key ?: item.id ?: item.ids.firstOrNull() ?: "${item.ts}:${item.text.hashCode()}")
-            val n = seen.merge(base, 1, Int::plus)!!
-            if (n == 1) base else "$base#$n"
+            var k = base; var n = 1
+            while (!used.add(k)) k = "$base#${++n}"
+            k
         }
     }
 
