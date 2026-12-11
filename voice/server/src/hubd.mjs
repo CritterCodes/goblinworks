@@ -15,7 +15,7 @@ import { projectInfo } from './projectinfo.mjs'
 import { createHub } from './hub.mjs'
 import { startHttp } from './http.mjs'
 import { cachedProjects, listConversations } from './projects.mjs'
-import { Outbox, SeenIds } from './outbox.mjs'
+import { Outbox, SeenIds, SavedPrompts } from './outbox.mjs'
 import { historyPage, transcriptPath } from './history.mjs'
 import { ChatLog } from './chat.mjs'
 import { chatAdapterFromEnv } from './chat-mongo.mjs'
@@ -131,6 +131,8 @@ hub = createHub({
   store, registry, log, rcUrl, chat, usage,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
+  // prompts open in each session, kept on disk so a restart keeps their buttons and the words held behind them (round 4)
+  savedPrompts: new SavedPrompts({ file: join(config.stateDir, 'prompts.json') }),
   // say ids already handled, kept on disk: a phone re-sending one after a restart does not run it again (2026-12-11)
   seen: new SeenIds({ file: join(config.stateDir, 'said-ids.json') }),
   // Claude Code's own word on whether the session is mid-turn, for the "thinking" watchdog (item 3)

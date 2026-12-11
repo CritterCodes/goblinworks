@@ -87,3 +87,29 @@ export class SeenIds {
     renameSync(tmp, this.file)
   }
 }
+
+/**
+ * Prompts open in each session (src/hub.mjs), kept on disk beside the outbox so a hub restart neither forgets one nor
+ * sends the words held behind it into its dialog (test drive round 4, 2026-12-11). Re-checked against the pane after a
+ * start. Written atomically.
+ */
+export class SavedPrompts {
+  constructor({ file = null } = {}) { this.file = file }
+
+  /** session name → [prompt], as last saved ({} when none or unreadable). */
+  load() {
+    if (!this.file) return {}
+    try {
+      const saved = JSON.parse(readFileSync(this.file, 'utf8'))
+      return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}
+    } catch { return {} }
+  }
+
+  save(bySession) {
+    if (!this.file) return
+    mkdirSync(dirname(this.file), { recursive: true })
+    const tmp = `${this.file}.tmp`
+    writeFileSync(tmp, JSON.stringify(bySession), { mode: 0o600 })
+    renameSync(tmp, this.file)
+  }
+}

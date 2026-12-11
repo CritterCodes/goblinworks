@@ -5,7 +5,7 @@ import { parseClientFrame, normalizeReply, firstSentences } from './protocol.mjs
 import { parseCommand } from './commands.mjs'
 import { withAttachments } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
-import { Outbox, SeenIds, payload } from './outbox.mjs'
+import { Outbox, SeenIds, SavedPrompts, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
 import { REPLACED } from './link.mjs'
 import { wire } from './chat.mjs'
@@ -40,10 +40,12 @@ export const FOLLOW_MS = 400
  * `outbox`: words waiting for a session's bridge to confirm them (src/outbox.mjs, on disk in the hub).
  * `liveStatus(name)`: Claude Code's own status for the session ('idle', 'busy', 'waiting' …, or null), for the watchdog.
  * `transcriptOf(name)`: the session's transcript file (null: unknown), followed in a call so Claude is heard as it writes.
+ * `savedPrompts`: the open prompts on disk (src/outbox.mjs), so a restart keeps their buttons and the words held behind them.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
-  transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null }) {
+  transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
+  savedPrompts = new SavedPrompts() }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -105,6 +107,30 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   // while it still shows that prompt.
   const prompts = new Map()
   const frontOf = name => prompts.get(name)?.[0]
+  // Sessions whose pane is being looked at before the words kept for them go (a bridge just up): nothing is sent meanwhile.
+  const looking = new Set()
+  /** Words for the session wait: a prompt is open, or its pane is being looked at for one. */
+  const holding = name => !!frontOf(name) || looking.has(name)
+
+  /**
+   * Kept on disk at every change (test drive round 4, 2026-12-11: a restart forgot an open prompt, then sent the words
+   * held behind it into the dialog). Only what says which prompt it is; a failed write never stops the hub.
+   */
+  const KEPT = ['id', 'kind', 'tool', 'detail', 'match', 'question', 'options', 'at', 'dialog']
+  function savePrompts() {
+    const out = {}
+    for (const [name, q] of prompts) out[name] = q.map(p => Object.fromEntries(KEPT.filter(k => p[k] !== undefined).map(k => [k, p[k]])))
+    try { savePrompts.store?.save(out) } catch (e) { log(`prompts: ${e.message}`) }
+  }
+  // At start: the prompts open when the hub stopped, for sessions still there. Their words stay held; the pane is looked
+  // at again (checkPrompts), and one it no longer shows is dropped after PROMPT_MISSES looks.
+  for (const [name, q] of Object.entries(savedPrompts.load())) {
+    if (!registry.get(name) || !Array.isArray(q)) continue
+    const ok = q.filter(p => p && typeof p.id === 'string' && typeof p.kind === 'string').map(p => ({ ...p, since: now(), misses: 0 }))
+    if (ok.length) prompts.set(name, ok)
+  }
+  savePrompts.store = savedPrompts
+  if (prompts.size) { savePrompts(); log(`prompts kept from before the restart: ${[...prompts.keys()].join(', ')}`) }
 
   /** The front prompt is new: shown, and said once. */
   function showFront(name) {
@@ -121,6 +147,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (q.some(x => samePrompt(x, p))) return
     q.push({ ...p, id: `a-${randomUUID().slice(0, 8)}`, at: Number.isFinite(at) ? at : null, since: now(), misses: 0 })
     prompts.set(name, q)
+    savePrompts()
     if (q.length === 1) showFront(name)
   }
 
@@ -131,6 +158,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     q.shift()
     log(`${name}: prompt cleared (${why})`)
     if (!q.length) prompts.delete(name)
+    savePrompts()
     showFront(name)
     release(name)
     return true
@@ -138,6 +166,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   function clearPrompts(name, why) {
     if (!prompts.delete(name)) return false
+    savePrompts()
     log(`${name}: prompts cleared (${why})`)
     release(name)
     return true
@@ -161,7 +190,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       const keep = q.filter(p => Number.isFinite(at) && p.at != null && at < p.at)
       if (keep.length === q.length) return
       const front = q[0]
-      if (keep.length) prompts.set(name, keep); else { prompts.delete(name); release(name) }
+      if (keep.length) prompts.set(name, keep); else prompts.delete(name)
+      savePrompts()
+      if (!keep.length) release(name)
       log(`${name}: ${q.length - keep.length} prompt(s) cleared (the session moved on)`)
       if (keep[0] && keep[0] !== front) showFront(name)
       else if ((activities.get(name) ?? null) === activity) publishSessions()
@@ -204,7 +235,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         p.busy = false; dropFront(name, 'not on screen when answered')
         throw new Error(`${name} isn't showing that prompt any more; nothing was sent.`)
       }
-      p.dialog ??= d
+      if (!p.dialog) { p.dialog = d; savePrompts() }
       // Just before the key: still the same dialog (not answered at the terminal, another not opened in its place).
       if (dialogText(await paneOf(name)) !== d) throw new Error(`${name}'s window changed; nothing was sent.`)
       if (!await control.keys(name, keys)) throw new Error(`Couldn't answer it: ${name} didn't take the key.`)
@@ -229,20 +260,24 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       paneOf(name).then(pane => {
         p.looking = false
         if (frontOf(name) !== p || p.busy || pane == null) return     // a capture that failed is not a miss
-        if (!p.dialog && paneShows(pane, p)) p.dialog = dialogText(pane)
+        if (!p.dialog && paneShows(pane, p)) { p.dialog = dialogText(pane); savePrompts() }
         p.misses = paneShows(pane, p, { strict: false }) ? 0 : p.misses + 1
         if (p.misses >= PROMPT_MISSES) dropFront(name, 'no longer on screen')
       })
     }
   }
 
-  function setState(name, state) {
+  /**
+   * `found`: not a new turn but one already on that the hub had missed (Claude Code says busy: a restart, a bridge back
+   * mid-turn): a prompt open in it stays (round 4, 2026-12-11).
+   */
+  function setState(name, state, { found = false } = {}) {
     if (!name || stateOf(name) === state) return
     states.set(name, state)
     idleSeen.delete(name); busySeen.delete(name)
     if (state === 'idle') idleAt.set(name, now())
     // A new turn, or the end of one: no dialog is open any more.
-    clearPrompts(name, `turn ${state === 'thinking' ? 'started' : 'ended'}`)
+    if (!found) clearPrompts(name, `turn ${state === 'thinking' ? 'started' : 'ended'}`)
     // A turn starts: nothing of it is spoken yet; in a call, Claude is heard as it writes. A turn ends: the last of it.
     // (what he talked over stays unspoken in the old turn's last look, then the mute ends with it)
     if (state === 'thinking') { stopFollow(name); hushed.delete(name); spokenBy.delete(name); if (name === registry.active && inCall.size) follow(name) }
@@ -328,14 +363,28 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     else if (!h.waitFor) hushed.delete(name)
   }
 
+  /**
+   * He is talking over Claude in this session (the barge mute), or waiting for his new words to land: what Claude says
+   * now is shown, marked said, and not spoken; its words count as spoken, so its row is not said later (round 4).
+   */
+  function quiet(name) {
+    const h = hushed.get(name)
+    if (!h || !(h.muted || h.waitFor)) return false
+    if (!spokenBy.has(name)) spokenBy.set(name, new SpokenBlocks())
+    return true
+  }
+
   /** Already spoken in this session's turn (by row id or words): the Stop hook or a reply must not say it again. */
   function alreadySpoken(name, { id = null, text = '' }) {
     if (follows.has(name)) readFollowed(name)
     return spokenBy.get(name)?.has({ id, text }) ?? false
   }
 
-  /** Spoken by the phone, not stored: the hub's own short answers ("Switched to demo."). */
-  const announce = (said, extra = {}) => toPhones({ type: 'announce', said, ...extra })
+  /**
+   * Spoken by the phone, not stored: the hub's own short answers ("Switched to demo."). `to`: only the phone that spoke
+   * (its "Queued", its "Call ended"), so another phone's call does not hear them (test drive round 4, 2026-12-11).
+   */
+  const announce = (said, extra = {}, to = null) => to ? send(to, { type: 'announce', said, ...extra }) : toPhones({ type: 'announce', said, ...extra })
 
   /**
    * Words to a session: kept (on disk) until its bridge confirms them; an older bridge without receipts is sent to once.
@@ -345,14 +394,14 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function deliver(name, d) {
     const ws = bridges.get(name)
     const up = ws?.readyState === 1
-    if (up && !receipts.has(ws) && !frontOf(name)) return send(ws, { type: 'deliver', ...d })
+    if (up && !receipts.has(ws) && !holding(name)) return send(ws, { type: 'deliver', ...d })
     outbox.add(name, { ...d, at: now(), tries: 0, sent: 0 })
     pump(name)
   }
 
   /** The session's prompts are all gone: the words held behind them go in now. */
   function release(name) {
-    if (frontOf(name) || !outbox.has(name)) return
+    if (holding(name) || !outbox.has(name)) return
     const ws = bridges.get(name)
     if (ws?.readyState !== 1) return
     if (receipts.has(ws)) return pump(name)
@@ -366,7 +415,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    */
   function pump(name) {
     const ws = bridges.get(name)
-    if (ws?.readyState !== 1 || !receipts.has(ws) || frontOf(name)) return
+    if (ws?.readyState !== 1 || !receipts.has(ws) || holding(name)) return
     const d = outbox.of(name)[0]
     if (!d || d.tries) return
     send(ws, { type: 'deliver', ...payload(d) })
@@ -383,7 +432,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       if (old) { announce(`Dropped ${old} old message${old > 1 ? 's' : ''} for ${name}.`, { kind: 'dropped', session: name }); log(`${name}: dropped ${old} old message(s)`) }
       const ws = bridges.get(name)
       // held behind a prompt: not sent, so not counted as failing to go in
-      if (ws?.readyState !== 1 || !receipts.has(ws) || frontOf(name)) continue
+      if (ws?.readyState !== 1 || !receipts.has(ws) || holding(name)) continue
       const failed = outbox.removeWhere(name, d => d.tries >= MAX_TRIES && now() - d.sent >= RESEND_MS)
       if (failed) {
         announce(`Couldn't deliver to ${name}.`, { kind: 'undelivered', session: name }); log(`${name}: ${failed} message(s) never confirmed`)
@@ -405,23 +454,26 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /** A session removed: nothing waits for it any more (review 1). */
   function forgetSession(name) {
     stopFollow(name); spokenBy.delete(name); hushed.delete(name)
-    outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name); prompts.delete(name)
+    outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name)
+    if (prompts.delete(name)) savePrompts()
     busySeen.delete(name); idleAt.delete(name); madeAt.delete(name)
   }
 
   /**
    * `images`: pictures already saved for the session (src/uploads.mjs); Claude gets their paths with the words.
    * `typed`: written in the app, so never a voice command ("goodbye" or "back" typed there is for Claude).
-   * `session`: the session the words were spoken to (a phone re-sending after a reconnect names it); else the active.
+   * `session`: the session the words were spoken to (a phone re-sending after a reconnect, a notification's reply names
+   * it); else the active. One that is not there (removed) takes nothing: an error naming the session (round 4).
+   * `ws`: the phone that spoke; its "Queued" and commands' answers go to it only (round 4).
    * An id already handled — stored words, or a command (never stored) — is not run, stored or delivered again (item 11,
    * review 1: a replayed "go back" switched his session).
    */
-  function say(text, id = null, images = [], { typed = false, session = null, call = false } = {}) {
+  function say(text, id = null, images = [], { typed = false, session = null, call = false, ws = null } = {}) {
     if (id && seenSays.has(id)) return seenSays.get(id)
     const stored = id && store.messages.find(m => m.from === 'you' && m.id === id)
     if (stored) { toPhones(asWire(stored)); return stored }
     if (id && seen.has(id)) { log(`say ${id}: handled before a restart, not run again`); return null }
-    const r = sayOnce(text, id, images, typed, session, call)
+    const r = sayOnce(text, id, images, typed, session, call, ws)
     if (id) {
       seenSays.set(id, r); if (seenSays.size > SEEN_SAYS) seenSays.delete(seenSays.keys().next().value)
       // handled: kept on disk too; failing to write it must not make the phone think it was not taken (and send it again)
@@ -430,11 +482,18 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     return r
   }
 
-  function sayOnce(text, id, images, typed, session, call) {
+  function sayOnce(text, id, images, typed, session, call, ws) {
     const command = images.length || typed ? null : parseCommand(text, registry.names)
-    if (command) return runCommand(command)
-    const name = session && registry.get(session) ? session : registry.active
-    if (!name) { announce('There is no session yet. Make one in the app.'); return null }
+    if (command) return runCommand(command, ws)
+    // Words naming a session that is not there (a notification's reply after it was removed) go nowhere: never to the
+    // active session (test drive round 4, 2026-12-11). The phone is told; `final`: sending them again will not help.
+    if (session && !registry.get(session)) {
+      const said = `There's no session called ${session}.`
+      if (!typed) announce(said, { kind: 'noSession', session }, ws)
+      throw Object.assign(new Error(said), { final: true })
+    }
+    const name = session || registry.active
+    if (!name) { announce('There is no session yet. Make one in the app.', {}, ws); return null }
     const msgId = id || `m-${randomUUID().slice(0, 8)}`
     const m = store.append({ from: 'you', id: msgId, text, session: name, unprompted: false,
       ...(images.length ? { images: images.map(p => `/upload/${name}/${p.split('/').pop()}`) } : {}) })
@@ -447,14 +506,15 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // phone is starting (round 3: the grace was counted from the hub's start only).
     if (!connected) announce(now() - (madeAt.get(name) ?? -Infinity) < NEW_SESSION_GRACE_MS ? `${name} is starting; it gets this in a moment.`
       : now() - startedAt < startGraceMs ? `Reconnecting to ${name}; it gets this in a moment.`
-      : `${name} isn't running; it gets this when it's back.`, { kind: 'queued', session: name })
+      : `${name} isn't running; it gets this when it's back.`, { kind: 'queued', session: name }, ws)
     else {
       // Held behind a prompt (round 3): his words wait for its buttons.
-      if (frontOf(name)) announce(`${name} needs your OK first; it gets this after.`, { kind: 'queued', session: name })
+      if (frontOf(name)) announce(`${name} needs your OK first; it gets this after.`, { kind: 'queued', session: name }, ws)
       // In a call he talked over Claude to say this: "Queued for demo." would only get in the way.
-      else if (busy && !call) announce(`Queued for ${name}.`, { kind: 'queued', session: name })
-      // Mid-turn in a call: he talked over Claude. Catch up first, then wait for his words in the transcript.
-      if (call && busy) { if (follows.has(name)) readFollowed(name); hushed.set(name, { ...hushed.get(name), waitFor: msgId }) }
+      else if (busy && !call) announce(`Queued for ${name}.`, { kind: 'queued', session: name }, ws)
+      // Mid-turn in a call: he talked over Claude. Catch up first, then wait for his words in the transcript. Only the
+      // followed (active) session: another's transcript is not read, so nothing would ever end the wait (round 4).
+      if (call && busy && name === registry.active) { if (follows.has(name)) readFollowed(name); hushed.set(name, { ...hushed.get(name), waitFor: msgId }) }
       // Not behind a prompt: a new turn would clear the prompt and send his words into it (review, 2026-12-11).
       if (!frontOf(name)) setState(name, 'thinking')
       if (call && name === registry.active) follow(name)
@@ -477,7 +537,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     return true
   }
 
-  function runCommand(c) {
+  /** `ws`: the phone that said it; "Call started/ended" is for that phone only (round 4). */
+  function runCommand(c, ws = null) {
     if (c.cmd === 'switch') return switchTo(c.session)
     if (c.cmd === 'jump') {
       if (!lastAnswered) { announce('No other session has answered.'); return false }
@@ -489,7 +550,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     }
     if (c.cmd === 'conversation') {
       // The phone does the listening; the hub only says it and tells the phone.
-      announce(c.on ? 'Call started.' : 'Call ended.', { kind: 'conversation', on: c.on })
+      announce(c.on ? 'Call started.' : 'Call ended.', { kind: 'conversation', on: c.on }, ws)
       return true
     }
     if (c.cmd === 'list') {
@@ -528,10 +589,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // In a call its words may have been heard already as Claude wrote them: shown, not said again (`said`).
     // Matched as Claude wrote them: the transcript holds the words before they were shaped for the ear (src/ear.mjs).
     const written = (typeof args?.speak === 'string' && args.speak.trim()) || firstSentences(r.text)
-    const said = alreadySpoken(name, { text: written })
+    const heard = alreadySpoken(name, { text: written })
+    const said = heard || quiet(name)
     // said now (not before): the row that will hold these words must not say them again
     spokenBy.get(name)?.add({ id: replyId })
-    if (!said) spokenBy.get(name)?.addSaid(written, r.text)
+    if (!heard) spokenBy.get(name)?.addSaid(written, r.text)
     const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}) })
     recordAnswer(name, m)
     toChat(name, { id: replyId || `r-${m.seq}`, role: 'claude', text: m.text, ts: m.ts })
@@ -552,10 +614,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       log(`→ claude ${name}: the turn's end, already spoken`)
       return { spoken: true }
     }
+    // He talked over Claude: the old turn's last words are shown, marked said, not spoken over him (round 4).
+    const hush = from === 'claude' && name && quiet(name)
     // Spoken now: the final row, landing after this, must not be spoken again as Claude's writing.
     if (from === 'claude' && name) spokenBy.get(name)?.addSaid(t || s)
     const m = store.append({ ...normalizeReply({ speak: s, text: t }), from: from === 'claude' ? 'claude' : 'notice', session: name,
-      ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}) })
+      ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}), ...(hush ? { said: true } : {}) })
     if (m.from === 'claude') recordAnswer(name, m, { endsTurn: true })
     else toPhones(asWire(m))
     // The Stop hook's answer under its row's id (matched by words if the row turns out another); a script's, a note.
@@ -583,7 +647,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       // Idle on the phone while Claude Code works (a missed turn start): thinking, after two looks (item 1, test drive).
       if (busyButIdle(name)) {
         if (!busySeen.has(name)) busySeen.set(name, now())
-        else if (now() - busySeen.get(name) >= BUSY_MS) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking') }
+        else if (now() - busySeen.get(name) >= BUSY_MS) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking', { found: true }) }
         continue
       }
       busySeen.delete(name)
@@ -611,7 +675,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           case 'hello':
             // After a hub restart the hub shows idle; Claude Code's own word says whether a turn is on (round 3), so a
             // call that rode out the restart doesn't take "ready" for the turn's end. The watchdog ends it later.
-            if (registry.active && busyButIdle(registry.active)) { log(`${registry.active}: Claude Code is busy; a turn is on`); setState(registry.active, 'thinking') }
+            if (registry.active && busyButIdle(registry.active)) { log(`${registry.active}: Claude Code is busy; a turn is on`); setState(registry.active, 'thinking', { found: true }) }
             // A phone that knew another log (the file was lost and numbering started again) gets the whole new log.
             send(ws, { type: 'log', id: store.logId })
             for (const m of store.since(f.log && f.log !== store.logId ? 0 : f.since)) send(ws, asWire(m))
@@ -623,8 +687,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           // acked by id whatever it was (words, a command, typed), so the phone stops tracking it (review 1); words the
           // hub could not take are not acked: an error naming the id, and the phone keeps them (round 2, 2026-12-11)
           case 'say':
-            try { say(f.text, f.id, [], { typed: f.typed === true, session: f.session ?? null, call: inCall.has(ws) }) }
-            catch (e) { log(`say ${f.id ?? ''} failed: ${e.message}`); send(ws, { type: 'error', error: `Not taken: ${e.message}`, ...(f.id ? { id: f.id } : {}) }); break }
+            try { say(f.text, f.id, [], { typed: f.typed === true, session: f.session ?? null, call: inCall.has(ws), ws }) }
+            catch (e) {
+              log(`say ${f.id ?? ''} failed: ${e.message}`)
+              send(ws, { type: 'error', error: e.final ? e.message : `Not taken: ${e.message}`, ...(f.id ? { id: f.id } : {}), ...(e.final ? { final: true } : {}) })
+              break
+            }
             if (f.id) send(ws, { type: 'ack', id: f.id })
             break
           case 'barge': barge(f.session || registry.active, f.on); break
@@ -733,8 +801,22 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         }
       }
     })
-    // Whatever waited, or was sent and never confirmed, goes (again) now: in order, with receipts the first only (the
-    // rest follow each receipt); the bridge ignores an id it already put in.
+    // Back mid-turn (a hub restart, the bridge reconnecting): Claude Code says busy, so the phone shows it (item 1).
+    if (busyButIdle(name)) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking', { found: true }) }
+    publishSessions()
+    // Words kept for it (a hub restart, the bridge away) and no prompt on record: the pane is looked at first, so a
+    // dialog open in it holds them, never takes them as keys (round 4, 2026-12-11; DECISIONS 56).
+    if (control.pane && outbox.has(name) && !frontOf(name)) {
+      looking.add(name)
+      lookAtPane(name).catch(() => {}).finally(() => { looking.delete(name); if (bridges.get(name) === ws) sendKept(ws, name, withReceipts) })
+    } else sendKept(ws, name, withReceipts)
+  }
+
+  /**
+   * Whatever waited, or was sent and never confirmed, goes (again) now: in order, with receipts the first only (the
+   * rest follow each receipt); the bridge ignores an id it already put in.
+   */
+  function sendKept(ws, name, withReceipts) {
     const waiting = outbox.of(name)
     if (withReceipts) { for (const d of waiting) outbox.update(name, d.id, { tries: 0, sent: 0 }); pump(name) }   // its own tries
     // An older bridge: sent is delivered, so a turn starts. With receipts, "thinking" waits for a new receipt. Behind
@@ -743,9 +825,6 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       for (const d of waiting) send(ws, { type: 'deliver', ...payload(d) })
       outbox.clear(name); if (waiting.length) setState(name, 'thinking')
     }
-    // Back mid-turn (a hub restart, the bridge reconnecting): Claude Code says busy, so the phone shows it (item 1).
-    if (busyButIdle(name)) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking') }
-    publishSessions()
   }
 
   return {
