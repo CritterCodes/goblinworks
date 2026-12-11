@@ -43,11 +43,14 @@ test ([test/storage.test.mjs](test/storage.test.mjs)). Adapters are welcome.
 
 | Route | What | Who |
 |---|---|---|
-| `GET /projects/<p>/questions` | Open and parked questions, each with its answers | owner, filer, runner |
+| `GET /projects` | The projects the token is for, each with `board`: whether the hub reads questions for it (added with a folder) | owner, filer, runner |
+| `GET /projects/<p>/questions` | Open and parked questions, each with its answers (each answer says `yours`: the caller's to take back) | owner, filer, runner |
 | `GET /projects/<p>/questions/Q<n>` | One question | owner, filer, runner |
 | `POST /projects/<p>/questions/Q<n>/answers` | `{ stance, words, via }`: `stance` is one of answer, agree, disagree, talk or note; `via` is voice, phone or `mcp:<app>` | owner |
 | `GET /projects/<p>/answers?unrecorded=1` | Answers waiting to be written into the docs, with the prompt for the records session | owner, runner |
 | `POST /projects/<p>/answers/<id>/take-back` | Takes an answer back, before it is recorded | whoever gave it |
+
+The phone app's **Questions** tab uses these routes with the paired key (voice/android/README.md).
 
 ## Tests
 

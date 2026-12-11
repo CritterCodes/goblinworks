@@ -16,6 +16,7 @@ play/pause button works the same way: the glasses are just the phone's headset.
 | The backup: every 15 minutes, if the connection is down, fetch Claude's messages and notify | `CatchUpWorker.kt` |
 | Server address and token checks (plain `ws://` only to Tailscale/private addresses) | `core/Pairing.kt` |
 | Wire protocol | `core/Protocol.kt` (server side: `../server/src/protocol.mjs`) |
+| The Questions tab: the questions board's data, rules and HTTP calls | `core/Board.kt`, `core/BoardClient.kt` (server side: `../../devteam/src/api.mjs`) |
 
 **The battery fix.** The earlier app (Glasses Claude v3) kept its media session "playing" a silent loop all day, so the
 glasses streamed audio nonstop and never slept. This app plays ~150 ms of silence once to own the button, then sits
@@ -24,6 +25,19 @@ mic link only after a tap, and takes the button back quietly after another app's
 
 With no glasses (or headphones) connected, a message from Claude waits on the phone as a notification instead of
 playing out loud (Setup → "Speak on the phone…" changes that).
+
+## The Questions tab
+
+With the dev team piece on the hub (`devteam/`), the **Questions** tab shows each project's questions board: the open
+questions from the project's register (number, title, the question briefly; parked ones below), and a tap opens one in
+full. To answer, pick a stance (Answer, Agree, Disagree, Let's talk, Note), then type or tap **Say it** (the phone's own
+voice input) — your own words. **Read it back** shows exactly what will be kept; nothing is saved until you tap **Save**
+on "Save this answer?". Your answers that wait to be recorded show **Take back**; recorded ones (written into the docs
+by a records session) are marked; an answer taken back after it was written in is flagged at the top. The hub out of
+reach, its store not serving (503) and a refused key (401) are said plainly, with Try again or Settings.
+
+A project shows here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
+uses the pairing key (the owner's), and the hub's `GET /projects` (added for this page).
 
 ## Build
 

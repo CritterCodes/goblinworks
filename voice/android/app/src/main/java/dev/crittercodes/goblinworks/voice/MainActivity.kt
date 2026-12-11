@@ -65,6 +65,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.Call
 import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.outlined.Image
@@ -91,6 +92,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.ViewSidebar
+import androidx.compose.material.icons.outlined.QuestionAnswer
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
@@ -142,6 +145,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.crittercodes.goblinworks.voice.core.Board
+import dev.crittercodes.goblinworks.voice.core.BoardClient
 import dev.crittercodes.goblinworks.voice.core.Pairing
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
@@ -156,10 +161,11 @@ import java.time.Instant
  */
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 class MainActivity : ComponentActivity() {
-    /** The bottom bar: the conversation and the overviews; the dev team's pages join here later (DECISIONS 17). */
+    /** The bottom bar: the conversation and the overviews; the dev team's pages join here (DECISIONS 17): Questions (S1d). */
     private enum class Tab(val label: String, val icon: ImageVector) {
         CHAT("Chat", Icons.Outlined.ChatBubbleOutline),
         DASHBOARD("Dashboard", Icons.Outlined.GridView),
+        QUESTIONS("Questions", Icons.Outlined.QuestionAnswer),
         WAITING("Waiting", Icons.Outlined.Info),
     }
 
@@ -168,6 +174,8 @@ class MainActivity : ComponentActivity() {
         data class NewSession(val dir: String) : Page
         data object NewProject : Page
         data object Settings : Page
+        /** One question on the board: its detail, its answers, and answering it. */
+        data class Question(val project: String, val id: String) : Page
     }
 
     private lateinit var settings: Settings
@@ -269,8 +277,10 @@ class MainActivity : ComponentActivity() {
                             is Page.Main -> when (pg.tab) {
                                 Tab.DASHBOARD -> DashboardPage()
                                 Tab.CHAT -> ChatPage()
+                                Tab.QUESTIONS -> QuestionsPage()
                                 Tab.WAITING -> WaitingPage()
                             }
+                            is Page.Question -> QuestionPage(pg.project, pg.id)
                             is Page.NewSession -> NewSessionPage(pg.dir)
                             Page.NewProject -> ProjectsPage()
                             Page.Settings -> SettingsPage()
@@ -283,6 +293,8 @@ class MainActivity : ComponentActivity() {
         }
         if (sidebarOpen.value) Sidebar()
         Dialogs()
+        // The Questions tab's dot: the board read once the hub is reached (and again on each visit to the page).
+        LaunchedEffect(AppState.connected.value) { if (AppState.connected.value && AppState.boardView.value == null && !AppState.boardLoading.value) loadBoard() }
     }
 
     /** S1: 56 dp, the panel icon, the title (14 sp medium, 80 %) and a muted subtitle; nothing else. */
@@ -394,7 +406,7 @@ class MainActivity : ComponentActivity() {
             contentAlignment = Alignment.Center) { Icon(icon, description, Modifier.size(20.dp).graphicsLayer(scaleX = if (flip) -1f else 1f), tint = tint) }
     }
 
-    /** S11: five tabs, 20 dp icon + 10 sp label, the active one in the foreground colour, a top border. */
+    /** S11: the tabs, 20 dp icon + 10 sp label, the active one in the foreground colour, a top border. */
     @Composable
     private fun TabBar() {
         val p = LocalPalette.current
@@ -403,7 +415,8 @@ class MainActivity : ComponentActivity() {
         Row(Modifier.fillMaxWidth().background(p.background.copy(alpha = 0.95f))) {
             for (t in Tab.entries) {
                 val on = t == current
-                val badge = t == Tab.WAITING && AppState.sessions.any { hasNews(it.name) }
+                val badge = (t == Tab.WAITING && AppState.sessions.any { hasNews(it.name) }) ||
+                    (t == Tab.QUESTIONS && (AppState.boardView.value?.waiting ?: 0) > 0)
                 Column(Modifier.weight(1f).clickable { goTab(t) }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box {
                         Icon(t.icon, null, Modifier.size(22.dp), tint = if (on) p.accentInk else p.mutedForeground)
@@ -1115,6 +1128,273 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    // ================================================================ the questions board (S1d, DECISIONS 46)
+
+    private fun boardClient() = settings.server?.let { BoardClient(it) }
+
+    /** Reads the hub's projects, picks one, then its board; [only]: just this project's board (the project list kept). */
+    private fun loadBoard(only: String? = null) {
+        val c = boardClient() ?: run { AppState.boardProblem.value = BoardClient.Problem(BoardClient.Kind.KEY_REFUSED, "Not paired with a hub yet: pair in Settings."); return }
+        AppState.boardLoading.value = true
+        lifecycleScope.launch {
+            val io = kotlinx.coroutines.Dispatchers.IO
+            val name = only ?: when (val r = kotlinx.coroutines.withContext(io) { c.projects() }) {
+                is BoardClient.Reply.Failed -> { AppState.boardProblem.value = r.problem; AppState.boardLoading.value = false; return@launch }
+                is BoardClient.Reply.Ok -> {
+                    AppState.boardProjects.clear(); AppState.boardProjects.addAll(r.value)
+                    Board.pick(r.value, AppState.boardProject.value, activeSession()?.dir)
+                }
+            }
+            AppState.boardProject.value = name
+            if (name == null) { AppState.boardView.value = null; AppState.boardProblem.value = null; AppState.boardLoading.value = false; return@launch }
+            when (val b = kotlinx.coroutines.withContext(io) { c.board(name) }) {
+                is BoardClient.Reply.Failed -> AppState.boardProblem.value = b.problem
+                is BoardClient.Reply.Ok -> if (AppState.boardProject.value == name) { AppState.boardView.value = b.value; AppState.boardProblem.value = null }
+            }
+            AppState.boardLoading.value = false
+        }
+    }
+
+    /**
+     * The Questions tab: per project, the open questions on its board (number, title, the question briefly) and
+     * whether the owner's answer to each waits to be recorded or is recorded; parked ones under them; answers taken back
+     * but written into the docs anyway, flagged at the top. A tap opens the question.
+     */
+    @Composable
+    private fun ColumnScope.QuestionsPage() {
+        val p = LocalPalette.current
+        LaunchedEffect(Unit) { loadBoard() }
+        val view = AppState.boardView.value
+        val project = AppState.boardProject.value
+        val problem = AppState.boardProblem.value
+        val loading = AppState.boardLoading.value
+        val boards = AppState.boardProjects.filter { it.board }
+        Header("Questions",
+            when {
+                project == null -> if (loading) "Loading…" else "No board yet"
+                view == null -> project
+                else -> "$project · ${view.open.size} open" + if (view.waiting > 0) " · ${view.waiting} waiting for you" else ""
+            },
+            actions = { RoundAction(Icons.Outlined.Refresh, "Read the board again", if (loading) p.mutedForeground else p.foreground) { if (!loading) loadBoard() } })
+        if (boards.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (b in boards) {
+                val on = b.name == project
+                Text(b.name, style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground,
+                    modifier = Modifier.clip(CircleShape).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, CircleShape)
+                        .clickable { if (!on) { AppState.boardProject.value = b.name; AppState.boardView.value = null; loadBoard(only = b.name) } }
+                        .padding(horizontal = 14.dp, vertical = 7.dp))
+            }
+        }
+        if (problem != null && view == null) { BoardProblem(problem); return }
+        if (view == null && loading) { Text("Reading the board…", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(20.dp)); return }
+        if (project == null || view == null) {
+            EmptyPage("No questions board yet", "A project keeps one once the hub knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
+            return
+        }
+        PageBody {
+            if (problem != null) item { BoardProblem(problem, inline = true) }
+            if (view.flagged.isNotEmpty()) item {
+                KCard("Taken back, but in the docs", view.flagged.size) {
+                    Text("These were taken back after a records session had already written them in. Take them out of the docs.",
+                        style = MaterialTheme.typography.bodySmall, color = p.amber, modifier = Modifier.padding(horizontal = 4.dp))
+                    for (a in view.flagged) KRow("${a.question} · ${Board.stanceLabel(a.stance)}", "“${Board.brief(a.words, 120)}” · ${ago(a.at)}",
+                        onClick = if (view.questions.any { it.id == a.question }) ({ go(Page.Question(project, a.question)) }) else null)   // a closed one: all there is, is here
+                }
+            }
+            item {
+                KCard("Open", view.open.size) {
+                    if (view.open.isEmpty()) CardEmpty("No open questions")
+                    for (q in view.open) QuestionRow(project, q)
+                }
+            }
+            if (view.parked.isNotEmpty()) item {
+                KCard("Parked", view.parked.size) { for (q in view.parked) QuestionRow(project, q) }
+            }
+            item {
+                Text(listOfNotNull(
+                    "${view.closed} closed",
+                    view.problems.takeIf { it.isNotEmpty() }?.let { "the register has ${it.size} problem${if (it.size == 1) "" else "s"}: ${it.first()}" },
+                ).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+            }
+        }
+    }
+
+    @Composable
+    private fun QuestionRow(project: String, q: Board.Question) {
+        val p = LocalPalette.current
+        val mine = q.answers.filter { it.yours }
+        val where = when {
+            mine.any { !it.recorded } -> "Your answer waits to be recorded"
+            mine.isNotEmpty() -> "Answered · recorded"
+            else -> listOf(q.kind, q.status).filter { it.isNotBlank() }.joinToString(" · ")
+        }
+        KRow("${q.id} · ${Board.plain(q.title)}", listOf(Board.brief(q.body, 120), where).filter { it.isNotBlank() }.joinToString("\n"),
+            trailing = { if (mine.isEmpty() && q.state == "open") Dot(p.accent) else if (mine.any { !it.recorded }) Dot(p.amber) },
+            onClick = { go(Page.Question(project, q.id)) })
+    }
+
+    /** Why the board can't be shown, plainly, with what to do. */
+    @Composable
+    private fun BoardProblem(problem: BoardClient.Problem, inline: Boolean = false) {
+        val p = LocalPalette.current
+        Column(Modifier.padding(horizontal = if (inline) 0.dp else 16.dp, vertical = 8.dp)) {
+            KCard(when (problem.kind) {
+                BoardClient.Kind.UNREACHABLE -> "The hub is out of reach"
+                BoardClient.Kind.KEY_REFUSED -> "The hub refused this phone"
+                BoardClient.Kind.NOT_SERVING -> "The board isn't available"
+                BoardClient.Kind.NO_BOARD -> "No questions board on this hub"
+                else -> "The board couldn't be read"
+            }) {
+                Text(problem.message, style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                if (inline) Text("Showing the board as it was last read.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                if (problem.kind == BoardClient.Kind.KEY_REFUSED) LimeButton("Open Settings") { go(Page.Settings) }
+                else LimeButton(if (AppState.boardLoading.value) "Trying…" else "Try again", enabled = !AppState.boardLoading.value) { loadBoard() }
+            }
+        }
+    }
+
+    /**
+     * One question: all of it, the answers given (the owner's own, while not recorded, with "Take back"; recorded ones
+     * marked; flagged ones said), and his answer — a stance and his own words, typed or said with the phone's voice
+     * input, read back ("Save this answer?") and saved only on his yes.
+     */
+    @Composable
+    private fun ColumnScope.QuestionPage(project: String, id: String) {
+        val p = LocalPalette.current
+        val back = { goTab(Tab.QUESTIONS) }
+        BackHandler { back() }
+        val view = AppState.boardView.value.takeIf { AppState.boardProject.value == project }
+        val q = view?.questions?.firstOrNull { it.id == id }
+        val flagged = view?.flagged?.filter { it.question == id }.orEmpty()
+        Header(id, project, onPanel = null, onBack = back)
+        if (q == null) {
+            EmptyPage("$id is not on the board now", "It may have been closed: its answer is in the project's docs.")
+            return
+        }
+        var stance by remember(project, id) { mutableStateOf("answer") }
+        var words by remember(project, id) { mutableStateOf("") }
+        var problem by remember(project, id) { mutableStateOf<String?>(null) }
+        var confirm by remember(project, id) { mutableStateOf(false) }
+        var saving by remember(project, id) { mutableStateOf(false) }
+        var takeBack by remember(project, id) { mutableStateOf<Board.Answer?>(null) }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val speech = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+            val said = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (r.resultCode == RESULT_OK && !said.isNullOrBlank()) { words = (words.trimEnd() + " " + said.trim()).trim(); problem = null }
+        }
+        PageBody {
+            item {
+                KCard {
+                    Text(Board.plain(q.title), style = MaterialTheme.typography.titleMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    if (q.body.isNotBlank()) Text(markdownLite(q.body, p), style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    Text(listOfNotNull(
+                        if (q.state == "parked") "Parked" else null,
+                        q.kind.takeIf { it.isNotBlank() }?.let { "for: $it" },
+                        q.status.takeIf { it.isNotBlank() },
+                        Board.plain(q.definedIn).takeIf { it.isNotBlank() }?.let { "in $it" },
+                    ).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+            }
+            if (q.answers.isNotEmpty() || flagged.isNotEmpty()) item {
+                KCard("Answers", q.answers.size + flagged.size) {
+                    for (a in q.answers + flagged) AnswerRow(a) { takeBack = a }
+                }
+            }
+            item {
+                KCard("Your answer") {
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp)) {
+                        for ((key, label) in Board.STANCES) {
+                            val on = key == stance
+                            Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground,
+                                modifier = Modifier.clip(CircleShape).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, CircleShape)
+                                    .clickable { stance = key; problem = null }.padding(horizontal = 14.dp, vertical = 7.dp))
+                        }
+                    }
+                    GwField(words, { words = it; problem = null }, Modifier.fillMaxWidth().heightIn(min = 110.dp), singleLine = false,
+                        placeholder = { Text("In your own words") }, shape = RoundedCornerShape(10.dp), textStyle = MaterialTheme.typography.bodyMedium,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+                    OutlinedButton(onClick = {
+                        val ask = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Your answer to ${q.id}")
+                        runCatching { speech.launch(ask) }.onFailure { problem = "This phone has no voice input to open; type it, or use the keyboard's mic." }
+                    }, Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, p.border)) {
+                        Icon(Icons.Outlined.Mic, null, Modifier.size(18.dp), tint = p.foreground); Spacer(Modifier.width(8.dp)); Text("Say it", color = p.foreground)
+                    }
+                    problem?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 6.dp)) }
+                    LimeButton(if (saving) "Saving…" else "Read it back", enabled = !saving && words.isNotBlank()) {
+                        problem = Board.check(stance, words); if (problem == null) confirm = true
+                    }
+                    Text("Nothing is saved until you say yes. A saved answer waits on the hub until a records session writes it into the docs; until then you can take it back.",
+                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+            }
+        }
+        if (confirm) AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Save this answer?") },
+            text = { Text(Board.readBack(q, stance, words)) },
+            confirmButton = { TextButton(onClick = {
+                confirm = false; saving = true
+                val c = boardClient()
+                scope.launch {
+                    val r = c?.let { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { it.answer(project, q.id, stance, words) } }
+                    saving = false
+                    when (r) {
+                        null -> problem = "Not paired with a hub."
+                        is BoardClient.Reply.Failed -> problem = r.problem.message
+                        is BoardClient.Reply.Ok -> { words = ""; stance = "answer"; AppState.error.value = "Saved. It waits to be recorded in the docs."; loadBoard(only = project) }
+                    }
+                }
+            }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Change it") } },
+        )
+        takeBack?.let { a ->
+            AlertDialog(
+                onDismissRequest = { takeBack = null },
+                title = { Text("Take back this answer?") },
+                text = { Text("${Board.stanceLabel(a.stance)}: “${a.words}”\n\nIt is removed before it is written into the docs. You can answer again.") },
+                confirmButton = { TextButton(onClick = {
+                    takeBack = null
+                    val c = boardClient()
+                    scope.launch {
+                        val r = c?.let { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { it.takeBack(project, a.id) } }
+                        when (r) {
+                            null -> problem = "Not paired with a hub."
+                            is BoardClient.Reply.Failed -> AppState.error.value = r.problem.message
+                            is BoardClient.Reply.Ok -> { AppState.error.value = "Taken back."; loadBoard(only = project) }
+                        }
+                    }
+                }) { Text("Take back") } },
+                dismissButton = { TextButton(onClick = { takeBack = null }) { Text("Keep it") } },
+            )
+        }
+    }
+
+    /** An answer: its stance, the words as said, who and when, where it stands; "Take back" while it is his and not recorded. */
+    @Composable
+    private fun AnswerRow(a: Board.Answer, onTakeBack: () -> Unit) {
+        val p = LocalPalette.current
+        Column(Modifier.fillMaxWidth().background(p.card, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(Board.stanceLabel(a.stance), style = MaterialTheme.typography.labelLarge, color = p.foreground)
+                Spacer(Modifier.width(8.dp))
+                val color = when { a.flag != null -> p.amber; a.recorded -> p.green; else -> p.mutedForeground }
+                Dot(color, 7); Spacer(Modifier.width(5.dp))
+                Text(Board.standing(a), style = MaterialTheme.typography.labelMedium, color = color, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text("“${a.words}”", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(top = 4.dp))
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(listOfNotNull(if (a.yours) "You" else a.byName.ifBlank { null }, ago(a.at).ifBlank { null }, a.via?.let { "by $it" }).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.weight(1f))
+                if (a.canTakeBack) TextButton(onClick = onTakeBack) { Text("Take back", color = p.accentInk) }
+            }
+            a.flag?.let { Text(it.replaceFirstChar { c -> c.uppercase() } + ".", style = MaterialTheme.typography.bodySmall, color = p.amber) }
         }
     }
 

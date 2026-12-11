@@ -185,6 +185,8 @@ async function requestsApi() {
       if (!answers.has(p)) answers.set(p, new AnswerStore({ storage, project: p }))
       return { read: () => readBoard(project.dir, { fresh: 2000 }), answers: answers.get(p) }
     },
+    // the app's Questions page (S1d): which projects there are, and which keep a board here (added with a folder)
+    projects: () => files.readProjects(f.projects).map(x => ({ name: x.name, board: !!x.dir })),
     log,
   })
 }

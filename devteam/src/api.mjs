@@ -14,7 +14,11 @@
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
 //
-// The questions board (S1b; the register is read from the project's main, answers kept until recorded in the docs):
+// The projects (S1d, for the app's Questions page): GET /projects — the ones this caller's token is for, each with
+// whether it keeps a questions board here                     owner, filer, runner
+//
+// The questions board (S1b; the register is read from the project's main, answers kept until recorded in the docs;
+// each answer says whether it is `yours`, the caller's to take back):
 //   GET  /questions                   open and parked, each with its answers     owner, filer, runner
 //   GET  /questions/<Q n>             one (a closed one too)                     owner, filer, runner
 //   POST /questions/<Q n>/answers     {stance?, words, via?}                     owner (teammates: not decided — OPEN-QUESTIONS)
@@ -70,7 +74,7 @@ function readBody(req, res) {
  * (it may throw the store's errors); `owner`: { token, name }; `secret`: the hub's secret for session tokens.
  * Returns `handle(req, res, url)`: true when it answered (the path is under /projects/), false to leave it to others.
  */
-export function createRequestsApi({ book, storeFor, boardFor = () => null, owner, secret, now = () => Date.now(), log = () => {} }) {
+export function createRequestsApi({ book, storeFor, boardFor = () => null, projects = () => [], owner, secret, now = () => Date.now(), log = () => {} }) {
   if (!owner?.token || !secret) throw new Error('The request API needs the owner token and the hub secret.')
   const ownerHash = sha(owner.token)
   const seen = new Map() // x-report-id → the answer given
@@ -92,14 +96,15 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     if (token.startsWith('gws_')) {
       const s = checkSessionToken(secret, token)
       if (!s) no(401, 'That token is not one this hub gave.')
+      if (project === null) no(403, 'A build session does not list projects.')
       if (s.project !== project) no(403, 'That session token is for another project.')
       return { role: 'session', name: 'its build session', id: s.id, k: s.k, by: s.by, key: `session:${s.id}:${s.k}` }
     }
     let t
     try { t = book.check(token) } catch (e) { no(503, e.message) }
     if (!t) no(401, 'That token is not one this hub knows, or it was withdrawn.')
-    if (!t.projects.includes('*') && !t.projects.includes(project)) no(403, `The token ${t.name} is not for ${project}.`)
-    return { role: t.role, name: t.name, machine: t.machine, tokenId: t.id, key: `token:${t.id}` }
+    if (project !== null && !t.projects.includes('*') && !t.projects.includes(project)) no(403, `The token ${t.name} is not for ${project}.`)   // null: the project list, filtered by the token's
+    return { role: t.role, name: t.name, machine: t.machine, tokenId: t.id, key: `token:${t.id}`, projects: t.projects }
   }
   const only = (who, roles, what) => { if (!roles.includes(who.role)) no(403, `${what} is not for ${who.role === 'session' ? 'a build session' : `a ${who.role} token`}.`) }
   const refOf = (s) => (/^\d{1,9}$/.test(s) ? Number(s) : /^req_[0-9a-f]{12}$/.test(s) ? s : no(400, 'A request: its number or its id.'))
@@ -220,7 +225,8 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     const step = async (fn) => { try { return await fn() } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e } }
     const view = await step(() => board.read())
     const rec = view.recorded
-    const shown = (x) => ({ id: x.id, question: x.question, stance: x.stance, words: x.words, byName: x.byName, via: x.via, at: x.at, recorded: x.recorded, ...(x.flag ? { flag: x.flag } : {}) })
+    const mine = who.role === 'owner' ? 'owner' : who.key
+    const shown = (x) => ({ id: x.id, question: x.question, stance: x.stance, words: x.words, byName: x.byName, via: x.via, at: x.at, recorded: x.recorded, yours: x.by === mine, ...(x.flag ? { flag: x.flag } : {}) })
     const answersOf = async (question = null) => (await step(() => board.answers.list({ recorded: rec, question }))).filter((x) => !x.takenBackAt).map(shown)
     const find = (id) => view.questions.find((q) => q.id === id) ?? (view.closed.some((q) => q.id === id) ? { ...view.closed.find((q) => q.id === id), state: 'closed' } : null)
     if (route === 'board') {
@@ -245,15 +251,26 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       const list = await step(() => board.answers.list({ recorded: rec, unrecorded }))
       return [200, { answers: list.map(shown), ...(unrecorded ? { prompt: list.length ? recordsPrompt({ project, board: view, answers: list }) : null } : {}) }]
     }
-    const back = await step(() => board.answers.takeBack(b, who.role === 'owner' ? 'owner' : who.key, rec))
+    const back = await step(() => board.answers.takeBack(b, mine, rec))
     return [200, { answer: shown({ ...back, recorded: false }) }]
   }
 
+  // the projects this caller may see: a session token sees none (it works on one request)
+  function projectList(req) {
+    const who = caller(req, null)
+    if (tooMany(`r:${who.key}`, READS)) no(429, 'Too many reads in a minute; wait a little.')
+    let all
+    try { all = projects() } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
+    return [200, { projects: all.filter((p) => p && validProject(p.name) && (who.role === 'owner' || who.projects.includes('*') || who.projects.includes(p.name))).map((p) => ({ name: p.name, board: !!p.board })) }]
+  }
+
   return async function handle(req, res, url) {
+    const list = /^\/projects\/?$/.test(url.pathname)
     const m = /^\/projects\/([^/]+)((?:\/[^/]+)+)\/?$/.exec(url.pathname)
-    if (!m) return false
+    if (!m && !list) return false
     const send = (status, obj) => { if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) } }
     try {
+      if (list) { if (req.method !== 'GET') no(405, 'GET.'); const [status, body] = projectList(req); send(status, body); return true }
       if (!validProject(m[1])) no(404, 'No such project.')
       if (req.method !== 'GET' && req.method !== 'POST') no(405, 'GET or POST.')
       const [status, body] = await route(req, res, url, m[1], m[2].split('/').slice(1).map((x) => { try { return decodeURIComponent(x) } catch { no(400, 'A bad address.') } }))

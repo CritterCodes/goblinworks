@@ -1,0 +1,72 @@
+package dev.crittercodes.goblinworks.voice.core
+
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/**
+ * The questions board over HTTP (S1d): the hub's /projects and /projects/<p>/questions|answers routes, with the
+ * paired key as the owner's Bearer token. Blocking: call it off the main thread. Every failure comes back as a
+ * [Problem] said plainly for the owner — the hub down, its store not serving (503), the key refused (401) — never thrown.
+ */
+class BoardClient(private val server: ServerSettings, private val http: OkHttpClient = DEFAULT) {
+    sealed interface Reply<out T> {
+        data class Ok<T>(val value: T) : Reply<T>
+        data class Failed(val problem: Problem) : Reply<Nothing>
+    }
+
+    enum class Kind { UNREACHABLE, KEY_REFUSED, NOT_SERVING, NO_BOARD, REFUSED, HUB_FAILED }
+    data class Problem(val kind: Kind, val message: String)
+
+    fun projects(): Reply<List<Board.Project>> = call(url("projects"), null, projectsList = true) { Board.parseProjects(it) }
+    fun board(project: String): Reply<Board.View> = call(url("projects", project, "questions"), null) { Board.parseView(it) }
+    fun question(project: String, id: String): Reply<Board.Question> = call(url("projects", project, "questions", id), null) { Board.parseOneQuestion(it) }
+    fun answer(project: String, id: String, stance: String, words: String): Reply<Board.Answer> =
+        call(url("projects", project, "questions", id, "answers"), Board.answerBody(stance, words)) { Board.parseOneAnswer(it) }
+    fun takeBack(project: String, answerId: String): Reply<Board.Answer> =
+        call(url("projects", project, "answers", answerId, "take-back"), "{}") { Board.parseOneAnswer(it) }
+
+    private fun url(vararg parts: String): HttpUrl? {
+        val base = server.httpBase.toHttpUrlOrNull() ?: return null
+        return base.newBuilder().apply { for (p in parts) addPathSegment(p) }.build()
+    }
+
+    private fun <T> call(url: HttpUrl?, post: String?, projectsList: Boolean = false, parse: (String) -> T?): Reply<T> {
+        url ?: return Reply.Failed(Problem(Kind.UNREACHABLE, "The hub's address is not a valid one: pair again (Settings, Server)."))
+        val req = Request.Builder().url(url).header("Authorization", server.authHeader)
+            .apply { if (post != null) post(post.toRequestBody(JSON)) }.build()
+        return try {
+            http.newCall(req).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                if (res.isSuccessful) parse(text)?.let { Reply.Ok(it) }
+                    ?: Reply.Failed(Problem(Kind.HUB_FAILED, "The hub's answer could not be read. Is the hub up to date?"))
+                else Reply.Failed(problem(res.code, text, projectsList))
+            }
+        } catch (e: IOException) {
+            Reply.Failed(Problem(Kind.UNREACHABLE, "Can't reach the hub (${e.message ?: "no connection"}). Check the phone is online and on the hub's network, then try again."))
+        }
+    }
+
+    companion object {
+        private val JSON = "application/json".toMediaType()
+        private val DEFAULT = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+
+        /** A refusal from the hub, said plainly. `projectsList`: a 404 there means the hub has no board at all. */
+        fun problem(code: Int, body: String, projectsList: Boolean = false): Problem {
+            val said = try { JSONObject(body).optString("error").trim().ifEmpty { null } } catch (_: Exception) { null }
+            return when {
+                code == 401 -> Problem(Kind.KEY_REFUSED, "The hub refused this phone's key. Pair again (Settings, Server) with the hub's current key.")
+                code == 503 -> Problem(Kind.NOT_SERVING, "The hub can't serve the board right now" + (said?.let { ": $it" } ?: ".") + " Try again in a minute.")
+                code == 404 && projectsList -> Problem(Kind.NO_BOARD, "This hub has no questions board: the dev team piece is not installed there, or the hub has not been restarted since it was updated.")
+                code >= 500 -> Problem(Kind.HUB_FAILED, said ?: "The hub failed (HTTP $code).")
+                else -> Problem(Kind.REFUSED, said ?: "The hub said no (HTTP $code).")
+            }
+        }
+    }
+}
