@@ -10,8 +10,45 @@ object SaveGuard {
     /** What was sent for one question, and the ids of the answers to it on the board just before. */
     data class Sent(val stance: String, val words: String, val before: Set<String>)
 
-    /** A save under way (outcome null) or judged. `told`: its outcome was already said while he was elsewhere. */
-    data class Pending(val stance: String, val words: String, val before: Set<String>, val outcome: Outcome?, val told: Boolean = false)
+    /**
+     * A save under way (outcome null) or judged. `told`: its outcome was already said while he was elsewhere. `orphan`: it
+     * was under way when the process died (brought back from saved state): nothing runs for it, so it is judged on return.
+     */
+    data class Pending(val stance: String, val words: String, val before: Set<String>, val outcome: Outcome?, val told: Boolean = false, val orphan: Boolean = false)
+
+    /** The reply a save brought back after the process died is judged as: lost (it may have landed). */
+    val restoredReply: BoardClient.Reply<Board.Answer> =
+        BoardClient.Reply.Failed(BoardClient.Problem(BoardClient.Kind.MAYBE_SAVED, "The app was closed while saving."))
+
+    /** The saves, for the activity's saved state (they outlive the process: his words, the ids before, the outcome). */
+    fun encode(saves: Map<String, Pending>): String {
+        val all = org.json.JSONObject()
+        for ((k, s) in saves) all.put(k, org.json.JSONObject().put("stance", s.stance).put("words", s.words)
+            .put("before", org.json.JSONArray(s.before.toList())).put("told", s.told)
+            .apply {
+                when (val o = s.outcome) {
+                    is Outcome.Saved -> put("outcome", "saved").put("message", o.message)
+                    is Outcome.NotSaved -> put("outcome", "notSaved").put("message", o.message)
+                    is Outcome.Unsure -> put("outcome", "unsure").put("message", o.message)
+                    null -> {}
+                }
+            })
+        return all.toString()
+    }
+
+    /** The saves brought back; one that was under way comes back an [Pending.orphan]. Anything unreadable: none. */
+    fun decode(raw: String?): Map<String, Pending> {
+        val all = try { org.json.JSONObject(raw ?: return emptyMap()) } catch (_: Exception) { return emptyMap() }
+        return all.keys().asSequence().mapNotNull { k ->
+            val j = all.optJSONObject(k) ?: return@mapNotNull null
+            val before = j.optJSONArray("before")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() }.toSet() } ?: emptySet()
+            val message = j.optString("message")
+            val outcome = when (j.optString("outcome")) {
+                "saved" -> Outcome.Saved(message); "notSaved" -> Outcome.NotSaved(message); "unsure" -> Outcome.Unsure(message); else -> null
+            }
+            k to Pending(j.optString("stance", "answer"), j.optString("words"), before, outcome, j.optBoolean("told"), orphan = outcome == null)
+        }.toMap()
+    }
 
     sealed interface Outcome {
         val message: String
@@ -36,7 +73,8 @@ object SaveGuard {
     const val UNSURE = "It may have been saved — check the list before sending again."
 
     fun next(pending: Pending?, sent: Sent?): Next = when {
-        pending != null -> pending.outcome?.let { Next.Apply(it) } ?: Next.Waiting
+        pending != null -> pending.outcome?.let { Next.Apply(it) }
+            ?: if (pending.orphan) Next.Check(Sent(pending.stance, pending.words, pending.before)) else Next.Waiting
         sent != null -> Next.Check(sent)
         else -> Next.Idle
     }

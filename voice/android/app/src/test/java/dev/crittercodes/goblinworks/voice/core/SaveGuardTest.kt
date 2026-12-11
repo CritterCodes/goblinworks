@@ -38,6 +38,29 @@ class SaveGuardTest {
         assertEquals(SaveGuard.Next.Check(s), SaveGuard.next(null, s))
     }
 
+    // ---- review 4 (2026-12-10) ----
+    @Test fun `review 4 - saves outlive the process - kept and brought back with their words, ids and outcomes`() {
+        val saves = mapOf(
+            "http://h|demo/Q1" to SaveGuard.Pending("answer", "MIT “quoted”\nline", setOf("ans_aaaaaaaaaaaa", "ans_bbbbbbbbbbbb"), SaveGuard.Outcome.Unsure(SaveGuard.UNSURE), told = true),
+            "http://h|demo/Q2" to SaveGuard.Pending("note", "Later", emptySet(), SaveGuard.Outcome.Saved(SaveGuard.SAVED)),
+            "http://h|demo/Q3" to SaveGuard.Pending("talk", "x", emptySet(), SaveGuard.Outcome.NotSaved("Can't reach the hub")),
+        )
+        assertEquals(saves, SaveGuard.decode(SaveGuard.encode(saves)))
+        assertEquals(emptyMap<String, SaveGuard.Pending>(), SaveGuard.decode("not json"))
+        assertEquals(emptyMap<String, SaveGuard.Pending>(), SaveGuard.decode(null))
+    }
+
+    @Test fun `review 4 - after the process died - a save that was on its way is judged on return, never sent again`() {
+        val inFlight = mapOf("k" to SaveGuard.Pending("answer", "MIT", setOf("ans_bbbbbbbbbbbb"), null))
+        val back = SaveGuard.decode(SaveGuard.encode(inFlight))["k"]!!
+        assertTrue(back.orphan)   // nothing is running for it any more
+        assertEquals(SaveGuard.Next.Check(SaveGuard.Sent("answer", "MIT", setOf("ans_bbbbbbbbbbbb"))), SaveGuard.next(back, null))
+        // judged as a lost reply: a board read now, looked at against the ids from before — found, or unsure; never resent
+        val mine = answer.copy(id = "ans_cccccccccccc")
+        assertTrue(SaveGuard.judge(SaveGuard.restoredReply, { board(mine) }, "Q1", "answer", "MIT", back.before) is SaveGuard.Outcome.Saved)
+        assertTrue(SaveGuard.judge(SaveGuard.restoredReply, { board(answer.copy(id = "ans_bbbbbbbbbbbb")) }, "Q1", "answer", "MIT", back.before) is SaveGuard.Outcome.Unsure)
+    }
+
     @Test fun `judging - saved, not saved, or a lost reply looked up on a freshly read board`() {
         assertTrue(SaveGuard.judge(ok, noBoard, "Q1", "answer", "MIT", emptySet()) is SaveGuard.Outcome.Saved)
         assertEquals(SaveGuard.Outcome.NotSaved("Can't reach the hub"), SaveGuard.judge(notSent, noBoard, "Q1", "answer", "MIT", emptySet()))

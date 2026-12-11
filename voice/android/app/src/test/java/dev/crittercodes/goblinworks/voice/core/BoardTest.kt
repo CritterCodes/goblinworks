@@ -121,6 +121,15 @@ class BoardTest {
         assertFalse(Board.offered(emptyList()))
     }
 
+    // ---- review 4 (2026-12-10) ----
+    @Test fun `review 4 - words trimmed as the hub trims them (JS trim, the byte-order mark too), on the read-back and the send`() {
+        val said = "﻿  Yes, MIT  ﻿"
+        assertEquals("Yes, MIT", Board.hubTrim(said))
+        assertEquals("Yes, MIT", JSONObject(Board.answerBody("answer", said)).getString("words"))
+        assertTrue(Board.readBack(Board.parseView(board)!!.questions[0], "answer", said).endsWith("“Yes, MIT”"))
+        assertEquals("Say or type your answer first.", Board.check("answer", "﻿ ﻿"))
+    }
+
     @Test fun `the project shown first - the one picked, else the session's folder, else the first with a board`() {
         val ps = listOf(Board.Project("alpha", false), Board.Project("beta", true), Board.Project("goblinworks", true))
         assertEquals("goblinworks", Board.pick(ps, null, "/home/me/goblinworks"))

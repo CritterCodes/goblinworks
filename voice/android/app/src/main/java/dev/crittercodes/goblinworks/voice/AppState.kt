@@ -43,6 +43,8 @@ object AppState {
     val questionOnScreen = mutableStateOf<String?>(null)
     /** Saves on their way or judged, by "hub|project/Q<n>": they outlive the activity being made again (S1d reviews 2–3). */
     val saves = mutableStateMapOf<String, dev.crittercodes.goblinworks.voice.core.SaveGuard.Pending>()
+    /** Questions ("hub|project/Q<n>") whose last save may have landed and was not found: the next read-back says so. */
+    val unsure = mutableStateListOf<String>()
     /** For work that must outlive the activity (a save): the process's own main-thread scope. */
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 

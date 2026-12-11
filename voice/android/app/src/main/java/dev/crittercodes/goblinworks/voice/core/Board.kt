@@ -84,21 +84,24 @@ object Board {
 
     /** The body of POST /questions/<Q>/answers: how it came is "phone". */
     fun answerBody(stance: String, words: String): String =
-        JSONObject().put("stance", stance).put("words", words.trim()).put("via", "phone").toString()
+        JSONObject().put("stance", stance).put("words", hubTrim(words)).put("via", "phone").toString()
 
     // ---------------------------------------------------------------- the page's rules
+
+    /** Trimmed as the hub trims them (JavaScript's trim: white space and line ends, and the byte-order mark). */
+    fun hubTrim(s: String): String = s.trim { it.isWhitespace() || it == '﻿' }
 
     /** Why these words cannot be saved yet, or null when they can. */
     fun check(stance: String, words: String): String? = when {
         STANCES.none { it.first == stance } -> "Pick a stance."
-        words.isBlank() -> "Say or type your answer first."
-        words.trim().length > MAX_WORDS -> "At most $MAX_WORDS characters: say the rest in a second answer."
+        hubTrim(words).isEmpty() -> "Say or type your answer first."
+        hubTrim(words).length > MAX_WORDS -> "At most $MAX_WORDS characters: say the rest in a second answer."
         else -> null
     }
 
     /** The read-back before saving: the question, the stance and his words exactly as they will be kept. */
     fun readBack(q: Question, stance: String, words: String): String =
-        "${q.id}: ${plain(q.title)}\n\n${stanceLabel(stance)}, in your words:\n“${words.trim()}”"
+        "${q.id}: ${plain(q.title)}\n\n${stanceLabel(stance)}, in your words:\n“${hubTrim(words)}”"
 
     /** Where an answer stands, in a few words. */
     fun standing(a: Answer): String = when {
@@ -127,7 +130,7 @@ object Board {
      * recorded since or not — and not one of the answers that were there before the send ([before], their ids)?
      */
     fun savedAlready(view: View?, question: String, stance: String, words: String, before: Set<String>): Boolean =
-        view?.questions?.firstOrNull { it.id == question }?.answers?.any { it.yours && it.id !in before && it.stance == stance && it.words == words.trim() } == true
+        view?.questions?.firstOrNull { it.id == question }?.answers?.any { it.yours && it.id !in before && it.stance == stance && it.words == hubTrim(words) } == true
 
     /** The ids of the answers to [question] on the board: taken just before a send, so a lost reply is judged against them. */
     fun answerIds(view: View?, question: String): Set<String> =
@@ -135,7 +138,7 @@ object Board {
 
     /** The draft after a save: only the words that were sent are cleared; anything added after them stays. */
     fun afterSave(current: String, sent: String): String =
-        if (current.trimStart().startsWith(sent.trim())) current.trimStart().removePrefix(sent.trim()).trim() else current
+        hubTrim(current).let { c -> if (c.startsWith(hubTrim(sent))) hubTrim(c.removePrefix(hubTrim(sent))) else current }
 
     /** The Questions tab is offered only while the hub keeps a board for some project (the dev team piece is optional). */
     fun offered(projects: List<Project>): Boolean = projects.any { it.board }

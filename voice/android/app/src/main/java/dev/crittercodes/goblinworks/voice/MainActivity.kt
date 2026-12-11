@@ -196,6 +196,10 @@ class MainActivity : ComponentActivity() {
         // a question being answered comes back with its draft when Android makes the activity again
         val qp = savedInstanceState?.getString("questionProject"); val qi = savedInstanceState?.getString("questionId")
         if (qp != null && qi != null) page.value = Page.Question(qp, qi)
+        // saves not yet applied outlive the process too: his words, the ids before, the outcome (one under way comes
+        // back to be judged, never resent); only when this process has none of its own (it is a new one)
+        if (AppState.saves.isEmpty()) AppState.saves.putAll(SaveGuard.decode(savedInstanceState?.getString("saves")))
+        if (AppState.unsure.isEmpty()) savedInstanceState?.getStringArrayList("unsure")?.let { AppState.unsure.addAll(it) }
         handleLink(intent)
         CatchUpWorker.schedule(this)
         // the board read again only while the app is in front: on each return to it, then every 15 minutes
@@ -223,6 +227,8 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         (page.value as? Page.Question)?.let { outState.putString("questionProject", it.project); outState.putString("questionId", it.id) }
+        if (AppState.saves.isNotEmpty()) outState.putString("saves", SaveGuard.encode(AppState.saves.toMap()))
+        if (AppState.unsure.isNotEmpty()) outState.putStringArrayList("unsure", ArrayList(AppState.unsure))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1310,7 +1316,11 @@ class MainActivity : ComponentActivity() {
         val view = AppState.boardView.value.takeIf { AppState.boardProject.value == project }
         val q = view?.questions?.firstOrNull { it.id == id }
         val flagged = view?.flagged?.filter { it.question == id }.orEmpty()
-        Header(id, project, onPanel = null, onBack = back)
+        Header(id, project, onPanel = null, onBack = back, actions = {
+            RoundAction(Icons.Outlined.Refresh, "Read the board again", if (AppState.boardLoading.value) p.mutedForeground else p.foreground) {
+                if (!AppState.boardLoading.value) loadBoard(only = project)
+            }
+        })
         // the draft outlives the activity being made again (rememberSaveable, with the page kept in onSaveInstanceState)
         var stance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("answer") }
         var words by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
@@ -1339,20 +1349,28 @@ class MainActivity : ComponentActivity() {
                 SaveGuard.Next.Idle, SaveGuard.Next.Waiting -> return@LaunchedEffect
                 is SaveGuard.Next.Check -> {
                     // the app was gone mid-save: judge it as a lost reply (the board read now, looked at) — never resent
-                    if (!startSave(key, project, id, n.sent, send = false)) { problem = SaveGuard.UNSURE; sentStance = null; sentWords = null }
+                    if (!startSave(key, project, id, n.sent, send = false)) {
+                        problem = SaveGuard.UNSURE; sentStance = null; sentWords = null; sentBefore = ""; AppState.saves.remove(key)
+                        if (key !in AppState.unsure) AppState.unsure.add(key)
+                        if (words.isBlank()) { words = n.sent.words; stance = n.sent.stance }
+                    }
                     return@LaunchedEffect
                 }
                 is SaveGuard.Next.Apply -> {
                     val sentAs = pending!!
-                    when (val o = n.outcome) {
+                    val o = n.outcome
+                    when (o) {
                         is SaveGuard.Outcome.Saved -> {
                             words = Board.afterSave(words, sentAs.words); problem = null
                             if (!sentAs.told) AppState.error.value = o.message
-                            loadBoard(only = project)
                         }
                         // not saved, or unsure: said, and his words come back if the draft was lost meanwhile
                         else -> { problem = o.message; if (words.isBlank()) { words = sentAs.words; stance = sentAs.stance } }
                     }
+                    // the next read-back says when the last one may have landed
+                    if (o is SaveGuard.Outcome.Unsure) { if (key !in AppState.unsure) AppState.unsure.add(key) } else AppState.unsure.remove(key)
+                    // whatever the outcome, the board as it is now
+                    loadBoard(only = project)
                 }
             }
             sentStance = null; sentWords = null; sentBefore = ""; AppState.saves.remove(key)
@@ -1372,7 +1390,7 @@ class MainActivity : ComponentActivity() {
             if (words.isNotBlank() || saving || problem != null) Column(Modifier.padding(horizontal = 16.dp)) {
                 KCard(if (saving) "Your answer is being saved" else "Your unsent draft") {
                     if (words.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text("${Board.stanceLabel(stance)}: “${words.trim()}”", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                        Text("${Board.stanceLabel(stance)}: “${Board.hubTrim(words)}”", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
                     }
                     if (saving) Text("Saving… its outcome shows here and in the message line.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
                     problem?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 6.dp)) }
@@ -1438,13 +1456,17 @@ class MainActivity : ComponentActivity() {
             onDismissRequest = { confirm = false },
             title = { Text("Save this answer?") },
             // all of his words, however long: the read-back scrolls
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(Board.readBack(q, stance, words)) } },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (key in AppState.unsure) Text("Your last answer may have been saved \u2014 check the list above.", color = p.amber,
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 10.dp))
+                Text(Board.readBack(q, stance, words))
+            } },
             confirmButton = { TextButton(onClick = save@{
                 if (saving || AppState.saves[key] != null) return@save
                 confirm = false
                 // marked sent (with the answers there before it) before it goes; the save and its judging outlive this
                 // activity (AppState.scope), the outcome kept in AppState
-                val sent = SaveGuard.Sent(stance, words.trim(), Board.answerIds(view, id))
+                val sent = SaveGuard.Sent(stance, Board.hubTrim(words), Board.answerIds(view, id))
                 sentStance = sent.stance; sentWords = sent.words; sentBefore = sent.before.joinToString(" ")
                 if (!startSave(key, project, id, sent, send = true)) { sentStance = null; sentWords = null; sentBefore = ""; problem = "Not paired with a hub." }
             }) { Text("Save") } },
@@ -1484,14 +1506,18 @@ class MainActivity : ComponentActivity() {
         val c = boardClient() ?: return false
         AppState.saves[key] = SaveGuard.Pending(sent.stance, sent.words, sent.before, null)
         AppState.scope.launch {
+            var fresh: Board.View? = null
             val o = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val r = if (send) c.answer(project, id, sent.stance, sent.words)
-                        else BoardClient.Reply.Failed(BoardClient.Problem(BoardClient.Kind.MAYBE_SAVED, "The app was closed while saving."))
+                val r = if (send) c.answer(project, id, sent.stance, sent.words) else SaveGuard.restoredReply
                 // a lost reply is judged on the board read now, straight from the hub (never one in memory)
-                SaveGuard.judge(r, { c.board(project) }, id, sent.stance, sent.words, sent.before)
+                val judged = SaveGuard.judge(r, { c.board(project).also { b -> if (b is BoardClient.Reply.Ok) fresh = b.value } }, id, sent.stance, sent.words, sent.before)
+                // whatever the outcome, the board as it is now, for whichever page is showing it
+                if (fresh == null) fresh = (runCatching { c.board(project) }.getOrNull() as? BoardClient.Reply.Ok)?.value
+                judged
             }
+            fresh?.let { if (AppState.boardProject.value == project) AppState.boardView.value = it }
             val elsewhere = AppState.questionOnScreen.value != key
-            if (elsewhere) AppState.error.value = "$id: ${o.message}"
+            if (elsewhere) AppState.error.value = "$project $id: ${o.message}"
             AppState.saves[key] = SaveGuard.Pending(sent.stance, sent.words, sent.before, o, told = elsewhere)
         }
         return true
