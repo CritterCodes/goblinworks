@@ -3,7 +3,7 @@
 // (answering is the owner's until OPEN-QUESTIONS Q5 is answered) and saves under the token's name.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
-import { HubError, seg } from './hub.mjs'
+import { hubTrouble, seg } from './hub.mjs'
 
 export const STANCES = ['answer', 'agree', 'disagree', 'talk', 'note']   // devteam/src/answers.mjs
 
@@ -42,15 +42,15 @@ const requestOut = (r, { full = false } = {}) => ({
 
 /**
  * An McpServer for one caller: `hub` (hub.mjs), `token` (theirs, sent with every call), `via` (how answers and
- * requests came, e.g. mcp:<app>).
+ * requests came, e.g. mcp:<app>), `me` (the sign-in check's answer, GET /projects, when there is one), `log`.
  */
-export function buildServer({ hub, token, via = 'mcp' }) {
+export function buildServer({ hub, token, via = 'mcp', me = null, log = () => {} }) {
   const server = new McpServer({ name: 'goblinworks', version: '0.1.0' }, { instructions: INSTRUCTIONS })
   const call = (method, path, body) => hub.call(token, method, path, body)
   const tool = (name, config, fn) => server.registerTool(name, config, async (args) => {
     try { return ok(await fn(args)) } catch (e) {
-      if (e instanceof HubError) return failed(e.status === 403 ? `Not for this token: ${e.message}` : e.message)
-      throw e
+      const t = hubTrouble(e, { log })
+      return failed(t.status === 403 ? `Not for this token: ${t.message}` : t.message)
     }
   })
 
@@ -70,8 +70,8 @@ export function buildServer({ hub, token, via = 'mcp' }) {
     },
     annotations: { readOnlyHint: true },
   }, async ({ project, include_parked = false }) => {
-    const [me, board] = await Promise.all([call('GET', '/projects'), call('GET', `/projects/${seg(project)}/questions`)])
-    const name = me.you?.name
+    const [who, board] = await Promise.all([me ?? call('GET', '/projects'), call('GET', `/projects/${seg(project)}/questions`)])
+    const name = who.you?.name
     const qs = board.questions.filter((q) => include_parked || q.state === 'open').map((q) => ({
       ...questionOut(q), answers: q.answers.length, answeredByYou: q.answers.some((a) => a.byName === name),
     }))

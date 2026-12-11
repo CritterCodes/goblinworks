@@ -255,10 +255,11 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     return [200, { answer: shown({ ...back, recorded: false }) }]
   }
 
-  // the projects a caller may act on (the MCP's list_projects): names only, and whether each has a board
-  function projectsRoute(req) {
+  // the projects a caller may act on (the MCP's list_projects): names only, and whether each has a board. Awaited
+  // throughout, so a caller check that becomes async (the storage's token book) still answers its refusals here.
+  async function projectsRoute(req) {
     if (req.method !== 'GET') no(405, 'GET.')
-    const who = caller(req, null)
+    const who = await caller(req, null)
     if (tooMany(`r:${who.key}`, READS)) no(429, 'Too many reads in a minute; wait a little.')
     let all
     try { all = listProjects() } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
@@ -272,7 +273,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     if (!m && !list) return false
     const send = (status, obj) => { if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) } }
     try {
-      if (list) { const [status, body] = projectsRoute(req); send(status, body); return true }
+      if (list) { const [status, body] = await projectsRoute(req); send(status, body); return true }
       if (!validProject(m[1])) no(404, 'No such project.')
       if (req.method !== 'GET' && req.method !== 'POST') no(405, 'GET or POST.')
       const [status, body] = await route(req, res, url, m[1], m[2].split('/').slice(1).map((x) => { try { return decodeURIComponent(x) } catch { no(400, 'A bad address.') } }))

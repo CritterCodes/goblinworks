@@ -28,7 +28,8 @@ and it saves your own words, not a summary. These rules are in [src/tools.mjs](s
 **Who may answer:** the hub decides. Today only the owner's token may answer; a teammate's (filer) token can read the
 board and file requests, and is told "not for this token" when it tries to answer. Who else may answer is an open
 question for the owner (Goblinworks' own register, Q5). An answer is saved under the name on the token. It records how it
-came as `mcp:<app>`, from the app's User-Agent.
+came as `mcp:<app>`, from the app's User-Agent. (The app's own name, which it gives when it connects, is not used: this
+server keeps no sessions, so a tool call does not carry it.)
 
 ## Set up
 
@@ -46,8 +47,10 @@ Settings come from the repository's git-ignored `.env` (see [`.env.example`](../
 | `GOBLIN_MCP_HUB` | `http://127.0.0.1:<GOBLIN_VOICE_PORT or 8790>` | The hub's address |
 | `GOBLIN_MCP_HOST` | `127.0.0.1` | Where to listen. Never every address: apps reach it through a proxy or a tunnel (below) |
 | `GOBLIN_MCP_PORT` | `8791` | The port |
-| `GOBLIN_MCP_PUBLIC_URL` | none | The address apps use, for the log now and for OAuth next |
+| `GOBLIN_MCP_PUBLIC_URL` | none | The HTTPS address apps use. Calls must name this server: its host here, or `localhost`, `127.0.0.1` or `[::1]` with its port; anything else is refused (DNS rebinding). OAuth will need it too |
 | `GOBLIN_MCP_ENV` | the repo's `.env` | Another settings file |
+
+From the settings file it reads only its own settings (`GOBLIN_MCP_*`) and `GOBLIN_VOICE_PORT`, never the rest.
 
 To keep it running, use a systemd user service like the runner's
 ([../devteam/systemd/goblinworks-runner.service](../devteam/systemd/goblinworks-runner.service)), with
@@ -67,29 +70,43 @@ mcp.example.com {
 }
 ```
 
-The MCP's address is then `https://mcp.example.com/mcp`. If the proxy is on another machine, put the MCP on an address
+The MCP's address is then `https://mcp.example.com/mcp`; set `GOBLIN_MCP_PUBLIC_URL=https://mcp.example.com`. If the proxy is on another machine, put the MCP on an address
 only that machine can reach (a private network such as Tailscale), and set `GOBLIN_MCP_HOST` to it.
 
 **A free tunnel from this machine.** No server, no open port, no domain:
 
 - Cloudflare quick tunnel, with no account: `cloudflared tunnel --url http://127.0.0.1:8791`. It prints an
-  `https://….trycloudflare.com` address. The address changes each time it starts, so it suits trying things out.
+  `https://….trycloudflare.com` address. The address changes each time it starts, so it suits trying things out; set
+  `GOBLIN_MCP_PUBLIC_URL` to it and restart the MCP each time.
 - Tailscale Funnel, free on Tailscale's personal plan: `tailscale funnel --bg 8791` gives a fixed
-  `https://<machine>.<tailnet>.ts.net` address.
+  `https://<machine>.<tailnet>.ts.net` address; set `GOBLIN_MCP_PUBLIC_URL` to it.
 
-Your token travels in a header on every call. Use HTTPS (both of these do), and never put a token in an address.
+Your token travels in a header on every call. Use HTTPS (both of these do), and never put a token in an address. A
+tunnel's company sees the traffic it carries, headers included: a filer token through a tunnel is fine, **the owner's
+key never** (below).
 
 ## Connect an app or an agent
 
-**Claude Code, or any agent that can send a header:**
+**Claude Code, or any agent that can send a header.** An agent on the MCP's own machine uses the local address, with
+the token from an environment variable rather than typed into the command. With `--scope project` the server goes into
+the project's `.mcp.json`, where Claude Code expands `${…}` when it starts, so the file holds no token:
 
 ```sh
-claude mcp add --transport http goblinworks https://<your address>/mcp --header "Authorization: Bearer <token>"
+claude mcp add --scope project --transport http goblinworks http://127.0.0.1:8791/mcp --header 'Authorization: Bearer ${GOBLIN_MCP_TOKEN}'
 ```
 
-Which token: a teammate or a program uses its own filer token (`node devteam/bin/hub.mjs token issue <name> --filer`).
-Answering needs the owner's token, which today is the hub's own key (`GOBLIN_VOICE_TOKEN`) and opens the whole hub.
-Give it only to agents on your own machines until OAuth (below) gives each app a token of its own.
+and `GOBLIN_MCP_TOKEN` set in that agent's environment. An agent on another machine uses `https://<your address>/mcp`
+the same way.
+
+Which token:
+
+- **A teammate or a program:** its own filer token (`node devteam/bin/hub.mjs token issue <name> --filer`). It reads the
+  boards and files requests; it cannot answer.
+- **Answering needs the owner's token,** which today is the hub's own key (`GOBLIN_VOICE_TOKEN`). That key does far more
+  than answer: it drives the live Claude Code sessions (it can type into them and send them files), says "ship it",
+  withdraws anyone's requests, and reads everything on the hub. Until OAuth (R8, below) gives each app a narrower token
+  of its own, use it only from agents on the hub's own machine at `http://127.0.0.1:8791/mcp`. Never send it through a
+  tunnel, a proxy on another machine or any third party, and never paste it into an app's settings.
 
 **The Claude app (custom connector):** the Claude app's custom connectors sign in with OAuth and cannot send a fixed
 header, so the app needs the next job, OAuth sign-in. Then you add `https://<your address>/mcp` under Settings →
@@ -99,7 +116,7 @@ voice conversations.
 ## Sign-in with OAuth (the next job)
 
 DECISIONS 49 asks for the sign-in the Claude app's custom connectors use, which is OAuth as the MCP's authorization spec
-describes it. This is a design for the job that builds it (READY R7). It is Claude's proposal, not the owner's ruling:
+describes it. This is a design for the job that builds it (READY R8). It is Claude's proposal, not the owner's ruling:
 
 1. **This server says where to sign in.** A 401 carries `WWW-Authenticate: Bearer resource_metadata="<public
    url>/.well-known/oauth-protected-resource"`, and that document names this server as its own authorization server
@@ -112,8 +129,7 @@ describes it. This is a design for the job that builds it (READY R7). It is Clau
    into a web page.
 4. **The tokens are the hub's.** The code is exchanged (`POST /token`) for an access token and a refresh token, both
    issued and kept, hashed, in the hub's token book, as every other token is. Withdrawing one with
-   `hub.mjs token withdraw` ends that app's access at its next call, and the bearer path built in this job checks it
-   the same way.
+   `hub.mjs token withdraw` ends that app's access within a few seconds, as on the bearer path built in R3.
 5. **The owner's app token is narrower than the owner's key:** it may read the board, answer, take back and file, but
    never "ship it", withdraw others' requests or act as a runner. Answering stays the owner's until Q5 is answered. A
    teammate's app token is a filer's.
@@ -133,8 +149,16 @@ PKCE verifier, a reused or expired code, a foreign redirect and a withdrawn toke
 - **Stateless.** Each POST is answered by a server made for that caller and then dropped. There are no sessions to lose
   in a restart, and several copies can run at once. It does not stream; `GET` and `DELETE` are answered 405, as the
   spec allows.
-- **Every call is checked with the hub first** (`GET /projects` with the caller's token). An unknown or withdrawn
-  token is refused 401 before any tool runs. If the hub cannot be reached, the answer is 503, never a sign-in failure.
+- **Every caller is checked with the hub first** (`GET /projects` with the caller's token). An unknown or withdrawn
+  token is refused 401 before any tool runs. A good check is kept for 5 seconds per token, so a tool call costs one
+  hub read, not three; **a withdrawn token stops working within those 5 seconds**. Failed sign-ins are capped at 30 a
+  minute for everyone (429 past it; tokens already signed in carry on).
+- **The hub's own trouble stays on this machine.** When the hub cannot be reached or fails (5xx), the caller gets 503
+  "The hub can't serve just now", and the detail goes to this server's log: the hub's messages can name its files. A
+  hub that does not know `GET /projects` (started before this piece, or without the dev team piece) is said as such.
+  The hub's 429 is passed on as 429 with `Retry-After`.
+- **Host and Origin are checked** before anything else, here and in the SDK (DNS rebinding): a web page cannot use a
+  browser to reach this server under another name.
 
 ## Tests
 
@@ -143,6 +167,7 @@ cd mcp && npm test
 ```
 
 They run the hub's real API in the same process, with memory storage and a throwaway project repository. They cover
-sign-in refused (no token, a bad one, a withdrawn one, one withdrawn mid-conversation), the hub down, the hub's role
-checks passed on (a filer cannot answer, a runner cannot file, a token stays in its projects), and each tool's normal
-use through the SDK's own client.
+sign-in refused (no token, a bad one, a withdrawn one, one withdrawn mid-conversation, one that is not plain text), the
+cap on failed sign-ins, the sign-in cache, the hub down or broken (its detail never reaching the caller), its 429 passed
+on, Host and Origin, the hub's role checks passed on (a filer cannot answer, a runner cannot file, a token stays in its
+projects), and each tool's normal use through the SDK's own client.

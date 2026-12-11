@@ -2,9 +2,10 @@
 // passed on; each tool's happy path, against the hub's real API in this process (memory storage, a project repo).
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
+import { connect as netConnect } from 'node:net'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -15,8 +16,8 @@ import { RequestStore } from '../../devteam/src/store.mjs'
 import { AnswerStore } from '../../devteam/src/answers.mjs'
 import { readBoard } from '../../devteam/src/board.mjs'
 import { openStorage } from '../../devteam/src/storage/index.mjs'
-import { createMcpHandler, viaOf } from '../src/server.mjs'
-import { hubClient } from '../src/hub.mjs'
+import { createMcpHandler, viaOf, unspecified } from '../src/server.mjs'
+import { hubClient, HubError } from '../src/hub.mjs'
 import { INSTRUCTIONS } from '../src/tools.mjs'
 
 const TOP = mkdtempSync(join(tmpdir(), 'gw-mcp-'))
@@ -48,7 +49,7 @@ function repo() {
   return d
 }
 
-let hub, mcp, book, closeAll
+let hub, mcp, book, closeAll, clock = 0   // clock: added to the MCP's time, to pass its sign-in cache
 before(async () => {
   const dir = repo()
   book = new TokenBook({ file: join(TOP, 'state', 'tokens.json') })
@@ -73,7 +74,7 @@ before(async () => {
   const hs = createServer(async (req, res) => { if (!(await api(req, res, new URL(req.url, 'http://x')))) { res.writeHead(404); res.end() } })
   await new Promise((r) => hs.listen(0, '127.0.0.1', r))
   hub = `http://127.0.0.1:${hs.address().port}`
-  const handle = createMcpHandler({ hubUrl: hub })
+  const handle = createMcpHandler({ hubUrl: hub, now: () => Date.now() + clock })
   const ms = createServer((req, res) => { handle(req, res) })
   await new Promise((r) => ms.listen(0, '127.0.0.1', r))
   mcp = `http://127.0.0.1:${ms.address().port}`
@@ -108,6 +109,7 @@ test('sign-in: no token, a malformed one, an unknown one or a withdrawn one is r
   const { token } = book.issue({ name: 'Gone', role: 'filer' })
   assert.equal((await raw(token)).status, 200)
   book.revoke('Gone')
+  clock += 6_000   // past the few seconds a good sign-in is kept
   const r = await raw(token)
   assert.equal(r.status, 401); assert.match(r.headers.get('www-authenticate'), /invalid_token/)
   await assert.rejects(connect(token))
@@ -118,6 +120,7 @@ test('a token withdrawn while an app is connected is refused on its next call', 
   const c = await connect(token)
   assert.equal((await c.call('list_projects')).error, false)
   book.revoke('Brief')
+  clock += 6_000
   await assert.rejects(c.call('list_projects'), /401|Unauthorized|withdrawn/i)
   await c.close().catch(() => {})
 })
@@ -212,4 +215,118 @@ test('via: the app\'s name from its User-Agent, kept to what the hub takes', () 
   assert.equal(viaOf(undefined), 'mcp')
   assert.equal(viaOf('  '), 'mcp')
   assert.equal(viaOf('"><script>'), 'mcp:script')
+})
+
+// ── review 1 ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** An MCP in front of a fake hub: `answer(token, method, path)` gives the hub's answer or throws a HubError. */
+async function fakeMcp(t, answer, opts = {}) {
+  const calls = [], logged = []
+  const fake = { url: 'http://fake', call: async (token, method, path, body) => { calls.push([method, path]); return answer(token, method, path, body) } }
+  let time = 0
+  const handle = createMcpHandler({ hub: fake, log: (m) => logged.push(m), now: () => time, ...opts })
+  const s = createServer((req, res) => { handle(req, res) }); await new Promise((r) => s.listen(0, '127.0.0.1', r))
+  t.after(() => { s.close(); s.closeAllConnections() })
+  const port = s.address().port
+  const send = (token, { headers = {}, body = INIT, method = 'POST' } = {}) => new Promise((resolve, reject) => {
+    const data = JSON.stringify(body)
+    const r = request({ host: '127.0.0.1', port, path: '/mcp', method, headers: { host: `127.0.0.1:${port}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': Buffer.byteLength(data), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers } }, (res) => {
+      let text = ''; res.on('data', (c) => { text += c }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }))
+    })
+    r.on('error', reject); r.end(data)
+  })
+  return { calls, logged, send, port, tick: (ms) => { time += ms } }
+}
+const ME = { you: { name: 'The owner', role: 'owner' }, projects: [{ name: 'demo', board: true }] }
+const TOOL = (name, args) => ({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } })
+
+test('review 1: a hub that cannot serve says nothing of itself to callers (a broken token book); it is logged', async (t) => {
+  const f = await fakeMcp(t, () => { throw new HubError(503, '/home/someone/.local/state/x/tokens.json is broken (Unexpected token)') })
+  const r = await f.send('gw_000000000000_' + 'a'.repeat(32))
+  assert.equal(r.status, 503)
+  assert.doesNotMatch(r.text, /tokens\.json|someone|Unexpected/)
+  assert.match(r.text, /can't serve just now/)
+  assert.match(f.logged.join('\n'), /tokens\.json is broken/)
+
+  // a tool's 5xx too
+  const g = await fakeMcp(t, (tok, m, path) => { if (path === '/projects') return ME; throw new HubError(503, 'git could not read /srv/secret/repo') })
+  const tr = await g.send('tok-1234567890', { body: TOOL('build_status', { project: 'demo' }) })
+  assert.equal(tr.status, 200); assert.doesNotMatch(tr.text, /secret/); assert.match(tr.text, /can't serve just now/)
+  assert.match(g.logged.join('\n'), /\/srv\/secret/)
+
+  // and for real: the hub's book broken on disk
+  const file = join(TOP, 'state', 'tokens.json')
+  const kept = readFileSync(file)
+  writeFileSync(file, '{ not json')
+  try {
+    const rr = await raw('gw_000000000000_' + 'b'.repeat(32))
+    const text = await rr.text()
+    assert.equal(rr.status, 503); assert.doesNotMatch(text, /tokens\.json|state/)
+  } finally { writeFileSync(file, kept) }
+})
+
+test('review 1: the hub\'s 429 is passed on as 429 with Retry-After, at sign-in and in a tool', async (t) => {
+  const f = await fakeMcp(t, () => { throw new HubError(429, 'Too many reads in a minute; wait a little.') })
+  const r = await f.send('tok-1234567890')
+  assert.equal(r.status, 429); assert.ok(Number(r.headers['retry-after']) > 0)
+  const g = await fakeMcp(t, (tok, m, path) => { if (path === '/projects') return ME; throw new HubError(429, 'Too many in a minute; wait a little.') })
+  const tr = await g.send('tok-1234567890', { body: TOOL('build_status', { project: 'demo' }) })
+  assert.match(tr.text, /wait/i); assert.match(tr.text, /"isError":true/)
+})
+
+test('review 1: a good sign-in is kept a few seconds per token, so a tool call costs one check; a withdrawn token stops after them', async (t) => {
+  let live = true
+  const f = await fakeMcp(t, (tok, m, path) => { if (!live) throw new HubError(401, 'withdrawn'); if (path === '/projects') return ME; return { questions: [], closed: 0, problems: [] } })
+  for (let i = 0; i < 3; i++) assert.equal((await f.send('tok-1234567890', { body: TOOL('list_questions', { project: 'demo' }) })).status, 200)
+  assert.equal(f.calls.filter(([, p]) => p === '/projects').length, 1)   // list_questions uses the sign-in's answer
+  live = false
+  assert.equal((await f.send('tok-1234567890')).status, 200)             // within the few seconds
+  f.tick(6_000)
+  assert.equal((await f.send('tok-1234567890')).status, 401)
+})
+
+test('review 1: failed sign-ins are capped per minute, for everyone; a token already signed in carries on', async (t) => {
+  const f = await fakeMcp(t, (tok) => { if (tok !== 'good-token-123') throw new HubError(401, 'unknown'); return ME }, { failCap: 3 })
+  assert.equal((await f.send('good-token-123')).status, 200)
+  for (let i = 0; i < 3; i++) assert.equal((await f.send(`bad-token-${i}xxxx`)).status, 401)
+  const over = await f.send('bad-token-9xxxx')
+  assert.equal(over.status, 429); assert.ok(Number(over.headers['retry-after']) > 0)
+  assert.equal(f.calls.length, 4)                                        // past the cap the hub is not asked
+  assert.equal((await f.send('good-token-123')).status, 200)
+  f.tick(61_000)
+  assert.equal((await f.send('bad-token-10xxx')).status, 401)
+})
+
+test('review 1: Host and Origin are checked (DNS rebinding): this machine\'s names and the public address only', async (t) => {
+  const f = await fakeMcp(t, () => ME, { publicUrl: 'https://mcp.example.com' })
+  assert.equal((await f.send('tok-1234567890', { headers: { host: 'evil.example:' + f.port } })).status, 403)
+  assert.equal((await f.send('tok-1234567890', { headers: { origin: 'http://evil.example' } })).status, 403)
+  assert.equal(f.calls.length, 0)                                        // refused before the hub is asked
+  for (const host of [`localhost:${f.port}`, `127.0.0.1:${f.port}`, 'mcp.example.com', 'MCP.example.com']) assert.equal((await f.send('tok-1234567890', { headers: { host } })).status, 200, host)
+  assert.equal((await f.send('tok-1234567890', { headers: { host: 'mcp.example.com', origin: 'https://mcp.example.com' } })).status, 200)
+})
+
+test('review 1: the token is never in an error body; a token that is not plain text is refused 401, not "unreachable"', async (t) => {
+  const secret = 'gw_000000000000_' + 'z'.repeat(32)
+  const r = await raw(secret); const text = await r.text()
+  assert.equal(r.status, 401); assert.equal(text.includes('zzzz'), false)
+  const f = await fakeMcp(t, () => ME)
+  const odd = await new Promise((resolve) => {
+    const body = JSON.stringify(INIT)
+    const c = netConnect(f.port, '127.0.0.1', () => c.end(Buffer.concat([Buffer.from(`POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${f.port}\r\nContent-Type: application/json\r\nAuthorization: Bearer `), Buffer.from([0x61, 0xff, 0x62]), Buffer.from(`\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`)])))
+    let out = ''; c.on('data', (d) => { out += d }); c.on('end', () => resolve(out))
+  })
+  assert.match(odd, /^HTTP\/1\.1 401/)
+  assert.equal(f.calls.length, 0)
+})
+
+test('review 1: a hub without GET /projects (not restarted, or no dev team piece) is said plainly', async (t) => {
+  const f = await fakeMcp(t, () => { throw new HubError(404, 'No such address.') })
+  const r = await f.send('tok-1234567890')
+  assert.equal(r.status, 503); assert.match(r.text, /restart|dev team/)
+})
+
+test('review 1: an address that means every address is never listened on, however it is spelled', () => {
+  for (const a of ['0.0.0.0', '::', '0:0:0:0:0:0:0:0', '::0', '::ffff:0.0.0.0', '::ffff:0:0', '0000::']) assert.equal(unspecified(a), true, a)
+  for (const a of ['127.0.0.1', '::1', '100.64.0.1', 'fd7a:115c:a1e0::1']) assert.equal(unspecified(a), false, a)
 })

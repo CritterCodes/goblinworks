@@ -259,6 +259,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     means sensible defaults, no paid service needed, and each option said in the docs. Built as (Claude's proposal):
     the MCP serves from the hub, and a setting picks how apps reach it, either through a server one already has (a
     reverse proxy with HTTPS) or through a tunnel from the machine itself (such as Tailscale Funnel, free).
+    Built as (Claude's choice, 2026-12-10, job R3): the MCP runs beside the hub as its own process (`mcp/`), a client of
+    the hub's API, so the hub carries no MCP code or dependencies; both ways of reaching it are in `mcp/README.md`
+    (a reverse proxy; a Cloudflare quick tunnel or Tailscale Funnel).
 51. **MIT licence; the repository goes public on GitHub; documentation for people using it is kept up to date** (2026-12-10;
     closes Q1). The owner, by voice: *"we probably need to make sure we have documentation about how to use the app, a
     proper README, etc., and those need to be kept up to date as we develop. You can also go ahead and take the liberty of
