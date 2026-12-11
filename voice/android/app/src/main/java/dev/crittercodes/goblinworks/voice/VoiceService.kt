@@ -690,7 +690,7 @@ class VoiceService : Service() {
                 f.session?.let { AppState.startedAt[it] = System.currentTimeMillis() }
             }
             is Protocol.Frame.Sessions -> {
-                AppState.sessions.clear(); AppState.sessions.addAll(f.list)
+                AppState.sessions.replaceWith(f.list)
                 // Reading another session's chat (a search result): it stays until he switches there, or it goes.
                 AppState.viewing.value?.let { v -> if (v == f.active || f.list.none { it.name == v }) AppState.viewing.value = null }
                 if (f.active != AppState.active.value && AppState.viewing.value == null) f.active?.let { loadHistory(it) }
@@ -720,25 +720,25 @@ class VoiceService : Service() {
                 // "Go there": after "Switched to demo.", the answer that was waiting there.
                 f.replaySeq?.let { AppState.bySeq[it] }?.let { m -> if (canHear()) say(spoken(m), Cue.ANSWER, m.seq, replay = true) }
             }
-            is Protocol.Frame.Projects -> { AppState.projects.clear(); AppState.projects.addAll(f.list); AppState.projectsLoaded.value = true }
-            is Protocol.Frame.Conversations -> { AppState.conversations.clear(); AppState.conversations.addAll(f.list) }
+            is Protocol.Frame.Projects -> { AppState.projects.replaceWith(f.list); AppState.projectsLoaded.value = true }
+            is Protocol.Frame.Conversations -> { AppState.conversations.replaceWith(f.list) }
             // Changed items are set in place (round 3: the whole list was cleared and filled again each time).
             is Protocol.Frame.ChatItems -> if (f.session == AppState.historyOf.value && !AppState.historyLoading.value)
-                dev.crittercodes.goblinworks.voice.core.Chat.upsertInto(AppState.history, f.items)
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { dev.crittercodes.goblinworks.voice.core.Chat.upsertInto(AppState.history, f.items) }
             // Only the latest query's results: an older one answered late is dropped (round 3).
             is Protocol.Frame.Search -> if (f.q == AppState.searchQuery.value) {
-                AppState.searchResults.clear(); AppState.searchResults.addAll(f.results); AppState.searching.value = false
+                AppState.searchResults.replaceWith(f.results); AppState.searching.value = false
             }
             is Protocol.Frame.History -> if (f.session == shown()) {
                 val held = if (AppState.historyOf.value == f.session) AppState.history.toList() else emptyList()
                 if (f.beforeSeq != null || f.fromSeq != null) {
                     AppState.historyEarlierLoading.value = false
-                    AppState.history.clear(); AppState.history.addAll(dev.crittercodes.goblinworks.voice.core.Chat.withEarlierItems(held, f.items))
+                    AppState.history.replaceWith(dev.crittercodes.goblinworks.voice.core.Chat.withEarlierItems(held, f.items))
                     AppState.historyMore.value = f.more   // older items remain above (a search hit's stretch too)
                 } else {
                     val next = dev.crittercodes.goblinworks.voice.core.Chat.withLatestItems(held, f.items)
                     if (next.size == f.items.size) AppState.historyMore.value = f.more
-                    AppState.history.clear(); AppState.history.addAll(next)
+                    AppState.history.replaceWith(next)
                 }
                 AppState.historyOf.value = f.session; AppState.historyLoading.value = false
                 loadDownTo()

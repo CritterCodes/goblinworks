@@ -183,3 +183,12 @@ use, Claude Swap's auto-switch point. The words are in `core/Usage.kt` (tests: `
 **0.22.5 (2026-12-11): the chat list crash.** The first crash reports (0.22.3) showed `IndexOutOfBoundsException` in the chat
 list: the lazy list asks for item keys outside composition, and it counted the live thread while the keys were a copy made
 before a new message came in. The count, the keys and the rows now come from one copy.
+
+**0.22.6 (2026-12-11): the rest of that kind of crash.** A sweep for the same mistake (a list read twice, at two
+moments, by code that indexes into it): the chat's rows, keys and "read up to here" line are now made together, once
+per composition, as one value (`Chat.Rows`), and the lazy list captures that value, never the live list; the scroll to
+the bottom works its index out when it runs, never `-1` (`Chat.bottomIndex`; `scrollToItem(-1)` throws); the search
+results list takes its own copy's items directly; and every list the hub replaces (sessions, projects, conversations,
+search results, the chat) is cleared and filled in one snapshot (`replaceWith` in `AppState.kt`), and a chat change set
+in one, so the screen never sees it empty or half-filled. The hub's frames were already handled on the main thread
+(`Connection.kt` posts them). Tests: `ChatTest`.

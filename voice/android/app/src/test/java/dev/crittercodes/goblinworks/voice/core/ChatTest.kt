@@ -19,6 +19,31 @@ class ChatTest {
         assertEquals(keys, Chat.keys(items))
     }
 
+    @Test fun `rows keep their own copy - the count, keys and unread line agree even when the list grows after`() {
+        val live = mutableListOf(you("a", "t1", "p-1"), claude("B.", "t2", "u-1"))
+        val rows = Chat.Rows(live.toList(), readUpTo = 0)
+        live.add(claude("C.", "t3", "u-2"))   // a new message arrives after the rows were made
+        assertEquals(2, rows.size)
+        assertEquals(rows.size, rows.keys.size)
+        for (i in 0 until rows.size) rows.keys[i]   // every index the list may ask for has a key
+        assertEquals(-1, rows.unreadAt)
+    }
+
+    @Test fun `the unread line is an index into the rows, or none`() {
+        val items = listOf(you("a", "t1", "p-1").copy(seq = 1), claude("B.", "t2", "u-1").copy(seq = 2), claude("C.", "t3", "u-2").copy(seq = 3))
+        assertEquals(1, Chat.Rows(items, readUpTo = 1).unreadAt)
+        assertEquals(-1, Chat.Rows(items, readUpTo = 3).unreadAt)
+        assertEquals(-1, Chat.Rows(emptyList(), readUpTo = 5).unreadAt)
+        assertEquals(0, Chat.Rows(emptyList(), readUpTo = 0).keys.size)
+    }
+
+    @Test fun `the bottom index is never negative (scrollToItem throws on -1)`() {
+        assertEquals(0, Chat.bottomIndex(0, working = false))
+        assertEquals(0, Chat.bottomIndex(0, working = true))
+        assertEquals(4, Chat.bottomIndex(5, working = false))
+        assertEquals(5, Chat.bottomIndex(5, working = true))
+    }
+
 
     private val zone = ZoneId.of("America/Chicago")
     private val now = Instant.parse("2026-12-11T18:00:00Z")

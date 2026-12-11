@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         // build-apk.sh passes the commit count, so every build from a newer commit is a newer version.
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 2
-        versionName = "0.22.5"
+        versionName = "0.22.6"
         // Bolin is drawn live with Filament (native code): phones are arm64, so only that is shipped.
         ndk { abiFilters += listOf("arm64-v8a") + if (project.hasProperty("emulator")) listOf("x86_64") else listOf() }   // -Pemulator: also x86_64
     }

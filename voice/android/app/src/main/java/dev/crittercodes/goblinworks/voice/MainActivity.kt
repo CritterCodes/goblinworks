@@ -682,11 +682,13 @@ class MainActivity : ComponentActivity() {
                 else if (!moving && touched) { touched = false; follow = !list.canScrollForward; if (follow) unseen = false }
             }
         }
-        val lastIndex = thread.size - 1 + if (s.working) 1 else 0
+        val working = s.working
         // Keyed on the newest item, not the count: older items loaded above ("load earlier") are not new messages.
-        LaunchedEffect(thread.lastOrNull(), s.working) {
-            if (thread.isEmpty()) return@LaunchedEffect
-            if (follow) list.scrollToItem(lastIndex) else unseen = true
+        // The bottom is worked out when it runs, from the list then (never -1: scrollToItem throws on it).
+        LaunchedEffect(thread.lastOrNull(), working) {
+            val current = thread
+            if (current.isEmpty()) return@LaunchedEffect
+            if (follow) list.scrollToItem(dev.crittercodes.goblinworks.voice.core.Chat.bottomIndex(current.size, working)) else unseen = true
         }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val zone = remember { java.time.ZoneId.systemDefault() }
@@ -695,7 +697,6 @@ class MainActivity : ComponentActivity() {
         var today by remember { mutableStateOf(java.time.LocalDate.now(zone)) }
         LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(60_000); today = java.time.LocalDate.now(zone) } }
         val now = remember(today, thread.size) { java.time.Instant.now() }
-        val keys = remember(thread) { dev.crittercodes.goblinworks.voice.core.Chat.keys(thread) }
         // The answer in the open chat counts as seen, so its badge doesn't come back when he leaves.
         val onScreen = resumed.value && page.value == Page.Main(Tab.CHAT)
         LaunchedEffect(s.name, AppState.answers[s.name]?.seq, onScreen) {
@@ -714,7 +715,9 @@ class MainActivity : ComponentActivity() {
             // A list newer than the mark (the session was made again, the hub's list started anew): its numbers restart.
             readMark = if (saved > newest) { service?.markRead(s.name, newest, reset = true); newest } else saved
         }
-        val unreadAt = remember(thread, readMark) { dev.crittercodes.goblinworks.voice.core.Chat.firstUnread(thread, readMark ?: 0) }
+        // One copy of the list for this composition: the rows' count, keys and unread line come from it together (the
+        // 0.22.3 crash: the live list was read for the count and a remembered copy for the keys).
+        val rows = remember(thread, readMark) { dev.crittercodes.goblinworks.voice.core.Chat.Rows(thread, readMark ?: 0) }
         LaunchedEffect(thread.lastOrNull()?.seq, follow, onScreen) {
             if (follow && onScreen && readMark != null) thread.lastOrNull()?.seq?.takeIf { it > 0 }?.let { service?.markRead(s.name, it) }
         }
@@ -736,20 +739,21 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(atTop, AppState.historyMore.value) { if (atTop && AppState.historyMore.value) service?.loadEarlier(s.name) }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                AppState.historyLoading.value && thread.isEmpty() -> Text("Loading the conversation…", style = MaterialTheme.typography.bodyMedium,
+                AppState.historyLoading.value && rows.size == 0 -> Text("Loading the conversation…", style = MaterialTheme.typography.bodyMedium,
                     color = p.mutedForeground, modifier = Modifier.align(Alignment.Center))
-                thread.isEmpty() -> Greeting(s.name)
+                rows.size == 0 -> Greeting(s.name)
                 else -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = CHAT_TOP.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                    // One copy for the count, the keys and the rows: the lazy list asks for keys outside composition,
-                    // and the live thread can grow in between (the 0.22.3 crash: key 60 of a 60-item copy).
-                    val rows = thread
-                    val rowKeys = keys.takeIf { it.size == rows.size } ?: dev.crittercodes.goblinworks.voice.core.Chat.keys(rows)
-                    items(rows.size, key = { rowKeys[it] }) { i ->
-                        val it = rows[i]
+                    // `rows` is a plain value captured here, never the live list: the lazy list asks for keys outside
+                    // composition, and the live list can grow in between (the 0.22.3 crash: key 60 of a 60-item copy).
+                    val shown = rows.items
+                    val rowKeys = rows.keys
+                    val unreadAt = rows.unreadAt
+                    items(shown.size, key = { rowKeys[it] }) { i ->
+                        val it = shown[i]
                         Column(if (it.key != null && it.key == lit) Modifier.background(p.accent.copy(alpha = 0.14f), RoundedCornerShape(12.dp)) else Modifier) {
                             if (i == unreadAt) { UnreadLine(); Spacer(Modifier.height(16.dp)) }
-                            if (dev.crittercodes.goblinworks.voice.core.Chat.startsDay(rows, i, zone))
+                            if (dev.crittercodes.goblinworks.voice.core.Chat.startsDay(shown, i, zone))
                                 dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(it.ts, now, zone)?.let { d -> Note(d); Spacer(Modifier.height(16.dp)) }
                             val time = dev.crittercodes.goblinworks.voice.core.Chat.timeLabel(it.ts, zone, h24 = h24)
                             when (it.role) {
@@ -760,13 +764,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    if (s.working) item { Working(s.activity) }
+                    if (working) item { Working(s.activity) }
                 }
             }
             if (unseen && !follow) Row(
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(CircleShape).background(p.card)
                     .border(1.dp, p.border, CircleShape)
-                    .clickable { follow = true; unseen = false; scope.launch { list.animateScrollToItem(lastIndex.coerceAtLeast(0)) } }
+                    .clickable { follow = true; unseen = false
+                        scope.launch { list.animateScrollToItem(dev.crittercodes.goblinworks.voice.core.Chat.bottomIndex(thread.size, working)) } }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -880,8 +885,7 @@ class MainActivity : ComponentActivity() {
                     results.isEmpty() && AppState.searching.value -> Text("Searching…", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(16.dp))
                     results.isEmpty() -> Text("Nothing found", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(16.dp))
                     else -> LazyColumn {
-                        items(results.size) { i ->
-                            val hit = results[i]
+                        items(results) { hit ->
                             Column(Modifier.fillMaxWidth().clickable { onClose(); service?.jumpTo(hit) }.padding(horizontal = 16.dp, vertical = 10.dp)) {
                                 val who = when (hit.item.role) { "you" -> "You"; "tools" -> "Tools"; "note" -> "Note"; else -> "Claude" }
                                 val day = dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(hit.item.ts, now, zone)

@@ -83,6 +83,19 @@ object Chat {
         }
     }
 
+    /**
+     * What the chat's list draws, worked out once from one copy of the items (2026-12-11, after the 0.22.3 crash): its
+     * count, keys and "read up to here" index always agree, because the lazy list asks for keys outside composition.
+     */
+    class Rows(val items: List<HistoryItem>, readUpTo: Long) {
+        val keys: List<String> = keys(items)
+        val unreadAt: Int = firstUnread(items, readUpTo)
+        val size: Int get() = items.size
+    }
+
+    /** The index of the list's last row ([working]: the "Working…" row below the items); never below 0. */
+    fun bottomIndex(size: Int, working: Boolean): Int = (size - 1 + if (working) 1 else 0).coerceAtLeast(0)
+
     private fun instant(ts: String): Instant? = runCatching { Instant.parse(ts) }.getOrNull()
     private fun day(ts: String, zone: ZoneId): LocalDate? = instant(ts)?.atZone(zone)?.toLocalDate()
 

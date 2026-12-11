@@ -3,6 +3,8 @@ package dev.crittercodes.goblinworks.voice
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import dev.crittercodes.goblinworks.voice.core.Protocol
 
 /** Claude's last answer in a session, for its card and its notification. */
@@ -103,3 +105,9 @@ object AppState {
         if (!a.heard) answers[session] = a.copy(heard = true)
     }
 }
+
+/**
+ * A screen list's contents replaced in one step (2026-12-11): never seen empty or half-filled in between. Main thread only
+ * (the hub's frames are posted there, `Connection.kt`).
+ */
+fun <T> SnapshotStateList<T>.replaceWith(items: List<T>) = Snapshot.withMutableSnapshot { clear(); addAll(items) }
