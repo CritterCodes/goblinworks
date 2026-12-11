@@ -21,9 +21,10 @@ class ChatTest {
 
     @Test fun `rows keep their own copy - the count, keys and unread line agree even when the list grows after`() {
         val live = mutableListOf(you("a", "t1", "p-1"), claude("B.", "t2", "u-1"))
-        val rows = Chat.Rows(live.toList(), readUpTo = 0)
+        val rows = Chat.Rows(live, readUpTo = 0)   // the live list itself: Rows copies it
         live.add(claude("C.", "t3", "u-2"))   // a new message arrives after the rows were made
         assertEquals(2, rows.size)
+        assertEquals(2, rows.items.size)
         assertEquals(rows.size, rows.keys.size)
         for (i in 0 until rows.size) rows.keys[i]   // every index the list may ask for has a key
         assertEquals(-1, rows.unreadAt)

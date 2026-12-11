@@ -87,7 +87,9 @@ object Chat {
      * What the chat's list draws, worked out once from one copy of the items (2026-12-11, after the 0.22.3 crash): its
      * count, keys and "read up to here" index always agree, because the lazy list asks for keys outside composition.
      */
-    class Rows(val items: List<HistoryItem>, readUpTo: Long) {
+    class Rows(items: List<HistoryItem>, readUpTo: Long) {
+        /** Its own copy: given the live list itself, it still never changes under the lazy list. */
+        val items: List<HistoryItem> = items.toList()
         val keys: List<String> = keys(items)
         val unreadAt: Int = firstUnread(items, readUpTo)
         val size: Int get() = items.size
