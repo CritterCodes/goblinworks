@@ -111,6 +111,37 @@ Since 2026-12-11:
   start a turn, so the answer to one is spoken even after an earlier `reply` in the same turn.
 - The Stop hook reads only the end of the transcript (2 MB, doubled until the turn's start is in it), not the whole file.
 
+## Nothing lost, nothing doubled (2026-12-11)
+
+From a critic's list after DECISIONS 55 (what the code does, `src/hub.mjs`, `src/link.mjs`, `src/outbox.mjs`):
+
+- **His words** wait in the hub's outbox (`outbox.json` in the state folder, written atomically) until the session's
+  bridge confirms them (`{type:'delivered', id}`, sent once the channel notification or the tmux typing succeeded).
+  Anything unconfirmed is sent again when the bridge reconnects, and survives a hub restart; the bridge puts an id in
+  only once. A session that is not running, or is mid-turn, is said at once ("demo isn't running; it gets this when
+  it's back", "Queued for demo."). A bridge started before this change (no `x-goblin-receipts` header) is sent to
+  once, as before, until its session restarts.
+- **"Thinking"** ends only at the turn's end (the Stop hook), when the session's bridge goes away, or when Claude
+  Code's own session record says idle for 15 s (a watchdog, every 5 s). A `reply` mid-turn no longer ends it.
+- **Replies** carry a `replyId`, one per `reply` call (Claude Code's tool-use id when it gives one; stored as `src`). While the hub is away, restarting or slow, the bridge
+  keeps the reply and sends it when the hub is back; the hub stores and shows a `replyId` once. Claude is told
+  "kept … do not send it again" instead of "the owner will not hear this". The bridge reconnects within 4 s.
+- **Phones** are pinged every 20 s and one that does not answer is dropped, so "delivered to N phones" is true.
+  Every `say` is acked by id (`{type:'ack', id}`), spoken commands included; an id the hub already handled is never
+  run, stored or delivered again. The app sends again, after a reconnect, what was not acked (up to 10 minutes old),
+  naming the session it was spoken to.
+- **Retries and limits** (review 1, 2026-12-11): unconfirmed words are sent again every 30 s, three sends in all,
+  then dropped with "Couldn't deliver to demo." (and the watchdog can end "thinking"); words waiting more than an
+  hour are dropped with "Dropped N old messages for demo."; removing a session clears its waiting words. For 5 s
+  after a hub start a missing session is "reconnecting", not "not running". A bridge that reconnects and confirms
+  words it had already put in (`again: true`) starts no "thinking".
+- **The hub's event loop**: the project list is read with `fs/promises` and kept 30 s; a session's worktree (git and
+  the harness installer) is made asynchronously; the Remote Control check reads a transcript from its end the first
+  time, back only to its last link event (at most 8 MB).
+- **Hooks**: the activity hook (`bin/activity.mjs`) runs as an async hook, so tool calls never wait on it, and posts
+  only when the activity changes (or every 20 s; forgotten at each turn's end, through a Stop hook). PreCompact shows and says "demo is compacting"; PostCompact clears
+  it. Sessions pick up the new hook settings when their Claude restarts (the launcher writes them at each start).
+
 ## Tests
 
 `npm test` — the token check, config (never listens on every interface), protocol, store, delivery, and an end-to-end

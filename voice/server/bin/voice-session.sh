@@ -95,9 +95,12 @@ run() {
     "$NODE_BIN" "$SERVER_DIR" "$ENV_FILE" "$NAME" "$TMUX_BIN" "$TMUX_SESSION" "$DELIVERY")
   # This session only: Remote Control on at startup (it shows in the Claude app); a turn's start marks it working,
   # its end speaks the answer in the glasses (bin/speak-turn.mjs).
-  # Each tool call and each "needs you" notification tells the hub what it's doing, for Bolin (bin/activity.mjs).
-  printf '{"remoteControlAtStartup":%s,"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"%s %s/bin/turn-start.mjs","timeout":5}]}],"Stop":[{"hooks":[{"type":"command","command":"%s %s/bin/speak-turn.mjs","timeout":10}]}],"PreToolUse":[{"hooks":[{"type":"command","command":"%s %s/bin/activity.mjs","timeout":3}]}],"Notification":[{"hooks":[{"type":"command","command":"%s %s/bin/activity.mjs","timeout":3}]}]}}\n' \
-    "$REMOTE_CONTROL" "$NODE_BIN" "$SERVER_DIR" "$NODE_BIN" "$SERVER_DIR" "$NODE_BIN" "$SERVER_DIR" "$NODE_BIN" "$SERVER_DIR" > "$settings"
+  # Each tool call, each "needs you" notification and each compaction tells the hub what it's doing, for Bolin
+  # (bin/activity.mjs). Async hooks (Claude Code runs them in the background): a tool call never waits on the hub
+  # (item 8, 2026-12-11).
+  local act="{\"hooks\":[{\"type\":\"command\",\"command\":\"$NODE_BIN $SERVER_DIR/bin/activity.mjs\",\"timeout\":3,\"async\":true}]}"
+  printf '{"remoteControlAtStartup":%s,"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"%s %s/bin/turn-start.mjs","timeout":5}]}],"Stop":[{"hooks":[{"type":"command","command":"%s %s/bin/speak-turn.mjs","timeout":10}]},%s],"PreToolUse":[%s],"Notification":[%s],"PreCompact":[%s],"PostCompact":[%s]}}\n' \
+    "$REMOTE_CONTROL" "$NODE_BIN" "$SERVER_DIR" "$NODE_BIN" "$SERVER_DIR" "$act" "$act" "$act" "$act" "$act" > "$settings"
   # A session with its own worktree is told so (hubd.mjs writes the note).
   local note_args=()
   [[ -s "$STATE_DIR/system-note" ]] && note_args=(--append-system-prompt "$(cat "$STATE_DIR/system-note")")

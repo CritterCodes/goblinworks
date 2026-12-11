@@ -306,6 +306,8 @@ class VoiceService : Service() {
             }
             is Protocol.Frame.Announce -> {
                 if (canHear()) say(f.said, Cue.HUB)
+                // "demo isn't running; it gets this when it's back", "Queued for demo.", "demo is compacting.": shown too.
+                if (f.switchedTo == null && f.conversation == null) status(f.said)
                 f.conversation?.let { feed(Input.Conversation(it)) }
                 // "Go there": after "Switched to demo.", the answer that was waiting there.
                 f.replaySeq?.let { AppState.bySeq[it] }?.let { m -> if (canHear()) say(spoken(m), Cue.ANSWER, m.seq) }

@@ -1,0 +1,79 @@
+// A session bridge's link to the hub (src/bridge.mjs uses it). Words for the session come in; each is put into the
+// session once (an id already put in is not put in again: the hub sends again what it has no receipt for) and
+// confirmed with {type:'delivered', id} only when it went in. Replies go out with a replyId made once per `reply`
+// call; one the hub has not confirmed — it was away, restarting or stalled — is kept and sent again, under the same
+// replyId, when the link is back; the hub stores and shows a replyId once (critic items 2, 4 and 10, 2026-12-11).
+import WebSocket from 'ws'
+import { randomUUID } from 'node:crypto'
+import { Backoff } from './backoff.mjs'
+
+const KEEP_IDS = 500          // message ids remembered as put in
+const KEEP_REPLIES = 50       // replies kept while the hub is away
+
+export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = new Backoff(Backoff.LOCAL_HUB), replyTimeoutMs = 5000 }) {
+  let ws = null, calls = 0, stopped = false, timer = null
+  const waiting = new Map()   // call → resolve
+  const unsent = new Map()    // replyId → args, until the hub confirms it
+  const handled = new Map()   // message id → a promise (going in: whether it did) | 'done'
+
+  const open = () => ws?.readyState === 1
+  // again: it had already gone in (the hub sent it again), so no new turn starts from it
+  const ack = (id, again = false) => { if (open()) ws.send(JSON.stringify({ type: 'delivered', id, ...(again ? { again: true } : {}) })) }
+  const sendReply = (call, replyId, args) => ws.send(JSON.stringify({ type: 'reply', call, replyId, args }))
+
+  async function onDeliver({ id, text, files }) {
+    const was = handled.get(id)
+    if (was === 'done') return ack(id, true)
+    if (was) { if (await was) ack(id, true); return }        // the same id while it is still going in: confirm it with the first
+    let done
+    handled.set(id, new Promise(r => { done = r }))
+    let ok = false
+    try { ok = (await deliver({ id, text, files })) !== false } catch (e) { log(`could not deliver ${id}: ${e.message}`) }
+    done(ok)
+    if (!ok) { handled.delete(id); return }
+    handled.set(id, 'done')
+    if (handled.size > KEEP_IDS) handled.delete(handled.keys().next().value)
+    ack(id)
+  }
+
+  function connect() {
+    if (stopped) return
+    ws = new WebSocket(url, { headers: { ...headers, 'x-goblin-receipts': '1' } })
+    ws.on('open', () => {
+      backoff.reset(); log('connected to the hub')
+      for (const [replyId, args] of unsent) sendReply(++calls, replyId, args)   // kept while it was away
+    })
+    ws.on('message', raw => {
+      let j
+      try { j = JSON.parse(String(raw)) } catch { return }
+      if (j.type === 'deliver' && j.id && j.text) onDeliver(j)
+      if (j.type === 'replied') {
+        if (j.replyId) unsent.delete(j.replyId)          // stored (or refused for good): never sent again
+        const w = waiting.get(j.call)
+        if (w) { waiting.delete(j.call); w(j) }
+      }
+    })
+    ws.on('close', () => { ws = null; if (!stopped) timer = setTimeout(connect, backoff.next()) })
+    ws.on('error', () => {})
+  }
+
+  /**
+   * Send a reply (`replyId`: one per tool call, e.g. Claude Code's tool-use id). Resolves with the hub's answer ({seq, phones} or {error}), or {queued: 'down'} (the hub is away;
+   * sent when it is back) or {queued: 'slow'} (no answer in time; sent again after a reconnect unless it arrived).
+   */
+  function reply(args, replyId = randomUUID()) {
+    unsent.set(replyId, args)
+    if (unsent.size > KEEP_REPLIES) unsent.delete(unsent.keys().next().value)
+    if (!open()) return Promise.resolve({ queued: 'down' })
+    return new Promise(resolve => {
+      const call = ++calls
+      waiting.set(call, resolve)
+      sendReply(call, replyId, args)
+      setTimeout(() => { if (waiting.delete(call)) resolve({ queued: 'slow' }) }, replyTimeoutMs)
+    })
+  }
+
+  function stop() { stopped = true; clearTimeout(timer); ws?.terminate() }
+
+  return { connect, reply, stop, get connected() { return open() } }
+}

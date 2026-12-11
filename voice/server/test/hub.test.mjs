@@ -290,7 +290,8 @@ test('typed words reach Claude as they are: "goodbye" or "back" typed in the app
   await p.next(f => f.type === 'message' && f.from === 'claude' && f.replyTo === 't2')
   assert.deepEqual(delivered, ['goodbye', 'switch to goblin'])
   assert.equal(registry.active, 'demo')
-  assert.ok(!p.frames.some(f => f.type === 'announce'), 'no command ran')
+  // "Queued for demo." (hub fixes, item 2) is said, not a command: a reply mid-turn no longer ends "thinking"
+  assert.ok(!p.frames.some(f => f.type === 'announce' && f.kind !== 'queued'), 'no command ran')
   p.close(); await srv.close()
 })
 

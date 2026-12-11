@@ -27,8 +27,9 @@ export function tmuxDelivery({ tmuxBin = 'tmux', target, exec = run, enterDelayM
       await exec(tmuxBin, ['send-keys', '-t', pane, '-l', '--', typedLine(msg)])
       await new Promise(r => setTimeout(r, enterDelayMs))
       await exec(tmuxBin, ['send-keys', '-t', pane, 'Enter'])
-    }).catch(e => log(`could not type into tmux session ${target}: ${e.message}`))
-    return chain
+      return true
+    }).catch(e => { log(`could not type into tmux session ${target}: ${e.message}`); return false })
+    return chain   // whether it went in: the bridge confirms it to the hub only then
   }
 }
 
@@ -36,5 +37,5 @@ export function channelDelivery({ mcp, log = () => {} }) {
   return ({ id, text, files }) => mcp.notification({
     method: 'notifications/claude/channel',
     params: { content: text, meta: { message_id: id, source: 'phone', ts: new Date().toISOString(), ...(files?.length ? { file_path: files[0] } : {}) } },
-  }).catch(e => log(`could not deliver to the session: ${e.message}`))
+  }).then(() => true, e => { log(`could not deliver to the session: ${e.message}`); return false })
 }

@@ -6,11 +6,10 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import WebSocket from 'ws'
 import { loadEnvFile } from './config.mjs'
 import { validateToken } from './auth.mjs'
 import { tmuxDelivery, channelDelivery, DELIVERY_MODES } from './delivery.mjs'
-import { Backoff } from './backoff.mjs'
+import { hubLink } from './link.mjs'
 import { randomUUID } from 'node:crypto'
 
 loadEnvFile()
@@ -50,35 +49,12 @@ const deliver = mode === 'channel'
   ? channelDelivery({ mcp, log })
   : tmuxDelivery({ tmuxBin: process.env.GOBLIN_VOICE_TMUX || 'tmux', target: process.env.GOBLIN_VOICE_TMUX_SESSION || `gv-${name}`, log })
 
-// ---- the link to the hub ----
-let ws = null
-let calls = 0
-const waiting = new Map()
-const backoff = new Backoff({ initialMs: 1000, maxMs: 30000 })
-
-function connect() {
-  ws = new WebSocket(`ws://127.0.0.1:${port}/bridge`, { headers: { authorization: `Bearer ${token}`, 'x-goblin-session': name } })
-  ws.on('open', () => { backoff.reset(); log('connected to the hub') })
-  ws.on('message', raw => {
-    let j
-    try { j = JSON.parse(String(raw)) } catch { return }
-    if (j.type === 'deliver' && j.text) deliver({ id: j.id, text: j.text, files: j.files })
-    if (j.type === 'replied') { waiting.get(j.call)?.(j); waiting.delete(j.call) }
-  })
-  ws.on('close', () => { ws = null; setTimeout(connect, backoff.next()) })
-  ws.on('error', () => {})
-}
-
-/** `replyId` names this one call of the tool, so the hub stores it once however often it is sent. */
-function toHub(args, replyId) {
-  return new Promise(resolve => {
-    if (ws?.readyState !== 1) return resolve({ error: 'the voice hub is not running; the owner will not hear this' })
-    const call = ++calls
-    waiting.set(call, resolve)
-    ws.send(JSON.stringify({ type: 'reply', call, replyId, args }))
-    setTimeout(() => { if (waiting.delete(call)) resolve({ error: 'the voice hub did not answer' }) }, 5000)
-  })
-}
+// ---- the link to the hub (src/link.mjs): receipts for the owner's words, replies kept while the hub is away ----
+const link = hubLink({
+  url: `ws://127.0.0.1:${port}/bridge`,
+  headers: { authorization: `Bearer ${token}`, 'x-goblin-session': name },
+  deliver, log,
+})
 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [{
@@ -99,9 +75,13 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 
 mcp.setRequestHandler(CallToolRequestSchema, async req => {
   if (req.params.name !== 'reply') return { content: [{ type: 'text', text: `unknown tool ${req.params.name}` }], isError: true }
-  // Claude Code gives each tool call its tool-use id; the history finds the same id in the transcript.
+  // Claude Code gives each tool call its tool-use id; the history finds the same id in the transcript. One id per call,
+  // kept when the link sends it again, so the hub stores it once.
   const replyId = String(req.params._meta?.['claudecode/toolUseId'] || '') || `r-${randomUUID()}`
-  const r = await toHub(req.params.arguments ?? {}, replyId)
+  const r = await link.reply(req.params.arguments ?? {}, replyId)
+  // Kept, never lost (item 4): said so, and that sending it again would double it.
+  if (r.queued === 'down') return { content: [{ type: 'text', text: 'kept: the voice hub is restarting or not running; this reply is sent when it is back, and the owner hears it then. Do not send it again.' }] }
+  if (r.queued === 'slow') return { content: [{ type: 'text', text: 'kept: the voice hub was slow to answer; this reply is sent again if it did not arrive. Do not send it again.' }] }
   if (r.error) return { content: [{ type: 'text', text: `reply: ${r.error}` }], isError: true }
   const heard = r.phones > 0 ? `delivered to ${r.phones} phone(s)` : 'no phone connected now; it waits and the phone picks it up when it reconnects'
   return { content: [{ type: 'text', text: `sent (#${r.seq}), ${heard}` }] }
@@ -109,6 +89,6 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
 // Connect to the hub only once Claude Code has finished setting this server up (and a moment more for the channel
 // to be registered): a message delivered before that is dropped. Until then the hub holds the owner's words.
-mcp.oninitialized = () => setTimeout(connect, 3000)
+mcp.oninitialized = () => setTimeout(() => link.connect(), 3000)
 await mcp.connect(new StdioServerTransport())
 log(`ready (delivery: ${mode})`)

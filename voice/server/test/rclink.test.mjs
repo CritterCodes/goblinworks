@@ -174,3 +174,20 @@ test('linkChecker: home again after 40 minutes on the backup account still recon
   record.status = 'idle'; clock += 40 * 60_000; active = 1; await check()
   assert.deepEqual(typed, ['/remote-control']); assert.equal(notices.filter(n => /could not reconnect/.test(n)).length, 0)
 })
+
+// Item 4 (2026-12-11): the first look at a transcript read the whole file, on the hub's event loop; a long session's
+// transcript is tens of megabytes. It is read from its end now, back only as far as the last link event.
+test('LinkWatch reads a transcript from its end the first time, only back to the last link event', () => {
+  const d = mkdtempSync(join(tmpdir(), 'rc-')), f = join(d, 't.jsonl'), w = new LinkWatch()
+  const line = r => JSON.stringify(r) + '\n'
+  const filler = line({ type: 'assistant', message: { content: 'y'.repeat(1_000_000) } })
+  writeFileSync(f, line(up(T('09:00:00'))) + filler.repeat(10) + line(down(T('09:52:00'))) + filler + JSON.stringify(up(T('10:00:00'))).slice(0, 20))
+  assert.equal(w.state(f).state, 'down')
+  assert.ok(w.bytesRead < 3_000_000, `read ${w.bytesRead} bytes`)
+  appendFileSync(f, JSON.stringify(up(T('10:00:00'))).slice(20) + '\n')                            // the unfinished line completes
+  assert.equal(w.state(f).state, 'up')
+  const g = join(d, 'u.jsonl')
+  writeFileSync(g, line(up(T('09:00:00'))) + filler.repeat(3) + line(down(T('09:52:00'))))
+  assert.equal(w.state(g).state, 'down')
+  assert.equal(new LinkWatch().state(join(d, 'missing')).state, 'unknown')
+})

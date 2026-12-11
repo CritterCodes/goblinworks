@@ -27,6 +27,11 @@
 //                  {type:"project", dir, git, branch, changes, commits:[{sha, subject, ts}], github}
 //                  {type:"projectReady", dir, session, github}       a project made or brought in, its session started
 // Every message carries `session` (null for a script's notice). v1 phones ignore what they don't know.
+// Every `say` with an id is answered {type:"ack", id} (words and commands); one whose id the hub already handled is
+// not run, stored or delivered again. The app re-sends what was not acked, with `session` (where it was spoken).
+// Announce kinds (2026-12-11): "switched", "conversation", "queued" (not running, or mid-turn), "compacting".
+// Bridge ↔ hub (/bridge, this machine): {type:"deliver", id, text, files?} → {type:"delivered", id} (header
+// x-goblin-receipts: 1); {type:"reply", call, replyId, args} → {type:"replied", call, replyId, seq, phones | error}.
 
 export const PROTOCOL_VERSION = 1
 export const MAX_TEXT = 4000
@@ -48,7 +53,9 @@ export function parseClientFrame(raw) {
       if (!text) return { error: 'empty text' }
       if (text.length > MAX_TEXT) return { error: 'text too long' }
       const id = typeof j.id === 'string' && /^[\w.:-]{1,64}$/.test(j.id) ? j.id : null
-      return { type: 'say', id, text, ...(j.typed === true ? { typed: true } : {}) }
+      // session: the one it was spoken to (a re-send names it)
+      const session = typeof j.session === 'string' && /^[a-z0-9-]{1,24}$/.test(j.session) ? j.session : null
+      return { type: 'say', id, text, ...(j.typed === true ? { typed: true } : {}), ...(session ? { session } : {}) }
     }
     case 'interrupt':
       return { type: 'interrupt', session: typeof j.session === 'string' && j.session ? j.session : null }
