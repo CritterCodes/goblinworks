@@ -135,6 +135,26 @@ From a critic's list after DECISIONS 55 (what the code does, `src/hub.mjs`, `src
   hour are dropped with "Dropped N old messages for demo."; removing a session clears its waiting words. For 5 s
   after a hub start a missing session is "reconnecting", not "not running". A bridge that reconnects and confirms
   words it had already put in (`again: true`) starts no "thinking".
+- **After an end-to-end test drive** (round 2, 2026-12-11):
+  - **"Thinking" follows Claude Code both ways.** If the hub shows idle but Claude Code's session record says busy
+    (the hub restarted mid-turn, the bridge came back mid-turn), the phone shows thinking. This happens as soon as
+    the bridge connects, or after two watchdog looks 4 s apart. It never happens within 10 s of the hub ending a
+    turn or him stopping one, so Claude Code's record has time to catch up. In a call, Claude is heard again for
+    the rest of that turn. A bridge that drops while Claude Code says busy keeps "thinking"; if the session is gone
+    for good, the watchdog ends it.
+  - **"Couldn't deliver to demo."** ends "thinking" at once when nothing else is behind it: no words waiting, and
+    Claude Code not busy.
+  - **Say ids survive a restart.** The newest 500 handled ids are kept in `said-ids.json` beside `outbox.json`
+    (written atomically). A command re-sent after a hub restart is not run again.
+  - **One bridge per session.** A newer bridge closes the older one with close code 4001 (`replaced`). The link
+    (`src/link.mjs`) treats this as final: it does not reconnect, and it logs why. Before, the two took turns forever.
+  - **Words go in in order.** A bridge with receipts gets only a session's first waiting message. The next one is
+    sent after that one is confirmed or dropped, and only the first is re-sent.
+  - **In a call:** a transcript row counts as spoken by its row id, so the same short words in two rows of one
+    turn ("Done." … "Done.") are both said. Words the Stop hook or a `reply` already said still silence the one
+    row that repeats them. A live block is sent to phones not in the call marked `said`, so they show it without
+    speaking it. If he talks over Claude and the old turn ends before his words reach the transcript, "thinking"
+    stays on (no idle flash) until the new turn ends.
 - **The hub's event loop**: the project list is read with `fs/promises` and kept 30 s; a session's worktree (git and
   the harness installer) is made asynchronously; the Remote Control check reads a transcript from its end the first
   time, back only to its last link event (at most 8 MB).
