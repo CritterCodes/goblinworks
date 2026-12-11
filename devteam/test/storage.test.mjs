@@ -152,16 +152,22 @@ test('review 4: a storage that cannot even open says so as a StorageError', asyn
 })
 
 // The files adapter's lock (fileLock.mjs): its takeover tests, from the request store's file before S1f.
+// Each process holds what it took until every one has answered (its standard input closed), so two "opened" means two
+// holders at once — never one that started late, after the first had let go (a timing the test once assumed, 2026-12-10).
 test('fileLock: two processes taking over a dead holder\'s lock at once: one takes it, the other is refused', async () => {
   const { spawn, spawnSync } = await import('node:child_process')
   const dir = mkdtempSync(join(TOP, 'lock-')), lock = join(dir, '.lock')
   const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)']).pid
   const url = new URL('../src/fileLock.mjs', import.meta.url).href
-  const script = `import { takeLock, releaseLock } from ${JSON.stringify(url)}; try { takeLock(${JSON.stringify(lock)}, ${JSON.stringify(dir)}); console.log('opened'); setTimeout(() => releaseLock(${JSON.stringify(lock)}), 800) } catch (e) { console.log(e.code) }`
+  const script = `import { takeLock, releaseLock, lockHolder } from ${JSON.stringify(url)}; let held = false; try { takeLock(${JSON.stringify(lock)}, ${JSON.stringify(dir)}); held = true; console.log(lockHolder(${JSON.stringify(lock)}) === process.pid ? 'opened' : 'opened-but-not-holder') } catch (e) { console.log(e.code) } process.stdin.resume(); process.stdin.on('end', () => { if (held) releaseLock(${JSON.stringify(lock)}); process.exit(0) })`
   for (let round = 0; round < 25; round++) {
     writeFileSync(lock, String(dead))
-    const kids = Array.from({ length: 6 }, () => spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] }))
-    const outs = await Promise.all(kids.map((k) => new Promise((res) => { let o = ''; k.stdout.on('data', (d) => { o += d }); k.on('close', () => res(o.trim())) })))
+    const kids = Array.from({ length: 6 }, () => spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['pipe', 'pipe', 'inherit'] }))
+    // each one's answer (its first line), while all still hold what they took
+    const outs = await Promise.all(kids.map((k) => new Promise((res) => { let o = ''; k.stdout.on('data', (d) => { o += d; if (o.includes('\n')) res(o.trim()) }); k.on('close', () => res(o.trim())) })))
+    const closed = kids.map((k) => new Promise((res) => (k.exitCode !== null ? res() : k.on('close', res))))
+    for (const k of kids) k.stdin.end()
+    await Promise.all(closed)
     assert.equal(outs.filter((o) => o === 'opened').length, 1, `round ${round}: ${outs.join(',')}`)
     assert.ok(outs.every((o) => o === 'opened' || o === 'locked'), outs.join(','))
   }

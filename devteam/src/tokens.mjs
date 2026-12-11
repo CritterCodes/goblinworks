@@ -24,7 +24,8 @@
 //    ever given out under a reservation that was its own from step 1 to step 3.
 // Withdrawing a token frees its name: `token: null` by compare-and-set, only while it still names that token. A
 // reservation left behind is taken over by the next issue of that name: one whose token was withdrawn or is gone, or one
-// not marked stored and a minute old by the issuing hub's clock (its hub stopped, or is slow, between steps 1 and 3).
+// not marked stored and a minute old by the issuing hub's clock (its hub stopped, or is slow, between steps 1 and 3; an import's: 15
+// minutes, see importTokens).
 // The takeover is a compare-and-set on the version read, and only once it has landed is the old token (if stored)
 // withdrawn: so a hub taken over between its steps has its step 3 refused — it never shows a token that is withdrawn —
 // and if its step 3 landed first, the takeover fails and the name stays its own. A clock far off, or a hub paused over a
@@ -47,6 +48,15 @@ const MACHINE = /^[A-Za-z0-9][\w.-]{0,63}$/
 const PROJECT = /^[a-z0-9][a-z0-9-]{0,47}$/
 const TOKEN_ID = /^[0-9a-f]{12}$/
 const STALE_MS = 60_000
+const IMPORT_HOLD_MINUTES = 15
+/** How long an import's unmarked reservation holds its name (ms): GOBLIN_TOKEN_IMPORT_HOLD_MINUTES, else 15 minutes. */
+export function importHoldFromEnv(env = process.env) {
+  const v = env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES
+  if (v === undefined || v === '') return IMPORT_HOLD_MINUTES * 60_000
+  const m = Number(v)
+  if (!Number.isFinite(m) || m < 1 || m > 7 * 24 * 60) throw new TokenError(`GOBLIN_TOKEN_IMPORT_HOLD_MINUTES: whole minutes from 1 to ${7 * 24 * 60} (not ${JSON.stringify(v)}).`)
+  return Math.round(m) * 60_000
+}
 const sha = (s) => createHash('sha256').update(s).digest()
 const same = (a, b) => a.length === b.length && timingSafeEqual(a, b)
 
@@ -57,11 +67,11 @@ export const validProject = (p) => typeof p === 'string' && PROJECT.test(p)
 // a name's reservation key: its lower-cased letters as hex (a name may hold spaces, which an id may not)
 const nameKey = (name) => `name_${Buffer.from(String(name).toLowerCase(), 'utf8').toString('hex')}`
 const shown = (t) => { const { v, n, hash, held, ...rest } = t; return { ...rest, hash: undefined } }
-/** Whether a name's reservation may be taken (see the header): { free, withdraw: a token id to withdraw first, or null }. */
-async function stale(tokens, r, now) {
+/** Whether a name's reservation may be taken (see the header): { free, withdraw: a token id to withdraw first, or null }. An import's reservation (`imported`) not marked stored holds its name `importHold` ms. */
+async function stale(tokens, r, now, importHold) {
   if (r.token === null || r.token === undefined) return { free: true, withdraw: null }
   const t = await tokens.get(r.token)
-  const old = r.stored !== true && now.getTime() - Date.parse(r.at) > STALE_MS
+  const old = r.stored !== true && now.getTime() - Date.parse(r.at) > (r.imported === true ? importHold : STALE_MS)
   if (!t || t.revokedAt) return { free: !t ? (r.stored === true || old) : true, withdraw: null }
   // an import's copy not yet counted in (held: false) is inert: nothing to withdraw when its reservation is taken over
   return old ? { free: true, withdraw: t.held === false ? null : t.id } : { free: false, withdraw: null }
@@ -82,7 +92,7 @@ const withdrawToken = (tokens, id, at) => mutate(tokens, id, (x) => ({ ...x, rev
  * naming `id` (an import run again) is returned as it is. A free or left-behind reservation is taken over by
  * compare-and-set first, and its old token withdrawn only after. Throws a TokenError when a live token holds the name.
  */
-async function reserveName(tokens, names, name, id, now, { imported = false } = {}) {
+async function reserveName(tokens, names, name, id, now, { imported = false, importHold } = {}) {
   const key = nameKey(name)
   for (let i = 0; i < 20; i++) {
     const at = now().toISOString()
@@ -92,7 +102,8 @@ async function reserveName(tokens, names, name, id, now, { imported = false } = 
       continue // another hub made it meanwhile: look again
     }
     if (r.token === id) return r
-    const st = await stale(tokens, r, now())
+    const st = await stale(tokens, r, now(), importHold ?? importHoldFromEnv())
+    if (!st.free && r.imported === true && r.stored !== true) fail(`There is already a token called ${name}: ${r.token}, an imported old token not yet in force (its import is under way, or was cut off: the next start of the hub finishes it); withdrawing it withdraws the user's old token.`)
     if (!st.free) fail(`There is already a token called ${name}; withdraw it first.`)
     const { v, ...body } = r
     const u = await names.update(key, v, { ...body, token: id, at, stored: false, imported })
@@ -106,8 +117,9 @@ async function reserveName(tokens, names, name, id, now, { imported = false } = 
 export class TokenBook {
   /** `storage`: an open storage (storage/index.mjs), or a function giving one (opened when first needed); `now`: the clock;
    *  `log`: where a clean-up that failed is said (the hub's log: its standard error). */
-  constructor({ storage, now = () => new Date(), log = (m) => process.stderr.write(`[goblinworks tokens] ${m}\n`) }) {
+  constructor({ storage, now = () => new Date(), log = (m) => process.stderr.write(`[goblinworks tokens] ${m}\n`), importHoldMs } = {}) {
     this.open = typeof storage === 'function' ? storage : () => storage
+    this.importHoldMs = importHoldMs // an import's reservation's hold; else from the settings, when first needed
     this.now = now
     this.log = log
   }
@@ -115,7 +127,7 @@ export class TokenBook {
   async #parts() { const s = await this.open(); return { s, tokens: s.collection('tokens'), names: s.collection('token_names') } }
 
   /** Reserves `name` for the token `id` (step 1); throws when a live token holds the name. */
-  #reserve(names, tokens, name, id) { return reserveName(tokens, names, name, id, this.now) }
+  #reserve(names, tokens, name, id) { return reserveName(tokens, names, name, id, this.now, { importHold: this.importHoldMs }) }
 
   /** Frees `name` while its reservation still names the token `id`. */
   async #unreserve(names, name, id) {
@@ -286,14 +298,21 @@ function oldEntryProblem(t) {
  * A copy is never removed and never withdrawn by the import, so token documents' versions only rise and a copy another
  * run counted in meanwhile is never lost. A live token is left out (its copy, if any, stays inert) when another live
  * token holds its name, when another hub took the name over before step 3, when another token has its id, or when the
- * storage has it withdrawn; a run again once the name is free brings it in. Before reporting, each one left out is read
+ * storage has it withdrawn (also when withdrawn mid-import); a run again once the name is free brings it in (so the note
+ * says to withdraw a left-out one by its id if it should not come back).
+ * An import's reservation not yet marked holds its name `importHoldMs` (GOBLIN_TOKEN_IMPORT_HOLD_MINUTES, default 15
+ * minutes), an issue's one minute: an import cut off between its steps blocks the name that long (an issue meanwhile is
+ * refused, naming the inert copy), and the file stays for the next start to finish. What can still happen: a hub whose
+ * clock is ahead by more than the hold, or an issue after a cut-off import's hold ran out, takes the name over; the
+ * old token is then not in force — its user refused — until the owner withdraws the new one and the import runs again.
+ * The import says so (TAKEN, in its result and the note) and `token list` shows the copy "not in force". Before reporting, each one left out is read
  * again: one another run counted in meanwhile came in. When every token is in, the file is renamed `<file>.imported`;
  * otherwise it is left, and a note (`bin/hub.mjs token list`) says which came in, which did not and why — unless another
  * run renamed the file meanwhile (then it brought every one in). Returns { imported } (how many this run brought in:
  * withdrawn ones copied, live ones counted in), { imported, skipped: why }, or null when there is no file. `now`: the clock. A file it cannot
  * read whole and right throws (code broken), never read in part.
  */
-export async function importTokens({ storage, file, now = () => new Date() }) {
+export async function importTokens({ storage, file, now = () => new Date(), importHoldMs }) {
   if (!existsSync(file)) return null
   const read = readState(file)
   const bad = (why) => { throw Object.assign(new Error(`${file} is not a token book this version imports (${why}); look at it`), { code: 'broken' }) }
@@ -336,7 +355,7 @@ export async function importTokens({ storage, file, now = () => new Date() }) {
     if (t.revokedAt) { if (!(await store(t))) left.set(t.id, CLASH); continue }
     if (there?.revokedAt) { left.set(t.id, GONE); continue }
     let held
-    try { held = await reserveName(tokens, names, t.name, t.id, now, { imported: true }) } catch (e) {
+    try { held = await reserveName(tokens, names, t.name, t.id, now, { imported: true, importHold: importHoldMs }) } catch (e) {
       if (!(e instanceof TokenError)) throw e
       left.set(t.id, HELD) // a copy an earlier run left stays inert
       continue
@@ -353,7 +372,7 @@ export async function importTokens({ storage, file, now = () => new Date() }) {
       }
       held = await names.get(held.id)
     }
-    if (!done) { left.set(t.id, TAKEN); continue } // its copy stays inert
+    if (!done) { left.set(t.id, (await tokens.get(t.id))?.revokedAt ? GONE : TAKEN); continue } // its copy stays inert
     // counted in: the copy there and live, then marked held (by compare-and-set; one that fails is in force anyway)
     const d = await tokens.get(t.id)
     if (!d || d.hash !== t.hash || d.revokedAt) { left.set(t.id, GONE); continue }
@@ -374,7 +393,7 @@ export async function importTokens({ storage, file, now = () => new Date() }) {
     const came = v.tokens.filter((t) => !left.has(t.id)).map(named)
     const why = `${v.tokens.filter((t) => left.has(t.id)).map((t) => `${named(t)}: ${left.get(t.id)}`).join('; ')} — not imported; ${came.length ? `${came.join(', ')} came in` : 'none came in'}`
     const advice = [
-      [...left.values()].some((w) => w === HELD || w === TAKEN) && 'for a name another token holds: withdraw that one and run the import again (restart the hub, or run bin/hub.mjs token list), or issue the left-out one again under another name',
+      [...left.values()].some((w) => w === HELD || w === TAKEN) && 'for a name another token holds: withdraw that one and run the import again (restart the hub, or run bin/hub.mjs token list), or issue the left-out one again under another name; withdraw the left-out one by its id if it should not come back (a later start counts its copy in once its name is free)',
       [...left.values()].includes(GONE) && 'one withdrawn in the storage stays withdrawn: issue a new one if it is still needed',
       [...left.values()].includes(CLASH) && 'one whose id another token has: issue a new one',
       'once nothing more is to come in, rename the file to tokens.json.imported',

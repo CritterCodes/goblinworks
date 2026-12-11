@@ -712,7 +712,7 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     let atStep3, release; const reached = new Promise((r) => { atStep3 = r }), go = new Promise((r) => { release = r })
     const imp = importTokens({ storage: hooked(real, { 'token_names.update': async (a, run) => { if (a[2]?.stored === true) { atStep3(); await go } return run() } }), file, now: () => new Date(Date.now() - 120_000) })
     await reached
-    const other = new TokenBook({ storage: real, now: () => new Date(Date.now() + 61_000), log: () => {} })
+    const other = new TokenBook({ storage: real, now: () => new Date(Date.now() + 16 * 60_000), log: () => {} }) // past the import's 15-minute hold
     const x = await other.issue({ name: 'ci', role: 'filer' })
     release()
     assert.match((await imp).skipped, /another hub took its name meanwhile/)
@@ -831,7 +831,7 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     const old = oldToken('0123456789ab')
     const file = fileOf([old.entry])
     const book = new TokenBook({ storage: real, log: () => {} })
-    const ahead = new TokenBook({ storage: real, now: () => new Date(Date.now() + 90_000), log: () => {} })
+    const ahead = new TokenBook({ storage: real, now: () => new Date(Date.now() + 16 * 60_000), log: () => {} }) // past the import's hold
     let atStore, goStore; const reached = new Promise((r) => { atStore = r }), go = new Promise((r) => { goStore = r })
     let Y
     const pA = importTokens({ storage: hooked(real, { 'tokens.insert': async (a, run) => { if (a[0].id === old.entry.id) { atStore(); await go } return run() } }), file })
@@ -882,5 +882,52 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     const held = await plain.issue({ name: 'bot', role: 'filer' })
     await real.collection('tokens').insert({ ...oldToken('bbbbbbbbbbbb', 'bot').entry, n: 9 })
     await assert.rejects(plain.revoke('bot'), (e) => e.message.includes(`${held.entry.id} holds the name`) && /bbbbbbbbbbbb.*(imported|import)/.test(e.message))
+  })
+}
+
+// ---- S1f review 6 (2026-12-10): an import's reservation holds its name longer; plainer words ----
+for (const [kind, openKind] of storageKinds(DIR)) {
+  const fileOf = (tokens) => { const dir = mkdtempSync(join(DIR, 'imp6-')), file = join(dir, 'tokens.json'); writeFileSync(file, JSON.stringify({ version: 1, tokens })); return file }
+  // an import cut off between its steps 2 and 3: the copy stored inert, the reservation the import's, not marked
+  const cutOff = async (real, old) => {
+    const boom = () => { throw Object.assign(new Error('hub killed'), { code: 'down' }) }
+    await assert.rejects(importTokens({ storage: hooked(real, { 'token_names.update': async (a, run) => (a[2]?.stored ? boom() : run()) }), file: fileOf([old.entry]) }))
+  }
+
+  test(`${kind}: review 6 (S1f): an import's reservation holds its name 15 minutes (not one); the refusal says it is an imported old token, by id`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const old = oldToken('0123456789ab')
+    await cutOff(real, old)
+    const ahead = (ms) => new TokenBook({ storage: real, now: () => new Date(Date.now() + ms), log: () => {} })
+    await assert.rejects(ahead(5 * 60_000).issue({ name: 'ci', role: 'filer' }), (e) => /imported old token not yet in force/.test(e.message) && e.message.includes('0123456789ab') && /withdrawing it withdraws the user's old token/.test(e.message))
+    const x = await ahead(16 * 60_000).issue({ name: 'ci', role: 'filer' })
+    assert.ok(await ahead(0).check(x.token))
+    assert.equal((await real.collection('tokens').get(old.entry.id)).revokedAt, null) // inert, left alone
+  })
+
+  test(`${kind}: review 6 (S1f): the import hold is a setting (importHoldMs, or GOBLIN_TOKEN_IMPORT_HOLD_MINUTES)`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const old = oldToken('0123456789ab')
+    await cutOff(real, old)
+    const at = (ms, o = {}) => new TokenBook({ storage: real, now: () => new Date(Date.now() + ms), log: () => {}, ...o })
+    await assert.rejects(at(3 * 60_000, { importHoldMs: 4 * 60_000 }).issue({ name: 'ci', role: 'filer' }), /imported old token/)
+    const before = process.env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES
+    process.env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES = '2'
+    try { assert.ok(await at(3 * 60_000).issue({ name: 'ci', role: 'filer' })) } finally { if (before === undefined) delete process.env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES; else process.env.GOBLIN_TOKEN_IMPORT_HOLD_MINUTES = before }
+    const { readFileSync } = await import('node:fs')
+    assert.match(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'), /GOBLIN_TOKEN_IMPORT_HOLD_MINUTES/)
+  })
+
+  test(`${kind}: review 6 (S1f): a copy withdrawn mid-import is said withdrawn; the note says to withdraw a left-out one by id if it should not come back`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const old = oldToken('0123456789ab'), kim = oldToken('0123456789ac', 'Kim')
+    const book = new TokenBook({ storage: real, log: () => {} })
+    // withdrawn by id after step 2, before step 3: its withdrawal frees the name, so step 3's compare-and-set fails
+    const r = await importTokens({ file: fileOf([old.entry]), storage: hooked(real, { 'token_names.update': async (a, run) => { if (a[2]?.stored === true) await book.revoke(old.entry.id); return run() } }) })
+    assert.match(r.skipped, /0123456789ab\): withdrawn in the storage/)
+    const X = await book.issue({ name: 'Kim', role: 'filer' })
+    await importTokens({ storage: real, file: fileOf([kim.entry]) })
+    assert.match(await book.importNote(), /withdraw the left-out one by its id if it should not come back/)
+    assert.ok(X)
   })
 }
