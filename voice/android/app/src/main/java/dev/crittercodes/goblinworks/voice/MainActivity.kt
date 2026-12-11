@@ -741,11 +741,15 @@ class MainActivity : ComponentActivity() {
                 thread.isEmpty() -> Greeting(s.name)
                 else -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = CHAT_TOP.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                    items(thread.size, key = { keys[it] }) { i ->
-                        val it = thread[i]
+                    // One copy for the count, the keys and the rows: the lazy list asks for keys outside composition,
+                    // and the live thread can grow in between (the 0.22.3 crash: key 60 of a 60-item copy).
+                    val rows = thread
+                    val rowKeys = keys.takeIf { it.size == rows.size } ?: dev.crittercodes.goblinworks.voice.core.Chat.keys(rows)
+                    items(rows.size, key = { rowKeys[it] }) { i ->
+                        val it = rows[i]
                         Column(if (it.key != null && it.key == lit) Modifier.background(p.accent.copy(alpha = 0.14f), RoundedCornerShape(12.dp)) else Modifier) {
                             if (i == unreadAt) { UnreadLine(); Spacer(Modifier.height(16.dp)) }
-                            if (dev.crittercodes.goblinworks.voice.core.Chat.startsDay(thread, i, zone))
+                            if (dev.crittercodes.goblinworks.voice.core.Chat.startsDay(rows, i, zone))
                                 dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(it.ts, now, zone)?.let { d -> Note(d); Spacer(Modifier.height(16.dp)) }
                             val time = dev.crittercodes.goblinworks.voice.core.Chat.timeLabel(it.ts, zone, h24 = h24)
                             when (it.role) {

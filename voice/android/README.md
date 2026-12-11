@@ -179,3 +179,7 @@ phone's midnight (an older hub that cut the day elsewhere shows it as "Thu (hub'
 and badged "in use"; an account's trouble is said plainly (signed out, login running out, no fresh reading); an old
 reading is dimmed with its age in amber; a window past its reset says "reset since this reading"; under the account in
 use, Claude Swap's auto-switch point. The words are in `core/Usage.kt` (tests: `UsageTest`).
+
+**0.22.5 (2026-12-11): the chat list crash.** The first crash reports (0.22.3) showed `IndexOutOfBoundsException` in the chat
+list: the lazy list asks for item keys outside composition, and it counted the live thread while the keys were a copy made
+before a new message came in. The count, the keys and the rows now come from one copy.
