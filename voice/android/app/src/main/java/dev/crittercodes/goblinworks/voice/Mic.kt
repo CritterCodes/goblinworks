@@ -32,7 +32,7 @@ import dev.crittercodes.goblinworks.voice.core.Utterance
  * wait, so the message goes when he has been quiet that long. In a call (`patient`) silence before any word keeps
  * listening, one long window up to the time limit. A timer always closes the link.
  * While the link is open a tap may not reach the app (the glasses switch to call controls).
- * In a call with "Hold the call link" on, the link is opened once for the whole call (CallLink.kt) and left open here.
+ * In a call with "Interrupt by talking" on, the link is opened once for the whole call (CallLink.kt) and left open here.
  *
  * Talking over Claude (2026-12-11, `watch`): in a call over the held link, while Claude speaks, the recognizer listens
  * too, with no chime. A partial result that passes core/EchoGuard.kt (two real words of his own, not Claude's echo)
@@ -58,6 +58,8 @@ class Mic(
     private val onDeaf: () -> Unit = {},
     /** While watching: he is talking over Claude. */
     private val onBargeIn: () -> Unit = {},
+    /** The mic was open and has now closed: communication mode may linger a moment (round 3). */
+    private val onLinkClosed: () -> Unit = {},
 ) {
     companion object {
         const val MAX_OPEN_MS = 30_000L
@@ -417,7 +419,7 @@ class Mic(
             audio.clearCommunicationDevice()
             settledAt = SystemClock.elapsedRealtime() + LINK_SETTLE_MS
         }
-        if (openedAt != 0L) { onOpenMs(SystemClock.elapsedRealtime() - openedAt); openedAt = 0L }
+        if (openedAt != 0L) { onOpenMs(SystemClock.elapsedRealtime() - openedAt); openedAt = 0L; onLinkClosed() }
     }
 
     fun release() { close() }

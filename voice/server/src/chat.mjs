@@ -25,6 +25,8 @@ const MAX_TOOLS = 200
 /** A hub copy not yet seen in the transcript is matched by its words among this many latest items. */
 const RECENT = 30
 const SHORT = 24
+/** A session's list not used for this long leaves memory (round 3, 2026-12-11); its transcript growing brings it back. */
+export const IDLE_MS = 10 * 60_000
 
 const contentOf = row => {
   const c = row?.message?.content
@@ -137,16 +139,18 @@ const sameWords = (a, b) => {
  */
 export class ChatLog {
   constructor({ adapter, transcriptOf = () => null, imageUrl = () => null, onChange = () => {}, log = () => {}, sessions = () => [],
-    backfillBytes = BACKFILL_BYTES, now = () => new Date().toISOString() }) {
-    Object.assign(this, { adapter, transcriptOf, imageUrl, onChange, log, backfillBytes, now, sessions })
-    this.open = new Map()   // session → {items, byId, meta, chain}
+    backfillBytes = BACKFILL_BYTES, now = () => new Date().toISOString(), clock = Date.now, idleMs = IDLE_MS }) {
+    Object.assign(this, { adapter, transcriptOf, imageUrl, onChange, log, backfillBytes, now, sessions, clock, idleMs })
+    this.open = new Map()   // session → {items, byId, meta, chain, used, busy}
+    this.closed = new Map() // session → its meta when its list left memory: where its transcript was read to
   }
 
   /** Runs `fn(s)` after the session's earlier work; the first run loads it. */
   run(session, fn) {
     let s = this.open.get(session)
     if (!s) {
-      s = { items: [], byId: new Map(), meta: {}, chain: null }
+      this.closed.delete(session)
+      s = { items: [], byId: new Map(), meta: {}, chain: null, used: this.clock(), busy: 0 }
       s.chain = this.adapter.load(session).then(({ items = [], meta = {} } = {}) => {
         s.items = [...items].sort((a, b) => a.seq - b.seq)
         for (const it of s.items) { s.byId.set(it.id, it); for (const a of it.aliases || []) s.byId.set(a, it) }
@@ -157,12 +161,25 @@ export class ChatLog {
     }
     // Never work on a list that didn't load (its numbers would start again over the stored ones): forget it, so the
     // next call loads it again, and fail this one.
+    s.busy++
     const p = s.chain.then(() => {
       if (!s.loaded) { if (this.open.get(session) === s) this.open.delete(session); throw new Error(`the chat list of ${session} could not be read`) }
       return fn(s)
-    })
+    }).finally(() => { s.busy-- })
     s.chain = p.catch(e => this.log(`chat ${session}: ${e.message}`))
     return p
+  }
+
+  /**
+   * Lists nobody has used for `idleMs` (no page, no new words, no search) leave memory, between work only and with
+   * nothing left to write; where each transcript was read to is kept, so following it costs a stat until it grows.
+   */
+  dropIdle() {
+    for (const [session, s] of this.open) {
+      if (s.busy || !s.loaded || s.dirty?.size || s.meta.saved !== s.meta.offset || this.clock() - s.used < this.idleMs) continue
+      this.open.delete(session)
+      this.closed.set(session, { ...s.meta })
+    }
   }
 
   /**
@@ -214,6 +231,7 @@ export class ChatLog {
   add(session, item) {
     if (!session || !item?.id) return Promise.resolve(null)
     return this.run(session, async s => {
+      s.used = this.clock()
       await this.readNew(session, s)              // the transcript first: it may hold this already
       const it = this.merge(s, item, 'hub')
       await this.commit(session, s, [it])
@@ -221,10 +239,23 @@ export class ChatLog {
     })
   }
 
-  /** Reads what the session's transcript gained (the first time: its end). */
-  follow(session) { return this.run(session, s => this.readNew(session, s)) }
+  /** Reads what the session's transcript gained (the first time: its end). A list out of memory stays out until it grows. */
+  follow(session) {
+    const m = this.closed.get(session)
+    if (m && !this.open.has(session)) {
+      let file = null
+      try { file = this.transcriptOf(session) } catch {}
+      let size = null
+      try { size = file && existsSync(file) ? statSync(file).size : null } catch {}
+      if (!file || size == null || (file === m.file && size === m.offset)) return Promise.resolve([])
+    }
+    return this.run(session, s => this.readNew(session, s))
+  }
 
-  async followAll(names) { for (const n of names) await this.follow(n).catch(() => {}) }
+  async followAll(names) {
+    for (const n of names) await this.follow(n).catch(() => {})
+    this.dropIdle()
+  }
 
   async readNew(session, s) {
     let file = null
@@ -261,6 +292,7 @@ export class ChatLog {
       m.turn = turn.tools
     }
     if (!changed.some(Boolean) && m.saved === m.offset && !s.dirty?.size) return []
+    if (changed.some(Boolean)) s.used = this.clock()
     // The items first, then where the transcript was read to: a stop (or a failed write) in between reads those rows
     // again next time, and they land on the same items by id.
     const items = await this.commit(session, s, changed)
@@ -275,6 +307,7 @@ export class ChatLog {
    */
   page(session, { before = null, beforeSeq = null, fromSeq = null, limit = 60 } = {}) {
     return this.run(session, async s => {
+      s.used = this.clock()
       await this.readNew(session, s)
       let items = s.items
       if (beforeSeq != null) items = items.filter(i => i.seq < beforeSeq)
@@ -285,21 +318,39 @@ export class ChatLog {
     })
   }
 
-  /** Every item whose words hold all of `q`'s words, newest first: [{session, …item}]. */
+  /**
+   * Every item whose words hold all of `q`'s words, newest first: [{session, …item}]. A list in memory is searched
+   * there; one that left it (or a session the hub no longer runs) is read one item at a time from the store
+   * (`adapter.scan`) and not kept (round 3).
+   */
   async search(q, { session = null, limit = 50 } = {}) {
     const words = norm(q).split(' ').filter(Boolean)
     if (!words.length) return []
     const names = session ? [session] : [...new Set([...this.sessions(), ...(await this.adapter.sessions()), ...this.open.keys()])]
     const hits = []
+    const matches = it => {
+      if (it.role === 'tools' && !it.tools) return false
+      const hay = ` ${norm(it.role === 'tools' ? it.tools.map(t => `${t.name} ${t.detail || ''}`).join(' ') : it.text)} `
+      return words.every(w => hay.includes(w))
+    }
+    const live = new Set(this.sessions())
     for (const name of names) {
-      await this.run(name, async s => {
-        await this.readNew(name, s)
-        for (const it of s.items) {
-          if (it.role === 'tools' && !it.tools) continue
-          const hay = ` ${norm(it.role === 'tools' ? it.tools.map(t => `${t.name} ${t.detail || ''}`).join(' ') : it.text)} `
-          if (words.every(w => hay.includes(w))) hits.push(wire(it, name))
-        }
-      })
+      // In memory, or a session's first sight (its transcript not read yet): through the list as before.
+      if (this.open.has(name) || (live.has(name) && !this.closed.has(name))) {
+        await this.run(name, async s => {
+          await this.readNew(name, s)
+          for (const it of s.items) if (matches(it)) hits.push(wire(it, name))
+        }).catch(() => {})
+        continue
+      }
+      // Out of memory: each item's last version decides (an id seen again replaces its earlier hit, or removes it).
+      const found = new Map()
+      const look = it => { if (it?.id) found.set(it.id, matches(it) ? it : null) }
+      try {
+        if (this.adapter.scan) await this.adapter.scan(name, look)
+        else for (const it of (await this.adapter.load(name)).items || []) look(it)
+      } catch (e) { this.log(`chat ${name}: searching: ${e.message}`) }
+      for (const it of found.values()) if (it) hits.push(wire(it, name))
     }
     hits.sort((a, b) => String(b.ts).localeCompare(String(a.ts)))
     return hits.slice(0, limit)

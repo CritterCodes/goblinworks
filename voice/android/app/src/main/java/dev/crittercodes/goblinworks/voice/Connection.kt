@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import dev.crittercodes.goblinworks.voice.core.Backoff
 import dev.crittercodes.goblinworks.voice.core.Protocol
+import dev.crittercodes.goblinworks.voice.core.Redial
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
 import dev.crittercodes.goblinworks.voice.core.Unechoed
 import okhttp3.OkHttpClient
@@ -28,6 +29,8 @@ class Connection(
     private val onUp: () -> Unit,
     /** Down: why, whether the hub refused this phone's key (no retry then), and when the next try is (ms; null: none). */
     private val onDown: (reason: String, refused: Boolean, retryMs: Long?) -> Unit,
+    /** In a call: the hub is tried every half second, not on the back-off (round 3: a hub restart ended the call). */
+    private val inCall: () -> Boolean = { false },
 ) {
     companion object {
         private const val PING_S = 15L
@@ -157,7 +160,7 @@ class Connection(
         socket = null
         if (stopped) return
         if (refusedNow) { refused = true; main.removeCallbacks(retry); onDown(reason, true, null); return }
-        val delay = backoff.next()
+        val delay = Redial.retryMs(inCall(), backoff)
         onDown(reason, false, delay)
         main.postDelayed(retry, delay)
     }

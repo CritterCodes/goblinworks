@@ -341,6 +341,16 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
       and "enough" interrupt on their own, and said alone only stop Claude (never sent); he can talk while Claude
       works silently between blocks (the recognizer listens the whole live turn in a call, never the level
       detector); no chime or wait before a block that continues a turn, nor over the held call link.
+    - **Simpler settings and words, round 3** (2026-12-11, Claude's choices after a critic's list): one switch,
+      *Interrupt by talking*, which also holds the call link for the call (off: the link opens each turn; the
+      fallbacks cover a lost or deaf link), replacing *Hold the call link*; *Tick for waiting answers* sits beside a
+      Quiet switch in its own card; the battery test shows on a long press of the version line; the quiet pill under
+      the session's name is gone (the moon icon stays); it is called "Call" everywhere (the button, the status, Settings,
+      and the spoken "Call started." / "Call ended."). In a call the screen's mic button cancels only that turn and the
+      phone button ends the call; starting a call leaves quiet; a search result in another session opens its chat for
+      reading ("Viewing demo · Switch"), the voice staying put; while a prompt waits nothing listens over Claude, no
+      ticks play, and his words wait on the hub until the buttons answer it. The "Bolin" name tag stays where
+      DECISIONS 30 put it.
 57. **Keep building the voice piece around the clock** (2026-12-11). The owner, by voice: *"I want to keep working
     tirelessly around the clock, generating new ideas, finding problems, etc. Don't stop for me. Just keep building.
     Run some … agents. Keep looking through those other two repositories [VisionClaude and VisionClaw] to see things

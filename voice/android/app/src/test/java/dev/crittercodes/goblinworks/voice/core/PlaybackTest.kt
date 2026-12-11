@@ -38,7 +38,9 @@ class PlaybackTest {
         m.on(Input.Incoming("one")); m.on(Input.Incoming("two"))
         assertEquals(listOf(Action.StopSpeaking), m.on(Input.StopSpeech))
         assertEquals(State.IDLE, m.state)
-        assertEquals(0, m.waitingToSpeak)
         assertEquals(emptyList<Action>(), m.on(Input.StopSpeech))
+        // nothing was left waiting: his next message is followed by nothing
+        m.on(Input.Tap)
+        assertEquals(listOf(Action.StopListening, Action.Send("hi")), m.on(Input.Heard("hi")))
     }
 }

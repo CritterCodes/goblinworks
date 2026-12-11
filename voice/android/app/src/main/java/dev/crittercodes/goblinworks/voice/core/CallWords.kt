@@ -6,7 +6,7 @@ package dev.crittercodes.goblinworks.voice.core
  * command), normalised the same way: only a short, clear phrase counts.
  */
 object CallWords {
-    private val END = Regex("^(end (the )?conversation|stop (the )?conversation|conversation (mode )?off|thats all|hang up|end call|goodbye|bye)$")
+    private val END = Regex("^(end (the )?(conversation|call)|stop (the )?conversation|conversation (mode )?off|thats all|hang up|end call|goodbye|bye)$")
 
     internal fun norm(s: String) = s.lowercase().replace(Regex("['’]"), "").replace(Regex("[^a-z0-9 ]+"), " ")
         .replace(Regex("\\s+"), " ").trim()

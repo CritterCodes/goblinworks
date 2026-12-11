@@ -36,7 +36,7 @@ object LinkState {
     fun statusLine(link: Link?, glasses: Boolean, retryS: Long? = null, inCall: Boolean, quiet: Boolean, held: Int): String = when {
         link == null -> "Connecting…"
         link != Link.UP -> text(link, glasses, retryS)
-        inCall -> "Conversation on · say \"goodbye\" to end it"
+        inCall -> "In a call · say \"goodbye\" to end it"
         quiet && held > 0 -> "Quiet · $held waiting"
         quiet -> "Quiet · answers wait without a sound"
         else -> text(Link.UP, glasses)

@@ -140,7 +140,7 @@ class NotifyRoundTest {
     @Test fun `the status line comes from the state, the connection first`() {
         val up = LinkState.Link.UP; val down = LinkState.Link.UNREACHABLE
         assertEquals("Hub unreachable · retry in 4 s", LinkState.statusLine(down, glasses = true, retryS = 4, inCall = true, quiet = true, held = 2))
-        assertEquals("Conversation on · say \"goodbye\" to end it", LinkState.statusLine(up, glasses = true, inCall = true, quiet = false, held = 0))
+        assertEquals("In a call · say \"goodbye\" to end it", LinkState.statusLine(up, glasses = true, inCall = true, quiet = false, held = 0))
         assertEquals("Quiet · 2 waiting", LinkState.statusLine(up, glasses = true, inCall = false, quiet = true, held = 2))
         assertEquals("Quiet · answers wait without a sound", LinkState.statusLine(up, glasses = true, inCall = false, quiet = true, held = 0))
         assertEquals("Connected · glasses not connected", LinkState.statusLine(up, glasses = false, inCall = false, quiet = false, held = 0))

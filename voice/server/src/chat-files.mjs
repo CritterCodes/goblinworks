@@ -2,6 +2,8 @@
 // now is; the last line of an id wins), and an index of where each session's transcript was last read. A file holding
 // many old versions (the tool line grows a line per tool call) is written again, whole, when it is next opened.
 import { readFile, appendFile, writeFile, rename, mkdir, readdir } from 'node:fs/promises'
+import { createReadStream, existsSync } from 'node:fs'
+import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,23}$/
@@ -44,6 +46,14 @@ export function filesAdapter(dir) {
         await rename(tmp, file)
       }
       return { items, meta: (await readIndex()).sessions[session] || {} }
+    },
+    /** Each item line by line, oldest first (a search, without the whole list in memory; round 3). */
+    async scan(session, fn) {
+      await ready
+      const file = fileOf(session)
+      if (!existsSync(file)) return
+      const lines = createInterface({ input: createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity })
+      for await (const l of lines) if (l.startsWith('{')) { try { fn(JSON.parse(l)) } catch {} }
     },
     async put(session, item) {
       await ready

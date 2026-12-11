@@ -12,10 +12,17 @@ object PhoneCall {
     const val IN_COMMUNICATION = 3
     const val CALL_SCREENING = 4
 
-    /** true: quiet on; false: the call is over, quiet off; null: change nothing. */
-    fun quiet(mode: Int, ourLink: Boolean): Boolean? = when (mode) {
+    /** Communication mode this soon after our own link closed is still ours: the phone hasn't left it yet (round 3). */
+    const val SETTLE_MS = 3_000L
+
+    /**
+     * true: quiet on; false: the call is over, quiet off; null: change nothing. `msSinceOurLink`: how long ago our own
+     * mic or call link closed (ending a call flashed quiet on and off; round 3, 2026-12-11): the caller looks again after
+     * SETTLE_MS.
+     */
+    fun quiet(mode: Int, ourLink: Boolean, msSinceOurLink: Long = Long.MAX_VALUE): Boolean? = when (mode) {
         IN_CALL, RINGTONE, CALL_SCREENING -> true
-        IN_COMMUNICATION -> if (ourLink) null else true
+        IN_COMMUNICATION -> if (ourLink || msSinceOurLink < SETTLE_MS) null else true
         NORMAL -> false
         else -> null
     }

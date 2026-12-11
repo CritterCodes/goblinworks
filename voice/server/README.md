@@ -90,9 +90,10 @@ npm run notify -- "The deploy is live." "Optional longer text for the screen."
 ## Protocol (v1)
 
 WebSocket `/ws`, header `Authorization: Bearer <token>`, JSON text frames — see `src/protocol.mjs`.
-HTTP: `GET /health` (open), `GET /messages?since=N`, `POST /say {text}`, `POST /notify {speak,text}` (token).
+HTTP: `GET /health` (open: `{ok, inCall}`, `inCall` true while any phone is in a call, so whoever restarts the hub
+can wait for it to end), `GET /messages?since=N`, `POST /say {text}`, `POST /notify {speak,text}` (token).
 Messages are numbered; a phone sends `hello {since, log}` and gets what it missed. The last 500 are kept in
-`~/.local/state/goblinworks-voice/messages.json`.
+`~/.local/state/goblinworks-voice/messages.json`, written at most once a second and on exit (SIGTERM/SIGINT).
 Since 2026-12-11: `say` with `typed: true` is never read as a voice command; `interrupt {session?}` stops a session's
 turn (Escape in its tmux pane); `history {session, before?, limit?}` pages back through the conversation (`more` says
 whether older items remain).
@@ -231,3 +232,22 @@ and never approved by voice. How it works (`src/approvals.mjs`, `src/hub.mjs`; c
 
 `npm test` — the token check, config (never listens on every interface), protocol, store, delivery, and an end-to-end
 HTTP/WebSocket test with a fake session.
+
+## Round 3 (2026-12-11)
+
+A critic's list after the voice features were combined (what the code does, `src/hub.mjs`, `src/chat.mjs`,
+`src/store.mjs`):
+
+- **Words wait behind a prompt.** While a session has a permission prompt or a question open, his words stay in the
+  outbox (not sent, not counted as failed sends) and go in when the prompt clears: answered, denied, gone from the
+  window, the turn moving on or ending. He hears "demo needs your OK first; it gets this after." A prompt is never
+  answered by voice (DECISIONS 56).
+- **After a restart, `ready` follows Claude Code**: if the active session's own record says busy (and the hub didn't
+  just end its turn), the hub shows thinking before it answers `hello`, so a call that rode out the restart doesn't
+  take the restart for the turn's end; the watchdog ends it when Claude Code goes idle.
+- **A session made from the phone** (`create`, a new or imported project) is "starting" until its bridge is first up
+  (90 s at most): "fresh is starting; it gets this in a moment."
+- **Memory**: a session's chat list nobody used for 10 minutes (no page, no new words, no search) leaves memory; its
+  transcript is then only stat'ed until it grows. Search reads a list that isn't in memory item by item from its file
+  (`adapter.scan`; a cursor in MongoDB) without keeping it.
+- **The call by voice** is said "Call started." / "Call ended."; "start a call" and "end the call" work too.

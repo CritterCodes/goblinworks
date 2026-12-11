@@ -1,112 +1,48 @@
 package dev.crittercodes.goblinworks.voice.core
 
 import dev.crittercodes.goblinworks.voice.core.Protocol.HistoryItem
-import dev.crittercodes.goblinworks.voice.core.Protocol.Message
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** The chat's thread: Claude's record of the conversation, then what the hub has that the record doesn't show yet. */
+/**
+ * The chat's thread: the hub's chat list (2026-12-11, DECISIONS 56), one list keyed by stable ids, shown as it is.
+ * (Round 3: the merging an older hub needed is gone; the hub and the app ship together.)
+ */
 object Chat {
-    /** How many of the record's latest Claude items an answer without an id is looked for in. */
-    private const val RECENT = 10
-
-    private fun flat(s: String) = s.replace(Regex("\\s+"), " ").trim()
-
-    /** His message the record never got, this long before its latest item, is taken as lost and not shown. */
-    private const val LOST_AFTER_MS = 10 * 60_000L
-
-    /**
-     * [history] (from the transcript) with the hub's messages of [session] that it doesn't hold yet, each slotted in
-     * by its time. Matched by id: his message by its message id, Claude's answer by its source (a row uuid or a
-     * reply's tool-use id); only an answer without a source is matched by text (part of one of the record's latest
-     * Claude items). Hub messages from before the record's first item are left out (its window has moved past them),
-     * and so is his message more than 10 minutes older than the record's latest item (it never arrived).
-     */
-    fun merge(history: List<HistoryItem>, hub: Collection<Message>, session: String): List<HistoryItem> {
-        val youIds = history.mapNotNullTo(HashSet()) { it.id }
-        val claudeIds = history.flatMapTo(HashSet()) { it.ids }
-        val recent = history.filter { it.role == "claude" }.takeLast(RECENT).map { flat(it.text) }
-        val oldest = history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() }
-        val newest = history.lastOrNull { it.ts.isNotEmpty() }?.ts?.let(::instant)
-        val live = hub.asSequence()
-            .filter { it.session == session && (it.from == "you" || it.fromClaude) }
-            .filter { oldest == null || it.ts.isEmpty() || it.ts >= oldest }
-            .sortedBy { it.seq }
-            .filter { m ->
-                if (m.from == "you") (m.id == null || m.id !in youIds) &&
-                    !(newest != null && (instant(m.ts)?.let { newest.toEpochMilli() - it.toEpochMilli() > LOST_AFTER_MS } ?: false))
-                else {
-                    val text = flat(m.text.ifBlank { m.speak })
-                    text.isNotEmpty() && if (m.src != null) m.src !in claudeIds else recent.none { text in it }
-                }
-            }
-            .map { HistoryItem(if (it.from == "you") "you" else "claude", it.text.ifBlank { it.speak }, it.ts, it.from == "you", it.images, id = it.id) }
-            .filter { it.role == "claude" || it.images.isNotEmpty() || it.text.isNotBlank() }
-            .toList()
-        // Slot each in before the first record item that is later than it (no time: at the end).
-        val out = ArrayList<HistoryItem>(history.size + live.size)
-        var h = 0
-        for (item in live) {
-            val t = instant(item.ts)
-            if (t != null) while (h < history.size && (instant(history[h].ts)?.let { !it.isAfter(t) } ?: true)) out.add(history[h++])
-            else while (h < history.size) out.add(history[h++])
-            out.add(item)
-        }
-        while (h < history.size) out.add(history[h++])
-        return out
-    }
-
-    /** The same item seen twice (two pages that overlap): by his message id, or any of Claude's row/reply ids. */
-    private fun sameItem(a: HistoryItem, b: HistoryItem) =
-        a.role == b.role && ((a.id != null && a.id == b.id) || a.ids.any { it in b.ids })
-
-    /**
-     * "Load earlier": [page] (items before the oldest shown) goes above [history]; an item already there, by its ids, or
-     * not older than the oldest shown, is left out.
-     */
-    fun withEarlier(history: List<HistoryItem>, page: List<HistoryItem>): List<HistoryItem> {
-        val oldest = history.firstOrNull()?.ts?.takeIf { it.isNotEmpty() }
-        val add = page.filter { p -> (oldest == null || (p.ts.isNotEmpty() && p.ts < oldest)) && history.none { sameItem(it, p) } }
-        return add + history
-    }
-
-    /**
-     * The latest page, read again: it replaces what [history] held of that stretch; older items he loaded ("load
-     * earlier") stay above it, less any the new page holds too.
-     */
-    fun withLatest(history: List<HistoryItem>, latest: List<HistoryItem>): List<HistoryItem> {
-        val first = latest.firstOrNull()?.ts?.takeIf { it.isNotEmpty() } ?: return latest
-        val older = history.takeWhile { it.ts.isNotEmpty() && it.ts < first }.filter { h -> latest.none { sameItem(it, h) } }
-        return older + latest
-    }
-
-    // ---- The hub's chat list (2026-12-11, DECISIONS 56): one list keyed by stable ids, shown as it is ----
-    // An item's `key` is its id in the list and `seq` its place; nothing is merged here. The functions above stay for a
-    // hub without the list (an older hub answers history without `store`).
+    // An item's `key` is its id in the list and `seq` its place; nothing is merged here.
 
     /** Items added or changed ([changed], from a `chat` frame) put into [list]: in place by key, new ones by seq. */
-    fun upsert(list: List<HistoryItem>, changed: List<HistoryItem>): List<HistoryItem> {
-        if (changed.isEmpty()) return list
-        val byKey = LinkedHashMap<String, HistoryItem>()
-        for (i in list) byKey[i.key ?: continue] = i
-        val out = list.toMutableList()
-        var sort = false
+    fun upsert(list: List<HistoryItem>, changed: List<HistoryItem>): List<HistoryItem> =
+        list.toMutableList().also { upsertInto(it, changed) }
+
+    /**
+     * The same, into [list] itself (the chat's observable list, round 3): only the items that changed are set, so the
+     * rest of the chat isn't redrawn; a new item goes in at its place by seq. Whether anything changed.
+     */
+    fun upsertInto(list: MutableList<HistoryItem>, changed: List<HistoryItem>): Boolean {
+        if (changed.isEmpty()) return false
+        val at = HashMap<String, Int>(list.size * 2)
+        list.forEachIndexed { i, it -> it.key?.let { k -> at[k] = i } }
+        var any = false
         for (c in changed) {
             val k = c.key ?: continue
-            val at = if (byKey.containsKey(k)) out.indexOfFirst { it.key == k } else -1
-            if (at >= 0) out[at] = c
+            val i = at[k]
+            if (i != null) { if (list[i] != c) { list[i] = c; any = true }; continue }
+            // Older than the oldest shown: its page isn't loaded, so it isn't shown (it comes with that page).
+            if (list.isNotEmpty() && c.seq < list.first().seq) continue
+            if (list.isEmpty() || c.seq >= list.last().seq) { list.add(c); at[k] = list.size - 1 }
             else {
-                // Older than the oldest shown: its page isn't loaded, so it isn't shown (it comes with that page).
-                if (out.isNotEmpty() && c.seq < out.first().seq) continue
-                if (out.isNotEmpty() && c.seq < out.last().seq) sort = true
-                out.add(c)
+                var lo = 0; var hi = list.size
+                while (lo < hi) { val mid = (lo + hi) / 2; if (list[mid].seq <= c.seq) lo = mid + 1 else hi = mid }
+                list.add(lo, c)
+                at.clear(); list.forEachIndexed { j, it -> it.key?.let { kk -> at[kk] = j } }
             }
-            byKey[k] = c
+            any = true
         }
-        return if (sort) out.sortedBy { it.seq } else out
+        return any
     }
 
     /** An older page (or the stretch down to a search hit) above [list]; items already there are not added twice. */

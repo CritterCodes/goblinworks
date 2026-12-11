@@ -12,11 +12,11 @@ import org.junit.Test
 class ReviewFixesTest {
     private fun online() = TurnMachine().also { it.on(Input.Connection(true)) }
 
-    @Test fun `End call while listening says Conversation ended now, not ahead of the next answer`() {
+    @Test fun `End call while listening says Call ended now, not ahead of the next answer`() {
         val m = online()
         m.on(Input.Conversation(true))
-        assertEquals(emptyList<Action>(), m.on(Input.Incoming("Conversation ended.", Cue.HUB)))  // queued: the mic is open
-        assertEquals(listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)),
+        assertEquals(emptyList<Action>(), m.on(Input.Incoming("Call ended.", Cue.HUB)))  // queued: the mic is open
+        assertEquals(listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Call ended.", Cue.HUB)),
             m.on(Input.Conversation(false)))
         assertEquals(State.SPEAKING, m.state)
     }

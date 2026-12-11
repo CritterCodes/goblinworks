@@ -41,7 +41,7 @@ class CallRound2Test {
         assertEquals(listOf(Action.Barge(false), Action.StopListening, Action.StartListening), m.on(Input.NotHeard("Didn't catch that")))
         // not dropped: it waits for the mic, as any block does
         m.on(Input.Incoming("More.", more = true))
-        assertEquals(1, m.waitingToSpeak)
+        assertEquals(listOf(Action.StopListening, Action.Send("and this"), Action.Speak("More.", more = true)), m.on(Input.Heard("and this")))
     }
 
     // ---- 3. stop phrases ----
@@ -101,14 +101,14 @@ class CallRound2Test {
 
     @Test fun `in a call the mic listens over the whole live turn, not only while Claude talks`() {
         val m = working()
-        assertTrue(m.listensOver(working = true))           // Claude works silently
-        assertFalse(m.listensOver(working = false))
+        assertTrue(m.listensOver(working = true, prompt = false))           // Claude works silently
+        assertFalse(m.listensOver(working = false, prompt = false))
         m.on(Input.Incoming("Looking.", more = true))
-        assertTrue(m.listensOver(working = false))          // speaking
+        assertTrue(m.listensOver(working = false, prompt = false))          // speaking
         m.on(Input.SpeechDone)
-        assertTrue(m.listensOver(working = false))          // between blocks of a live turn
+        assertTrue(m.listensOver(working = false, prompt = false))          // between blocks of a live turn
         val outside = TurnMachine().also { it.on(Input.Connection(true)); it.on(Input.Incoming("Hi.")) }
-        assertFalse(outside.listensOver(working = true))   // only in a call (the battery)
+        assertFalse(outside.listensOver(working = true, prompt = false))   // only in a call (the battery)
     }
 
     @Test fun `words between blocks interrupt like a barge, and are his next message`() {
@@ -139,7 +139,7 @@ class CallRound2Test {
         m.on(Input.BargeIn)
         assertEquals(listOf(Action.StopListening, Action.StartListening), m.on(Input.Heard("stop")))
         m.on(Input.Incoming("Next answer."))       // no longer dropped: it waits behind the open mic
-        assertEquals(1, m.waitingToSpeak)
+        assertEquals(listOf(Action.StopListening, Action.Send("ok"), Action.Speak("Next answer.")), m.on(Input.Heard("ok")))
     }
 
     @Test fun `the turn ending while he answers a barge, then a stop, opens the mic`() {
@@ -157,7 +157,7 @@ class CallRound2Test {
         m.on(Input.TurnOver)
         assertEquals(listOf(Action.Barge(false), Action.StopListening, Action.StartListening), m.on(Input.NotHeard("Didn't catch that")))
         assertEquals(0, m.awaiting)
-        assertFalse(m.listensOver(working = false))
+        assertFalse(m.listensOver(working = false, prompt = false))
     }
 
     @Test fun `empty words after a barge between blocks put the turn back too`() {
@@ -198,7 +198,6 @@ class CallRound2Test {
         assertFalse(n.available(1))   // the first
         assertFalse(n.available(1))
         assertTrue(n.available(2))    // Wi-Fi → mobile data
-        n.lost(2)
         assertFalse(n.available(2))
         assertTrue(n.available(3))
         val b = JSONObject(Protocol.barge("demo", false))

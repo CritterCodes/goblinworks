@@ -58,12 +58,10 @@ class Settings(context: Context) {
         get() = p.getLong("graceMs", 1_500)
         set(v) = p.edit().putLong("graceMs", v).apply()
 
-    /** In a call, open the glasses' call link once for the whole call (DECISIONS 56); off: once per turn (the old way). */
-    var holdCallLink: Boolean
-        get() = p.getBoolean("holdCallLink", true)
-        set(v) = p.edit().putBoolean("holdCallLink", v).apply()
-
-    /** In a call over the held call link, talking over Claude stops it and his words are the next turn (2026-12-11). */
+    /**
+     * In a call, talking over Claude stops it and his words are the next turn (2026-12-11). On, the glasses' call link is
+     * held for the whole call (DECISIONS 56); off, it is opened each turn (round 3: "Hold the call link" merged in here).
+     */
     var bargeIn: Boolean
         get() = p.getBoolean("bargeIn", true)
         set(v) = p.edit().putBoolean("bargeIn", v).apply()

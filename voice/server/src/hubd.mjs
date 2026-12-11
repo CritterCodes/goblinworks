@@ -287,4 +287,7 @@ const checkLinks = linkChecker({
   log,
 })
 setInterval(() => checkLinks().catch(e => log(`remote control check failed: ${e.message}`)), 60_000)
+// The message store writes at most once a second: what waits is written on the way out (round 3, 2026-12-11).
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { try { store.flush() } finally { process.exit(0) } })
+process.on('exit', () => { try { store.flush() } catch {} })
 log(`ready: ${registry.sessions.length} session(s), active ${registry.active}`)

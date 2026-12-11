@@ -25,17 +25,18 @@ object AppState {
     /** The dashboard's project facts, by folder. */
     val projectInfo = mutableStateMapOf<String, Protocol.Frame.ProjectInfo>()
     val projectReady = mutableStateOf<Protocol.Frame.ProjectReady?>(null)
-    /** The active session's real conversation (from Claude's transcript) and whose it is. */
+    /** The chat on screen (the hub's list: the active session's, or the one he reads) and whose it is. */
     val history = mutableStateListOf<Protocol.HistoryItem>()
     val historyOf = mutableStateOf<String?>(null)
     val historyLoading = mutableStateOf(false)
     /** Older items remain on the hub ("load earlier"); one such page is on its way. */
     val historyMore = mutableStateOf(false)
     val historyEarlierLoading = mutableStateOf(false)
-    /** The hub keeps the chat list (2026-12-11): shown as it is, paged by item number, searchable. False: an older hub. */
-    val historyStore = mutableStateOf(false)
-    /** What the chat's search found, and whether an answer is on its way. */
+    /** What the chat's search found, for which query, and whether an answer is on its way. */
     val searchResults = mutableStateListOf<Protocol.SearchHit>()
+    val searchQuery = mutableStateOf("")
+    /** Another session's chat opened from a search result, for reading only: the voice stays with the active one. */
+    val viewing = mutableStateOf<String?>(null)
     val searching = mutableStateOf(false)
     /** A search result to show: the chat scrolls to it once its item is loaded. */
     val jumpTo = mutableStateOf<Protocol.SearchHit?>(null)
