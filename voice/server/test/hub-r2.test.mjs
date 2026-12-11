@@ -173,6 +173,43 @@ test('4: a newer bridge for the same session closes the older one with "replaced
   await srv.close()
 })
 
+test('4 (review): an older Claude Code connecting last does not replace the newer one; it is the one told "replaced"', async () => {
+  const { srv, base } = await setup()
+  const at = started => open(`ws://${base}/bridge`, { authorization: `Bearer ${TOKEN}`, 'x-goblin-session': 'demo', 'x-goblin-receipts': '1', 'x-goblin-started': String(started) })
+  const fresh = at(2000); await fresh.opened
+  const stale = at(1000); await stale.opened
+  assert.equal((await stale.closed).code, 4001)
+  await pause(30)
+  assert.equal(fresh.readyState, 1)
+  const p = await phone(base)
+  assert.equal(p.frames.find(f => f.type === 'sessions').list.find(s => s.name === 'demo').connected, true)
+  await srv.close()
+})
+
+test('1 (review): with no bridge and Claude Code gone, waiting words do not hold "thinking" on', async () => {
+  let t = 0, status = 'busy'
+  const { srv, base, hub, outbox } = await setup({ now: () => t, liveStatus: () => status })
+  const b = await bridge(base); await pause(20)
+  b.close(); await pause(50)
+  outbox.add('demo', { id: 'z-1', text: 'still there?' })
+  status = null
+  hub.checkStuck(); t = 16_000; hub.checkStuck()
+  assert.equal(hub.stateOf('demo'), 'idle')
+  await srv.close()
+})
+
+test('2 (review): "Couldn\'t deliver" leaves a turn on while Claude Code is mid-turn in any way (waiting on a prompt)', async () => {
+  let t = 0
+  const { srv, base, hub } = await setup({ now: () => t, liveStatus: () => 'waiting' })
+  await bridge(base, 'demo', { confirm: false })
+  const p = await phone(base)
+  say(p, 'u-3', 'and this'); await p.next(f => f.type === 'ack' && f.id === 'u-3'); await pause(20)
+  for (const at of [31_000, 62_000, 93_000]) { t = at; hub.checkStuck(); await pause(10) }
+  await p.next(f => f.type === 'announce' && f.kind === 'undelivered')
+  assert.equal(hub.stateOf('demo'), 'thinking')
+  await srv.close()
+})
+
 // ---- 5. words reach Claude out of order ----
 
 test('5: words go to a session in order: a later one waits while an earlier one is unconfirmed', async () => {
@@ -266,5 +303,20 @@ test('7: talking over Claude, the old turn ending first does not flash idle', as
   assert.equal(hub.stateOf('demo'), 'idle')
   await pause(30)
   assert.deepEqual(statuses(p, m0), ['idle'])                             // no idle before the new turn's end
+  await srv.close()
+})
+
+test('7 (review): the old turn answered with `reply` (its Stop hook posts state idle) does not flash idle either', async () => {
+  const { srv, p, file, hub, base } = await inCall()
+  appendFileSync(file, row('e1', 'Reading the diff.'))
+  await p.next(f => f.type === 'message' && f.src === 'e1')
+  say(p, 'p-2', 'just the server part'); await p.next(f => f.type === 'ack' && f.id === 'p-2')
+  const r = await fetch(`http://${base}/state`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ session: 'demo', state: 'idle' }) })
+  assert.equal(r.status, 200)
+  assert.equal(hub.stateOf('demo'), 'thinking')
+  appendFileSync(file, JSON.stringify({ type: 'user', uuid: 'u2', message: { content: '<channel source="goblin-voice" message_id="p-2" call="1">just the server part</channel>' } }) + '\n')
+  appendFileSync(file, row('e3', 'The server part adds the outbox.'))
+  await p.next(f => f.type === 'message' && f.src === 'e3')                // still followed
   await srv.close()
 })

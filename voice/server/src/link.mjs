@@ -13,7 +13,9 @@ const KEEP_REPLIES = 50       // replies kept while the hub is away
 export const REPLACED = 4001
 
 export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = new Backoff(Backoff.LOCAL_HUB), replyTimeoutMs = 5000 }) {
-  let ws = null, calls = 0, stopped = false, timer = null
+  let ws = null, calls = 0, stopped = false, timer = null, replaced = false
+  // when this process started: the hub keeps the newer of two bridges for one session, whatever order they connect in
+  const started = String(Math.round(Date.now() - process.uptime() * 1000))
   const waiting = new Map()   // call → resolve
   const unsent = new Map()    // replyId → args, until the hub confirms it
   const handled = new Map()   // message id → a promise (going in: whether it did) | 'done'
@@ -40,7 +42,7 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
 
   function connect() {
     if (stopped) return
-    ws = new WebSocket(url, { headers: { ...headers, 'x-goblin-receipts': '1' } })
+    ws = new WebSocket(url, { headers: { ...headers, 'x-goblin-receipts': '1', 'x-goblin-started': started } })
     ws.on('open', () => {
       backoff.reset(); log('connected to the hub')
       for (const [replyId, args] of unsent) sendReply(++calls, replyId, args)   // kept while it was away
@@ -59,7 +61,7 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
       ws = null
       // A newer bridge for this session took over (an old Claude Code still running, say): reconnecting would take it
       // back, and the two would take turns forever (test drive, 2026-12-11). This one stops.
-      if (code === REPLACED) { stopped = true; log('replaced by a newer bridge for this session; not reconnecting'); return }
+      if (code === REPLACED) { stopped = replaced = true; log('replaced by a newer bridge for this session; not reconnecting'); return }
       if (!stopped) timer = setTimeout(connect, backoff.next())
     })
     ws.on('error', () => {})
@@ -70,6 +72,8 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
    * sent when it is back) or {queued: 'slow'} (no answer in time; sent again after a reconnect unless it arrived).
    */
   function reply(args, replyId = randomUUID()) {
+    // replaced: nothing here reaches the hub again, so Claude is told, not "kept"
+    if (replaced) return Promise.resolve({ error: 'This bridge was replaced by a newer one for this session; the owner will not get this.' })
     unsent.set(replyId, args)
     if (unsent.size > KEEP_REPLIES) unsent.delete(unsent.keys().next().value)
     if (!open()) return Promise.resolve({ queued: 'down' })

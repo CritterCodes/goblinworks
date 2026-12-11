@@ -41,6 +41,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   const phones = new Set()
   const bridges = new Map()   // session name → ws
   const receipts = new WeakSet() // bridges that confirm each delivery ({type:'delivered', id})
+  const bridgeStarted = new WeakMap() // bridge → when its process started (0: not said)
   const states = new Map()    // session name → 'idle' | 'thinking'
   const idleSeen = new Map()  // session name → when Claude Code was first seen idle while the hub shows it thinking
   const busySeen = new Map()  // session name → when Claude Code was first seen busy while the hub shows it idle
@@ -201,7 +202,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         announce(`Couldn't deliver to ${name}.`, { kind: 'undelivered', session: name }); log(`${name}: ${failed} message(s) never confirmed`)
         // Its "thinking" was for words that never got in: with nothing else behind it (no words waiting, Claude Code
         // not busy) it ends now, not stuck until the watchdog (test drive, 2026-12-11).
-        if (!outbox.has(name) && stateOf(name) === 'thinking' && statusOf(name) !== 'busy') setState(name, 'idle')
+        if (!outbox.has(name) && stateOf(name) === 'thinking' && [null, 'idle'].includes(statusOf(name) ?? null)) setState(name, 'idle')
       }
       const d = outbox.of(name)[0]                 // only the first: the rest wait for it (pump)
       if (d && d.tries && now() - d.sent >= RESEND_MS) { send(ws, { type: 'deliver', ...payload(d) }); outbox.update(name, d.id, { tries: d.tries + 1, sent: now() }) }
@@ -381,8 +382,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         continue
       }
       busySeen.delete(name)
-      if (stateOf(name) !== 'thinking' || outbox.has(name)) { idleSeen.delete(name); continue }
       const status = statusOf(name)
+      // words waiting hold "thinking" on while something can still take them: a bridge, or Claude Code still running
+      if (stateOf(name) !== 'thinking' || (outbox.has(name) && (bridges.has(name) || status != null))) { idleSeen.delete(name); continue }
       // no bridge and Claude Code not busy (gone, or idle): as good as idle; a bridge that left mid-turn kept "thinking"
       const over = status === 'idle' || (!bridges.has(name) && status !== 'busy')
       if (!over) { idleSeen.delete(name); continue }
@@ -466,11 +468,18 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   /** `withReceipts`: the bridge confirms each delivery; until it does, the words stay in the outbox (item 2). */
-  function attachBridge(ws, name, { withReceipts = false } = {}) {
+  function attachBridge(ws, name, { withReceipts = false, started = 0 } = {}) {
     if (!registry.get(name)) { send(ws, { type: 'error', error: `unknown session ${name}` }); return ws.close() }
-    // A newer bridge takes over; the old one is told it was replaced, so it does not reconnect and take it back.
-    bridges.get(name)?.close(REPLACED, 'replaced')
+    // One bridge per session: the newer process's (its start time; unknown counts as new) is kept, whatever order they
+    // connect in; the other is told it was replaced, so it does not reconnect and take it back (test drive, review).
+    const held = bridges.get(name)
+    if (held?.readyState === 1 && started && bridgeStarted.get(held) > started) {
+      log(`bridge for ${name}: an older process than the one connected; replaced`)
+      return ws.close(REPLACED, 'replaced')
+    }
+    held?.close(REPLACED, 'replaced')
     bridges.set(name, ws)
+    bridgeStarted.set(ws, started)
     if (withReceipts) receipts.add(ws)
     log(`bridge up: ${name}`)
     ws.on('close', () => {
@@ -512,7 +521,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, pingPhones, checkStuck, stateOf, forgetSession,
+    attachPhone, attachBridge, say, reply, pingPhones, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice, setState, setActivity, switchTo, publishSessions,
     get state() { return stateOf(registry.active) },
     get clients() { return phones.size },

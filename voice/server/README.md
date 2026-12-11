@@ -146,8 +146,14 @@ From a critic's list after DECISIONS 55 (what the code does, `src/hub.mjs`, `src
     Claude Code not busy.
   - **Say ids survive a restart.** The newest 500 handled ids are kept in `said-ids.json` beside `outbox.json`
     (written atomically). A command re-sent after a hub restart is not run again.
-  - **One bridge per session.** A newer bridge closes the older one with close code 4001 (`replaced`). The link
-    (`src/link.mjs`) treats this as final: it does not reconnect, and it logs why. Before, the two took turns forever.
+  - **One bridge per session.** Each bridge sends `x-goblin-started`, the time its process started. The hub keeps
+    the newer process's bridge, whatever order they connect in; a bridge that does not send the header counts as
+    new. The other bridge is closed with close code 4001 (`replaced`). The link (`src/link.mjs`) treats this as
+    final: it does not reconnect, it logs why, and its `reply` returns an error instead of "kept". Before, the two
+    took turns forever.
+  - **The Stop hook's `POST /state {state: "idle"}`** goes through the same turn-end check as its spoken answer, so a
+    turn answered with `reply` does not flash idle during a talk-over either. If Claude Code is gone and no bridge
+    is up, waiting words no longer hold "thinking" on.
   - **Words go in in order.** A bridge with receipts gets only a session's first waiting message. The next one is
     sent after that one is confirmed or dropped, and only the first is re-sent.
   - **In a call:** a transcript row counts as spoken by its row id, so the same short words in two rows of one

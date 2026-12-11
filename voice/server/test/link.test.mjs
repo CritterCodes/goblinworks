@@ -94,6 +94,10 @@ test('replaced by a newer bridge for the same session (close 4001), the link sto
   assert.equal(hub.conns.length, 1)                                          // no reconnect
   assert.equal(l.connected, false)
   assert.ok(logged.some(m => /replaced/.test(m)), logged.join(' | '))
+  const r = await l.reply({ speak: 'Anyone there?' })                        // never sent: said so, not "kept"
+  assert.equal(r.queued, undefined)
+  assert.match(r.error, /replaced/)
+  assert.ok(hub.headers[0]['x-goblin-started'])                              // when this bridge's process started
   l.stop(); await hub.close()
 })
 

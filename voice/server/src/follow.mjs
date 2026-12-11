@@ -39,10 +39,11 @@ export class SpokenBlocks {
   rowSpoken({ id = null, text = '' } = {}) {
     if (id && this.ids.has(id)) return true
     const n = norm(text)
-    const i = n ? this.ahead.findIndex(ns => ns.includes(n)) : -1
-    if (i < 0) return false
-    this.ahead.splice(i, 1)
-    return true
+    if (!n) return false
+    const i = this.ahead.findIndex(ns => ns.includes(n))
+    if (i >= 0) { this.ahead.splice(i, 1); return true }
+    // a long row inside words said ahead: one block of a final message the Stop hook said whole (kept for the others)
+    return n.length >= SHORT && this.ahead.some(ns => ns.some(x => ` ${x} `.includes(` ${n} `)))
   }
 
   /**

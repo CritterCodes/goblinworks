@@ -33,6 +33,22 @@ test('a block already spoken is matched by its row id, or by the same words', ()
   assert.equal(s.has({ text: '' }), false)
 })
 
+test('a row is spoken by its id; words said ahead (hook, reply) silence one row, or the long rows they were made of', () => {
+  const s = new SpokenBlocks()
+  s.add({ id: 'c3', text: 'Done.' })
+  assert.equal(s.rowSpoken({ id: 'c3', text: 'Done.' }), true)
+  assert.equal(s.rowSpoken({ id: 'c6', text: 'Done.' }), false)             // the same short words, a new row
+  s.addSaid('On it.')
+  assert.equal(s.rowSpoken({ id: 'a1', text: 'On it.' }), true)
+  assert.equal(s.rowSpoken({ id: 'a3', text: 'On it.' }), false)            // used up
+  const a = 'I moved the parser into its own file.', b = 'The tests pass and the build is green.'
+  s.addSaid(`${a}\n\n${b}`)                                                 // the Stop hook's whole final message
+  assert.equal(s.rowSpoken({ id: 'f1', text: a }), true)
+  assert.equal(s.rowSpoken({ id: 'f2', text: b }), true)
+  s.addSaid('Yes, done and pushed.')
+  assert.equal(s.rowSpoken({ id: 'g1', text: 'Done.' }), false)             // a short row inside it is not
+})
+
 test('a final answer made of blocks already spoken is covered; a short word inside a longer block is not', () => {
   const s = new SpokenBlocks()
   s.add({ id: 'a1', text: 'I fixed the failing test in the parser.' })

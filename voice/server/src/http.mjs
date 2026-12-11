@@ -63,7 +63,9 @@ export function createHttpHandler({ hub, store, token, appDir = null, sessions =
         const b = await readJson(req)
         if (b.state !== undefined && !['idle', 'thinking'].includes(b.state)) return json(res, 400, { error: 'state is idle or thinking' })
         if (b.activity !== undefined && b.activity !== null && !ACTIVITIES.includes(b.activity)) return json(res, 400, { error: 'unknown activity' })
-        if (b.state) hub.setState(b.session, b.state)
+        // a turn's end (the Stop hook) goes through the hub's own check: talked over, the next turn is already on
+        if (b.state === 'idle' && hub.endTurn) hub.endTurn(b.session)
+        else if (b.state) hub.setState(b.session, b.state)
         if (b.activity !== undefined) hub.setActivity(b.session, b.activity)
         return json(res, 200, { ok: true })
       }
@@ -97,7 +99,9 @@ export async function startHttp({ hub, store, token, hosts, port, appDir = null,
       const name = String(req.headers['x-goblin-session'] || '')
       // x-goblin-receipts: a bridge that confirms each delivery (older bridges, still running in a session, do not)
       const withReceipts = req.headers['x-goblin-receipts'] === '1'
-      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts }) : hub.attachPhone(ws)))
+      // x-goblin-started: when the bridge's process started, so the newer of two bridges for one session is kept
+      const started = Number(req.headers['x-goblin-started']) || 0
+      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts, started }) : hub.attachPhone(ws)))
     })
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
     servers.push(server)
