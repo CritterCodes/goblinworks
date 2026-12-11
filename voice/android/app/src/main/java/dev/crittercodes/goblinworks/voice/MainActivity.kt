@@ -322,9 +322,9 @@ class MainActivity : ComponentActivity() {
         // a board read: an "it may have been saved" warning clears once his answer shows in the list
         LaunchedEffect(AppState.boardView.value) {
             val v = AppState.boardView.value ?: return@LaunchedEffect
-            val project = AppState.boardProject.value ?: return@LaunchedEffect
             val hub = settings.server?.httpBase ?: return@LaunchedEffect
-            val left = SaveGuard.stillUnsure(AppState.unsure.toMap(), hub, project, v).keys
+            // the board says whose it is: a warning is never cleared against another project's board
+            val left = SaveGuard.stillUnsure(AppState.unsure.toMap(), hub, v).keys
             AppState.unsure.keys.filter { it !in left }.forEach { AppState.unsure.remove(it) }
         }
     }
@@ -1499,12 +1499,15 @@ class MainActivity : ComponentActivity() {
     /** A save's key: the hub, the project and the question (a save on one hub is never judged on another). */
     private fun saveKey(project: String, id: String) = SaveGuard.key(settings.server?.httpBase ?: "", project, id)
 
-    /** A new pairing (or none): saves and warnings kept for another hub's address are dropped. */
+    /**
+     * A new pairing (or none). Disconnecting drops nothing; a switch to another hub drops that hub's settled saves and
+     * warnings, never a save still in flight or still to be checked (SaveGuard.afterPairing).
+     */
     private fun pairWith(server: ServerSettings?) {
         settings.server = server
-        val keep = SaveGuard.forHub(AppState.saves.toMap(), server?.httpBase).keys
+        val keep = SaveGuard.afterPairing(AppState.saves.toMap(), server?.httpBase).keys
         AppState.saves.keys.filter { it !in keep }.forEach { AppState.saves.remove(it) }
-        val keepUnsure = SaveGuard.forHub(AppState.unsure.toMap(), server?.httpBase).keys
+        val keepUnsure = SaveGuard.unsureAfterPairing(AppState.unsure.toMap(), server?.httpBase).keys
         AppState.unsure.keys.filter { it !in keepUnsure }.forEach { AppState.unsure.remove(it) }
     }
 

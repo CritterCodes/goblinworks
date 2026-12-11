@@ -2,9 +2,10 @@ package dev.crittercodes.goblinworks.voice.core
 
 /**
  * The Questions page's guard against a second send (S1d reviews 2–3). A save — sending it and judging its reply — runs
- * in a scope that outlives the activity, its [Outcome] kept in AppState as a [Pending]; the page also keeps what it sent
- * ([Sent]) in saved state until the outcome is applied, so even a process that died mid-save is judged on return. When
- * the page comes (back) to a question, [next] says what to do — never "send again" while the first may have landed.
+ * in a scope that outlives the activity. AppState.saves is its one record: a [Pending] (what was sent, the answers there
+ * before, then its [Outcome]), kept in the activity's saved state too, so a save under way when the process died comes
+ * back as an orphan and is judged on return. When the page comes (back) to a question, [next] says what to do — never
+ * "send again" while the first may have landed.
  */
 object SaveGuard {
     /** What was sent for one question, and the ids of the answers to it on the board just before. */
@@ -83,13 +84,26 @@ object SaveGuard {
     /** A save's key: the hub's address, the project and the question (a save on one hub is never judged on another). */
     fun key(hub: String, project: String, question: String) = "$hub|$project/$question"
 
-    /** Only what is keyed to [hub] (a new pairing drops the rest); nothing when not paired. */
+    /** Only what is keyed to [hub]. */
     fun <T> forHub(saves: Map<String, T>, hub: String?): Map<String, T> =
         if (hub == null) emptyMap() else saves.filterKeys { it.startsWith("$hub|") }
 
-    /** The unsure warnings left once [view] (the board of [project] on [hub]) is read: his answer found there clears one. */
-    fun stillUnsure(unsure: Map<String, Sent>, hub: String, project: String, view: Board.View): Map<String, Sent> {
-        val prefix = "$hub|$project/"
+    /**
+     * The saves kept after the pairing changes to [hub]. Disconnecting (null) drops nothing: the keys carry the hub, and
+     * re-pairing the same one mid-save must not unlock a second send. A switch to another hub drops the old hub's settled
+     * saves, but keeps any still in flight or still to be checked (no outcome yet).
+     */
+    fun afterPairing(saves: Map<String, Pending>, hub: String?): Map<String, Pending> =
+        if (hub == null) saves else saves.filter { (k, p) -> k.startsWith("$hub|") || p.outcome == null }
+
+    /** The warnings kept after the pairing changes to [hub]: all on disconnecting, only that hub's on a switch. */
+    fun unsureAfterPairing(unsure: Map<String, Sent>, hub: String?): Map<String, Sent> =
+        if (hub == null) unsure else forHub(unsure, hub)
+
+    /** The unsure warnings left once [view] (a project's board on [hub]) is read: his answer found there clears one. */
+    fun stillUnsure(unsure: Map<String, Sent>, hub: String, view: Board.View): Map<String, Sent> {
+        if (view.project.isEmpty()) return unsure
+        val prefix = "$hub|${view.project}/"
         return unsure.filter { (k, s) -> !(k.startsWith(prefix) && Board.savedAlready(view, k.removePrefix(prefix), s.stance, s.words, s.before)) }
     }
 

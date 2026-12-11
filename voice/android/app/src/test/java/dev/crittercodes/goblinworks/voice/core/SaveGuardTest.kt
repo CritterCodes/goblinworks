@@ -14,8 +14,9 @@ class SaveGuardTest {
     private val ok = BoardClient.Reply.Ok(answer)
     private val lost = BoardClient.Reply.Failed(BoardClient.Problem(BoardClient.Kind.MAYBE_SAVED, "may have been saved"))
     private val notSent = BoardClient.Reply.Failed(BoardClient.Problem(BoardClient.Kind.UNREACHABLE, "Can't reach the hub"))
-    private fun board(vararg answers: Board.Answer) =
-        BoardClient.Reply.Ok(Board.View(listOf(Board.Question("Q1", "open", "owner", "t", "", "", "", answers.toList())), 0, emptyList(), emptyList()))
+    private fun board(vararg answers: Board.Answer) = boardOf("demo", *answers)
+    private fun boardOf(project: String, vararg answers: Board.Answer) =
+        BoardClient.Reply.Ok(Board.View(listOf(Board.Question("Q1", "open", "owner", "t", "", "", "", answers.toList())), 0, emptyList(), emptyList(), project))
     private val noBoard: () -> BoardClient.Reply<Board.View> = { throw AssertionError("the board is read only when the reply was lost") }
 
     @Test fun `nothing sent - nothing to do`() {
@@ -44,8 +45,36 @@ class SaveGuardTest {
             SaveGuard.key("http://hub-a:8790", "other", "Q2") to 3,
         )
         assertEquals(setOf(1, 3), SaveGuard.forHub(saves, "http://hub-a:8790").values.toSet())
-        assertEquals(emptyMap<String, Int>(), SaveGuard.forHub(saves, null))
         assertEquals(emptyMap<String, Int>(), SaveGuard.forHub(saves, "http://hub-a"))   // another port is another hub
+    }
+
+    // ---- final check of review 5 (2026-12-10) ----
+    @Test fun `final check - disconnecting drops no save, so re-pairing the same hub mid-save never unlocks a second send`() {
+        val saves = mapOf(
+            SaveGuard.key("http://hub-a:8790", "demo", "Q1") to SaveGuard.Pending("answer", "MIT", emptySet(), null),
+            SaveGuard.key("http://hub-a:8790", "demo", "Q2") to SaveGuard.Pending("talk", "Later", emptySet(), null, orphan = true),
+            SaveGuard.key("http://hub-a:8790", "demo", "Q3") to SaveGuard.Pending("note", "x", emptySet(), SaveGuard.Outcome.Saved(SaveGuard.SAVED)),
+        )
+        assertEquals(saves, SaveGuard.afterPairing(saves, null))
+        // and re-paired with the same hub: still there, so the page stays locked until the outcome comes
+        assertEquals(saves, SaveGuard.afterPairing(SaveGuard.afterPairing(saves, null), "http://hub-a:8790"))
+        assertEquals(SaveGuard.Next.Waiting, SaveGuard.next(SaveGuard.afterPairing(saves, null)[SaveGuard.key("http://hub-a:8790", "demo", "Q1")]))
+    }
+
+    @Test fun `final check - a switch to another hub keeps saves in flight or still to be checked, drops settled ones`() {
+        val inFlight = SaveGuard.Pending("answer", "MIT", emptySet(), null)
+        val orphan = SaveGuard.Pending("talk", "Later", emptySet(), null, orphan = true)
+        val settled = SaveGuard.Pending("note", "x", emptySet(), SaveGuard.Outcome.Unsure(SaveGuard.UNSURE))
+        val mine = SaveGuard.Pending("answer", "Yes", emptySet(), SaveGuard.Outcome.Saved(SaveGuard.SAVED))
+        val saves = mapOf(
+            SaveGuard.key("http://hub-a:8790", "demo", "Q1") to inFlight,
+            SaveGuard.key("http://hub-a:8790", "demo", "Q2") to orphan,
+            SaveGuard.key("http://hub-a:8790", "demo", "Q3") to settled,
+            SaveGuard.key("http://hub-b:8790", "demo", "Q1") to mine,
+        )
+        assertEquals(
+            setOf(SaveGuard.key("http://hub-a:8790", "demo", "Q1"), SaveGuard.key("http://hub-a:8790", "demo", "Q2"), SaveGuard.key("http://hub-b:8790", "demo", "Q1")),
+            SaveGuard.afterPairing(saves, "http://hub-b:8790").keys)
     }
 
     @Test fun `review 5 - the unsure warning clears once his answer shows in the list`() {
@@ -54,12 +83,20 @@ class SaveGuardTest {
             SaveGuard.key(hub, "demo", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()),
             SaveGuard.key(hub, "demo", "Q2") to SaveGuard.Sent("answer", "Not there", emptySet()),
             SaveGuard.key(hub, "other", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()),   // another project's board
+            SaveGuard.key("http://elsewhere", "demo", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()),   // another hub
         )
-        val left = SaveGuard.stillUnsure(unsure, hub, "demo", (board(answer) as BoardClient.Reply.Ok).value)
-        assertEquals(setOf(SaveGuard.key(hub, "demo", "Q2"), SaveGuard.key(hub, "other", "Q1")), left.keys)
+        val left = SaveGuard.stillUnsure(unsure, hub, (board(answer) as BoardClient.Reply.Ok).value)
+        assertEquals(unsure.keys - SaveGuard.key(hub, "demo", "Q1"), left.keys)
         // only an identical answer from before the send: still unsure
         val before = mapOf(SaveGuard.key(hub, "demo", "Q1") to SaveGuard.Sent("answer", "MIT", setOf(answer.id)))
-        assertEquals(before, SaveGuard.stillUnsure(before, hub, "demo", (board(answer) as BoardClient.Reply.Ok).value))
+        assertEquals(before, SaveGuard.stillUnsure(before, hub, (board(answer) as BoardClient.Reply.Ok).value))
+    }
+
+    @Test fun `final check - a warning never clears against another project's board`() {
+        val hub = "http://h"
+        val unsure = mapOf(SaveGuard.key(hub, "other", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()))
+        assertEquals(unsure, SaveGuard.stillUnsure(unsure, hub, (boardOf("demo", answer) as BoardClient.Reply.Ok).value))
+        assertEquals(emptyMap<String, SaveGuard.Sent>(), SaveGuard.stillUnsure(unsure, hub, (boardOf("other", answer) as BoardClient.Reply.Ok).value))
     }
 
     @Test fun `review 5 - the unsure warnings outlive the process`() {

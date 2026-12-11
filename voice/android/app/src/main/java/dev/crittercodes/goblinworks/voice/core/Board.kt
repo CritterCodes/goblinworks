@@ -29,7 +29,8 @@ object Board {
         val definedIn: String, val answers: List<Answer>,
     )
 
-    data class View(val questions: List<Question>, val closed: Int, val flagged: List<Answer>, val problems: List<String>) {
+    /** One project's board; [project] is set by the client that read it ("" when not known). */
+    data class View(val questions: List<Question>, val closed: Int, val flagged: List<Answer>, val problems: List<String>, val project: String = "") {
         val open: List<Question> get() = questions.filter { it.state == "open" }
         val parked: List<Question> get() = questions.filter { it.state == "parked" }
         /** Open questions the owner has given no answer to that still stands. */

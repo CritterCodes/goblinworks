@@ -39,8 +39,8 @@ reach, its store not serving (503) and a refused key (401) are said plainly, wit
 A save outlives the screen being rebuilt (dark mode, split screen, folding), and if its reply is lost — or the hub answers with a failure, or the app was closed mid-save — the page reads the board again rather than inviting a second send: an answer found there is
 said to be saved; otherwise it says it may have been saved, to check the list first. An outcome that comes while you are elsewhere in the app is said in the message line, and a failed save's words come back on the question. Saves not yet shown to you outlive the app being stopped by Android: one that was under way is judged on return (the board read and looked at), never sent again — the judging is unit-tested; the restore itself on a device is not. The tab is there only while the
 hub keeps a board (the dev team piece is optional); it appears once one does. A project shows here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
-uses the pairing key (the owner's), and the hub's `GET /projects` (added for this page). Pairing with another hub drops
-saves and warnings kept for the old one; the "may have been saved" warning clears once your answer shows in the list.
+uses the pairing key (the owner's), and the hub's `GET /projects` (added for this page). Pairing with another hub drops the
+old one's settled saves and warnings (never one still under way; disconnecting drops nothing); the "may have been saved" warning clears once your answer shows in the list.
 
 Known limits (2026-12-10): a save's "answers before" list is the board as the page last read it, so an answer that landed
 between that read and the send (from the MCP, say) is counted as already there — a lost reply may then end in "may have
