@@ -740,7 +740,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             break
           }
           case 'projects': send(ws, { type: 'projects', list: (await control.projects?.()) ?? [] }); break
-          case 'usage?': send(ws, usage ? await usage.ask() : { type: 'usage', available: false }); break
+          // the phone names its time zone, so "today" starts at its midnight (2026-12-11)
+          case 'usage?': send(ws, usage ? await usage.ask({ zone: typeof f.zone === 'string' ? f.zone : null }) : { type: 'usage', available: false }); break
           case 'project': send(ws, { type: 'project', ...(await control.project?.(f.dir)) ?? { dir: f.dir } }); break
           case 'conversations': send(ws, { type: 'conversations', dir: f.dir, list: control.conversations?.(f.dir) ?? [] }); break
           case 'history': {

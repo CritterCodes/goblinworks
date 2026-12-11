@@ -281,7 +281,12 @@ const checkLinks = linkChecker({
   home: process.env.GOBLIN_VOICE_HOME_ACCOUNT || '',
   sessions: () => registry.sessions.map(s => ({ name: s.name, id: sessionId(s), transcript: sessionId(s) && transcriptPath(workdirOf(s), sessionId(s)) })),
   live: liveSession,
-  accounts: async () => { const out = await run(process.env.GOBLIN_CSWAP || 'cswap', ['list', '--json']); try { return out && JSON.parse(out) } catch { return null } },
+  // the same `list --json` the usage card reads every minute: one run serves both (2026-12-11), unless the usage card
+  // reads another command (GOBLIN_USAGE_CMD)
+  accounts: async () => {
+    if (usage.enabled && process.env.GOBLIN_USAGE_CMD === undefined) return usage.listing()
+    const out = await run(process.env.GOBLIN_CSWAP || 'cswap', ['list', '--json']); try { return out && JSON.parse(out) } catch { return null }
+  },
   pane: async target => (await run(TMUX, ['capture-pane', '-p', '-t', target], 5000)) ?? '',
   type: async (target, text) => {
     if (await run(TMUX, ['send-keys', '-t', target, '-l', '--', text], 5000) === null) return false

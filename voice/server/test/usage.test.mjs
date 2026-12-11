@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, chmodSync, readdirSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { usageCommand, recordSample, weekOf, buildFrame, labelOf, UsageMonitor } from '../src/usage.mjs'
+import { usageCommand, recordSample, weekOf, daysOf, buildFrame, labelOf, UsageMonitor, zoneDay, switchSettings, settingsCommand } from '../src/usage.mjs'
 import { closeAfter } from './support.mjs'
 
 const utcDay = ts => new Date(ts).toISOString().slice(0, 10)
@@ -52,8 +52,8 @@ test('today is the rise in the weekly pct since midnight; a new reading of the s
   recordSample(s, 'a', { pct: 31, resetsAt: RESET1 }, T('2026-12-11T05:00:00Z'), utcDay)   // the same reading again
   recordSample(s, 'a', { pct: 30, resetsAt: RESET1 }, T('2026-12-11T06:00:00Z'), utcDay)   // a dip is not negative use
   recordSample(s, 'a', { pct: 33, resetsAt: RESET1 }, T('2026-12-11T07:00:00Z'), utcDay)   // +3 from the dip
-  assert.equal(s.a.days['2026-12-10'], 4.5)
-  assert.equal(s.a.days['2026-12-11'], 9.5)
+  assert.equal(daysOf(s.a, utcDay)['2026-12-10'], 4.5)
+  assert.equal(daysOf(s.a, utcDay)['2026-12-11'], 9.5)
 })
 
 test('a weekly reset in between: today counts from the reset (the new pct is all new use)', () => {
@@ -62,17 +62,17 @@ test('a weekly reset in between: today counts from the reset (the new pct is all
   recordSample(s, 'a', { pct: 95, resetsAt: RESET1 }, T('2026-12-14T08:00:00Z'), utcDay)   // +5
   recordSample(s, 'a', { pct: 3, resetsAt: RESET2 }, T('2026-12-14T10:00:00Z'), utcDay)    // reset at 09:00, then +3
   recordSample(s, 'a', { pct: 7, resetsAt: RESET2 }, T('2026-12-14T11:00:00Z'), utcDay)    // +4
-  assert.equal(s.a.days['2026-12-14'], 12)
+  assert.equal(daysOf(s.a, utcDay)['2026-12-14'], 12)
   // a reset time that only drifts by seconds is the same window
   recordSample(s, 'a', { pct: 8, resetsAt: '2026-12-21T09:00:30Z' }, T('2026-12-14T12:00:00Z'), utcDay)
-  assert.equal(s.a.days['2026-12-14'], 13)
+  assert.equal(daysOf(s.a, utcDay)['2026-12-14'], 13)
 })
 
 test('a gap in readings across midnight is shared out over the days by time, not all put on the last day (review)', () => {
   const s = {}
   recordSample(s, 'a', { pct: 20, resetsAt: RESET1 }, T('2026-12-08T18:00:00Z'), utcDay)
   recordSample(s, 'a', { pct: 56, resetsAt: RESET1 }, T('2026-12-10T06:00:00Z'), utcDay)   // 36 h off: 6 h, 24 h, 6 h
-  assert.equal(s.a.days['2026-12-08'], 6); assert.equal(s.a.days['2026-12-09'], 24); assert.equal(s.a.days['2026-12-10'], 6)
+  assert.equal(daysOf(s.a, utcDay)['2026-12-08'], 6); assert.equal(daysOf(s.a, utcDay)['2026-12-09'], 24); assert.equal(daysOf(s.a, utcDay)['2026-12-10'], 6)
 })
 
 test('a bad listing or a damaged usage.json never throws out of the poller (review)', async () => {
@@ -94,8 +94,9 @@ test('days are kept for about a week; the 7-day row is oldest first, today last,
     const day = String(d).padStart(2, '0')
     recordSample(s, 'a', { pct: d * 2, resetsAt: RESET1 }, T(`2026-12-${day}T12:00:00Z`), utcDay)
   }
-  assert.ok(Object.keys(s.a.days).length <= 8)
-  assert.ok(!('2026-12-02' in s.a.days))
+  assert.ok(Object.keys(s.a.hours).length <= 9 * 24)
+  assert.ok(Object.keys(daysOf(s.a, utcDay)).length <= 10)
+  assert.ok(!('2026-12-02' in daysOf(s.a, utcDay)))
   const week = weekOf(s.a, T('2026-12-14T08:00:00Z'), utcDay)
   assert.deepEqual(week.map(w => w.day), ['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14'])
   assert.deepEqual(week.map(w => w.pct), [2, 2, 2, 2, 1, 0, 0])   // noon to noon: half of each rise on each day
@@ -226,4 +227,92 @@ test('the hub without a usage source: nothing on connect, usage? answers availab
   const r = await h.get({ authorization: `Bearer ${TOKEN}` })
   assert.deepEqual(await r.json(), { type: 'usage', available: false })
   await h.close()
+})
+
+// ---- 2026-12-11, the card read as the owner uses it ----
+
+test('"today" starts at the phone\'s midnight, not the hub\'s: the rise is kept by the hour', () => {
+  const s = {}
+  recordSample(s, 'a', { pct: 10, resetsAt: RESET1 }, T('2026-12-11T03:00:00Z'))
+  recordSample(s, 'a', { pct: 14, resetsAt: RESET1 }, T('2026-12-11T06:00:00Z'))   // +4 between 03 and 06 UTC
+  recordSample(s, 'a', { pct: 20, resetsAt: RESET1 }, T('2026-12-11T15:00:00Z'))   // +6 between 06 and 15 UTC
+  // In UTC it is all the 11th; in Chicago (UTC-6) 03-06 UTC is the evening of the 10th
+  assert.deepEqual(daysOf(s.a, utcDay), { '2026-12-11': 10 })
+  assert.deepEqual(daysOf(s.a, zoneDay('America/Chicago')), { '2026-12-10': 4, '2026-12-11': 6 })
+  const now = T('2026-12-11T16:00:00Z')
+  assert.equal(weekOf(s.a, now, zoneDay('America/Chicago')).at(-1).pct, 6)
+  assert.equal(zoneDay('Not/AZone'), null)
+  assert.equal(zoneDay('America/Chicago')(T('2026-12-11T05:59:00Z')), '2026-12-10')
+})
+
+test('a usage.json kept by day (before the hours) carries on', () => {
+  const s = { a: { last: { pct: 30, resetsAt: RESET1, at: T('2026-12-11T10:00:00Z') }, days: { '2026-12-10': 7, '2026-12-11': 4.5 } } }
+  recordSample(s, 'a', { pct: 32, resetsAt: RESET1 }, T('2026-12-11T11:00:00Z'))
+  assert.equal(s.a.days, undefined)
+  assert.deepEqual(daysOf(s.a, utcDay), { '2026-12-10': 7, '2026-12-11': 6.5 })
+})
+
+test('the frame carries the zone it was cut in, the login expiry, disabled, and the auto-switch point', () => {
+  const raw = listing()
+  raw.accounts[0].loginExpiresAt = '2026-12-27T00:37:56Z'
+  raw.accounts[1].threshold = 85
+  raw.accounts[1].disabled = true
+  raw.accounts[1].loginExpiresAt = 'garbage'
+  const f = buildFrame(raw, {}, T('2026-12-11T05:00:00Z'), zoneDay('America/Chicago'),
+    { zone: 'America/Chicago', settings: { threshold: 90, weeklyThreshold: null } })
+  assert.equal(f.zone, 'America/Chicago'); assert.equal(f.day, '2026-12-10')
+  assert.deepEqual(f.autoSwitch, { threshold: 90, weeklyThreshold: null })
+  assert.equal(f.accounts[0].loginExpiresAt, '2026-12-27T00:37:56Z'); assert.equal(f.accounts[0].threshold, undefined)
+  assert.equal(f.accounts[1].loginExpiresAt, null); assert.equal(f.accounts[1].threshold, 85); assert.equal(f.accounts[1].disabled, true)
+  assert.ok(!JSON.stringify(f).includes('@'))
+})
+
+test('Claude Swap\'s settings: read beside its listing, rarely; any other command has none', async () => {
+  assert.deepEqual(settingsCommand(['/x/claude-swap', 'list', '--json']), ['/x/claude-swap', 'config', 'list', '--json'])
+  assert.deepEqual(settingsCommand(['cswap', 'list', '--json']), ['cswap', 'config', 'list', '--json'])
+  assert.equal(settingsCommand(['/opt/my-usage', 'list']), null)
+  assert.deepEqual(switchSettings(JSON.stringify({ settings: [{ key: 'autoswitch.threshold', value: 90 }, { key: 'autoswitch.weeklyThreshold', value: 97 }] })),
+    { threshold: 90, weeklyThreshold: 97 })
+  assert.equal(switchSettings('nope'), null); assert.equal(switchSettings('{"settings":[]}'), null)
+  let clock = T('2026-12-11T10:00:00Z')
+  const calls = []
+  const run = async c => { calls.push(c.slice(1).join(' ')); return c[1] === 'config' ? JSON.stringify({ settings: [{ key: 'autoswitch.threshold', value: 88 }] }) : JSON.stringify(listing()) }
+  const m = new UsageMonitor({ cmd: ['/x/claude-swap', 'list', '--json'], run, now: () => clock, dayOf: utcDay })
+  await m.poll()
+  assert.deepEqual(m.frame.autoSwitch, { threshold: 88, weeklyThreshold: null })
+  clock += 60_000; await m.poll()
+  assert.deepEqual(calls, ['list --json', 'config list --json', 'list --json'])
+})
+
+test('one run a minute serves the card and the Remote Control check (listing); the timer skips a minute just read', async () => {
+  let clock = T('2026-12-11T10:00:00Z'), runs = 0, fail = false
+  const m = new UsageMonitor({ cmd: ['fake'], now: () => clock, dayOf: utcDay, run: async () => { runs++; if (fail) throw new Error('down'); return JSON.stringify(listing()) } })
+  const l1 = await m.listing()
+  assert.equal(runs, 1); assert.equal(l1.accounts.length, 2)
+  clock += 30_000
+  assert.equal(await m.listing(), l1); assert.equal(runs, 1)      // fresh enough: the same run
+  clock += 40_000
+  await m.listing(); assert.equal(runs, 2)                          // older than a minute: run again
+  // the command failing: no stale listing for the check once it is well out of date
+  fail = true; clock += 5 * 60_000
+  assert.equal(await m.listing(), null)
+  assert.equal(await new UsageMonitor({ cmd: null }).listing(), null)
+})
+
+test('the phone names its zone with usage?: the frame is cut there at once, and the zone is kept across a restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-zone-')), file = join(dir, 'usage.json')
+  const clock = T('2026-12-11T05:00:00Z')
+  const sent = []
+  const m = new UsageMonitor({ cmd: ['fake'], file, now: () => clock, dayOf: utcDay, run: async () => JSON.stringify(listing()), onChange: f => sent.push(f) })
+  await m.poll()
+  assert.equal(m.frame.day, '2026-12-11'); assert.equal(m.frame.zone, null)
+  const f = await m.ask({ zone: 'America/Chicago' })
+  assert.equal(f.day, '2026-12-10'); assert.equal(f.zone, 'America/Chicago'); assert.equal(sent.at(-1).zone, 'America/Chicago')
+  await m.ask({ zone: 'Not/AZone' })                               // unknown: ignored
+  assert.equal(m.zone, 'America/Chicago')
+  const m2 = new UsageMonitor({ cmd: ['fake'], file, now: () => clock, run: async () => JSON.stringify(listing()) })
+  assert.equal(m2.zone, 'America/Chicago')
+  const { parseClientFrame } = await import('../src/protocol.mjs')
+  assert.deepEqual(parseClientFrame(JSON.stringify({ type: 'usage?', zone: 'Europe/Berlin' })), { type: 'usage?', zone: 'Europe/Berlin' })
+  assert.deepEqual(parseClientFrame(JSON.stringify({ type: 'usage?', zone: 'x; rm' })), { type: 'usage?' })
 })

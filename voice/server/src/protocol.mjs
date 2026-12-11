@@ -24,8 +24,8 @@
 //                  {type:"search", q, session?}                           items holding all of q's words, newest first
 //                  {type:"project", dir}                                  the project's dashboard facts
 //                  {type:"newProject", name, github}  {type:"importRepo", url}     start or bring in a project
-//                  {type:"usage?"}                                       Claude usage now (src/usage.mjs; a fresh read
-//                                                       at most once a minute)
+//                  {type:"usage?", zone?}                                Claude usage now (src/usage.mjs; a fresh read
+//                                                       at most once a minute); zone: the phone's time zone, for "today"
 // server → phone   {type:"log", id}                     first after hello: the message log's id. A phone whose hello named
 //                                                       another log gets all of this one (since 0) and counts again
 //                  {type:"ready", lastSeq, state, log}  after hello (missed messages come first)
@@ -51,8 +51,9 @@
 //                  {type:"search", q, results:[{session, ...item}]}
 //                  {type:"project", dir, git, branch, changes, commits:[{sha, subject, ts}], github}
 //                  {type:"projectReady", dir, session, github}       a project made or brought in, its session started
-//                  {type:"usage", available, at?, accounts?:[{number, label, plan, active, status, stale, fiveHour,
-//                                                       sevenDay, scoped, today, week:[{day, pct}], fetchedAt, ageSeconds}]}
+//                  {type:"usage", available, at?, zone?, day?, autoSwitch?:{threshold, weeklyThreshold},
+//                    accounts?:[{number, label, plan, active, status, stale, fiveHour, sevenDay, scoped, today,
+//                    week:[{day, pct}], fetchedAt, ageSeconds, loginExpiresAt, disabled?, threshold?}]}
 //                                                       Claude usage per account (src/usage.mjs), on hello and on change
 //                                                       when the hub has a source; available:false answers usage? without
 // Every message carries `session` (null for a script's notice). v1 phones ignore what they don't know.
@@ -122,8 +123,10 @@ export function parseClientFrame(raw) {
     case 'jump':
     case 'back':
     case 'projects':
-    case 'usage?':
       return { type: j.type }
+    case 'usage?':
+      // zone: the phone's IANA time zone, where "today" starts (2026-12-11)
+      return typeof j.zone === 'string' && /^[A-Za-z0-9_+\-/]{1,64}$/.test(j.zone) ? { type: j.type, zone: j.zone } : { type: j.type }
     case 'conversations':
       return typeof j.dir === 'string' && j.dir.startsWith('/') ? { type: 'conversations', dir: j.dir } : { error: 'bad dir' }
     case 'create': {
