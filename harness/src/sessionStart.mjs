@@ -15,7 +15,7 @@ import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { loadConfig, parseConfig, readSmall, repoAt, CONFIG_PATH } from './config.mjs'
-import { peekPin, LOCAL_SOURCE, tighterThanPinned } from './pins.mjs'
+import { judgeRules } from './pins.mjs'
 import { isTrusted } from './trust.mjs'
 import { checkDocs, loadDocsSettings, localDate } from './docs.mjs'
 import { fileURLToPath } from 'node:url'
@@ -140,14 +140,20 @@ export async function summary(cwd, lines, deadline) {
       lines.push(`**The guard's rules could not be read: ${e.message}.** While git cannot answer, the guard refuses commands; it may work again in a moment.`)
     else lines.push(`**The settings on main are broken: ${e.message}.** Until they are fixed, the guard refuses every shell command, so a session cannot fix them (no commit, push or pull request runs): a person fixes ${CONFIG_PATH} on main.`)
   }
-  // DECISIONS 39: a project with no remote whose rules changed since a person confirmed them: the guard refuses
-  // everything until they do. Read only: the summary never pins.
+  // DECISIONS 39 and 54: rules changed since a person confirmed them, and not only made stricter: the guard refuses
+  // everything until they do. Judged by the guard's own check (pins.mjs judgeRules, R7), read only: the summary never
+  // pins. The rules it then holds the session to are the guard's too (an unfetched origin: this machine's main's).
   if (cfg) {
     try {
-      const was = LOCAL_SOURCE.test(cfg.source) ? peekPin(where.commonDir) : (peekPin(where.commonDir) !== undefined ? 'remote' : undefined)
-      if (was === 'remote' || (was !== undefined && was !== (cfg.blob ?? 'none') && !tighterThanPinned(was, cfg, where.gitDir, deadline)))
-        lines.push(`**The guard's rules changed since a person last confirmed them on this machine${was === 'remote' ? ' (the project gained a remote)' : ''}, so it refuses every shell command.** A person confirms them at a terminal: \`node ${join(HARNESS, 'bin', 'confirm-rules.mjs')} ${root}\` — or undoes the change.`)
-    } catch (e) { lines.push(`**The guard's pin list cannot be read: ${e.message}.** It refuses every shell command until a person fixes it.`) }
+      const j = judgeRules(where, cfg, { cwd: root, deadline: Math.min(deadline, Date.now() + 2500) })
+      cfg = j.cfg
+      if (j.problem)
+        lines.push(`**${j.problem} So the guard refuses every shell command.** A person confirms them at a terminal: \`node ${join(HARNESS, 'bin', 'confirm-rules.mjs')} ${root}\` — or undoes the change.`)
+    } catch (e) {
+      lines.push(e.code === 'GITLATE' || e.code === 'GITFAIL'
+        ? `**The guard's rules could not be read: ${e.message}.** While git cannot answer, the guard refuses commands; it may work again in a moment.`
+        : `**The guard's pin list cannot be read: ${e.message}.** It refuses every shell command until a person fixes it.`)
+    }
   }
   if (cfg) {
     let mine = null

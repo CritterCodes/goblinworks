@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { writeState } from './state.mjs'
-import { DEFAULTS, parseConfig } from './config.mjs'
+import { DEFAULTS, parseConfig, loadConfig } from './config.mjs'
 
 export const pinFile = () => process.env.GOBLIN_HARNESS_PIN_FILE || join(homedir(), '.config', 'goblinworks', 'rules-pins.json')
 
@@ -85,4 +85,40 @@ export function tighterThanPinned(was, cfg, gitDir, deadline = Date.now() + 2000
     catch { return false }                                               // the old settings cannot be read: a person decides
   }
   return stricter(old, cfg)
+}
+
+/**
+ * Whether the rules `cfg` (loadConfig's, for `repo`) hold against this machine's pin (DECISIONS 39 and 54): the one
+ * judgement the guard and the session-start summary share, so the summary never says the guard refuses when it does
+ * not, nor the other way round (R7). Returns { problem, cfg, unverifiedRemote, unverifiedNoMain }: `problem` a text when
+ * a person must confirm, `cfg` the rules the guard then uses. `write`: pin at first use and re-pin a stricter change
+ * (the guard); without it nothing is written (the summary). Throws when the pin file is bad.
+ */
+export function judgeRules(repo, cfg, { cwd, deadline, write = false }) {
+  const out = { problem: null, cfg, unverifiedRemote: null, unverifiedNoMain: false }
+  if (LOCAL_SOURCE.test(cfg.source)) {
+    const was = write ? checkPin(repo.commonDir, cfg.blob).was : peekPin(repo.commonDir)
+    if (was === undefined || was === (cfg.blob ?? 'none')) return out
+    if (tighterThanPinned(was, cfg, repo.gitDir, deadline)) { if (write) setPin(repo.commonDir, cfg.blob); return out }
+    out.problem = `The guard's rules on main changed since a person last confirmed them on this machine (this project has no remote, so a commit, merge or script on main changes them).`
+    return out
+  }
+  const was = peekPin(repo.commonDir)
+  if (was === undefined) return out
+  // DECISIONS 54: a remote added since the rules were pinned; the pin stays, as a floor. Its main not here yet and
+  // the remote a new, empty repository: the rules pinned here still hold (the same, or a stricter change of them).
+  // Its main here with rules the same as, or stricter than, the pin: taken. Anything else: a person confirms.
+  const sameOrStricter = c => (c.blob ?? 'none') === was || tighterThanPinned(was, c, repo.gitDir, deadline)
+  if (/^defaults \(origin's main is not fetched/.test(cfg.source)) {
+    const own = loadConfig(cwd, { deadline, repo, localOnly: true })
+    if (!sameOrStricter(own)) { out.problem = `This project gained a remote, and its own main's rules loosened since a person last confirmed them on this machine.`; return out }
+    out.cfg = own; out.unverifiedRemote = 'origin'                       // pushes: only a first push to an empty repository
+    // origin's refs here, none of them a main: it has branches and no main (R7: the refusal says what works then)
+    try {
+      out.unverifiedNoMain = execFileSync('git', ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes/origin/'],
+        { cwd: repo.gitDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: Math.max(1, deadline - Date.now()) }).trim() !== ''
+    } catch { /* unread: the plainer hint */ }
+  } else if (!sameOrStricter(cfg))
+    out.problem = `This project now takes the guard's rules from a remote (${cfg.source}), and they are looser than those pinned on this machine: a person confirms.`
+  return out
 }

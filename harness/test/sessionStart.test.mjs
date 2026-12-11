@@ -273,3 +273,47 @@ test('docs kit: a project that keeps a register is told its open questions, its 
   writeFileSync(join(d, 'docs', 'NOTES.md'), '# no kind\n')
   assert.match(start(d), /docs check finds 1 problem.*docs\.mjs check/s)
 })
+
+// R7: the summary judges "the rules changed" with the guard's own check (DECISIONS 54), so it never says the guard
+// refuses everything when the guard does not, nor the other way round
+const GUARD = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'guard.mjs')
+const guard = (cwd, pins, command = 'git status') => spawnSync(process.execPath, [GUARD], {
+  input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd }), encoding: 'utf8', timeout: 20000,
+  env: { ...process.env, GOBLIN_HARNESS_PIN_FILE: pins },
+}).status
+const pinned = (d, blob) => { const f = join(dir('p'), 'pins.json'); writeFileSync(f, JSON.stringify({ [realpathSync(join(d, '.git'))]: blob })); return f }
+
+test('a project that gains a remote whose rules are the same as the pin: no "refuses" line, as the guard runs (R7)', () => {
+  const d = repo('work/x'), pins = pinned(d, 'none')                      // no settings: the pin is "none"
+  const up = repo('main')                                                  // origin's main: no settings either
+  git(d, 'remote', 'add', 'origin', up); git(d, 'fetch', '-q', 'origin'); git(d, 'remote', 'set-head', 'origin', '-a')
+  assert.equal(guard(d, pins), 0)
+  const t = start(d, { GOBLIN_HARNESS_PIN_FILE: pins })
+  assert.doesNotMatch(t, /refuses every shell command/); assert.doesNotMatch(t, /changed since a person last confirmed/)
+  // origin a new, empty repository (its main not fetched): the rules pinned here hold, and nothing is refused either
+  const e = repo('work/x', '{"protectedBranches":["main","prod"]}')
+  const p2 = pinned(e, git(e, 'rev-parse', 'main:.goblinworks/harness.json'))
+  const bare = dir('bare'); git(bare, 'init', '-q', '--bare'); git(e, 'remote', 'add', 'origin', bare)
+  assert.equal(guard(e, p2), 0)
+  const u = start(e, { GOBLIN_HARNESS_PIN_FILE: p2 })
+  assert.doesNotMatch(u, /refuses every shell command/); assert.match(u, /main or prod/)
+})
+
+test('a project that gains a remote whose rules are looser than the pin: the summary says the guard refuses, as it does (R7)', () => {
+  const d = repo('work/x', '{"protectedBranches":["main","prod"]}')
+  const pins = pinned(d, git(d, 'rev-parse', 'main:.goblinworks/harness.json'))
+  const loose = repo('main', '{"protectedBranches":[]}')
+  git(d, 'remote', 'add', 'origin', loose); git(d, 'fetch', '-q', 'origin'); git(d, 'remote', 'set-head', 'origin', '-a')
+  assert.equal(guard(d, pins), 2)
+  const t = start(d, { GOBLIN_HARNESS_PIN_FILE: pins })
+  assert.match(t, /refuses every shell command/); assert.match(t, /confirm-rules/)
+  // its own main loosened while origin's main is not fetched: refused too, and said
+  const e = repo('work/x', '{"protectedBranches":["main","prod"]}')
+  const p2 = pinned(e, git(e, 'rev-parse', 'main:.goblinworks/harness.json'))
+  git(e, 'checkout', '-q', 'main'); writeFileSync(join(e, '.goblinworks', 'harness.json'), '{"protectedBranches":[]}')
+  git(e, 'commit', '-qam', 'Loosen'); git(e, 'checkout', '-q', 'work/x')
+  const bare = dir('bare'); git(bare, 'init', '-q', '--bare'); git(e, 'remote', 'add', 'origin', bare)
+  assert.equal(guard(e, p2), 2)
+  assert.match(start(e, { GOBLIN_HARNESS_PIN_FILE: p2 }), /refuses every shell command/)
+  assert.equal(readFileSync(p2, 'utf8').includes(git(e, 'rev-parse', 'main:.goblinworks/harness.json')), false)   // never pins
+})
