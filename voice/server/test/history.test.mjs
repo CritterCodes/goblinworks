@@ -65,3 +65,17 @@ test('a turn answered with the voice reply shows that reply only, not the final 
   const claude = historyFrom(rows).filter(i => i.role === 'claude').map(i => i.text)
   assert.deepEqual(claude, ['**Maybe, but not tonight.**', 'Now this.'])
 })
+
+test('a wake-up starts a new turn: an early reply hides neither the result after a task notification nor a result after more work', () => {
+  const reply = (t) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__goblin-voice__reply', input: { speak: t } }] } })
+  const rows = [
+    user('<channel source="goblin-voice" message_id="p-2">run the review and tell me</channel>', { isMeta: true, origin: { kind: 'channel' } }),
+    reply('On it.'), result(), said('Started the reviewer in the background.'),
+    user('<task-notification>done</task-notification>', { origin: { kind: 'task-notification' } }),
+    said('The review found one must-fix.'),
+    user('try again'), reply('Will do.'), result(), tool('Bash'), result(), said('0.13.0 is on its way.'),
+    user('two answers'), reply('First.'), result(), reply('Second.'), result(), said('First. Second, for the terminal.'),
+  ]
+  const claude = historyFrom(rows).filter(i => i.role === 'claude').map(i => i.text)
+  assert.deepEqual(claude, ['On it.', 'The review found one must-fix.', 'Will do.', '0.13.0 is on its way.', 'First.', 'Second.'])
+})

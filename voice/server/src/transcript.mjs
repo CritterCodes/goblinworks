@@ -7,7 +7,7 @@ const blocks = row => {
   return typeof c === 'string' ? [{ type: 'text', text: c }] : Array.isArray(c) ? c : []
 }
 
-function startsTurn(row) {
+export function startsTurn(row) {
   if (row?.type !== 'user') return false
   if (row.isMeta && row.origin?.kind !== 'channel') return false
   const b = blocks(row)
@@ -23,8 +23,7 @@ export function turnToSpeak(rows, lastText = '') {
   for (let i = rows.length - 1; i >= 0; i--) if (startsTurn(rows[i])) { start = i; break }
   if (start < 0) return null
   const turn = rows.slice(start + 1)
-  const replied = turn.some(r => r.type === 'assistant' && blocks(r).some(b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')))
-  if (replied) return null
+  if (repliedLast(turn)) return null
   if (lastText && lastText.trim()) return { text: lastText.trim() }
   for (let i = turn.length - 1; i >= 0; i--) {
     if (turn[i].type !== 'assistant') continue
@@ -33,6 +32,21 @@ export function turnToSpeak(rows, lastText = '') {
     if (blocks(turn[i]).some(b => b.type === 'tool_use')) return null
   }
   return null
+}
+
+const isReply = b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
+/**
+ * Whether a turn's answer was the voice reply: a reply was sent and no other tool ran after the last one. Text after
+ * it is the same answer written for the terminal. Work after the last reply (an "on it" first, the result later) means
+ * the final text is the answer, and it is spoken and shown.
+ */
+export function repliedLast(turn) {
+  let replied = false
+  for (const r of turn) {
+    if (r.type !== 'assistant') continue
+    for (const b of blocks(r)) { if (isReply(b)) replied = true; else if (b.type === 'tool_use' && replied) replied = false }
+  }
+  return replied
 }
 
 export function parseJsonl(text) {
