@@ -18,10 +18,32 @@ function done(code, message, stdout) {
   Promise.all(writes).then(() => process.exit(code))
   setTimeout(() => process.exit(code), 1000).unref()                    // a write never calls back: go anyway
 }
+// Programs the check asked this thread to run (src/hookWorker.mjs runDetached), each in a process group of its own: killed
+// whole at their time limit, when they end (what they left behind), and when this program exits for any reason it sees.
+const groups = new Set()
+const killGroup = pid => { if (pid) try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ } }
+process.on('exit', () => { for (const g of groups) killGroup(g) })
+const { spawn } = await import('node:child_process')
+function runFor(m) {
+  const head = new Int32Array(m.sab, 0, 3), body = new Uint8Array(m.sab, 12)
+  let over = false, size = 0, timer = null, child = null
+  const finish = status => {
+    if (over) return
+    over = true; clearTimeout(timer)
+    if (child?.pid) { killGroup(child.pid); groups.delete(child.pid) }
+    Atomics.store(head, 2, size); Atomics.store(head, 1, status); Atomics.store(head, 0, 1); Atomics.notify(head, 0)
+  }
+  try { child = spawn(m.file, m.args, { cwd: m.cwd, env: m.env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return finish(-3) }
+  if (child.pid) groups.add(child.pid)
+  timer = setTimeout(() => finish(-2), Math.max(1, m.ms))
+  child.stdout.on('data', d => { const n = Math.min(d.length, body.length - size); body.set(d.subarray(0, n), size); size += n })
+  child.on('error', e => finish(e.code === 'ENOENT' ? -1 : -3))
+  child.on('close', code => finish(code ?? -3))
+}
 const failed = e => done(2, `guard: the check failed (${e?.message ?? e}); refusing to be safe.`)
 process.on('uncaughtException', failed)
 process.on('unhandledRejection', failed)
-setTimeout(() => done(2, `guard: the check took too long (over ${budget} ms); refusing to be safe. Try a simpler command.`), budget)
+setTimeout(() => done(2, `guard: the check took too long (over ${budget} ms): the command was too large to check in time, or git was slow; refusing to be safe. Split the command, or try again.`), budget)
 
 const { Worker } = await import('node:worker_threads')
 let text = ''
@@ -34,7 +56,8 @@ process.stdin.on('end', () => {
   if (process.env.GOBLIN_GUARD_TEST_MAIN_THROW) throw new Error('test: a crash outside the worker')
   let worker
   try { worker = new Worker(new URL('../src/hookWorker.mjs', import.meta.url), { workerData: input }) } catch (e) { return failed(e) }
-  worker.once('message', r => {
+  worker.on('message', r => {
+    if (r?.type === 'run') return runFor(r)
     if (r?.code !== 0) return done(2, r?.message || 'guard: refused.')
     const said = r.context || r.notice
       ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: r.context ?? r.notice }, systemMessage: r.notice ?? r.context }) + '\n'
