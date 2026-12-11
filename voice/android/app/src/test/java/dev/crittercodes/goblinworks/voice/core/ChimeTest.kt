@@ -32,4 +32,10 @@ class ChimeTest {
             assertTrue(abs(w[k * n + n - 1].toInt()) < 2_000) // fades out
         }
     }
+
+    @Test fun cancelIsItsOwnShortLowSound() {
+        assertTrue(Chime.CANCEL != Chime.START && Chime.CANCEL != Chime.END)
+        assertTrue(Chime.CANCEL.max() < Chime.END.min())
+        assertTrue(Chime.CANCEL.first() > Chime.CANCEL.last())
+    }
 }

@@ -99,6 +99,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     *"we need to be able to pause, resume, and repeat long messages. we need a goblin mascot and logo, maybe you can make
     one in blender?. like muse has the little pet. links need to be clickable."* How pause/resume works on the glasses
     (Claude's proposal): a tap while Claude talks pauses it and opens the mic; "continue" resumes, "repeat that" starts over.
+    *Superseded by 55 (2026-12-11):* that tap opening the mic put whatever he said to stop Claude into the chat. Now a
+    tap while Claude talks only stops the voice (its place and what waits are kept); the next tap talks.
 24. **The mascot: the owner's own character sheet, made 3D with a free tool** (2026-12-09). He supplied a character sheet
     (`art/reference/goblin-character-sheet.png`: the goblin with goggles, ear rings, gear apron, five expressions, and the
     "GOBLIN WORKS" gear wordmark) in place of Claude's first Blender goblin. Asked how to bring it to life smoothly:

@@ -59,7 +59,7 @@ class ConversationTest {
     @Test fun `a tap while it listens ends the conversation`() {
         val m = online()
         m.on(Input.Conversation(true))
-        assertEquals(listOf(Action.StopListening, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.Tap))
+        assertEquals(listOf(Action.CancelListening, Action.ConversationChanged(false), Action.Speak("Conversation ended.", Cue.HUB)), m.on(Input.Tap))
     }
 
     @Test fun `turned on while something is being said, it listens once that is done`() {

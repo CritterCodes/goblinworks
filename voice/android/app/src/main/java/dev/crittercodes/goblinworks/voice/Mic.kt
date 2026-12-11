@@ -31,6 +31,8 @@ class Mic(
     private val onNotHeard: (String) -> Unit,
     private val onTimeout: () -> Unit,
     private val onOpenMs: (Long) -> Unit,
+    /** Recording stopped and the stop chime plays; the result follows. */
+    private val onStopping: () -> Unit = {},
 ) {
     companion object {
         const val MAX_OPEN_MS = 30_000L
@@ -44,6 +46,7 @@ class Mic(
     private val audio = context.getSystemService(AudioManager::class.java)
     private val startChime = Chime.wave(Chime.START, CHIME_RATE)
     private val endChime = Chime.wave(Chime.END, CHIME_RATE)
+    private val cancelChime = Chime.wave(Chime.CANCEL, CHIME_RATE)
     private var recognizer: SpeechRecognizer? = null
     private var utterance = Utterance(0)
     private var openedAt = 0L
@@ -162,7 +165,20 @@ class Mic(
         recognizer?.let { it.cancel(); it.destroy() }
         recognizer = null
         chime(endChime)
+        onStopping()
         main.postDelayed({ if (t == turn) { close(); report() } }, STOP_BEEP_MS)
+    }
+
+    /** He cancelled: nothing is sent. The "cancelled" tone over the link, then the link closes. */
+    fun cancel() {
+        if (!isOpen) { close(); return }
+        val t = ++turn
+        main.removeCallbacks(grace)
+        main.removeCallbacks(limit)
+        recognizer?.let { it.cancel(); it.destroy() }
+        recognizer = null
+        chime(cancelChime)
+        main.postDelayed({ if (t == turn) close() }, STOP_BEEP_MS)
     }
 
     /** Stop listening and close the mic link. Safe to call any time, any number of times. */

@@ -23,7 +23,7 @@ import java.util.UUID
  * Runs with the screen off and the phone in a pocket: owns the glasses' taps, the mic, the voice, and the light
  * connection to the hub. Everything happens on the main thread; the turn logic is TurnMachine.
  *
- * Taps: one = talk (or stop Claude talking), two = jump to the session that just answered and hear it,
+ * Taps: one = talk (or, while Claude talks, stop the voice only: the next tap talks), two = jump to the session that just answered and hear it,
  * three = back to the session before.
  */
 class VoiceService : Service() {
@@ -47,8 +47,6 @@ class VoiceService : Service() {
     private lateinit var buttons: ButtonClaim
     private lateinit var mic: Mic
     private lateinit var speaker: Speaker
-    /** Which message each queued speech belongs to (0 = not a message), to mark it heard. */
-    private val speakingSeqs = ArrayDeque<Long>()
     /** True from (re)connecting until the hub's "ready": messages then are ones missed while away. */
     private var catchingUp = true
 
@@ -76,6 +74,7 @@ class VoiceService : Service() {
             onNotHeard = { feed(Input.NotHeard(it)) },
             onTimeout = { feed(Input.MicTimeout) },
             onOpenMs = { settings.micOpenMs += it },
+            onStopping = { feed(Input.MicStopping) },
         )
         speaker = Speaker(this, onDone = {
             if (AppState.playState.value == "speaking") AppState.playState.value = "done"
@@ -164,14 +163,15 @@ class VoiceService : Service() {
     /** Hear one answer from Chat again (the whole of it, made speakable). */
     fun playText(markdown: String) {
         val pb = dev.crittercodes.goblinworks.voice.core.Playback(dev.crittercodes.goblinworks.voice.core.Spoken.forSpeech(markdown))
-        speaker.stop(); feed(Input.StopSpeech)
+        feed(Input.StopSpeech)
         resuming = pb to 0
         say(pb.text, Cue.ANSWER)
     }
 
     fun switchTo(session: String) = send(Protocol.switchTo(session))
-    fun jump() { speaker.stop(); send(Protocol.jump()) }
-    fun back() { speaker.stop(); send(Protocol.back()) }
+    // Through the machine, not speaker.stop(): the speaker never reports a stop as done, so the turn would stay "speaking".
+    fun jump() { feed(Input.StopSpeech); send(Protocol.jump()) }
+    fun back() { feed(Input.StopSpeech); send(Protocol.back()) }
     fun create(name: String, dir: String, from: String?) = send(Protocol.create(name, dir, from))
     fun remove(session: String) = send(Protocol.remove(session))
     fun loadProjects() = send(Protocol.projects())
@@ -202,6 +202,7 @@ class VoiceService : Service() {
         for (a in actions) when (a) {
             Action.StartListening -> { speaker.stop(); mic.open() }
             Action.StopListening -> mic.close()
+            Action.CancelListening -> mic.cancel()
             is Action.Send -> {
                 // "continue" / "repeat that": the phone answers these itself.
                 val c = dev.crittercodes.goblinworks.voice.core.Playback.command(a.text)
@@ -213,7 +214,7 @@ class VoiceService : Service() {
                 if (!connection.send(Protocol.say(id, a.text))) perform(listOf(Action.Problem("Not sent: offline")))
             }
             is Action.Speak -> {
-                speakingSeqs.removeFirstOrNull()?.let { if (it > 0) AppState.markHeard(it) }
+                if (a.seq > 0) AppState.markHeard(a.seq)
                 buttons.speaking(true)
                 if (a.cue == Cue.ANSWER) {
                     // An answer is tracked sentence by sentence (pause keeps the place); a resume continues the same one.
@@ -224,7 +225,7 @@ class VoiceService : Service() {
                 } else speaker.speak(a.text, a.cue)
             }
             Action.StopSpeaking -> {
-                speaker.stop(); buttons.speaking(false); speakingSeqs.clear()
+                speaker.stop(); buttons.speaking(false)
                 if (AppState.playState.value == "speaking") AppState.playState.value = "paused"
             }
             Action.SayOffline -> {
@@ -243,10 +244,7 @@ class VoiceService : Service() {
         AppState.connected.value = machine.connected
     }
 
-    private fun say(text: String, cue: Cue, seq: Long = 0) {
-        speakingSeqs.addLast(seq)
-        feed(Input.Incoming(text, cue))
-    }
+    private fun say(text: String, cue: Cue, seq: Long = 0) = feed(Input.Incoming(text, cue, seq))
 
     // ---- from the hub ----
 

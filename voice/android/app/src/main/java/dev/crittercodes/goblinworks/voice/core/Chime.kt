@@ -14,6 +14,8 @@ object Chime {
     val START = listOf(1318.5, 1760.0)
     /** A6 then E6: falling. */
     val END = listOf(1760.0, 1318.5)
+    /** A5 then E5: short, low and falling, below both chimes: "cancelled, nothing sent". */
+    val CANCEL = listOf(880.0, 659.3)
     const val NOTE_MS = 110
     private const val LOUDNESS = 0.85
 
