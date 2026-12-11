@@ -82,3 +82,13 @@ test('a wake-up starts a new turn (a result after a task notification is shown);
   const claude = historyFrom(rows).filter(i => i.role === 'claude').map(i => i.text)
   assert.deepEqual(claude, ['On it.', 'The review found one must-fix.', 'Will do.', 'The app too.', 'First.', 'Second.'])
 })
+
+test('a message typed while Claude worked shows as the owner\'s and starts a turn; a reply with blank text falls back to what it said', () => {
+  const rows = [
+    user('go'), { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__goblin-voice__reply', input: { text: '  ', speak: 'Going.' } }] } }, result(),
+    { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'human' }, prompt: [{ type: 'text', text: 'Continue' }] } },
+    said('Continuing: done.'),
+  ]
+  const items = historyFrom(rows).map(i => [i.role, i.text])
+  assert.deepEqual(items, [['you', 'go'], ['claude', 'Going.'], ['you', 'Continue'], ['claude', 'Continuing: done.']])
+})

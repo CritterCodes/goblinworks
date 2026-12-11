@@ -8,7 +8,7 @@ const blocks = row => {
 }
 
 export function startsTurn(row) {
-  if (queuedVoice(row)) return true   // a voice message that came while Claude worked: answered from here on
+  if (queuedVoice(row) || queuedTyped(row)) return true   // a message that came while Claude worked: answered from here on
   if (row?.type !== 'user') return false
   if (row.isMeta && row.origin?.kind !== 'channel') return false
   const b = blocks(row)
@@ -40,6 +40,15 @@ const isReply = b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name
 export function queuedVoice(row) {
   const a = row?.type === 'attachment' ? row.attachment : null
   return a?.type === 'queued_command' && typeof a.prompt === 'string' && a.prompt.startsWith('<channel ') ? a.prompt : null
+}
+
+/** A message typed while Claude was working (a queued command from a person): its blocks, or null. */
+export function queuedTyped(row) {
+  const a = row?.type === 'attachment' ? row.attachment : null
+  if (a?.type !== 'queued_command' || queuedVoice(row)) return null
+  const kind = typeof a.origin === 'object' ? a.origin?.kind : null
+  if (kind && kind !== 'human') return null
+  return typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : Array.isArray(a.prompt) ? a.prompt : null
 }
 
 /**

@@ -4,13 +4,15 @@ import { statSync, openSync, readSync, closeSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECTS_DIR } from './projects.mjs'
 import { splitAttachments } from './uploads.mjs'
-import { startsTurn, repliedLast, queuedVoice } from './transcript.mjs'
+import { startsTurn, repliedLast, queuedVoice, queuedTyped } from './transcript.mjs'
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 
 function ownerText(r) {
   const queued = queuedVoice(r)
   if (queued) { const m = queued.match(/^<channel [^>]*>\s*([\s\S]*?)\s*<\/channel>$/); return m ? { ...splitAttachments(m[1].trim()), via: 'voice' } : null }
+  const typedQueued = queuedTyped(r)
+  if (typedQueued) r = { type: 'user', message: { content: typedQueued } }
   if (r.type !== 'user') return null
   const c = r.message?.content
   if (Array.isArray(c) && c.every(b => b.type === 'tool_result')) return null
@@ -43,7 +45,7 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
     let ts = null, lastText = null
     for (const r of run) for (const b of r.message?.content || []) {
       const reply = b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
-      const t = (b.type === 'text' ? b.text : reply ? b.input?.text || b.input?.speak || '' : '')?.trim()
+      const t = (b.type === 'text' ? b.text : reply ? b.input?.text?.trim() || b.input?.speak || '' : '')?.trim()
       if (!t) continue
       if (reply) replies.push({ role: 'claude', text: t, ts: r.timestamp })
       else { texts.push(t); lastText = { role: 'claude', text: t, ts: r.timestamp } }
