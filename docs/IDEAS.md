@@ -16,3 +16,7 @@ The owner, 2026-12-09, in a Claude Code session: *"I kind of see it all as one e
    project]."* — research white-label speakers and smart glasses (an open platform, a microphone, speakers, a touch or button,
    ideally a camera; price; SDK; who makes them). Not started.
 4. **(The owner's other project, not this repo)** An assistant of that project on glasses and speakers. Kept so the numbering holds.
+5. **A hub-side idempotency key on `POST …/answers`.** Later; not decided. Source: the round-5 review of job R4 (S1d, the app's
+   Questions page), 2026-12-10, not the owner. Like `x-report-id` for reports: the app sends a key with each answer, so a save whose
+   reply was lost can be sent again safely. It would replace most of the app's board-lookup checking (`core/SaveGuard.kt`) and help
+   the MCP too.

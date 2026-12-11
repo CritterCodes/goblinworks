@@ -72,12 +72,30 @@ object SaveGuard {
     const val FOUND = "It was saved: it is in the list."
     const val UNSURE = "It may have been saved — check the list before sending again."
 
-    fun next(pending: Pending?, sent: Sent?): Next = when {
-        pending != null -> pending.outcome?.let { Next.Apply(it) }
-            ?: if (pending.orphan) Next.Check(Sent(pending.stance, pending.words, pending.before)) else Next.Waiting
-        sent != null -> Next.Check(sent)
-        else -> Next.Idle
+    /** What to do with a question's save, from AppState.saves alone (the one record of it; kept across the process too). */
+    fun next(pending: Pending?): Next = when {
+        pending == null -> Next.Idle
+        pending.outcome != null -> Next.Apply(pending.outcome)
+        pending.orphan -> Next.Check(Sent(pending.stance, pending.words, pending.before))
+        else -> Next.Waiting
     }
+
+    /** A save's key: the hub's address, the project and the question (a save on one hub is never judged on another). */
+    fun key(hub: String, project: String, question: String) = "$hub|$project/$question"
+
+    /** Only what is keyed to [hub] (a new pairing drops the rest); nothing when not paired. */
+    fun <T> forHub(saves: Map<String, T>, hub: String?): Map<String, T> =
+        if (hub == null) emptyMap() else saves.filterKeys { it.startsWith("$hub|") }
+
+    /** The unsure warnings left once [view] (the board of [project] on [hub]) is read: his answer found there clears one. */
+    fun stillUnsure(unsure: Map<String, Sent>, hub: String, project: String, view: Board.View): Map<String, Sent> {
+        val prefix = "$hub|$project/"
+        return unsure.filter { (k, s) -> !(k.startsWith(prefix) && Board.savedAlready(view, k.removePrefix(prefix), s.stance, s.words, s.before)) }
+    }
+
+    /** The unsure warnings, for the activity's saved state. */
+    fun encodeSent(unsure: Map<String, Sent>): String = encode(unsure.mapValues { (_, s) -> Pending(s.stance, s.words, s.before, Outcome.Unsure(UNSURE)) })
+    fun decodeSent(raw: String?): Map<String, Sent> = decode(raw).mapValues { (_, p) -> Sent(p.stance, p.words, p.before) }
 
     /**
      * A save's reply judged. A lost one (MAYBE_SAVED) is looked up on a board read now ([board], blocking: a fresh read,

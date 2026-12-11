@@ -19,23 +19,53 @@ class SaveGuardTest {
     private val noBoard: () -> BoardClient.Reply<Board.View> = { throw AssertionError("the board is read only when the reply was lost") }
 
     @Test fun `nothing sent - nothing to do`() {
-        assertEquals(SaveGuard.Next.Idle, SaveGuard.next(null, null))
+        assertEquals(SaveGuard.Next.Idle, SaveGuard.next(null))
     }
 
     @Test fun `a save still on its way or being judged - wait, the page locked`() {
-        assertEquals(SaveGuard.Next.Waiting, SaveGuard.next(SaveGuard.Pending("answer", "MIT", emptySet(), null), SaveGuard.Sent("answer", "MIT", emptySet())))
-        assertEquals(SaveGuard.Next.Waiting, SaveGuard.next(SaveGuard.Pending("answer", "MIT", emptySet(), null), null))
+        assertEquals(SaveGuard.Next.Waiting, SaveGuard.next(SaveGuard.Pending("answer", "MIT", emptySet(), null)))
     }
 
     @Test fun `an outcome that came while the page was away or being made again - applied, never sent again`() {
         val o = SaveGuard.Outcome.Saved("Saved.")
-        assertEquals(SaveGuard.Next.Apply(o), SaveGuard.next(SaveGuard.Pending("answer", "MIT", emptySet(), o), SaveGuard.Sent("answer", "MIT", emptySet())))
-        assertEquals(SaveGuard.Next.Apply(o), SaveGuard.next(SaveGuard.Pending("answer", "MIT", emptySet(), o), null))
+        assertEquals(SaveGuard.Next.Apply(o), SaveGuard.next(SaveGuard.Pending("answer", "MIT", emptySet(), o)))
     }
 
-    @Test fun `the process died mid-save - look on the board before anything else`() {
+    @Test fun `the process died mid-save - an orphaned save is looked up on the board before anything else`() {
         val s = SaveGuard.Sent("talk", "Later", setOf("ans_bbbbbbbbbbbb"))
-        assertEquals(SaveGuard.Next.Check(s), SaveGuard.next(null, s))
+        assertEquals(SaveGuard.Next.Check(s), SaveGuard.next(SaveGuard.Pending("talk", "Later", s.before, null, orphan = true)))
+    }
+
+    // ---- review 5 (2026-12-10) ----
+    @Test fun `review 5 - a new pairing drops the saves kept for another hub`() {
+        val saves = mapOf(
+            SaveGuard.key("http://hub-a:8790", "demo", "Q1") to 1,
+            SaveGuard.key("http://hub-b:8790", "demo", "Q1") to 2,
+            SaveGuard.key("http://hub-a:8790", "other", "Q2") to 3,
+        )
+        assertEquals(setOf(1, 3), SaveGuard.forHub(saves, "http://hub-a:8790").values.toSet())
+        assertEquals(emptyMap<String, Int>(), SaveGuard.forHub(saves, null))
+        assertEquals(emptyMap<String, Int>(), SaveGuard.forHub(saves, "http://hub-a"))   // another port is another hub
+    }
+
+    @Test fun `review 5 - the unsure warning clears once his answer shows in the list`() {
+        val hub = "http://h"
+        val unsure = mapOf(
+            SaveGuard.key(hub, "demo", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()),
+            SaveGuard.key(hub, "demo", "Q2") to SaveGuard.Sent("answer", "Not there", emptySet()),
+            SaveGuard.key(hub, "other", "Q1") to SaveGuard.Sent("answer", "MIT", emptySet()),   // another project's board
+        )
+        val left = SaveGuard.stillUnsure(unsure, hub, "demo", (board(answer) as BoardClient.Reply.Ok).value)
+        assertEquals(setOf(SaveGuard.key(hub, "demo", "Q2"), SaveGuard.key(hub, "other", "Q1")), left.keys)
+        // only an identical answer from before the send: still unsure
+        val before = mapOf(SaveGuard.key(hub, "demo", "Q1") to SaveGuard.Sent("answer", "MIT", setOf(answer.id)))
+        assertEquals(before, SaveGuard.stillUnsure(before, hub, "demo", (board(answer) as BoardClient.Reply.Ok).value))
+    }
+
+    @Test fun `review 5 - the unsure warnings outlive the process`() {
+        val unsure = mapOf("http://h|demo/Q1" to SaveGuard.Sent("answer", "MIT", setOf("ans_aaaaaaaaaaaa")))
+        assertEquals(unsure, SaveGuard.decodeSent(SaveGuard.encodeSent(unsure)))
+        assertEquals(emptyMap<String, SaveGuard.Sent>(), SaveGuard.decodeSent(null))
     }
 
     // ---- review 4 (2026-12-10) ----
@@ -54,7 +84,7 @@ class SaveGuardTest {
         val inFlight = mapOf("k" to SaveGuard.Pending("answer", "MIT", setOf("ans_bbbbbbbbbbbb"), null))
         val back = SaveGuard.decode(SaveGuard.encode(inFlight))["k"]!!
         assertTrue(back.orphan)   // nothing is running for it any more
-        assertEquals(SaveGuard.Next.Check(SaveGuard.Sent("answer", "MIT", setOf("ans_bbbbbbbbbbbb"))), SaveGuard.next(back, null))
+        assertEquals(SaveGuard.Next.Check(SaveGuard.Sent("answer", "MIT", setOf("ans_bbbbbbbbbbbb"))), SaveGuard.next(back))
         // judged as a lost reply: a board read now, looked at against the ids from before — found, or unsure; never resent
         val mine = answer.copy(id = "ans_cccccccccccc")
         assertTrue(SaveGuard.judge(SaveGuard.restoredReply, { board(mine) }, "Q1", "answer", "MIT", back.before) is SaveGuard.Outcome.Saved)

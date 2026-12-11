@@ -88,7 +88,11 @@ object Board {
 
     // ---------------------------------------------------------------- the page's rules
 
-    /** Trimmed as the hub trims them (JavaScript's trim: white space and line ends, and the byte-order mark). */
+    /**
+     * Trimmed for the hub. Kotlin's white space is a superset of JavaScript's trim (which the hub uses), and the byte-order
+     * mark is added (JS trims it, Kotlin does not), so this strips all JS would and more (U+001F, say). The app trims first,
+     * so the hub's trim finds nothing left: both sides keep the same words.
+     */
     fun hubTrim(s: String): String = s.trim { it.isWhitespace() || it == '﻿' }
 
     /** Why these words cannot be saved yet, or null when they can. */

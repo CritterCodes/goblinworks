@@ -130,6 +130,11 @@ class BoardTest {
         assertEquals("Say or type your answer first.", Board.check("answer", "﻿ ﻿"))
     }
 
+    @Test fun `review 5 - a trailing U+001F is trimmed - Kotlin's trim is wider than JS's, the app trims first, so both agree`() {
+        assertEquals("Yes", Board.hubTrim("Yes\u001F"))
+        assertEquals("Yes", JSONObject(Board.answerBody("answer", "\u001FYes\u001F")).getString("words"))
+    }
+
     @Test fun `the project shown first - the one picked, else the session's folder, else the first with a board`() {
         val ps = listOf(Board.Project("alpha", false), Board.Project("beta", true), Board.Project("goblinworks", true))
         assertEquals("goblinworks", Board.pick(ps, null, "/home/me/goblinworks"))

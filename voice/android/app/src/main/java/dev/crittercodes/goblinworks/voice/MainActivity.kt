@@ -199,7 +199,7 @@ class MainActivity : ComponentActivity() {
         // saves not yet applied outlive the process too: his words, the ids before, the outcome (one under way comes
         // back to be judged, never resent); only when this process has none of its own (it is a new one)
         if (AppState.saves.isEmpty()) AppState.saves.putAll(SaveGuard.decode(savedInstanceState?.getString("saves")))
-        if (AppState.unsure.isEmpty()) savedInstanceState?.getStringArrayList("unsure")?.let { AppState.unsure.addAll(it) }
+        if (AppState.unsure.isEmpty()) AppState.unsure.putAll(SaveGuard.decodeSent(savedInstanceState?.getString("unsure")))
         handleLink(intent)
         CatchUpWorker.schedule(this)
         // the board read again only while the app is in front: on each return to it, then every 15 minutes
@@ -228,7 +228,7 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         (page.value as? Page.Question)?.let { outState.putString("questionProject", it.project); outState.putString("questionId", it.id) }
         if (AppState.saves.isNotEmpty()) outState.putString("saves", SaveGuard.encode(AppState.saves.toMap()))
-        if (AppState.unsure.isNotEmpty()) outState.putStringArrayList("unsure", ArrayList(AppState.unsure))
+        if (AppState.unsure.isNotEmpty()) outState.putString("unsure", SaveGuard.encodeSent(AppState.unsure.toMap()))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -319,6 +319,14 @@ class MainActivity : ComponentActivity() {
         // page, and while the app is in front (onCreate: on each return, then every 15 minutes), so the tab appears once
         // a board does.
         LaunchedEffect(AppState.connected.value) { if (AppState.connected.value && !AppState.boardLoading.value) refreshBoard() }
+        // a board read: an "it may have been saved" warning clears once his answer shows in the list
+        LaunchedEffect(AppState.boardView.value) {
+            val v = AppState.boardView.value ?: return@LaunchedEffect
+            val project = AppState.boardProject.value ?: return@LaunchedEffect
+            val hub = settings.server?.httpBase ?: return@LaunchedEffect
+            val left = SaveGuard.stillUnsure(AppState.unsure.toMap(), hub, project, v).keys
+            AppState.unsure.keys.filter { it !in left }.forEach { AppState.unsure.remove(it) }
+        }
     }
 
     /** S1: 56 dp, the panel icon, the title (14 sp medium, 80 %) and a muted subtitle; nothing else. */
@@ -518,7 +526,7 @@ class MainActivity : ComponentActivity() {
                     onDismissRequest = { confirm = false },
                     title = { Text("Disconnect from the server?") },
                     text = { Text("This phone forgets the server's address and key. Pair again to come back.") },
-                    confirmButton = { TextButton(onClick = { confirm = false; settings.server = null; stopService(Intent(this@MainActivity, VoiceService::class.java)); sidebarOpen.value = false }) { Text("Disconnect") } },
+                    confirmButton = { TextButton(onClick = { confirm = false; pairWith(null); stopService(Intent(this@MainActivity, VoiceService::class.java)); sidebarOpen.value = false }) { Text("Disconnect") } },
                     dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
                 )
             }
@@ -1324,18 +1332,14 @@ class MainActivity : ComponentActivity() {
         // the draft outlives the activity being made again (rememberSaveable, with the page kept in onSaveInstanceState)
         var stance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("answer") }
         var words by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
-        // what was sent and is not settled yet (and the answers there before it): kept even if the process dies
-        // mid-save, so the page judges it on return before any resend
-        var sentStance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf<String?>(null) }
-        var sentWords by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf<String?>(null) }
-        var sentBefore by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
         var problem by remember(project, id) { mutableStateOf<String?>(null) }
         var confirm by remember(project, id) { mutableStateOf(false) }
         var takeBack by remember(project, id) { mutableStateOf<Board.Answer?>(null) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val key = saveKey(project, id)
+        // AppState.saves is the one record of a save (kept in saved state too, so it outlives the process)
         val pending = AppState.saves[key]
-        val saving = pending != null || sentWords != null
+        val saving = pending != null
         // this question is on screen: an outcome that comes while he is elsewhere is said in the message line instead
         androidx.compose.runtime.DisposableEffect(key) {
             AppState.questionOnScreen.value = key
@@ -1343,15 +1347,13 @@ class MainActivity : ComponentActivity() {
         }
         // The guard (core/SaveGuard.kt): a save's outcome is applied here, once — whether it came while this page was on
         // screen, while the activity was being made again or he was elsewhere, or never (the process died: judged now).
-        LaunchedEffect(key, pending?.outcome, sentWords) {
-            val sent = sentStance?.let { st -> sentWords?.let { SaveGuard.Sent(st, it, sentBefore.split(' ').filter { x -> x.isNotBlank() }.toSet()) } }
-            when (val n = SaveGuard.next(pending, sent)) {
+        LaunchedEffect(key, pending?.outcome, pending?.orphan) {
+            when (val n = SaveGuard.next(pending)) {
                 SaveGuard.Next.Idle, SaveGuard.Next.Waiting -> return@LaunchedEffect
                 is SaveGuard.Next.Check -> {
                     // the app was gone mid-save: judge it as a lost reply (the board read now, looked at) — never resent
                     if (!startSave(key, project, id, n.sent, send = false)) {
-                        problem = SaveGuard.UNSURE; sentStance = null; sentWords = null; sentBefore = ""; AppState.saves.remove(key)
-                        if (key !in AppState.unsure) AppState.unsure.add(key)
+                        problem = SaveGuard.UNSURE; AppState.saves.remove(key); AppState.unsure[key] = n.sent
                         if (words.isBlank()) { words = n.sent.words; stance = n.sent.stance }
                     }
                     return@LaunchedEffect
@@ -1367,13 +1369,14 @@ class MainActivity : ComponentActivity() {
                         // not saved, or unsure: said, and his words come back if the draft was lost meanwhile
                         else -> { problem = o.message; if (words.isBlank()) { words = sentAs.words; stance = sentAs.stance } }
                     }
-                    // the next read-back says when the last one may have landed
-                    if (o is SaveGuard.Outcome.Unsure) { if (key !in AppState.unsure) AppState.unsure.add(key) } else AppState.unsure.remove(key)
+                    // the next read-back says when the last one may have landed (until his answer shows in the list)
+                    if (o is SaveGuard.Outcome.Unsure) AppState.unsure[key] = SaveGuard.Sent(sentAs.stance, sentAs.words, sentAs.before)
+                    else AppState.unsure.remove(key)
                     // whatever the outcome, the board as it is now
                     loadBoard(only = project)
                 }
             }
-            sentStance = null; sentWords = null; sentBefore = ""; AppState.saves.remove(key)
+            AppState.saves.remove(key)
         }
         // come back to after the app was made again: the board read for this project first
         LaunchedEffect(project) { if (view == null) { AppState.boardProject.value = project; loadBoard(only = project) } }
@@ -1464,11 +1467,10 @@ class MainActivity : ComponentActivity() {
             confirmButton = { TextButton(onClick = save@{
                 if (saving || AppState.saves[key] != null) return@save
                 confirm = false
-                // marked sent (with the answers there before it) before it goes; the save and its judging outlive this
-                // activity (AppState.scope), the outcome kept in AppState
+                // recorded in AppState.saves (with the answers there before it) before it goes; the save and its judging
+                // outlive this activity (AppState.scope)
                 val sent = SaveGuard.Sent(stance, Board.hubTrim(words), Board.answerIds(view, id))
-                sentStance = sent.stance; sentWords = sent.words; sentBefore = sent.before.joinToString(" ")
-                if (!startSave(key, project, id, sent, send = true)) { sentStance = null; sentWords = null; sentBefore = ""; problem = "Not paired with a hub." }
+                if (!startSave(key, project, id, sent, send = true)) problem = "Not paired with a hub."
             }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Change it") } },
         )
@@ -1495,7 +1497,16 @@ class MainActivity : ComponentActivity() {
     }
 
     /** A save's key: the hub, the project and the question (a save on one hub is never judged on another). */
-    private fun saveKey(project: String, id: String) = "${settings.server?.httpBase ?: ""}|$project/$id"
+    private fun saveKey(project: String, id: String) = SaveGuard.key(settings.server?.httpBase ?: "", project, id)
+
+    /** A new pairing (or none): saves and warnings kept for another hub's address are dropped. */
+    private fun pairWith(server: ServerSettings?) {
+        settings.server = server
+        val keep = SaveGuard.forHub(AppState.saves.toMap(), server?.httpBase).keys
+        AppState.saves.keys.filter { it !in keep }.forEach { AppState.saves.remove(it) }
+        val keepUnsure = SaveGuard.forHub(AppState.unsure.toMap(), server?.httpBase).keys
+        AppState.unsure.keys.filter { it !in keepUnsure }.forEach { AppState.unsure.remove(it) }
+    }
 
     /**
      * Sends a save ([send]) or, for one whose app was gone mid-save, only judges it — in the process's scope, so it
@@ -1689,7 +1700,7 @@ class MainActivity : ComponentActivity() {
                 error?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
                 PrimaryButton("Save") {
                     when (val r = Pairing.check(url, token.ifBlank { settings.server?.token ?: "" })) {
-                        is Pairing.Result.Ok -> { settings.server = r.settings; error = null; restartService() }
+                        is Pairing.Result.Ok -> { pairWith(r.settings); error = null; restartService() }
                         is Pairing.Result.Bad -> error = r.reason
                     }
                 }
@@ -1732,7 +1743,7 @@ class MainActivity : ComponentActivity() {
                 onDismissRequest = { pendingPair.value = null },
                 title = { Text("Connect to this server?") },
                 text = { Text("${s.url}\n\nThis saves the server's address and its key on this phone.") },
-                confirmButton = { TextButton(onClick = { settings.server = s; pendingPair.value = null; goTab(Tab.CHAT); restartService() }) { Text("Connect") } },
+                confirmButton = { TextButton(onClick = { pairWith(s); pendingPair.value = null; goTab(Tab.CHAT); restartService() }) { Text("Connect") } },
                 dismissButton = { TextButton(onClick = { pendingPair.value = null }) { Text("Cancel") } },
             )
         }
