@@ -48,7 +48,7 @@ Settings come from the repository's git-ignored `.env` (see [`.env.example`](../
 | `GOBLIN_MCP_HOST` | `127.0.0.1` | Where to listen. Never every address: apps reach it through a proxy or a tunnel (below) |
 | `GOBLIN_MCP_PORT` | `8791` | The port |
 | `GOBLIN_MCP_PUBLIC_URL` | none | The HTTPS address apps use. Calls must name this server: its host here, or `localhost`, `127.0.0.1` or `[::1]` with its port; anything else is refused (DNS rebinding). OAuth will need it too |
-| `GOBLIN_MCP_STATE_DIR` | `~/.local/state/goblinworks-mcp` | Its own private folder. `known.json` holds the tokens checked good in the last 24 hours, each as an HMAC-SHA256 under this install's secret, never the token. The secret is in `key`, beside it, made on first run. Copies of the MCP that share the folder know each other's tokens. It refuses to start if the folder or `known.json` can be written by others, or `key` read by others |
+| `GOBLIN_MCP_STATE_DIR` | `~/.local/state/goblinworks-mcp` | Its own private folder, made with mode 700 (folders above it are made as usual). Keep it out of shared temporary folders such as `/tmp`, where another user could make or replace a folder above it. `known.json` holds the tokens checked good in the last 24 hours, each as an HMAC-SHA256 under this install's secret, never the token. The secret is in `key`, beside it, made on first run. Copies of the MCP that share the folder know each other's tokens. It refuses to start if the folder or `known.json` can be written by others, or `key` read by others |
 | `GOBLIN_MCP_TRUST_PROXY` | none | The IP addresses of your proxy or tunnel (comma-separated, bare addresses), whose `X-Forwarded-For` names the real caller. Set it to `127.0.0.1` behind a tunnel or proxy on this machine; left empty, the header is ignored. A value that is not a bare address is refused at start |
 | `GOBLIN_MCP_REQUEST_TIMEOUT_MS` | `30000` | How long a whole request may take |
 | `GOBLIN_MCP_HEADERS_TIMEOUT_MS` | `10000` | How long a new connection may take to send its request's headers (a silent one too); the deadlines are checked every second |
@@ -96,9 +96,10 @@ come from 127.0.0.1 and shares one address's limit (below). The MCP reads `X-For
 your proxies; the first other entry is the caller if it is a bare IP address, and anything else (a port, a name,
 "unknown") counts as the proxy itself, since what comes before it may be made up. IPv6 callers count by their /64, the
 block one home or one server usually has. **And rate-limit at the proxy or the tunnel** when the
-address is public: this server keeps a flood from reaching the hub and from keeping known tokens out, but a flood can
-still keep out a token it has not seen before (below). With Caddy, the `rate_limit` module; with nginx, `limit_req`;
-with Cloudflare, a rate-limiting rule on your own domain (a quick tunnel has none, so keep its address to yourself).
+address is public: this server keeps a flood from reaching the hub, but a flood of junk tokens can still keep out a
+token it has not seen before, and a flood of connections can keep out everyone (below). With Caddy, the `rate_limit`
+module; with nginx, `limit_req` for requests and `limit_conn` for connections per caller; with Cloudflare, a
+rate-limiting rule on your own domain (a quick tunnel has none, so keep its address to yourself).
 
 ## Connect an app or an agent
 
@@ -189,8 +190,10 @@ PKCE verifier, a reused or expired code, a foreign redirect and a withdrawn toke
   refused with 429, for as long as the flood lasts: always at the flood's own address, and for everyone when the flood
   comes from many addresses at once, or through a proxy not named in `GOBLIN_MCP_TRUST_PROXY` (then all callers share
   its address). Known tokens get past that, but not past a flood of connections: connections from many addresses at
-  once (or through one proxy, which has no per-caller cap) can fill the 256, and then nobody gets in, known tokens
-  included, until the deadlines cut them. Neither kind reaches the hub. That is why a public address should be
+  once can fill the 256, and then nobody gets in, known tokens included, until the deadlines cut them. **One caller
+  coming through a trusted proxy can fill all 256 by itself**: the proxy's connections are not capped per caller here
+  (the MCP sees only the proxy's address when a connection opens), so cap connections per caller at the proxy
+  (nginx `limit_conn`). Neither kind reaches the hub. That is why a public address should be
   rate-limited at its proxy or tunnel too (above).
 - **The hub's own trouble stays on this machine.** When the hub cannot be reached or fails (5xx), the caller gets 503
   "The hub can't serve just now", and the detail goes to this server's log: the hub's messages can name its files. A

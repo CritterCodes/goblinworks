@@ -9,7 +9,7 @@
 // what is on disk, and read again when another process has changed it. A broken known.json is said in the log and read
 // as empty; a broken key, or a folder or file others may write (the key: read), stops the MCP at start.
 import { createHmac, randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 export const KNOWN_MS = 24 * 3600_000
@@ -27,15 +27,26 @@ function checkPrivate(path, what, mask = 0o022) {
   return true
 }
 
-/** This install's secret: read from `file`, or made there on first run (private, never overwritten). */
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+/**
+ * This install's secret: read from `file`, or made there on first run (private, never overwritten). Made whole: written
+ * to a temporary file beside it, then linked into place, so another copy starting at the same moment either makes it
+ * first (EEXIST: theirs is read) or reads a whole key, never a half-written one. An empty key is looked at once more.
+ */
 function installKey(file) {
   if (checkPrivate(file, 'The key file', 0o077)) {
-    const k = readFileSync(file, 'utf8').trim()
+    let k = readFileSync(file, 'utf8').trim()
+    if (!k) { pause(100); k = readFileSync(file, 'utf8').trim() }
     if (!KEY.test(k)) throw new UnsafeState(`The key file ${file} is not a key (64 hex characters): remove it to make a new one (the tokens it knew must sign in again).`)
     return Buffer.from(k, 'hex')
   }
   const k = randomBytes(32).toString('hex')
-  try { writeFileSync(file, `${k}\n`, { mode: 0o600, flag: 'wx' }) } catch (e) { if (e.code === 'EEXIST') return installKey(file); throw e }
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, `${k}\n`, { mode: 0o600, flag: 'wx' })
+    try { linkSync(tmp, file) } catch (e) { if (e.code === 'EEXIST') return installKey(file); throw e }
+  } finally { rmSync(tmp, { force: true }) }
   return Buffer.from(k, 'hex')
 }
 
@@ -48,7 +59,10 @@ export class KnownTokens {
     this.stamp = null; this.timer = null
     if (file) {
       const dir = dirname(file)
-      mkdirSync(dir, { recursive: true, mode: 0o700 })   // made private; a folder that is there is checked
+      // only the state folder itself is made private: missing parents get the normal mode; a folder that is there is
+      // checked, never changed
+      mkdirSync(dirname(dir), { recursive: true })
+      try { mkdirSync(dir, { mode: 0o700 }) } catch (e) { if (e.code !== 'EEXIST') throw e }
       checkPrivate(dir, 'The state folder')
       checkPrivate(file, 'The known-tokens file')
       this.secret = installKey(join(dir, 'key'))

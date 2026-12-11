@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, existsSync, chmodSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -570,4 +570,33 @@ test('review 4: one address holds at most a few connections; another still gets 
   const t0 = Date.now()
   const closedAt = await Promise.race([Promise.all(held.map((c) => c.gone)), new Promise((r) => setTimeout(() => r(null), 5_000))])
   assert.ok(closedAt && Math.max(...closedAt) - t0 < 4_000, 'silent sockets closed within a few seconds')
+})
+
+// ── review 5 ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test('review 5: many copies starting at once on a fresh state folder all start, and all with the same key', async () => {
+  const { spawn } = await import('node:child_process')
+  const known = new URL('../src/known.mjs', import.meta.url).href
+  const child = `import { KnownTokens } from '${known}'; try { const k = new KnownTokens({ file: process.argv[1] + '/known.json' }); console.log('ok ' + k.secret.toString('hex')) } catch (e) { console.log('REFUSED ' + e.message) }`
+  for (let round = 0; round < 12; round++) {
+    const dir = join(mkdtempSync(join(TOP, 'race-')), 'state')
+    const outs = await Promise.all(Array.from({ length: 8 }, () => new Promise((res) => {
+      let o = ''; const p = spawn(process.execPath, ['--input-type=module', '-e', child, dir]); p.stdout.on('data', (d) => { o += d }); p.on('close', () => res(o.trim()))
+    })))
+    assert.deepEqual(outs.filter((o) => !o.startsWith('ok ')), [], `round ${round}`)
+    assert.equal(new Set(outs).size, 1, `round ${round}: one key`)
+    assert.equal(readdirSync(dir).filter((f) => f.endsWith('.tmp')).length, 0)   // no temporary files left behind
+  }
+})
+
+test('review 5: a key file that stays empty is refused (after one more look); only the state folder itself is made private', () => {
+  const d = mkdtempSync(join(TOP, 'empty-'))
+  writeFileSync(join(d, 'key'), '', { mode: 0o600 })
+  assert.throws(() => new KnownTokens({ file: join(d, 'known.json') }), /key/)
+  const top = mkdtempSync(join(TOP, 'parents-'))
+  new KnownTokens({ file: join(top, 'a', 'b', 'state', 'known.json') })
+  assert.equal(statSync(join(top, 'a', 'b', 'state')).mode & 0o777, 0o700)
+  const umask = process.umask(); process.umask(umask)
+  assert.equal(statSync(join(top, 'a')).mode & 0o777, 0o777 & ~umask)            // parents at the normal mode
+  assert.equal(statSync(join(top, 'a', 'b')).mode & 0o777, 0o777 & ~umask)
 })
