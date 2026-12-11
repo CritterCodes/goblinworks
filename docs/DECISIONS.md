@@ -407,3 +407,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     something, making calls, and running the Goblin Works … managing usage … what actually goes into having something
     like that."* So: no builders until next week (crash fixes excepted, Claude's reading); one research run writes
     ideas (chat, dashboard, app) and a study of companion assistants to `docs/research/`, proposals only.
+62. **Start Bolin simple: a rule-only watcher** (2026-12-11). After a read-only look at a day lost on his other project
+    (releases waiting hours on a check that restarted, a looping job, a fix stuck unnoticed for hours), the owner, by
+    voice: *"so should we send this to kuzu dev and start simple with bolin?"* Claude sent the findings to that project's
+    session and starts IDEAS 12's first step despite the pause (DECISIONS 61), as the owner asked: a watcher in the hub
+    with no model, rules over local files and commands, alerts to his phone (voice and notification) when a rule fires,
+    each alert once until it clears. Rules for a project live in a git-ignored local config, never in the repo. Claude's
+    design, not decided beyond "start simple".
