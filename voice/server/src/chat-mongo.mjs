@@ -30,7 +30,11 @@ export function mongoAdapter(db, { prefix = '' } = {}) {
       return (await items.distinct('session')).filter(s => typeof s === 'string' && !s.includes('~'))
     },
     async archive(session) {
-      await items.updateMany({ session }, { $set: { session: `${session}~removed-${new Date().toISOString()}` } })
+      // Copied under new _ids (the old ones hold the session's name: a new session of that name would write over them).
+      const put = `${session}~removed-${new Date().toISOString()}`
+      const docs = await items.find({ session }).sort({ seq: 1 }).toArray()
+      if (docs.length) await items.insertMany(docs.map(d => ({ ...strip(d), session: put, _id: `${put}/${d.id}` })))
+      await items.deleteMany({ session })
       await metas.deleteOne({ _id: session })
     },
   }

@@ -150,11 +150,17 @@ export class ChatLog {
       s.chain = this.adapter.load(session).then(({ items = [], meta = {} } = {}) => {
         s.items = [...items].sort((a, b) => a.seq - b.seq)
         for (const it of s.items) { s.byId.set(it.id, it); for (const a of it.aliases || []) s.byId.set(a, it) }
-        s.meta = meta || {}
-      })
+        s.meta = { ...(meta || {}) }
+        s.loaded = true
+      }).catch(e => this.log(`chat ${session}: reading the list: ${e.message}`))
       this.open.set(session, s)
     }
-    const p = s.chain.then(() => fn(s))
+    // Never work on a list that didn't load (its numbers would start again over the stored ones): forget it, so the
+    // next call loads it again, and fail this one.
+    const p = s.chain.then(() => {
+      if (!s.loaded) { if (this.open.get(session) === s) this.open.delete(session); throw new Error(`the chat list of ${session} could not be read`) }
+      return fn(s)
+    })
     s.chain = p.catch(e => this.log(`chat ${session}: ${e.message}`))
     return p
   }
@@ -196,8 +202,11 @@ export class ChatLog {
   /** Writes changed items (once each) and tells the phones. */
   async commit(session, s, changed) {
     const items = [...new Set(changed.filter(Boolean))]
-    for (const it of items) await this.adapter.put(session, it)
     if (items.length) this.onChange(session, items)
+    // Kept until written: one that failed (a database blip) is written with the next change, before any offset moves.
+    s.dirty ??= new Set()
+    for (const it of items) s.dirty.add(it)
+    for (const it of [...s.dirty]) { await this.adapter.put(session, it); s.dirty.delete(it) }
     return items
   }
 
@@ -251,10 +260,13 @@ export class ChatLog {
       }
       m.turn = turn.tools
     }
-    if (!changed.length && m.saved === m.offset) return []
+    if (!changed.some(Boolean) && m.saved === m.offset && !s.dirty?.size) return []
+    // The items first, then where the transcript was read to: a stop (or a failed write) in between reads those rows
+    // again next time, and they land on the same items by id.
+    const items = await this.commit(session, s, changed)
     m.saved = m.offset
-    await this.adapter.putMeta(session, m)
-    return this.commit(session, s, changed)
+    try { await this.adapter.putMeta(session, { ...m }) } catch (e) { m.saved = null; throw e }
+    return items
   }
 
   /**

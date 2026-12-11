@@ -225,8 +225,10 @@ function fakeDb() {
       findOne: async q => structuredClone([...m.values()].find(d => match(d, q)) ?? null),
       replaceOne: async (q, doc, o) => { assert.ok(o.upsert); m.set(q._id, { ...structuredClone(doc), _id: q._id }) },
       distinct: async f => [...new Set([...m.values()].map(d => d[f]))],
-      updateMany: async (q, u) => { for (const d of m.values()) if (match(d, q)) Object.assign(d, u.$set) },
+      insertMany: async docs => { for (const d of docs) { assert.ok(!m.has(d._id), 'duplicate _id'); m.set(d._id, structuredClone(d)) } },
+      deleteMany: async q => { for (const [k, d] of [...m]) if (match(d, q)) m.delete(k) },
       deleteOne: async q => { m.delete(q._id) },
+      all: () => [...m.values()],
     }
   }
   return { collection: col }
@@ -241,6 +243,38 @@ test('in the database: the same list, kept across a restart, and put aside on re
   assert.deepEqual(await mongoAdapter(db).sessions(), ['demo'])
   await again.archive('demo')
   assert.deepEqual(await mongoAdapter(db).sessions(), [])
+  // A new session of that name writing the same ids leaves the put-aside copies as they were (review, 2026-12-11).
+  const fresh = new ChatLog({ adapter: mongoAdapter(db), transcriptOf: s => files[s] })
+  await fresh.follow('demo')
+  const kept = db.collection('voice_chat').all().filter(d => d.session.startsWith('demo~removed-'))
+  assert.equal(kept.length, 3)
+})
+
+test('a list that could not be read is never worked on: the next call reads it again (review, 2026-12-11)', async () => {
+  const inner = memoryAdapter()
+  for (let i = 1; i <= 3; i++) await inner.put('demo', { id: `m${i}`, seq: i, role: 'claude', text: `note ${i}`, ts: T(i) })
+  let fail = true
+  const adapter = { ...inner, load: async s => { if (fail) { fail = false; throw new Error('database blip') } return inner.load(s) } }
+  const chat = new ChatLog({ adapter })
+  await assert.rejects(chat.add('demo', { id: 'm4', role: 'claude', text: 'note 4' }))
+  await chat.add('demo', { id: 'm5', role: 'claude', text: 'note 5' })
+  const items = (await chat.page('demo')).items
+  assert.deepEqual(items.map(i => [i.key, i.seq]), [['m1', 1], ['m2', 2], ['m3', 3], ['m5', 4]])
+})
+
+test('where the transcript was read to is saved only after its items are written (review, 2026-12-11)', async () => {
+  const inner = memoryAdapter()
+  let failPuts = 1
+  const metas = []
+  const adapter = { ...inner, put: async (s, it) => { if (failPuts-- > 0) throw new Error('write failed'); return inner.put(s, it) },
+    putMeta: async (s, m) => { metas.push(m.offset); return inner.putMeta(s, m) } }
+  const { chat, file } = setup({ adapter, rows: [said('a1', 'One.', 1), said('a2', 'Two.', 2)] })
+  await assert.rejects(chat.follow('demo'))
+  assert.deepEqual(metas, [])                         // nothing said read while its items weren't kept
+  appendFileSync(file, jsonl([said('a3', 'Three.', 3)]))
+  await chat.follow('demo')
+  const again = new ChatLog({ adapter: inner, transcriptOf: () => file })
+  assert.deepEqual((await again.page('demo')).items.map(i => i.text), ['One.', 'Two.', 'Three.'])
 })
 
 test('settings: files unless a database is set; a database that cannot be used falls back to files', async () => {
