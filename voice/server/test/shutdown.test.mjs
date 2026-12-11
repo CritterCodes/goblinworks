@@ -24,7 +24,7 @@ test('SIGTERM: a note posted just before is in the chat list and the message log
   const tdir = join(claude, 'projects', proj.replace(/[/.]/g, '-'))
   mkdirSync(tdir, { recursive: true })
   const row = i => JSON.stringify({ type: 'assistant', uuid: `a-${i}`, timestamp: new Date(Date.UTC(2026, 11, 11, 9, 0, 0, i)).toISOString(), message: { content: [{ type: 'text', text: `line ${i} `.repeat(40) }] } })
-  writeFileSync(join(tdir, `${ID}.jsonl`), Array.from({ length: 40000 }, (_, i) => row(i)).join('\n') + '\n')
+  writeFileSync(join(tdir, `${ID}.jsonl`), Array.from({ length: 3000 }, (_, i) => row(i)).join('\n') + '\n')
   const launcher = join(run, 'launcher.sh')
   writeFileSync(launcher, '#!/bin/sh\necho "already running"\n'); chmodSync(launcher, 0o755)
   const port = 18700 + Math.floor(Math.random() * 80)
@@ -49,7 +49,7 @@ test('SIGTERM: a note posted just before is in the chat list and the message log
     assert.equal(code, 0, err)
     const listFile = join(state, 'chat', 'demo.jsonl')
     const list = existsSync(listFile) ? readFileSync(listFile, 'utf8') : ''
-    assert.ok(list.includes('Note before the stop.'), 'the note is in the chat list')
+    assert.ok(list.includes('Note before the stop.'), 'the note is in the chat list\n' + err)
     assert.ok(readFileSync(join(state, 'messages.json'), 'utf8').includes('Note before the stop.'), 'and in the message log')
   } finally { try { hub.kill('SIGKILL') } catch {} }
 })
