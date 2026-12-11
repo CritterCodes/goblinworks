@@ -80,8 +80,9 @@ object Notifications {
             .setOngoing(true)
             .build()
 
-    fun updateService(context: Context, v: ServiceView) =
+    fun updateService(context: Context, v: ServiceView) = safely("service") {
         context.getSystemService(NotificationManager::class.java).notify(SERVICE_ID, service(context, v))
+    }
 
     // ---- answers: one conversation per session (IDEAS 8, 2026-12-11) ----
 
@@ -157,7 +158,17 @@ object Notifications {
     @Synchronized
     fun dismissed(session: String?) { threads.clear(session); shown.remove(session ?: "") }
 
-    private fun postAnswers(context: Context, session: String?, s: Shown, alert: Boolean) {
+    /**
+     * A notification Android won't take (a bad style, a shortcut it refuses, the system's own limits) must never take
+     * the app down with it (2026-12-11): it is skipped, said in the log.
+     */
+    private fun safely(what: String, f: () -> Unit) {
+        try { f() } catch (e: Exception) { android.util.Log.w("goblinworks", "notification ($what) not shown", e) }
+    }
+
+    private fun postAnswers(context: Context, session: String?, s: Shown, alert: Boolean) = safely("answer") { postAnswersNow(context, session, s, alert) }
+
+    private fun postAnswersNow(context: Context, session: String?, s: Shown, alert: Boolean) {
         val lines = threads.lines(session)
         if (lines.isEmpty()) { context.getSystemService(NotificationManager::class.java).cancel(ANSWER_TAG, answerId(session)); return }
         val code = codeOf(context, session) % 4_000
@@ -250,7 +261,10 @@ object Notifications {
      * on the notification, each needing the phone unlocked, so nobody answers from the lock screen. A tap opens the
      * session's chat. One per session, replaced by its next prompt, gone when the prompt is.
      */
-    fun prompt(context: Context, session: String, p: dev.crittercodes.goblinworks.voice.core.Protocol.Prompt, quiet: Boolean = false) {
+    fun prompt(context: Context, session: String, p: dev.crittercodes.goblinworks.voice.core.Protocol.Prompt, quiet: Boolean = false) =
+        safely("prompt") { promptNow(context, session, p, quiet) }
+
+    private fun promptNow(context: Context, session: String, p: dev.crittercodes.goblinworks.voice.core.Protocol.Prompt, quiet: Boolean) {
         val code = codeOf(context, session) % 4_000
         val tap = PendingIntent.getActivity(context, 20_000 + code,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_SESSION, session),

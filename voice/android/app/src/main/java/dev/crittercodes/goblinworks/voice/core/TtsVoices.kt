@@ -26,8 +26,10 @@ object TtsVoices {
 
     /** The voices to offer for `language`: installed ones only, best first. "" (the phone's default) is not listed here. */
     fun choices(all: List<Info>, language: String): List<Choice> {
-        val mine = all.filter { it.installed && it.language.equals(language, ignoreCase = true) }
+        // Names are the picker's list keys: never "" (the phone's default) and never twice (a repeat crashes the list).
+        val mine = all.filter { it.installed && it.name.isNotEmpty() && it.language.equals(language, ignoreCase = true) }
             .sortedWith(compareByDescending<Info> { it.quality }.thenBy { it.network }.thenBy { it.country }.thenBy { it.name })
+            .distinctBy { it.name }
         return mine.map { Choice(it.name, label(it)) }
     }
 

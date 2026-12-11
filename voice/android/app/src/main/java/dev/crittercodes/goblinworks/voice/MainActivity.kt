@@ -708,7 +708,8 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(s.name, listReady) {
             if (!listReady || readMark != null) return@LaunchedEffect
             val saved = service?.readUpTo(s.name) ?: return@LaunchedEffect
-            val newest = thread.last().seq
+            // the list may have changed since this was launched (another session's page came in): never last() of nothing
+            val newest = thread.lastOrNull()?.seq ?: return@LaunchedEffect
             // A list newer than the mark (the session was made again, the hub's list started anew): its numbers restart.
             readMark = if (saved > newest) { service?.markRead(s.name, newest, reset = true); newest } else saved
         }
@@ -1573,12 +1574,13 @@ class MainActivity : ComponentActivity() {
         if (waiting.isEmpty() && asking.isEmpty()) { EmptyPage("Nothing needs your attention.", ""); return }
         PageBody {
             if (asking.isNotEmpty()) item {
-                KCard("Needs you", asking.size) { for (s in asking) PromptCard(s, s.prompt!!, inList = true) }
+                KCard("Needs you", asking.size) { for (s in asking) s.prompt?.let { PromptCard(s, it, inList = true) } }
             }
             if (waiting.isNotEmpty()) item {
                 KCard("Answers waiting", waiting.size) {
                     for (s in waiting) {
-                        val a = AppState.answers[s.name]!!
+                        // read again here, in the list item: the answer may be gone since the page was worked out
+                        val a = AppState.answers[s.name] ?: continue
                         KRow(s.name, a.speak + " · " + ago(a.ts), trailing = { StatusDot(s) }, onClick = { service?.switchTo(s.name); goTab(Tab.CHAT) })
                     }
                 }
