@@ -824,3 +824,71 @@ test('R7 review 3: a hung upload-pack is killed with its group by the hook itsel
     assert.equal(alive, false, `${kind}: the upload-pack's child was left running`)
   }
 })
+
+// R7, review 4: the branch checked out is followed through the command, as the folder is
+test('R7 review 4: a switch to a protected branch inside the command, then a push of HEAD, @ or nothing, is refused', () => {
+  const d = withOrigin('work/x')
+  for (const t of ['git checkout main && git merge work/x && git push', 'git checkout main && git merge --no-ff -m "Merge" work/x && git push origin HEAD',
+    'git checkout main && git pull --ff-only && git merge work/x && git push -u origin HEAD', 'git switch main && git merge work/x && git push',
+    'git switch main; git reset --hard work/x; git push -f', 'git checkout -q main && git cherry-pick work/x && git push origin', 'git checkout main 2>/dev/null && git rebase work/x && git push',
+    'git stash && git checkout main && git merge work/x && git push && git checkout work/x && git stash pop', 'cd . && git checkout main && git merge work/x && git push',
+    'git checkout main && git merge work/x && git push origin @', 'git rebase work/x main && git push', 'git rebase --onto main HEAD~1 main && git push', 'gh pr checkout 1; git push',
+    'git checkout --detach main && git push origin HEAD', 'git checkout - && git push', 'git switch "$B" && git push', 'git switch - ; git push origin HEAD', 'git branch -m main && git push',
+    'bash -c "git checkout main && git push"', 'git checkout release 2>/dev/null; git checkout main && git push'])
+    assert.equal(run(bash(d, t)).code, 2, t)
+  for (const t of ['git checkout main && git pull && git checkout work/x && git rebase main && git push --force-with-lease', 'git checkout main -- a.txt && git push',
+    'git checkout main a.txt && git push', 'git checkout -- main && git push', 'git stash && git checkout main && git pull && git checkout - && git stash pop',
+    'git checkout -B work/y origin/main && git push -u origin HEAD', 'git checkout --detach main && git push origin HEAD:work/z', 'git checkout -b work/y && git push -u origin HEAD',
+    'git switch -c work/y origin/main && git push -u origin HEAD', 'git checkout main && git pull && git checkout work/x && git push', 'git checkout main && git push origin HEAD:work/x',
+    'git rebase main && git push --force-with-lease', 'git rebase main work/x && git push --force-with-lease'])
+    assert.equal(run(bash(d, t)).code, 0, t)
+  assert.match(run(bash(d, 'git checkout main && git merge work/x && git push')).err, /never pushes to main/)
+  assert.match(run(bash(d, 'git checkout - && git push')).err, /checked out/)
+})
+
+test('R7 review 4: a push in another checkout with HEAD, @ or no destination says so; destinations known only when it runs', () => {
+  const { d, o, fill } = review2()
+  for (const t of ['cd @O@ && git push origin HEAD', 'git -C @O@ push origin @', 'cd @O@ && git push origin HEAD:HEAD'])
+    assert.match(run(bash(d, fill(t))).err, /another folder/, t)
+  for (const t of ['B=main; git push origin HEAD:$B', 'export B=main && git push origin "HEAD:${B}"', 'B=refs/heads/main git push origin HEAD:$B',
+    'xargs -n1 git push origin <<< "HEAD:main"', 'echo HEAD:main | xargs git push origin', 'printf "%s\\n" HEAD:main | xargs -I{} git push origin {}',
+    'git push origin $(git rev-parse --abbrev-ref origin/HEAD | cut -d/ -f2)', "git push origin HEAD:$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's@origin/@@')",
+    'git push origin "HEAD:$(git remote show origin | sed -n \'/HEAD branch/s/.*: //p\')"', 'ssh host "cd x && git push origin main"', "ssh -p 22 host 'git push origin HEAD:main'"])
+    assert.equal(run(bash(d, t)).code, 2, t)
+  for (const t of ['B=work/y; git push origin HEAD:$B', 'echo HEAD:work/y | xargs git push origin', 'git push origin "HEAD:$(git branch --show-current)"',
+    "ssh host 'cd x && git push origin HEAD:work/y'", 'ssh host uptime'])
+    assert.equal(run(bash(d, t)).code, 0, t)
+  const m = withOrigin('main')
+  assert.equal(run(bash(m, 'echo HEAD:work/y | xargs git push origin')).code, 2, 'from a protected branch: known only when it runs')
+  void o
+})
+
+test('R7 review 4: a command too large to read is refused as such, wherever it is read', () => {
+  const r = run(bash(repo('work/x'), 'strace ' + 'git x '.repeat(30000)))
+  assert.equal(r.code, 2); assert.match(r.err, /too large to check in time/); assert.doesNotMatch(r.err, /check failed/)
+})
+
+test('R7 review 4: the hook stopped by SIGTERM, SIGINT or SIGHUP kills what it started and refuses', async () => {
+  const { spawn } = await import('node:child_process')
+  const bin = mkdtempSync(join(tmpdir(), 'fakegit-')), pidFile = join(bin, 'pid')
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" upload-pack "*) sleep 600 & echo $! > ${pidFile}; wait; exit 0;; esac\nexec ${realGit} "$@"\n`, { mode: 0o755 })
+  for (const t of ['sh', 'sleep']) symlinkSync(execFileSync('sh', ['-c', `command -v ${t}`], { encoding: 'utf8' }).trim(), join(bin, t))   // no timeout(1)
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    rmSync(pidFile, { force: true })
+    const d = repo('main'); assert.equal(run(bash(d, 'git status')).code, 0)
+    git(d, 'remote', 'add', 'origin', bareRepo())
+    const c = spawn(process.execPath, [BIN], { env: { ...process.env, GOBLIN_HARNESS_PIN_FILE: PINS, PATH: bin } })
+    c.stdin.end(JSON.stringify(bash(d, 'git push origin main')))
+    for (let n = 0; n < 100; n++) { try { readFileSync(pidFile); break } catch { await new Promise(f => setTimeout(f, 50)) } }
+    const ended = new Promise(f => c.on('exit', (code, s) => f({ code, s })))
+    c.kill(sig)
+    const { code } = await ended
+    assert.equal(code, 2, `${sig}: refuses`)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    let alive = true
+    for (let n = 0; n < 20 && alive; n++) { try { process.kill(pid, 0); await new Promise(f => setTimeout(f, 50)) } catch { alive = false } }
+    if (alive) process.kill(pid, 'SIGKILL')
+    assert.equal(alive, false, `${sig}: the upload-pack's child was left running`)
+  }
+})

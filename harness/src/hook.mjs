@@ -7,7 +7,7 @@ import { isAbsolute, join, basename, dirname, relative, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { peekPin, pinFile, LOCAL_SOURCE, tighterThanPinned, judgeRules } from './pins.mjs'
 import { trustFile } from './trust.mjs'
-import { commandProblem, commitShape, commitsHere, words, redirectTargets, gitSub } from './guard.mjs'
+import { commandProblem, commitShape, commitsHere, words, redirectTargets, gitSub, TOO_LARGE } from './guard.mjs'
 import { loadConfig, parseConfig, repoAt, CONFIG_PATH, DEFAULTS } from './config.mjs'
 import { homedir, tmpdir } from 'node:os'
 
@@ -32,7 +32,11 @@ function reader(cwd) {
 
 /** { code: 0 } to allow, { code: 2, message } to refuse; an allowed one may carry `context` (for Claude) and `notice`
  *  (for the user). */
-export function decide(input, { runDetached = null } = {}) {
+export function decide(input, opts = {}) {
+  // a command too large to read in time is refused as such, wherever it is read (the pin and settings checks too)
+  try { return decideIn(input, opts) } catch (e) { if (e?.code === 'GUARDLARGE' || e?.code === 'GUARDLATE') return refuse(TOO_LARGE); throw e }
+}
+function decideIn(input, { runDetached = null } = {}) {
   if (process.env.GOBLIN_GUARD_TEST_THROW) throw new Error('test: a crash in the rules')
   if (process.env.GOBLIN_GUARD_TEST_STALL) for (;;) { /* test: a check that never ends */ }
   if (input === null || typeof input !== 'object') return refuse('the hook input is not an object; refusing to be safe.')

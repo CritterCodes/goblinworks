@@ -98,11 +98,18 @@ another checkout anywhere (a function or a loop may push after it); `env -C <dir
 command they run. The guard follows `cd -`, `pushd`/`popd`, `cd -P` and `git -C` through links, and `cd "$(git rev-parse
 --show-toplevel)"` (with a folder after it too). A `CDPATH` set in the command, or in the environment the hook runs in,
 makes `cd <name>` unknown; one set only in your shell profile is invisible to the guard, so with one there, write
-`cd ./name`.
+`cd ./name`. The branch checked out is followed through the command the same way: `git checkout`/`git switch
+<branch>` (not `checkout <tree> -- <paths>`; `-b`/`-c <new>` moves it to the new branch) and `git rebase <upstream>
+<branch>` move it, so `git checkout main && git merge work/x && git push` is refused like a push from `main`. After
+`checkout -`, `--detach`, `gh pr checkout` or a branch named only when it runs, the branch is not known, and a later push
+of `HEAD`, `@` or no destination counts as one to a protected branch. A destination known only when it runs is refused
+when the command sets the variable it uses to a protected branch (`B=main; git push origin HEAD:$B`), when it reads the
+remote's default branch (`$(git symbolic-ref … origin/HEAD)`, `git remote show`), and for `xargs … git push` (its input
+gives the destination) when that input's text names a protected branch, or from a protected branch.
 
 **What runs a command.** The guard peels off what runs a command (`env`, `sudo`, `nice`, `time`, `nohup`, `timeout`,
 `xargs`, `setsid`, `stdbuf`, `ionice`, `flock`, `taskset`, `chrt`, `exec`, `watch`, `busybox`, `find -exec`, `script -c`,
-`sg`), reading their options as getopt does (a cluster like `env -iC <dir>` or `env -iS "<cmd>"`), and reads the commands
+`sg`, `ssh host '<command line>'` — read as run on another host), reading their options as getopt does (a cluster like `env -iC <dir>` or `env -iS "<cmd>"`), and reads the commands
 they run: a shell's `-c` string (`bash -c -- "…"`, `sh -o errexit -c "…"`), `env -S`, `flock -c`, and what git runs itself
 (`git rebase -x`, `git bisect run`, `git submodule foreach`, `git filter-branch`'s filters). In any other command that is
 not text (`echo`, `grep` …), every later word that is `git`, a shell or one of those wrappers is read as the command it
@@ -121,7 +128,9 @@ expand_aliases` with an `alias` defined earlier in the command, a profile); proc
 >(sh)`); positional parameters in a `-c` string (`bash -c 'git push origin HEAD:$0' main`); a command printed and piped
 to a shell; git run under another name (a copy or link not called `git`), or commands git runs through its config
 (`core.sshCommand`, `core.pager`, `sequence.editor`, hooks) or `git difftool -x`/`mergetool`; a `case` pattern's `)` inside
-`$( … )`; a git alias set by an earlier command. The empty-repository check runs `git ls-remote` in a process group the
+`$( … )`; a git alias set by an earlier command; an interpreter's inline code (`node -e`, `python -c`, `perl -e`) and `make -f
+/dev/stdin`; a checkout inside a function or loop whose push the command runs earlier in its text. The guard stopped by
+SIGTERM, SIGINT or SIGHUP kills what it started and refuses. The empty-repository check runs `git ls-remote` in a process group the
 hook kills when its time is up or it exits; if the hook is killed outright (by Claude Code's own timeout), only a GNU
 `timeout(1)` on the machine still ends it.
 
