@@ -270,3 +270,29 @@ A critic's list after the voice features were combined (what the code does, `src
   transcript is then only stat'ed until it grows. Search reads a list that isn't in memory item by item from its file
   (`adapter.scan`; a cursor in MongoDB) without keeping it.
 - **The call by voice** is said "Call started." / "Call ended."; "start a call" and "end the call" work too.
+
+## Round 4 (2026-12-11)
+
+A second end-to-end test drive (what the code does, `src/hub.mjs`, `src/outbox.mjs`):
+
+- **Words naming a session that is not there** (a notification's reply after the session was removed) go nowhere.
+  Before, they ran in the active session. The phone that sent them gets `{type:"error", id, final:true}` ("There's no
+  session called other."); spoken words are also said to that phone only. The app (0.22.1) stops sending them again,
+  and a notification reply's line says "not sent: there's no session called other". Words that name no session still
+  go to the active one.
+- **Prompts survive a hub restart.** Open prompts are kept in `prompts.json` beside `outbox.json` (written
+  atomically) and come back at start with the same ids, so the Approve / Deny buttons return and the words held
+  behind them stay held. Each is checked against the pane again and dropped after two looks without it. When a
+  bridge comes up with words waiting and no prompt on record, the hub reads the pane first; a dialog there holds the
+  words (DECISIONS 56: never approved by voice). A turn the hub finds on (Claude Code says busy) keeps its prompt.
+- **The barge mute covers `reply` and the Stop hook's answer.** While he talks over Claude, or until his new words
+  show in the transcript, a reply or the old turn's last answer is stored and shown marked `said: true`, not spoken.
+  Its words count as spoken, so their transcript row is not said later either.
+- **In a call, words to another busy session** (a notification's reply) do not wait for his words in that session's
+  transcript: only the followed, active session is read. Its Stop hook ends its turn as usual.
+- **Per phone:** "Queued for demo.", "needs your OK first", "isn't running" and "Call started/ended" go only to the
+  phone that spoke, not to another phone's call.
+- **Tests** wait for the frame or condition they need (`test/support.mjs`: `until`, `sync`), not fixed sleeps, and
+  every server a test starts is closed after it, even when an assertion fails.
+- **Restart needed:** the hub. The app 0.22.1 for the "not sent" line (older apps show the error and send the words
+  again on each reconnect, which the hub refuses each time).
