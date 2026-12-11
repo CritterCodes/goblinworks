@@ -22,12 +22,13 @@ class NotifyThreads(private val max: Int = 8) {
         }
 
         /** What his reply's line adds: where the words are (review 1: never "will send" for words that won't). */
-        fun replyText(text: String, r: Reply): String = when (r) {
+        fun replyText(text: String, r: Reply, session: String? = null): String = when (r) {
             Reply.SENT -> text
             Reply.HELD -> "$text (sends when the hub is back)"
             Reply.VOICE_OFF -> "$text (sends when Goblinworks Voice is on)"
             Reply.REFUSED -> "$text (not sent: the hub refused this phone's key)"
             Reply.DROPPED -> "$text (not sent: too long without the hub)"
+            Reply.NO_SESSION -> "$text (not sent: there's no session called ${session ?: "that"})"
         }
 
         /** The long-lived conversation shortcut of a session (Android 11+ conversations, Auto, Wear). */
@@ -35,7 +36,7 @@ class NotifyThreads(private val max: Int = 8) {
     }
 
     /** Where a reply from the notification is: sent, held (the hub away, or the voice service off), or not sent. */
-    enum class Reply { SENT, HELD, VOICE_OFF, REFUSED, DROPPED }
+    enum class Reply { SENT, HELD, VOICE_OFF, REFUSED, DROPPED, NO_SESSION }
 
     /** One line: Claude's answer (`seq` > 0 when it has a message number) or his reply (`id`: its say id). `at`: ms. */
     data class Line(val fromClaude: Boolean, val text: String, val at: Long, val seq: Long = 0, val id: String? = null)

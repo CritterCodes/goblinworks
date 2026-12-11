@@ -72,7 +72,8 @@ object Protocol {
         data class Msg(val message: Message) : Frame
         data class Status(val thinking: Boolean) : Frame
         data class Ready(val lastSeq: Long, val thinking: Boolean) : Frame
-        data class Error(val error: String) : Frame
+        /** `id`: the say it answers; `final`: the hub will never take those words (no such session), so not sent again. */
+        data class Error(val error: String, val id: String? = null, val final: Boolean = false) : Frame
         /** The hub's message log, named first after hello: a new name means the numbering started again. */
         data class Log(val id: String) : Frame
         data class Sessions(val list: List<Session>, val active: String?, val previous: String?, val lastAnswered: String?) : Frame
@@ -109,7 +110,7 @@ object Protocol {
             "message" -> parseMessage(j)?.let { Frame.Msg(it) }
             "status" -> Frame.Status(j.optString("state") == "thinking")
             "ready" -> Frame.Ready(j.optLong("lastSeq", 0), j.optString("state") == "thinking")
-            "error" -> Frame.Error(j.optString("error", "unknown error"))
+            "error" -> Frame.Error(j.optString("error", "unknown error"), j.optString("id").ifEmpty { null }, j.optBoolean("final", false))
             "log" -> j.str("id")?.let { Frame.Log(it) }
             "sessions" -> Frame.Sessions(
                 j.optJSONArray("list").items { s ->

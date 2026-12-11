@@ -135,14 +135,14 @@ object Notifications {
     fun replied(context: Context, session: String, id: String, text: String, r: dev.crittercodes.goblinworks.voice.core.NotifyThreads.Reply) {
         val s = shown[session] ?: Shown(null, 0, false, true)
         if (text.isNotBlank()) threads.add(session, dev.crittercodes.goblinworks.voice.core.NotifyThreads.Line(
-            false, dev.crittercodes.goblinworks.voice.core.NotifyThreads.replyText(text, r), System.currentTimeMillis(), id = id))
+            false, dev.crittercodes.goblinworks.voice.core.NotifyThreads.replyText(text, r, session), System.currentTimeMillis(), id = id))
         postAnswers(context, session, s, alert = false)
     }
 
     /** A held reply went, or never will: its line says so, if it is still shown. Silent. */
     @Synchronized
     fun replyNow(context: Context, session: String, id: String, text: String, r: dev.crittercodes.goblinworks.voice.core.NotifyThreads.Reply) {
-        if (!threads.update(session, id, dev.crittercodes.goblinworks.voice.core.NotifyThreads.replyText(text, r))) return
+        if (!threads.update(session, id, dev.crittercodes.goblinworks.voice.core.NotifyThreads.replyText(text, r, session))) return
         postAnswers(context, session, shown[session] ?: Shown(null, 0, false, true), alert = false)
     }
 

@@ -32,4 +32,15 @@ object HeldReplies {
 
     /** (due: send now, old: tell him they were not sent). */
     fun split(list: List<Held>, now: Long): Pair<List<Held>, List<Held>> = list.partition { now - it.at <= KEPT_MS }
+
+    /**
+     * Replies sent to the hub, the newest `max` (round 4, 2026-12-11): one it refuses for good (the session was removed:
+     * {type:"error", id, final:true}) is found by its id, so its line can say "not sent". Main thread only.
+     */
+    class Sent(private val max: Int = 20) {
+        private val byId = LinkedHashMap<String, Held>()
+        fun add(h: Held) { byId[h.id] = h; while (byId.size > max) byId.remove(byId.keys.first()) }
+        /** The reply under `id`, once (null: not one of these). */
+        fun refused(id: String): Held? = byId.remove(id)
+    }
 }

@@ -48,7 +48,8 @@ class Unechoed {
         val j = try { JSONObject(raw) } catch (_: Exception) { return }
         when (j.optString("type")) {
             "ack" -> j.optString("id").ifEmpty { null }?.let { waiting.remove(it) }
-            "error" -> j.optString("id").ifEmpty { null }?.let { waiting[it]?.answered = true }
+            // `final`: the hub will never take them (round 4: the session they name is gone): not sent again
+            "error" -> j.optString("id").ifEmpty { null }?.let { if (j.optBoolean("final", false)) waiting.remove(it) else waiting[it]?.answered = true }
             "message" -> if (j.optString("from") == "you") j.optString("id").ifEmpty { null }?.let { waiting.remove(it) }
             "sessions" -> active = if (j.isNull("active")) null else j.optString("active").ifEmpty { null }
         }

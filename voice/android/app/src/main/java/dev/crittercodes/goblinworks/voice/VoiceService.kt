@@ -343,6 +343,7 @@ class VoiceService : Service() {
             t.isEmpty() -> NotifyThreads.Reply.SENT                    // nothing to send: ends the spinner only
             connection.refused -> NotifyThreads.Reply.REFUSED
             connection.send(Protocol.say(id, t, typed = true, session = session)) -> {
+                sentReplies.add(HeldReplies.Held(id, session, t, System.currentTimeMillis()))
                 AppState.lastSendMs.longValue = System.currentTimeMillis(); NotifyThreads.Reply.SENT
             }
             else -> {
@@ -363,8 +364,17 @@ class VoiceService : Service() {
         val (due, old) = if (refused) emptyList<HeldReplies.Held>() to held else HeldReplies.split(held, System.currentTimeMillis())
         val gone = if (refused) NotifyThreads.Reply.REFUSED else NotifyThreads.Reply.DROPPED
         for (h in old) Notifications.replyNow(this, h.session, h.id, h.text, gone)
-        val left = due.filterNot { h -> connection.send(h.frame()).also { if (it) Notifications.replyNow(this, h.session, h.id, h.text, NotifyThreads.Reply.SENT) } }
+        val left = due.filterNot { h -> connection.send(h.frame()).also { if (it) { sentReplies.add(h); Notifications.replyNow(this, h.session, h.id, h.text, NotifyThreads.Reply.SENT) } } }
         settings.heldReplies = left
+    }
+
+    /** Notification replies sent, until the hub refuses one for good (round 4: its session was removed). */
+    private val sentReplies = HeldReplies.Sent()
+
+    /** The hub will never take a reply (no session by that name now): its line says "not sent", not "sent". */
+    private fun replyRefused(id: String) {
+        val h = sentReplies.refused(id) ?: return
+        Notifications.replyNow(this, h.session, h.id, h.text, NotifyThreads.Reply.NO_SESSION)
     }
 
     /**
@@ -648,6 +658,7 @@ class VoiceService : Service() {
             // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
             is Protocol.Frame.Ready -> { catchingUp = false; flushReplies(); if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
             is Protocol.Frame.Error -> {
+                if (f.final && f.id != null) replyRefused(f.id)
                 AppState.error.value = f.error; AppState.projectBusy.value = false
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
             }
