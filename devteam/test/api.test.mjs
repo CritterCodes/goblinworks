@@ -682,7 +682,7 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     assert.deepEqual((await liveCalled(storage, 'bot')).map((x) => x.id), [held.entry.id])
     // and a withdrawal by name, meeting one: it says which holds the name and which is the orphan
     await tokens.insert({ ...oldToken('bbbbbbbbbbbb', 'bot').entry, n: 2 })
-    await assert.rejects(book.revoke('bot'), (e) => e.message.includes(`${held.entry.id} holds the name`) && /bbbbbbbbbbbb.*nobody was shown/.test(e.message))
+    await assert.rejects(book.revoke('bot'), (e) => e.message.includes(`${held.entry.id} holds the name`) && /bbbbbbbbbbbb.*never shown/.test(e.message))
   })
 }
 
@@ -705,7 +705,7 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     assert.equal((await liveCalled(real, 'ci')).length, 1)
   })
 
-  test(`${kind}: review 4 (S1f): an import's reservation never times out on its clock; another hub's issue meanwhile is refused`, async (t) => {
+  test(`${kind}: review 4/5 (S1f): an import's reservation taken over by a hub whose clock is ahead: the issue stands, the import's copy stays inert and is said`, async (t) => {
     const real = await openKind(); t.after(() => real.close({ drop: true }))
     const old = oldToken('0123456789ab')
     const file = fileOf([old.entry])
@@ -713,10 +713,13 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     const imp = importTokens({ storage: hooked(real, { 'token_names.update': async (a, run) => { if (a[2]?.stored === true) { atStep3(); await go } return run() } }), file, now: () => new Date(Date.now() - 120_000) })
     await reached
     const other = new TokenBook({ storage: real, now: () => new Date(Date.now() + 61_000), log: () => {} })
-    await assert.rejects(other.issue({ name: 'ci', role: 'filer' }), /already/)
+    const x = await other.issue({ name: 'ci', role: 'filer' })
     release()
-    assert.equal((await imp).skipped, undefined)
-    assert.ok(await other.check(old.token))
+    assert.match((await imp).skipped, /another hub took its name meanwhile/)
+    assert.equal(await other.check(old.token), null)
+    assert.ok(await other.check(x.token))
+    assert.equal((await real.collection('tokens').get(old.entry.id)).revokedAt, null) // inert, not withdrawn: a run again can bring it in
+    assert.equal((await other.list()).find((e) => e.id === old.entry.id).pending, true)
   })
 
   test(`${kind}: review 4 (S1f): an import whose name is taken meanwhile leaves no copy of the token; once freed, a run again brings it in`, async (t) => {
@@ -734,8 +737,9 @@ for (const [kind, openKind] of storageKinds(DIR)) {
       return run()
     } }) })
     assert.match(r1.skipped, /ci \(0123456789ab\): another hub took its name meanwhile/)
-    assert.equal(r1.imported, 1) // Kim only: the ci copy was taken out again
-    assert.equal(await real.collection('tokens').get(old.entry.id), null)
+    assert.equal(r1.imported, 1) // Kim only: the ci copy stays pending, never held
+    assert.equal((await real.collection('tokens').get(old.entry.id))?.held, false)
+    assert.equal(await B.check(old.token), null)
     assert.match(await B.importNote(), /0123456789ac|Kim/)
     // the name freed (its holder gone), the import run again brings ci in
     await new Promise((z) => setTimeout(z, 5))
@@ -781,15 +785,102 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     assert.ok(logged.some((m) => /Sam/.test(m) && /connection reset/.test(m)), logged.join('\n'))
   })
 
-  test(`${kind}: review 4 (S1f): a live copy an import left (cut off) under a name another token holds is taken out on the run again`, async (t) => {
+  test(`${kind}: review 4/5 (S1f): a pending copy an import left (cut off) under a name another token holds stays inert: never accepted, never swept`, async (t) => {
     const real = await openKind(); t.after(() => real.close({ drop: true }))
     const old = oldToken('0123456789ab')
-    const B = new TokenBook({ storage: real })
+    const B = new TokenBook({ storage: real, log: () => {} })
     const other = await B.issue({ name: 'ci', role: 'filer' })
-    await real.collection('tokens').insert({ ...old.entry, n: 99 }) // stored by an import whose answer was lost, its name never held
+    await real.collection('tokens').insert({ ...old.entry, n: 99, held: false }) // stored by an import cut off, its name never held
     const r = await importTokens({ storage: real, file: fileOf([old.entry]) })
     assert.match(r.skipped, /another live token holds its name/)
-    assert.equal(await B.check(old.token), null)
-    assert.deepEqual((await liveCalled(real, 'ci')).map((x) => x.id), [other.entry.id])
+    assert.equal(await B.check(old.token), null); assert.equal(await B.live(old.entry.id), false)
+    assert.deepEqual((await liveCalled(real, 'ci')).filter((x) => x.held !== false).map((x) => x.id), [other.entry.id])
+    await B.revoke(other.entry.id); await B.issue({ name: 'ci', role: 'filer' }) // an issue's sweep leaves the pending copy alone
+    assert.equal((await real.collection('tokens').get(old.entry.id)).revokedAt, null)
+  })
+}
+
+// ---- S1f review 5 (2026-12-10): the import's clean-up ----
+for (const [kind, openKind] of storageKinds(DIR)) {
+  const fileOf = (tokens) => { const dir = mkdtempSync(join(DIR, 'imp5-')), file = join(dir, 'tokens.json'); writeFileSync(file, JSON.stringify({ version: 1, tokens })); return file }
+
+  test(`${kind}: review 5 (S1f): an import that left a token out while a second import counted it in never loses it, nor reports it left out (p11)`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const old = oldToken('0123456789ab')
+    const book = new TokenBook({ storage: real, log: () => {} })
+    const X = await book.issue({ name: 'ci', role: 'filer' })
+    await real.collection('tokens').insert({ ...old.entry, n: 99, held: false }) // a copy an earlier run left pending
+    const file = fileOf([old.entry])
+    let paused, go; const atEnd = new Promise((r) => { paused = r }), resume = new Promise((r) => { go = r })
+    // A: sees X holding ci, leaves the token out; pauses before it reports (its note)
+    const pA = importTokens({ storage: hooked(real, { 'imports.get': async (a, run) => { paused(); await resume; return run() } }), file })
+    await atEnd
+    await book.revoke(X.entry.id)
+    const rB = await importTokens({ storage: real, file }) // the name free: B counts it in, renames the file
+    assert.deepEqual(rB, { imported: 1 })
+    assert.ok(await book.check(old.token))
+    go()
+    const rA = await pA
+    assert.ok(await book.check(old.token), 'still accepted after A')
+    assert.equal(rA.skipped, undefined, JSON.stringify(rA))
+    assert.equal(await book.importNote(), null)
+  })
+
+  test(`${kind}: review 5 (S1f): a copy stored after another hub took its name stays inert; a second import counts it in once the name is free (p12)`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const old = oldToken('0123456789ab')
+    const file = fileOf([old.entry])
+    const book = new TokenBook({ storage: real, log: () => {} })
+    const ahead = new TokenBook({ storage: real, now: () => new Date(Date.now() + 90_000), log: () => {} })
+    let atStore, goStore; const reached = new Promise((r) => { atStore = r }), go = new Promise((r) => { goStore = r })
+    let Y
+    const pA = importTokens({ storage: hooked(real, { 'tokens.insert': async (a, run) => { if (a[0].id === old.entry.id) { atStore(); await go } return run() } }), file })
+    await reached
+    Y = await ahead.issue({ name: 'ci', role: 'filer' }) // takes the import's reservation over before the copy is stored
+    goStore()
+    const rA = await pA
+    assert.match(rA.skipped, /took its name meanwhile/)
+    assert.equal(await book.check(old.token), null)
+    await book.revoke(Y.entry.id)
+    assert.deepEqual(await importTokens({ storage: real, file }), { imported: 1 })
+    assert.ok(await book.check(old.token))
+  })
+
+  test(`${kind}: review 5 (S1f): counting a copy in confirms it is there and live; one withdrawn meanwhile is said`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const old = oldToken('0123456789ab')
+    const book = new TokenBook({ storage: real, log: () => {} })
+    let once = true
+    const r = await importTokens({ file: fileOf([old.entry]), storage: hooked(real, { 'token_names.update': async (a, run) => {
+      const out = await run()
+      if (once && a[2]?.stored === true) { once = false; await book.revoke(old.entry.id).catch(() => {}); const d = await real.collection('tokens').get(old.entry.id); const { v, ...b } = d; await real.collection('tokens').update(d.id, v, { ...b, revokedAt: new Date().toISOString() }) }
+      return out
+    } }) })
+    assert.match(r.skipped, /withdrawn in the storage/)
+    assert.equal(await book.check(old.token), null)
+  })
+
+  test(`${kind}: review 5 (S1f): token documents are never removed by the import`, async (t) => {
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const old = oldToken('0123456789ab')
+    const B = new TokenBook({ storage: real, log: () => {} })
+    await B.issue({ name: 'ci', role: 'filer' })
+    let removed = 0
+    await importTokens({ storage: hooked(real, { 'tokens.remove': async (a, run) => { removed++; return run() } }), file: fileOf([old.entry]) })
+    assert.equal(removed, 0)
+  })
+
+  test(`${kind}: review 5 (S1f): a withdrawal whose answer is lost is reported done when it landed; several live by name: an import's copy is named as such`, async (t) => {
+    const { StorageError } = await import('../src/storage/index.mjs')
+    const real = await openKind(); t.after(() => real.close({ drop: true }))
+    const issued = await new TokenBook({ storage: real }).issue({ name: 'Sam', role: 'filer' })
+    let once = true
+    const book = new TokenBook({ storage: hooked(real, { 'tokens.update': async (a, run) => { const r = await run(); if (once) { once = false; throw new StorageError('down', 'lost reply') } return r } }), log: () => {} })
+    assert.ok((await book.revoke('Sam')).revokedAt)
+    assert.equal(await book.check(issued.token), null)
+    const plain = new TokenBook({ storage: real, log: () => {} })
+    const held = await plain.issue({ name: 'bot', role: 'filer' })
+    await real.collection('tokens').insert({ ...oldToken('bbbbbbbbbbbb', 'bot').entry, n: 9 })
+    await assert.rejects(plain.revoke('bot'), (e) => e.message.includes(`${held.entry.id} holds the name`) && /bbbbbbbbbbbb.*(imported|import)/.test(e.message))
   })
 }

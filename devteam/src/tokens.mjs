@@ -56,17 +56,23 @@ const fail = (m) => { throw new TokenError(m) }
 export const validProject = (p) => typeof p === 'string' && PROJECT.test(p)
 // a name's reservation key: its lower-cased letters as hex (a name may hold spaces, which an id may not)
 const nameKey = (name) => `name_${Buffer.from(String(name).toLowerCase(), 'utf8').toString('hex')}`
-const shown = (t) => { const { v, n, hash, ...rest } = t; return { ...rest, hash: undefined } }
+const shown = (t) => { const { v, n, hash, held, ...rest } = t; return { ...rest, hash: undefined } }
 /** Whether a name's reservation may be taken (see the header): { free, withdraw: a token id to withdraw first, or null }. */
 async function stale(tokens, r, now) {
   if (r.token === null || r.token === undefined) return { free: true, withdraw: null }
   const t = await tokens.get(r.token)
   const old = r.stored !== true && now.getTime() - Date.parse(r.at) > STALE_MS
   if (!t || t.revokedAt) return { free: !t ? (r.stored === true || old) : true, withdraw: null }
-  // an import's reservation whose token is stored and live is never left behind, whatever the clocks: a run of the
-  // import again finishes it (its token was given out long ago, under the old file)
-  if (r.imported === true) return { free: false, withdraw: null }
-  return old ? { free: true, withdraw: t.id } : { free: false, withdraw: null }
+  // an import's copy not yet counted in (held: false) is inert: nothing to withdraw when its reservation is taken over
+  return old ? { free: true, withdraw: t.held === false ? null : t.id } : { free: false, withdraw: null }
+}
+/** Whether the token document `t` is in force: not withdrawn, and — an import's copy (held: false) — counted in: its
+ *  name's reservation names it, marked stored. */
+async function inForce(names, t) {
+  if (!t || t.revokedAt) return false
+  if (t.held !== false) return true
+  const r = await names.get(nameKey(t.name))
+  return r?.token === t.id && r.stored === true
 }
 /** Withdraws the token `id` if it is live (by compare-and-set); `at`: when. */
 const withdrawToken = (tokens, id, at) => mutate(tokens, id, (x) => ({ ...x, revokedAt: x.revokedAt ?? at }))
@@ -125,10 +131,11 @@ export class TokenBook {
   /** Withdraws any other live token called `name` once `id` holds it: one no reservation names, never shown (best effort). */
   async #sweep(tokens, name, id) {
     try {
-      const orphans = (await tokens.find({ where: { revokedAt: null } })).filter((x) => x.id !== id && typeof x.name === 'string' && x.name.toLowerCase() === name.toLowerCase())
+      // an import's copy not counted in (held: false) is inert, and its user may still bring it in: left alone
+      const orphans = (await tokens.find({ where: { revokedAt: null } })).filter((x) => x.id !== id && x.held !== false && typeof x.name === 'string' && x.name.toLowerCase() === name.toLowerCase())
       for (const x of orphans) {
         await withdrawToken(tokens, x.id, this.now().toISOString())
-          .then(() => this.log(`withdrew the token ${x.id} (${x.name}): live, but its name is held by ${id} — an issue that was refused, nobody was shown it`))
+          .then(() => this.log(`withdrew the token ${x.id} (${x.name}): live, but its name is held by ${id} — left by an issue that was refused (never shown), or an old token imported by an earlier version`))
           .catch((e) => this.log(`the token ${x.id} (${x.name}) is live without its name, but withdrawing it failed: ${e.message}; withdraw it by its id`))
       }
     } catch (e) { this.log(`looking for live tokens called ${name} without their name failed: ${e.message}`) }
@@ -189,19 +196,30 @@ export class TokenBook {
       t = r?.token ? await tokens.get(r.token) : null
       if (t && (t.revokedAt || t.name.toLowerCase() !== ref.toLowerCase())) t = null
       // the reservation gone or naming another: the live tokens by that name
-      const live = (await tokens.find({ where: { revokedAt: null } })).filter((x) => typeof x.name === 'string' && x.name.toLowerCase() === ref.toLowerCase())
+      const live = []
+      for (const x of await tokens.find({ where: { revokedAt: null } })) if (typeof x.name === 'string' && x.name.toLowerCase() === ref.toLowerCase() && (await inForce(names, x))) live.push(x)
       if (live.length > 1) {
         const holder = live.find((x) => x.id === r?.token)
-        if (holder) fail(`${live.length} live tokens are called ${ref}: ${holder.id} holds the name; ${live.filter((x) => x !== holder).map((x) => x.id).join(', ')} hold no reservation (an issue that was refused, nobody was shown it): withdraw them by id.`)
+        if (holder) fail(`${live.length} live tokens are called ${ref}: ${holder.id} holds the name; ${live.filter((x) => x !== holder).map((x) => x.id).join(', ')} hold no reservation (left by an issue that was refused, never shown, or an old token imported by an earlier version, which someone may hold): withdraw them by id.`)
         fail(`${live.length} live tokens are called ${ref}: withdraw them by id (${live.map((x) => x.id).join(', ')}).`)
       }
       if (!t && live.length === 1) t = live[0]
     }
     if (!t || t.revokedAt) fail(`No live token is called ${ref}.`)
-    const out = await mutate(tokens, t.id, (x) => {
-      if (x.revokedAt) fail(`No live token is called ${ref}.`) // another withdrawal got there first
-      return { ...x, revokedAt: this.now().toISOString() }
-    })
+    const at = this.now().toISOString()
+    let out
+    try {
+      out = await mutate(tokens, t.id, (x) => {
+        if (x.revokedAt) fail(`No live token is called ${ref}.`) // another withdrawal got there first
+        return { ...x, revokedAt: at }
+      })
+    } catch (e) {
+      if (e instanceof TokenError) throw e
+      // its answer lost: it may have landed — this withdrawal's own time says so
+      const again = await tokens.get(t.id).catch(() => null)
+      if (again?.revokedAt !== at) throw e
+      out = again
+    }
     if (!out) fail(`No live token is called ${ref}.`)
     // withdrawn: that is the answer. A name not freed is taken over by its next issue (its token withdrawn)
     await this.#unreserve(names, out.name, out.id).catch((e) => this.log(`the token ${out.id} (${out.name}) is withdrawn, but freeing its name failed: ${e.message}; the next issue of the name takes it over`))
@@ -213,16 +231,19 @@ export class TokenBook {
 
   /** Every token issued, in the order issued; withdrawn ones say when. */
   async list() {
-    const { tokens } = await this.#parts()
-    return (await tokens.find({ sort: [['n', 1], ['createdAt', 1]] })).map(shown)
+    const { tokens, names } = await this.#parts()
+    const out = []
+    for (const t of await tokens.find({ sort: [['n', 1], ['createdAt', 1]] })) {
+      out.push(t.held === false && !t.revokedAt && !(await inForce(names, t)) ? { ...shown(t), pending: true } : shown(t))
+    }
+    return out
   }
 
   /** Whether the token with this id is issued and not withdrawn. */
   async live(id) {
     if (typeof id !== 'string' || !TOKEN_ID.test(id)) return false
-    const { tokens } = await this.#parts()
-    const t = await tokens.get(id)
-    return !!t && !t.revokedAt
+    const { tokens, names } = await this.#parts()
+    return inForce(names, await tokens.get(id))
   }
 
   /** The live entry a presented token is, or null. */
@@ -230,10 +251,11 @@ export class TokenBook {
     if (typeof token !== 'string') return null
     const m = /^gw_([0-9a-f]{12})_[A-Za-z0-9_-]{32}$/.exec(token)
     if (!m) return null
-    const { tokens } = await this.#parts()
+    const { tokens, names } = await this.#parts()
     const t = await tokens.get(m[1])
     if (!t || t.revokedAt || typeof t.hash !== 'string' || !/^[0-9a-f]{64}$/.test(t.hash) || !same(Buffer.from(t.hash, 'hex'), sha(token))) return null
     if (!Array.isArray(t.projects) || !ROLES.includes(t.role)) return null
+    if (!(await inForce(names, t))) return null
     return shown(t)
   }
 }
@@ -253,17 +275,23 @@ function oldEntryProblem(t) {
 
 /**
  * The one-time import of the token file from before S1f (`file`: { version: 1, tokens }) into the storage. Ids, hashes
- * and dates are kept. A withdrawn token is copied as it is; a live one as an issue is made: its name reserved, marked as
- * an import's (step 1 — such a reservation never times out once its token is stored and live: the token was given out
- * long ago), the token stored (step 2), the reservation marked stored by compare-and-set (step 3; a failed one read
- * again — another import of the same file may have marked it already). A live token is left out when its name is held
- * by another live token, when another hub took the name over before step 3 (the copy step 2 made is taken out again:
- * it never held the name), when another token has its id, or when the storage already has it withdrawn. So the import
- * never leaves two live tokens with one name, never withdraws a token its user holds, and is safe to run again (also two
- * at once): what an earlier run copied stays. When every token is in, the file is renamed `<file>.imported`; otherwise
- * it is left, and a note (`bin/hub.mjs token list`) says which came in, which did not and why. Returns { imported } (how
- * many copied by this run and kept), { imported, skipped: why }, or null when there is no file. `now`: the clock. A file
- * it cannot read whole and right throws (code broken), never read in part.
+ * and dates are kept. A withdrawn token is copied as it is. A live one comes in as an issue is made, but its copy is
+ * inert until it is counted in, so nothing is ever undone:
+ * 1. its name is reserved (marked as an import's), as an issue's step 1;
+ * 2. its copy is stored with `held: false`: such a copy is in force only while its name's reservation names it, marked
+ *    stored (`inForce`) — no check accepts it, no sweep withdraws it, no takeover withdraws it, before that;
+ * 3. the reservation is marked stored, by compare-and-set: the copy is counted in. A failed one is read again (another
+ *    import of the same file may have marked it). Then the copy is read again — there and not withdrawn, or it is said
+ *    withdrawn — and set `held: true` (best effort: a copy counted in is in force either way).
+ * A copy is never removed and never withdrawn by the import, so token documents' versions only rise and a copy another
+ * run counted in meanwhile is never lost. A live token is left out (its copy, if any, stays inert) when another live
+ * token holds its name, when another hub took the name over before step 3, when another token has its id, or when the
+ * storage has it withdrawn; a run again once the name is free brings it in. Before reporting, each one left out is read
+ * again: one another run counted in meanwhile came in. When every token is in, the file is renamed `<file>.imported`;
+ * otherwise it is left, and a note (`bin/hub.mjs token list`) says which came in, which did not and why — unless another
+ * run renamed the file meanwhile (then it brought every one in). Returns { imported } (how many this run brought in:
+ * withdrawn ones copied, live ones counted in), { imported, skipped: why }, or null when there is no file. `now`: the clock. A file it cannot
+ * read whole and right throws (code broken), never read in part.
  */
 export async function importTokens({ storage, file, now = () => new Date() }) {
   if (!existsSync(file)) return null
@@ -283,29 +311,25 @@ export async function importTokens({ storage, file, now = () => new Date() }) {
   }
   const s = typeof storage === 'function' ? await storage() : storage
   const tokens = s.collection('tokens'), names = s.collection('token_names')
-  const mine = new Set() // ids this run stored and kept
+  const mine = new Set() // ids this run brought in: withdrawn ones it copied, live ones it counted in
   const left = new Map() // id → why
   const CLASH = 'another token has its id', GONE = 'withdrawn in the storage', HELD = 'another live token holds its name', TAKEN = 'another hub took its name meanwhile'
-  // step 2: stored as it was, or found from an earlier run; false when another token has its id
+  // step 2: stored as it was (a live one inert: held false), or found from an earlier run; false when another token has its id
   const store = async (t) => {
     const there = await tokens.get(t.id)
     if (there) return there.hash === t.hash
     const n = await s.next('tokens') // a run again after one cut off here uses up one number
-    try { await tokens.insert({ id: t.id, n, name: t.name, role: t.role, machine: t.machine, projects: [...t.projects], hash: t.hash, createdAt: t.createdAt, revokedAt: t.revokedAt }) } catch (e) {
+    const doc = { id: t.id, n, name: t.name, role: t.role, machine: t.machine, projects: [...t.projects], hash: t.hash, createdAt: t.createdAt, revokedAt: t.revokedAt, ...(t.revokedAt ? {} : { held: false }) }
+    try { await tokens.insert(doc) } catch (e) {
       const now2 = await tokens.get(t.id).catch(() => null)
       if (!now2) throw e
       return now2.hash === t.hash
     }
-    mine.add(t.id)
+    if (t.revokedAt) mine.add(t.id)
     return true
   }
-  // a live copy that never held its name taken out again (withdrawn, if it cannot be removed)
-  const undo = async (t) => {
-    mine.delete(t.id)
-    const d = await tokens.get(t.id)
-    if (!d || d.hash !== t.hash || d.revokedAt) return
-    if (!(await tokens.remove(t.id, d.v))) await withdrawToken(tokens, t.id, now().toISOString())
-  }
+  // whether a live token of the file is in: its copy there with its hash, and in force
+  const isIn = async (t) => { const d = await tokens.get(t.id); return d?.hash === t.hash && (await inForce(names, d)) }
   for (const t of v.tokens) {
     const there = await tokens.get(t.id)
     if (there && there.hash !== t.hash) { left.set(t.id, CLASH); continue } // its name's reservation is left as it is
@@ -314,30 +338,38 @@ export async function importTokens({ storage, file, now = () => new Date() }) {
     let held
     try { held = await reserveName(tokens, names, t.name, t.id, now, { imported: true }) } catch (e) {
       if (!(e instanceof TokenError)) throw e
-      if (there) await undo(t) // a live copy an earlier run left (cut off) never held its name: taken out
-      left.set(t.id, HELD)
+      left.set(t.id, HELD) // a copy an earlier run left stays inert
       continue
     }
     if (!(await store(t))) { left.set(t.id, CLASH); continue }
     // step 3, read again when it fails: marked by another import of the same file, or taken over by another hub
-    let done = false
+    let done = false, byMe = false
     for (let i = 0; i < 20 && held && held.token === t.id; i++) {
       if (held.stored === true) { done = true; break }
       const { v: hv, ...body } = held
-      try { if (await names.update(held.id, hv, { ...body, stored: true, imported: true })) { done = true; break } } catch (e) {
+      try { if (await names.update(held.id, hv, { ...body, stored: true, imported: true })) { done = byMe = true; break } } catch (e) {
         const again = await names.get(held.id) // its answer lost: it may have landed
         if (!(again?.token === t.id && again.stored === true)) throw e
       }
       held = await names.get(held.id)
     }
-    if (!done) {
-      const after = await tokens.get(t.id)
-      if (after?.revokedAt) { mine.delete(t.id); left.set(t.id, GONE); continue }
-      await undo(t)
-      left.set(t.id, TAKEN)
-    }
+    if (!done) { left.set(t.id, TAKEN); continue } // its copy stays inert
+    // counted in: the copy there and live, then marked held (by compare-and-set; one that fails is in force anyway)
+    const d = await tokens.get(t.id)
+    if (!d || d.hash !== t.hash || d.revokedAt) { left.set(t.id, GONE); continue }
+    if (byMe) mine.add(t.id)
+    if (d.held === false) { const { v: dv, ...body } = d; await tokens.update(d.id, dv, { ...body, held: true }).catch(() => null) }
   }
-  if (left.size) {
+  const finish = async () => {
+    await setNote(s, 'tokens', null)
+    try { renameSync(file, `${file}.imported`) } catch (e) { if (e.code !== 'ENOENT') throw e } // another importer renamed it first
+    await setNote(s, 'tokens', null) // again: a run that wrote its note meanwhile saw the file still there
+    return { imported: mine.size }
+  }
+  for (let round = 0; round < 5; round++) {
+    // read again: one left out that another run counted in meanwhile came in
+    for (const [id, why] of [...left]) if ((why === HELD || why === TAKEN) && (await isIn(v.tokens.find((t) => t.id === id)))) left.delete(id)
+    if (!left.size) return finish()
     const named = (t) => `${t.name} (${t.id})`
     const came = v.tokens.filter((t) => !left.has(t.id)).map(named)
     const why = `${v.tokens.filter((t) => left.has(t.id)).map((t) => `${named(t)}: ${left.get(t.id)}`).join('; ')} — not imported; ${came.length ? `${came.join(', ')} came in` : 'none came in'}`
@@ -348,11 +380,13 @@ export async function importTokens({ storage, file, now = () => new Date() }) {
       'once nothing more is to come in, rename the file to tokens.json.imported',
     ].filter(Boolean).join('; ')
     await setNote(s, 'tokens', `An older token file on one hub was not imported whole: ${why}. To do: ${advice}.`)
-    return { imported: mine.size, skipped: `${why}; ${file} is left as it is for a person to look at` }
+    // another run renamed the file meanwhile: it brought every one in (its note cleared after the rename)
+    if (!existsSync(file)) { await setNote(s, 'tokens', null); return { imported: mine.size } }
+    let changed = false
+    for (const [id, w] of left) if ((w === HELD || w === TAKEN) && (await isIn(v.tokens.find((t) => t.id === id)))) changed = true
+    if (!changed) return { imported: mine.size, skipped: `${why}; ${file} is left as it is for a person to look at` }
   }
-  await setNote(s, 'tokens', null)
-  try { renameSync(file, `${file}.imported`) } catch (e) { if (e.code !== 'ENOENT') throw e } // another importer renamed it first
-  return { imported: mine.size }
+  return { imported: mine.size, skipped: `tokens came in from another import meanwhile; run the import again to see what is left; ${file} is left as it is` }
 }
 
 // The hub's secret for session tokens stays a private file on each hub's machine, never in the shared storage: a secret

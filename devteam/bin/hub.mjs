@@ -72,7 +72,7 @@ try {
   } else if (what === 'token' && verb === 'list' && !rest.length) {
     const [ts, note] = await withBook(async (book) => [await book.list(), await book.importNote()])
     if (note) console.error(`hub: ${note}`)
-    say(ts.length ? ts.map((t) => `${t.id}  ${t.name}  ${t.role}${t.machine ? ` on ${t.machine}` : ''}  ${t.projects.join(',')}  issued ${t.createdAt.slice(0, 10)}${t.revokedAt ? `  withdrawn ${t.revokedAt.slice(0, 10)}` : ''}`).join('\n') : 'No tokens issued.')
+    say(ts.length ? ts.map((t) => `${t.id}  ${t.name}  ${t.role}${t.machine ? ` on ${t.machine}` : ''}  ${t.projects.join(',')}  issued ${t.createdAt.slice(0, 10)}${t.revokedAt ? `  withdrawn ${t.revokedAt.slice(0, 10)}` : t.pending ? '  not in force (an import left it out: see the note)' : ''}`).join('\n') : 'No tokens issued.')
   } else if (what === 'token' && verb === 'withdraw' && rest.length === 1) {
     const t = await withBook((book) => book.revoke(rest[0]))
     say(`${t.name} is withdrawn; the hub refuses it from now.`)
