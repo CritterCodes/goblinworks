@@ -45,10 +45,25 @@ object Notifications {
     )
 
     /** What the service's notification shows. */
-    data class ServiceView(val text: String, val inCall: Boolean = false, val quiet: Boolean = false, val speaking: Boolean = false)
+    data class ServiceView(val text: String, val inCall: Boolean = false, val quiet: Boolean = false, val speaking: Boolean = false,
+                           val refused: Boolean = false)
 
-    /** The controls on the service's notification: Talk (Stop while Claude speaks), End call (in a call), Quiet, Exit. */
+    /** The app's Settings, where he pairs again (the hub refused this phone's key). */
+    private fun pairIntent(context: Context) = PendingIntent.getActivity(
+        context, 7, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_OPEN, "settings"),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /**
+     * The controls on the service's notification: Talk (Stop while Claude speaks), End call (in a call), Quiet, Exit;
+     * Pair first when the hub refused this phone's key (nothing else works until then).
+     */
     private fun serviceActions(context: Context, v: ServiceView): List<Notification.Action> = buildList {
+        if (v.refused) {
+            add(Notification.Action.Builder(null, "Pair", pairIntent(context)).build())
+            add(Notification.Action.Builder(null, "Exit", toService(context, 1, VoiceService.ACTION_STOP)).build())
+            return@buildList
+        }
         add(Notification.Action.Builder(null, if (v.speaking) "Stop" else "Talk", toService(context, 2, VoiceService.ACTION_TAP)).build())
         if (v.inCall) add(Notification.Action.Builder(null, "End call", toService(context, 3, VoiceService.ACTION_END_CALL)).build())
         add(Notification.Action.Builder(null, if (v.quiet) "Quiet off" else "Quiet", toService(context, 4, VoiceService.ACTION_QUIET)).build())
@@ -68,33 +83,167 @@ object Notifications {
     fun updateService(context: Context, v: ServiceView) =
         context.getSystemService(NotificationManager::class.java).notify(SERVICE_ID, service(context, v))
 
+    // ---- answers: one conversation per session (IDEAS 8, 2026-12-11) ----
+
+    /** The RemoteInput key of an answer's Reply action. */
+    const val KEY_REPLY = "reply"
+    /** To the receiver: the session's answers were read (Mark as read, for Android Auto) or swiped away. */
+    const val ACTION_SEEN = "dev.crittercodes.goblinworks.voice.SEEN"
+    /** To the receiver: Reply, his words in RemoteInput KEY_REPLY. */
+    const val ACTION_REPLY = "dev.crittercodes.goblinworks.voice.REPLY"
+    /** Answers and prompts are told apart by tag, so their ids (hashes of the session) never meet (review 1). */
+    private const val ANSWER_TAG = "answer"
+    private const val PROMPT_TAG = "prompt"
+    /** On the intent that opens the app: a page to show ("settings", from the Pair button). */
+    const val EXTRA_OPEN = "open"
+
+    /** The recent lines of each session's answer notification; guarded by this object's lock (service and backup check). */
+    private val threads = dev.crittercodes.goblinworks.voice.core.NotifyThreads()
+    /** What each session's notification last showed: its Play answer, Remote Control link and quiet, for a re-post. */
+    private data class Shown(val rcUrl: String?, val seq: Long, val play: Boolean, val quiet: Boolean)
+    private val shown = HashMap<String, Shown>()
+    private val pushedShortcuts = HashSet<String>()
+
+    private val claude: android.app.Person = android.app.Person.Builder().setName("Claude").setKey("claude").setImportant(true).build()
+    private val me: android.app.Person = android.app.Person.Builder().setName("You").setKey("me").build()
+
+    private fun answerId(session: String?) = 2000 + ((session ?: "").hashCode() and 0xffff)
+
     /**
-     * Claude answered in a session: one notification per session, replaced by its next answer, so nothing is missed
-     * and nothing piles up. A tap opens Goblinworks on that session (DECISIONS 56); "Open in Claude" beside it when
-     * its Remote Control link is known. `seq` > 0 (the service is running): a Play button reads it aloud. `quiet`: no
+     * Claude answered in a session: one notification per session, a conversation with Claude titled with the session's
+     * name, its recent answers (and his replies) kept together until he opens or hears that session. A tap opens
+     * Goblinworks on it (DECISIONS 56); Reply sends typed words to that session; Play reads the answer aloud (`play`
+     * and `seq` > 0: the service is running); "Open in Claude" when its Remote Control link is known. `quiet`: no
      * sound, no pop-up.
      */
-    fun answer(context: Context, session: String?, speak: String, text: String, rcUrl: String?, seq: Long = 0, quiet: Boolean = false) {
+    @Synchronized
+    fun answer(context: Context, session: String?, speak: String, text: String, rcUrl: String?, seq: Long = 0,
+               quiet: Boolean = false, play: Boolean = true) {
         if (!Settings(context).notifyAnswers) return
-        val title = if (session != null) "Claude · $session" else "Goblinworks"
+        threads.add(session, dev.crittercodes.goblinworks.voice.core.NotifyThreads.Line(
+            true, dev.crittercodes.goblinworks.voice.core.NotifyThreads.answerText(speak, text), System.currentTimeMillis(), seq))
+        val s = Shown(rcUrl ?: shown[session ?: ""]?.rcUrl, seq, play && seq > 0, quiet)
+        shown[session ?: ""] = s
+        postAnswers(context, session, s, alert = true)
+    }
+
+    /**
+     * He replied from the notification: his words join the conversation, saying where they are (sent, held, not sent),
+     * and the notification is posted again, which also ends the system's "sending" spinner. Silent. Blank: the spinner only.
+     */
+    @Synchronized
+    fun replied(context: Context, session: String, id: String, text: String, r: dev.crittercodes.goblinworks.voice.core.NotifyThreads.Reply) {
+        val s = shown[session] ?: Shown(null, 0, false, true)
+        if (text.isNotBlank()) threads.add(session, dev.crittercodes.goblinworks.voice.core.NotifyThreads.Line(
+            false, dev.crittercodes.goblinworks.voice.core.NotifyThreads.replyText(text, r), System.currentTimeMillis(), id = id))
+        postAnswers(context, session, s, alert = false)
+    }
+
+    /** A held reply went, or never will: its line says so, if it is still shown. Silent. */
+    @Synchronized
+    fun replyNow(context: Context, session: String, id: String, text: String, r: dev.crittercodes.goblinworks.voice.core.NotifyThreads.Reply) {
+        if (!threads.update(session, id, dev.crittercodes.goblinworks.voice.core.NotifyThreads.replyText(text, r))) return
+        postAnswers(context, session, shown[session] ?: Shown(null, 0, false, true), alert = false)
+    }
+
+    /** He opened or heard the session: its answers' notification goes, and its conversation starts again. */
+    @Synchronized
+    fun seen(context: Context, session: String?) {
+        threads.clear(session); shown.remove(session ?: "")
+        context.getSystemService(NotificationManager::class.java).cancel(ANSWER_TAG, answerId(session))
+    }
+
+    /** The notification was swiped away: forget its lines (nothing to cancel). */
+    @Synchronized
+    fun dismissed(session: String?) { threads.clear(session); shown.remove(session ?: "") }
+
+    private fun postAnswers(context: Context, session: String?, s: Shown, alert: Boolean) {
+        val lines = threads.lines(session)
+        if (lines.isEmpty()) { context.getSystemService(NotificationManager::class.java).cancel(ANSWER_TAG, answerId(session)); return }
         val code = codeOf(context, session) % 4_000
         val tap = PendingIntent.getActivity(context, 100 + code,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_SESSION, session),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val inClaude = rcUrl?.let { PendingIntent.getActivity(context, 5000 + code,
+        val inClaude = s.rcUrl?.let { PendingIntent.getActivity(context, 5000 + code,
             Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)), PendingIntent.FLAG_IMMUTABLE) }
-        val n = Notification.Builder(context, if (quiet) QUIET_CHANNEL else MESSAGE_CHANNEL)
-            .setContentTitle(title)
-            .setContentText(speak)
-            .setStyle(Notification.BigTextStyle().bigText(if (text != speak) "$speak\n\n$text" else speak))
+        val style = Notification.MessagingStyle(me)
+            .setConversationTitle(session ?: "Goblinworks")
+            .setGroupConversation(false)
+        for (l in lines) style.addMessage(Notification.MessagingStyle.Message(l.text, l.at, if (l.fromClaude) claude else null))
+        val n = Notification.Builder(context, if (s.quiet) QUIET_CHANNEL else MESSAGE_CHANNEL)
+            .setContentTitle(if (session != null) "Claude · $session" else "Goblinworks")
+            .setContentText(lines.last().text)
+            .setStyle(style)
             .setSmallIcon(R.drawable.ic_mic)
+            .setCategory(Notification.CATEGORY_MESSAGE)
             .setContentIntent(tap)
+            .setDeleteIntent(seenIntent(context, session, 60_000 + code, swiped = true))
             .setAutoCancel(true)
-            .apply { if (seq > 0) addAction(Notification.Action.Builder(null, "Play", playIntent(context, seq)).build()) }
+            // A new answer alerts (on its channel); his own reply only redraws the conversation.
+            .setOnlyAlertOnce(!alert)
+            .apply { if (session != null && conversationShortcut(context, session)) setShortcutId(shortcutId(session)) }
+            // Three buttons show: Reply, Play, Open in Claude. Mark as read is for Android Auto (and a watch).
+            .apply { if (session != null) addAction(replyAction(context, session, code)) }
+            .apply { if (s.play) addAction(Notification.Action.Builder(null, "Play", playIntent(context, s.seq)).build()) }
             .apply { if (inClaude != null) addAction(Notification.Action.Builder(null, "Open in Claude", inClaude).build()) }
+            .apply {
+                addAction(Notification.Action.Builder(null, "Mark as read", seenIntent(context, session, 50_000 + code, swiped = false))
+                    .setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ).addExtras(noUi()).build())
+            }
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(2000 + ((session ?: "").hashCode() and 0xffff), n)
+        context.getSystemService(NotificationManager::class.java).notify(ANSWER_TAG, answerId(session), n)
     }
+
+    private fun shortcutId(session: String) = dev.crittercodes.goblinworks.voice.core.NotifyThreads.shortcutId(session)
+
+    /**
+     * A long-lived conversation shortcut for the session, pushed once per run of the app: Android 11+ shows the
+     * notification as a conversation (and Android Auto and Wear read it out) only when it names one. False if it failed.
+     */
+    private fun conversationShortcut(context: Context, session: String): Boolean {
+        val id = shortcutId(session)
+        if (id in pushedShortcuts) return true
+        return runCatching {
+            val open = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_SESSION, session)
+            val info = android.content.pm.ShortcutInfo.Builder(context, id)
+                .setShortLabel(session)
+                .setLongLabel("Claude · $session")
+                .setIcon(android.graphics.drawable.Icon.createWithResource(context, R.mipmap.ic_launcher))
+                .setIntent(open)
+                .setLongLived(true)
+                .setPerson(claude)
+                .setCategories(setOf(android.content.pm.ShortcutInfo.SHORTCUT_CATEGORY_CONVERSATION))
+                .build()
+            context.getSystemService(android.content.pm.ShortcutManager::class.java).pushDynamicShortcut(info)
+            pushedShortcuts += id
+        }.isSuccess
+    }
+
+    /** Reply: his words, typed on the notification (or spoken to a watch or the car), to this session. */
+    private fun replyAction(context: Context, session: String, code: Int): Notification.Action {
+        val input = android.app.RemoteInput.Builder(KEY_REPLY).setLabel("Reply to $session").build()
+        // Mutable: the system adds his words to the intent. To a receiver, never starting the service (review 1: he may
+        // have pressed Exit, and from a car or a watch Android would refuse it the mic): held until it is on.
+        val pi = PendingIntent.getBroadcast(context, 40_000 + code,
+            Intent(context, NotificationReceiver::class.java).setAction(ACTION_REPLY).putExtra(EXTRA_SESSION, session),
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Action.Builder(null, "Reply", pi)
+            .addRemoteInput(input)
+            .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+            .addExtras(noUi())
+            .build()
+    }
+
+    /** "Opens no screen", as AndroidX writes it (the platform's builder has no setter): Android Auto asks for it. */
+    private fun noUi() = android.os.Bundle().apply { putBoolean("android.support.action.showsUserInterface", false) }
+
+    private fun seenIntent(context: Context, session: String?, code: Int, swiped: Boolean) = PendingIntent.getBroadcast(
+        context, code,
+        Intent(context, NotificationReceiver::class.java).setAction(ACTION_SEEN).putExtra(EXTRA_SESSION, session)
+            .putExtra(NotificationReceiver.EXTRA_SWIPED, swiped),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     /**
      * A permission prompt or one of Claude's questions (DECISIONS 56): Approve / Deny (or the question's options) right
@@ -125,11 +274,11 @@ object Notifications {
                 }
             }
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(promptId(session), n)
+        context.getSystemService(NotificationManager::class.java).notify(PROMPT_TAG, promptId(session), n)
     }
 
     fun cancelPrompt(context: Context, session: String) =
-        context.getSystemService(NotificationManager::class.java).cancel(promptId(session))
+        context.getSystemService(NotificationManager::class.java).cancel(PROMPT_TAG, promptId(session))
 
     private fun promptId(session: String) = 3000 + (session.hashCode() and 0xffff)
 
