@@ -60,9 +60,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     pending.set(name, q)
   }
 
-  /** `images`: pictures already saved for the session (src/uploads.mjs); Claude gets their paths with the words. */
-  function say(text, id = null, images = []) {
-    const command = images.length ? null : parseCommand(text, registry.names)
+  /**
+   * `images`: pictures already saved for the session (src/uploads.mjs); Claude gets their paths with the words.
+   * `typed`: written in the app, so never a voice command ("goodbye" or "back" typed there is for Claude).
+   */
+  function say(text, id = null, images = [], { typed = false } = {}) {
+    const command = images.length || typed ? null : parseCommand(text, registry.names)
     if (command) return runCommand(command)
     const name = registry.active
     if (!name) { announce('There is no session yet. Make one in the app.'); return null }
@@ -150,7 +153,15 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, sessionsFrame())
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active })
             break
-          case 'say': say(f.text, f.id); break
+          case 'say': say(f.text, f.id, [], { typed: f.typed === true }); break
+          case 'interrupt': {
+            // The app's stop button: Escape in the session's pane stops Claude's turn (its Stop hook doesn't run then,
+            // so the hub ends "thinking" itself).
+            const name = f.session || registry.active
+            if (!name || !registry.get(name)) throw new Error(`There is no session called ${name}`)
+            if (await control.interrupt?.(name)) { setState(name, 'idle'); log(`stopped ${name}'s turn`) }
+            break
+          }
           case 'switch': switchTo(f.session); break
           case 'jump': runCommand({ cmd: 'jump' }); break
           case 'back': runCommand({ cmd: 'back' }); break
@@ -175,7 +186,14 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           case 'projects': send(ws, { type: 'projects', list: control.projects?.() ?? [] }); break
           case 'project': send(ws, { type: 'project', ...(await control.project?.(f.dir)) ?? { dir: f.dir } }); break
           case 'conversations': send(ws, { type: 'conversations', dir: f.dir, list: control.conversations?.(f.dir) ?? [] }); break
-          case 'history': send(ws, { type: 'history', session: f.session, items: control.history?.(f.session) ?? [] }); break
+          case 'history': {
+            // control.history: a list, or a page {items, more}; `before` asks for the page before that time.
+            const opts = { ...(f.before ? { before: f.before } : {}), ...(f.limit ? { limit: f.limit } : {}) }
+            const h = control.history?.(f.session, opts) ?? []
+            send(ws, { type: 'history', session: f.session, items: Array.isArray(h) ? h : h.items,
+              ...(f.before ? { before: f.before } : {}), more: !Array.isArray(h) && !!h.more })
+            break
+          }
         }
       } catch (e) {
         send(ws, { type: 'error', error: e.message })

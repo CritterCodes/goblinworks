@@ -60,6 +60,22 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
   return items.slice(-limit)
 }
 
+/**
+ * A page of a transcript's conversation: the last `limit` items, or with `before` (an item's ts) the last `limit` older
+ * than it; `more` says whether older ones remain. Reads from the end, more of the file until the page is full.
+ */
+export function historyPage(file, { before = null, limit = 60, imageUrl = () => null } = {}) {
+  if (!file || !existsSync(file)) return { items: [], more: false }
+  const size = statSync(file).size
+  for (let bytes = 2 * 1024 * 1024; ; bytes *= 4) {
+    const all = historyFrom(readTail(file, bytes), Infinity, imageUrl)
+    const older = before ? all.filter(i => i.ts && i.ts < before) : all
+    // More than a page: the first item (maybe cut by the read) is not in it, so the page is whole.
+    if (older.length > limit) return { items: older.slice(-limit), more: true }
+    if (bytes >= size) return { items: older, more: false }
+  }
+}
+
 export function transcriptPath(dir, id) {
   return join(PROJECTS_DIR, dir.replace(/[/.]/g, '-'), `${id}.jsonl`)
 }

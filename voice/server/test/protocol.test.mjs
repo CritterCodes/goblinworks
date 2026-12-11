@@ -48,3 +48,14 @@ test('project frame', async () => {
   assert.deepEqual(parseClientFrame('{"type":"project","dir":"/a"}'), { type: 'project', dir: '/a' })
   assert.ok(parseClientFrame('{"type":"project"}').error)
 })
+
+test('say can be marked typed; interrupt and history pages parse', () => {
+  assert.deepEqual(parseClientFrame('{"type":"say","id":"a","text":"back","typed":true}'), { type: 'say', id: 'a', text: 'back', typed: true })
+  assert.deepEqual(parseClientFrame('{"type":"interrupt","session":"demo"}'), { type: 'interrupt', session: 'demo' })
+  assert.deepEqual(parseClientFrame('{"type":"interrupt"}'), { type: 'interrupt', session: null })
+  assert.deepEqual(parseClientFrame('{"type":"history","session":"demo"}'), { type: 'history', session: 'demo' })
+  assert.deepEqual(parseClientFrame('{"type":"history","session":"demo","before":"2026-12-11T10:00:00Z","limit":30}'),
+    { type: 'history', session: 'demo', before: '2026-12-11T10:00:00Z', limit: 30 })
+  assert.equal(parseClientFrame('{"type":"history","session":"demo","limit":5000}').limit, 200)
+  assert.equal(parseClientFrame('{"type":"history","session":"demo","before":7}').before, undefined)
+})

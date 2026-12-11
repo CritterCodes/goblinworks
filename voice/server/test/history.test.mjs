@@ -52,3 +52,24 @@ test('pictures sent through Goblinworks come back as addresses; pictures pasted 
   assert.deepEqual(items[0], { role: 'you', text: 'what is this', ts: '2026-12-09T20:00:00Z', via: 'voice', images: ['/upload/demo/1-0.jpg'] })
   assert.deepEqual([items[2].text, items[2].pasted], ['and this one', 1])
 })
+
+test('a page before a time: the items older than it, the last N of them, and whether older ones remain', async () => {
+  const { historyPage } = await import('../src/history.mjs')
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const file = join(mkdtempSync(join(tmpdir(), 'hist-')), 't.jsonl')
+  const rows = []
+  for (let i = 0; i < 10; i++) {
+    const ts = `2026-12-11T10:${String(i).padStart(2, '0')}:00Z`
+    rows.push({ ...user(`q${i}`), timestamp: ts }, { ...said(`a${i}`), timestamp: ts.replace(':00Z', ':30Z') })
+  }
+  writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  const last = historyPage(file, { limit: 4 })
+  assert.deepEqual([last.items.map(i => i.text), last.more], [['q8', 'a8', 'q9', 'a9'], true])
+  const page = historyPage(file, { before: last.items[0].ts, limit: 4 })
+  assert.deepEqual([page.items.map(i => i.text), page.more], [['q6', 'a6', 'q7', 'a7'], true])
+  const first = historyPage(file, { before: '2026-12-11T10:02:00Z', limit: 4 })
+  assert.deepEqual([first.items.map(i => i.text), first.more], [['q0', 'a0', 'q1', 'a1'], false])
+  assert.deepEqual(historyPage(join(tmpdir(), 'no-such-file.jsonl')), { items: [], more: false })
+})
