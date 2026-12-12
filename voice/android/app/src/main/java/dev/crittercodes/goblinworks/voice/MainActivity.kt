@@ -73,6 +73,10 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Close
@@ -156,6 +160,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.crittercodes.goblinworks.voice.core.ChatText
+import dev.crittercodes.goblinworks.voice.core.NavLayout
 import dev.crittercodes.goblinworks.voice.core.Overview
 import dev.crittercodes.goblinworks.voice.core.Pairing
 import dev.crittercodes.goblinworks.voice.core.Protocol
@@ -473,77 +478,126 @@ class MainActivity : ComponentActivity() {
             contentAlignment = Alignment.Center) { Icon(icon, description, Modifier.size(20.dp).graphicsLayer(scaleX = if (flip) -1f else 1f), tint = tint) }
     }
 
-    /** The bar's sizes (dp): its height, its gap from the screen's bottom, and how far the goblin's circle rises above it. */
-    private val NAV_HEIGHT = 62
-    private val NAV_BOTTOM = 10
-    private val NAV_RISE = 12
-
     /** Room the tabs' pages leave at their bottom for the floating bar (none while the keyboard hides it). */
     @Composable
-    private fun navPad() = if (WindowInsets.isImeVisible) 0.dp else (NAV_BOTTOM + NAV_HEIGHT + NAV_RISE + 6).dp
+    private fun navPad() = if (WindowInsets.isImeVisible) 0.dp else (NavLayout.BOTTOM + NavLayout.total + 6).dp
+
+    /** The bar's outline: a pill with Bolin's round notch cut out of its middle (core/NavLayout), so it is two pieces. */
+    private fun navPath(size: androidx.compose.ui.geometry.Size, density: androidx.compose.ui.unit.Density): androidx.compose.ui.graphics.Path = with(density) {
+        val h = size.height
+        val bar = androidx.compose.ui.graphics.Path().apply {
+            addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, h, androidx.compose.ui.geometry.CornerRadius(h / 2, h / 2)))
+        }
+        val notch = androidx.compose.ui.graphics.Path().apply {
+            addOval(androidx.compose.ui.geometry.Rect(androidx.compose.ui.geometry.Offset(size.width / 2, NavLayout.centreY.dp.toPx()), NavLayout.notchRadius.dp.toPx()))
+        }
+        androidx.compose.ui.graphics.Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, bar, notch)
+    }
+
+    private val navShape = object : androidx.compose.ui.graphics.Shape {
+        override fun createOutline(size: androidx.compose.ui.geometry.Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+                                   density: androidx.compose.ui.unit.Density) = androidx.compose.ui.graphics.Outline.Generic(navPath(size, density))
+    }
 
     /**
-     * The bottom bar (DECISIONS 64, after the owner's picture): a floating rounded bar in the card colour with a thin
-     * border and a soft shadow, 16 dp in from the sides and 10 dp above the bottom (the system bar's inset is already
-     * kept by the shell); two tabs each side, icon + small label, the current one in the accent colour; in the middle
-     * Bolin, raised. Waiting keeps its dot for unheard answers.
+     * The bar's lime edge: the outline stroked in the accent, brightest by Bolin and fading toward the bar's ends, and
+     * from its top edge down (the top and the notch carry it; the bottom barely). [width] in px.
+     */
+    private fun androidx.compose.ui.draw.CacheDrawScope.navEdge(accent: Color, width: Float, strength: Float) = run {
+        val path = navPath(size, this)
+        val along = Brush.horizontalGradient(0f to accent.copy(alpha = 0.22f * strength), 0.5f to accent.copy(alpha = strength),
+            1f to accent.copy(alpha = 0.22f * strength))
+        val down = Brush.verticalGradient(0f to Color.Black, 0.5f to Color.Black.copy(alpha = 0.55f), 1f to Color.Black.copy(alpha = 0.1f))
+        onDrawBehind {
+            drawPath(path, along, style = androidx.compose.ui.graphics.drawscope.Stroke(width))
+            drawRect(down, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+        }
+    }
+
+    /**
+     * The bottom bar (DECISIONS 64, after the owner's picture; restyled 2026-12-12 when he compared it on his phone): a
+     * floating bar in two pieces, split by a round notch that keeps 8 dp clear all round Bolin's circle; near-black (the
+     * card colour in the light theme), its edge a thin lime line with a soft lime glow, brightest by Bolin. 12 dp in from
+     * the sides and 10 dp above the bottom (the system bar's inset is kept by the shell). Two tabs each side, icon +
+     * small label, the current one lime with a glowing underline. Waiting keeps its dot for unheard answers.
      */
     @Composable
     private fun BoxScope.NavBar() {
         val p = LocalPalette.current
         val current = (page.value as? Page.Main)?.tab
-        val shape = RoundedCornerShape(28.dp)
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = NAV_BOTTOM.dp)
-            .height((NAV_HEIGHT + 20).dp)) {
-            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(NAV_HEIGHT.dp)
-                .shadow(10.dp, shape, ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f))
-                .clip(shape).background(p.card).border(1.dp, p.border, shape).padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                NavTab(Tab.CHAT, current)
-                NavTab(Tab.DASHBOARD, current)
-                Spacer(Modifier.width(76.dp))
-                NavTab(Tab.WAITING, current, badge = AppState.sessions.any { hasNews(it.name) })
-                NavTab(Tab.PROJECTS, current)
+        val fill = if (p == DarkPalette) Color(0xFF080908) else p.card
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = NavLayout.BOTTOM.dp)
+            .height(NavLayout.total.dp)) {
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(NavLayout.BAR.dp)) {
+                // The glow: the edge drawn thick and blurred, under the bar.
+                Spacer(Modifier.matchParentSize().blur(7.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
+                    .graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen)
+                    .drawWithCache { navEdge(p.accent, 4.dp.toPx(), 0.9f) })
+                Row(Modifier.matchParentSize().clip(navShape).background(fill).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    NavTab(Tab.CHAT, current)
+                    NavTab(Tab.DASHBOARD, current)
+                    Spacer(Modifier.width(NavLayout.middle.dp))
+                    NavTab(Tab.WAITING, current, badge = AppState.sessions.any { hasNews(it.name) })
+                    NavTab(Tab.PROJECTS, current)
+                }
+                // The edge itself, thin and sharp, over the bar.
+                Spacer(Modifier.matchParentSize().graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen)
+                    .drawWithCache { navEdge(p.accent, 1.5.dp.toPx(), 1f) })
             }
             NavGoblin(current == Tab.BOLIN, Modifier.align(Alignment.TopCenter))
         }
     }
 
-    /** One tab: a 22 dp icon over an 11 sp label, the accent colour when it is the page shown. */
+    /** One tab: a 22 dp icon over an 11 sp label, grey; the page shown lime, with a short glowing lime bar under it. */
     @Composable
     private fun RowScope.NavTab(t: Tab, current: Tab?, badge: Boolean = false) {
         val p = LocalPalette.current
         val on = t == current
         val tint = if (on) p.accentInk else p.mutedForeground
-        Column(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(22.dp)).clickable { goTab(t) },
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Box {
-                Icon(t.icon, t.label, Modifier.size(22.dp), tint = tint)
-                if (badge) Box(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp).size(8.dp).background(p.accent, CircleShape))
+        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(22.dp)).clickable { goTab(t) }) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box {
+                    Icon(t.icon, t.label, Modifier.size(22.dp), tint = tint)
+                    if (badge) Box(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp).size(8.dp).background(p.accent, CircleShape))
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(t.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = tint, maxLines = 1,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
             }
-            Spacer(Modifier.height(3.dp))
-            Text(t.label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = tint, maxLines = 1,
-                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
+            if (on) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(34.dp, 9.dp).blur(5.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
+                    .background(p.accent.copy(alpha = 0.75f), RoundedCornerShape(4.dp)))
+                Box(Modifier.size(24.dp, 3.dp).background(p.accent, RoundedCornerShape(1.5.dp)))
+            }
         }
     }
 
     /**
-     * Bolin in the bar's middle: the goblin's head (the still art; his animation stays parked, DECISIONS 60) in a 60 dp
-     * circle with a lime ring and a soft lime glow, bigger than the tabs and raised above the bar. A dot when he has
-     * said something not seen yet.
+     * Bolin in the bar's notch: a 72 dp circle rising 10 dp above the bar, the goblin's head (the still art; his
+     * animation stays parked, DECISIONS 60) scaled up so his face fills it, on a dark green tint, inside a 3 dp lime
+     * ring with a strong lime glow (stronger while his page is open). A dot when he has said something not seen yet.
      */
     @Composable
     private fun NavGoblin(on: Boolean, modifier: Modifier) {
         val p = LocalPalette.current
-        Box(modifier.size(80.dp).clickable(interactionSource = null, indication = null) { goTab(Tab.BOLIN) }, contentAlignment = Alignment.Center) {
-            // The glow: the accent fading out from behind the circle (stronger while his page is open).
-            Box(Modifier.size(80.dp).background(Brush.radialGradient(listOf(p.accent.copy(alpha = if (on) 0.45f else 0.28f), Color.Transparent)), CircleShape))
-            Box(Modifier.size(60.dp).shadow(6.dp, CircleShape).clip(CircleShape).background(if (on) p.accent.copy(alpha = 0.18f).compositeOver(p.card) else p.card)
-                .border(2.5.dp, p.accent, CircleShape), contentAlignment = Alignment.Center) {
-                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.goblin_head), "Bolin, Chief of Staff", Modifier.size(46.dp))
+        val size = NavLayout.GOBLIN.dp
+        val base = if (p == DarkPalette) Color(0xFF080908) else p.card
+        Box(modifier.size(size).clickable(interactionSource = null, indication = null) { goTab(Tab.BOLIN) }, contentAlignment = Alignment.Center) {
+            // The glow: a wide soft halo, and the ring itself blurred.
+            Box(Modifier.requiredSize(size + 60.dp).background(Brush.radialGradient(
+                0.45f to p.accent.copy(alpha = if (on) 0.6f else 0.42f), 0.62f to p.accent.copy(alpha = if (on) 0.26f else 0.16f),
+                1f to Color.Transparent), CircleShape))
+            Box(Modifier.requiredSize(size).blur(9.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
+                .border(6.dp, p.accent.copy(alpha = if (on) 1f else 0.85f), CircleShape))
+            Box(Modifier.size(size).clip(CircleShape).background(p.accent.copy(alpha = if (on) 0.3f else 0.2f).compositeOver(base)),
+                contentAlignment = Alignment.Center) {
+                // goblin_head is 256 px with the ears at its edges: at 108 dp his face fills ~85 % of the circle, the ears cropped.
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.goblin_head), "Bolin, Chief of Staff",
+                    Modifier.requiredSize(108.dp))
             }
-            if (AppState.chiefUnread()) Box(Modifier.align(Alignment.Center).offset(x = 21.dp, y = (-21).dp).size(14.dp)
-                .background(p.background, CircleShape).padding(2.dp).background(p.accent, CircleShape))
+            Box(Modifier.size(size).border(3.dp, p.accent, CircleShape))
+            if (AppState.chiefUnread()) Box(Modifier.align(Alignment.Center).offset(x = 26.dp, y = (-26).dp).size(15.dp)
+                .background(p.background, CircleShape).padding(2.5.dp).background(p.accent, CircleShape))
         }
     }
 
