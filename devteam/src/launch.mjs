@@ -12,7 +12,7 @@
 //
 // A session runs detached, in its own process group, writing straight to its log: it outlives a restart of the runner,
 // which adopts it again (runnerRules.mjs `sessionsOnRestart`) — nothing pipes into a runner that is gone.
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { harnessOf } from '../../harness/src/installed.mjs'
@@ -33,7 +33,9 @@ export function fromMain(repo, path) {
   const refs = new Map(listed.split('\n').filter(Boolean).map((l) => l.split(' ')))
   const ref = MAIN_REFS.find((r) => refs.get(r))
   if (!ref) return { problem: `${repo} has no main branch yet (${MAIN_REFS.join(', ')}).` }
-  if (ref.startsWith('refs/heads/') && gitOk(repo, 'config', '--get', 'remote.origin.url')) return { problem: `${repo} has a remote (origin) whose main is not fetched here: run \`git fetch origin && git remote set-head origin -a\` in it.` }
+  let origin
+  try { origin = hasOrigin(repo) } catch (e) { return { problem: e.message } }
+  if (ref.startsWith('refs/heads/') && origin) return { problem: `${repo} has a remote (origin) whose main is not fetched here: run \`git fetch origin && git remote set-head origin -a\` in it.` }
   // listed or not: a read that worked (A2: `cat-file -e` failing for any reason had read as "no such file")
   let entry
   try { entry = git(repo, 'ls-tree', '--name-only', ref, '--', path) } catch (e) { return { problem: `${path} on ${ref} could not be read (${String(e.stderr || e.message).trim().split('\n')[0]})` } }
@@ -101,6 +103,18 @@ export function unsavedIn(dir, { pushed = false } = {}) {
   return ''
 }
 
+/**
+ * Whether `repo` has a remote named origin: git saying the key is absent (exit 1, nothing written) is no; any other
+ * failure throws. `run(cwd, args)` → { code, out, err } (tests).
+ */
+export function hasOrigin(repo, run = gitRun) {
+  const r = run(repo, ['config', '--get', 'remote.origin.url'])
+  if (r.code === 0 && r.out.trim()) return true
+  if (r.code === 1 && !r.out.trim()) return false
+  throw new Error(`git could not say whether ${repo} has a remote named origin (${r.code === null || r.code === undefined ? 'it did not finish' : `exit ${r.code}`}${String(r.err || r.out).trim() ? `: ${String(r.err || r.out).trim().split('\n')[0]}` : ''})`)
+}
+const gitRun = (cwd, args) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 }); return { code: r.status, out: r.stdout ?? '', err: (r.stderr ?? '') || (r.error?.message ?? '') } }
+
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 }).trim()
 const gitOk = (cwd, ...a) => { try { git(cwd, ...a); return true } catch { return false } }
 
@@ -129,7 +143,7 @@ export function worktreeFor({ repo, n, branch, base, root }) {
     from = branch
     git(repo, 'worktree', 'add', '-q', dir, branch)
   } else {
-    const remote = gitOk(repo, 'remote', 'get-url', 'origin')
+    const remote = hasOrigin(repo) // not known: a throw, and no worktree (review: a failed read had meant "no remote")
     if (remote) git(repo, 'fetch', '-q', 'origin', base)
     from = remote ? `origin/${base}` : base
     if (!gitOk(repo, 'rev-parse', '--verify', '-q', `${from}^{commit}`)) throw new Error(`The base ${from} is not in ${repo}.`)

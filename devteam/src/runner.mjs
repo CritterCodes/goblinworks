@@ -57,21 +57,21 @@ export function createRunner(o) {
   // A3, a gentle stop: stopped once, the runner drains — nothing more is claimed, the pass under way finishes (a claim it
   // holds is started, never left), and it exits with its sessions running, recorded for the next runner to adopt;
   // stopped twice, it hands back — its sessions stopped and their requests told, then it exits.
-  let draining = false, wake = null
+  let draining = false, wake = null, handingBack = false, inFlight = null
   const handed = new Set() // sessions handed back: their own end, later, is not told again
 
   // A2: a state file that cannot be read is unknown, never empty (read as empty, the pause and the sessions it records
   // were forgotten, and a second session started beside a live one). Nothing new starts and nothing is adopted or handed
-  // back until a person fixes or removes it; it is never written over.
+  // back until a person fixes or removes it; it is never written over. It is read again every pass (review: fixing it
+  // needed a restart), and once whole or gone the runner adopts what it records and goes on.
   let stateUnknown = null
-  const mem = (() => {
-    const r = readState(memFile)
-    if (r.state === 'broken') stateUnknown = r.why
+  const memOf = (r) => {
     const v = r.state === 'ok' && r.value && typeof r.value === 'object' ? r.value : {}
     const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {})
     const starts = Array.isArray(v.starts) ? v.starts.filter(Number.isFinite) : []
     return { pausedUntil: Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0, sessions: obj(v.sessions), finishing: obj(v.finishing), starts, startsSaid: Number.isFinite(v.startsSaid) ? v.startsSaid : 0 }
-  })()
+  }
+  const mem = (() => { const r = readState(memFile); if (r.state === 'broken') stateUnknown = r.why; return memOf(r) })()
   const save = () => { if (stateUnknown) return; try { writeState(memFile, mem) } catch (e) { log(`could not keep the runner's state: ${e.message}`) } }
   const sayUnknown = () => sayOnce('state', `${stateUnknown} — nothing new starts until then (the sessions it records and the usage pause are not known)`)
   // adoption at start (bin/runner.mjs calls adopt() first): one that could not finish — the hub or /proc not read — is
@@ -127,7 +127,10 @@ export function createRunner(o) {
   async function launch(project, r, sessionToken) {
     const p = projects.find((x) => x.name === project)
     const block = async (words, stop) => told(await hub.report(project, r.id, { state: 'blocked', words, stop, onlyFrom: ['working'] }))
+    const notNow = () => block(`The runner was stopped twice before its build session started: ${HANDED_BACK}.`, { for: 'runner', why: 'ended' })
+    let spawned = false
     try {
+      if (handingBack) { await notNow(); return false }
       const got = sys.runnerSettings(p.dir)
       if (got.problem) { await block(`The runner cannot build it: ${got.problem}`, { for: 'owner', why: 'other' }); return false }
       const who = sys.identity(p.dir, got.settings)
@@ -154,19 +157,24 @@ export function createRunner(o) {
       const logFile = join(stateDir, 'logs', project, `request-${r.n}-${today.toISOString().replace(/[:.]/g, '-')}.log`)
       const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today, ready, identity: { name: who.name, email: who.email } })
       const env = sessionEnv(o.env ?? process.env, { requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity: { name: who.name, email: who.email } })
+      if (handingBack) { await notNow(); return false } // a claim that came back while the runner was handing back
       const child = sys.startSession({ cwd: wt.dir, prompt, settings: got.settings, env, log: logFile })
+      spawned = true
       let ended = false
       const end = (code) => { if (!ended) { ended = true; finish(project, job, code, logFile) } }
       child.on('error', (e) => { log(`request ${r.n} in ${project}: claude did not start: ${e.message}`); if (!child.pid) end(1) })
       child.on('close', (code) => end(code ?? 1))
-      if (child.pid) {
-        const rec = { project, n: r.n, pid: child.pid, start: sys.procStart(child.pid), at: today.getTime(), log: logFile, job }
+      if (child.pid) { // tracked first (review: a failed read here had handed back a request whose session kept building)
+        const rec = { project, n: r.n, pid: child.pid, start: null, at: today.getTime(), log: logFile, job }
         live.set(r.id, rec)
         mem.sessions[r.id] = rec; save()
+        try { rec.start = sys.procStart(child.pid) } catch (e) { log(`request ${r.n} in ${project}: its session's start could not be read (${e.message}); read again next pass`) }
+        if (rec.start) save()
       }
       log(`request ${r.n} in ${project}: build session started in ${wt.dir} as ${who.name} <${who.email}>; log ${logFile}`)
       return true
     } catch (e) {
+      if (spawned) { log(`request ${r.n} in ${project}: after its session started: ${e.message} (the session is kept)`); return true } // never handed back once a child exists
       log(`request ${r.n} in ${project}: could not start its session: ${e.message}`)
       try { await block(`The runner could not start its build session (${e.message}). It tries once more.`, { for: 'runner', why: 'ended' }) } catch (e2) {
         log(`request ${r.n} in ${project}: the hub was not told (${e2.message}); the orphan check takes it up`)
@@ -259,9 +267,36 @@ export function createRunner(o) {
     return null
   }
 
+  /** Sessions whose start could not be read when they began: read again (they count meanwhile). */
+  function readStarts() {
+    for (const [id, s] of live) {
+      if (s.start || !s.pid) continue
+      let st; try { st = sys.procStart(s.pid) } catch { continue }
+      if (st) { s.start = st; if (mem.sessions[id]) { mem.sessions[id].start = st; save() } }
+    }
+  }
+
   /** One pass of the loop. Returns what it did, for the log and the tests. */
   async function pass() {
-    if (stateUnknown) { sayUnknown(); return { did: 'unknown', words: stateUnknown } }
+    const p = passOnce()
+    inFlight = p
+    try { return await p } finally { if (inFlight === p) inFlight = null }
+  }
+
+  async function passOnce() {
+    if (stateUnknown) {
+      const r = readState(memFile)
+      if (r.state === 'broken') {
+        sayUnknown()
+        if (live.size) endHung(new Map(), now().getTime())
+        sayOnce('state-blind', 'while its state file is broken, the sessions it records cannot be watched: a hung one among them is not ended (only those this runner started since are)')
+        return { did: 'unknown', words: stateUnknown }
+      }
+      Object.assign(mem, memOf(r)); stateUnknown = null; said.delete('state'); said.delete('state-blind')
+      log(`${memFile} is ${r.state === 'missing' ? 'gone' : 'whole again'}: the runner goes on`)
+      adoption = 'incomplete' // what it records is adopted now
+    }
+    readStarts()
     if (adoption === 'incomplete') {
       try { await adopt() } catch (e) { sayOnce(`adopt:${e.message}`, `the sessions from before this runner started are not known yet (${e.message}); nothing new starts until they are`) }
       if (adoption !== 'done') return { did: 'unknown', words: 'the sessions from before this runner started are not known yet' }
@@ -321,7 +356,10 @@ export function createRunner(o) {
     for (const [id, rec] of Object.entries(mem.sessions)) {
       if (live.has(id)) continue
       // a process that cannot be read throws (A2): its record kept, the adoption tried again by the next pass
-      if (rec && Number.isSafeInteger(rec.pid) && rec.start && sys.procStart(rec.pid) === rec.start) found.push({ ...rec, id, ageMin: (t - rec.at) / 60_000 })
+      if (rec && Number.isSafeInteger(rec.pid) && rec.start === null) { // its start never read: alive is taken as it (a pid reused meanwhile is not told apart)
+        const st = sys.procStart(rec.pid)
+        if (st) { rec.start = st; found.push({ ...rec, id, ageMin: (t - rec.at) / 60_000 }) } else delete mem.sessions[id]
+      } else if (rec && Number.isSafeInteger(rec.pid) && rec.start && sys.procStart(rec.pid) === rec.start) found.push({ ...rec, id, ageMin: (t - rec.at) / 60_000 })
       else delete mem.sessions[id] // gone, or the pid is another process's now
     }
     save()
@@ -358,10 +396,14 @@ export function createRunner(o) {
 
   /**
    * Stop twice (A3): every session of this runner stopped (its tree, each process only while still the same one) and
-   * its request handed back, saying so. Returns the request numbers.
+   * its request handed back, saying so. The pass under way settles first, for at most `waitMs` (review: a claim in
+   * flight was left with no session); a claim that comes back while handing back, or after, starts nothing and is
+   * handed back. Returns the request numbers of the sessions handed back.
    */
-  async function handBack() {
+  async function handBack({ waitMs = 20_000 } = {}) {
     drain()
+    handingBack = true
+    if (inFlight) { let t; await Promise.race([inFlight.catch(() => {}), new Promise((r) => { t = setTimeout(r, waitMs) })]); clearTimeout(t) }
     const out = []
     for (const [id, s] of [...live]) {
       handed.add(id)

@@ -65,8 +65,14 @@ export function tail(file, bytes = 8192) {
 /** When `file` was last written (ms) — null when that is not known (no file named, or it cannot be read). */
 export const logAt = (file) => { try { return file ? statSync(file).mtimeMs : null } catch { return null } }
 
-/** The newest log of request `n` in `project`, under `stateDir`/logs. */
-export const latestLog = (stateDir, project, n) => { const d = join(stateDir, 'logs', project); try { const f = readdirSync(d).filter((x) => x.startsWith(`request-${n}-`)).sort().at(-1); return f ? join(d, f) : null } catch { return null } }
+/** The newest log of request `n` in `project`, under `stateDir`/logs — null when there is none; a throw when the folder cannot be listed. */
+export const latestLog = (stateDir, project, n) => {
+  const d = join(stateDir, 'logs', project)
+  let names
+  try { names = readdirSync(d) } catch (e) { if (e.code === 'ENOENT') return null; throw new Error(`${d} cannot be listed (${e.code ?? e.message})`) }
+  const f = names.filter((x) => x.startsWith(`request-${n}-`)).sort().at(-1)
+  return f ? join(d, f) : null
+}
 
 /** The size of folder `dir` in bytes (du) — null when du could not say. */
 export const bytesOf = (dir, run = exec) => { const r = run(dir, 'du', ['-sb', '.'], 120_000); const b = r.code === 0 ? Number(r.out.split(/\s/)[0]) : NaN; return Number.isSafeInteger(b) && b >= 0 ? b : null }

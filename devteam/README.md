@@ -156,15 +156,16 @@ A session it starts is recorded in its state file (pid and the process's start t
 that still run and are under eight hours old, stops older ones, and takes up requests whose session is gone. It never
 adopts another process that happens to work in the worktree.
 
-**One runner per machine, and a gentle stop.** A runner first takes the machine's runner turn (the harness's heavy-turn
-code, a turn named `runner` in `~/.local/state/goblinworks/turns`, or `GOBLIN_HEAVY_TURN_DIR`) and beats it every
+**One runner per machine, and a gentle stop.** A runner first takes the runner turn (the harness's heavy-turn code; the
+file `runner-turn.json` in its state folder, so two runners sharing one folder can never both run) and beats it every
 minute. A second runner on the machine waits, saying so once, for as long as it takes. A holder that has gone away is
 taken over at once; one still running but silent for 50 minutes (hung so hard its own 45-minute stall exit never came)
 is sent SIGTERM, then SIGKILL 15 seconds later, and taken over. Stopped once (SIGTERM, as `systemctl --user stop` sends,
 or Ctrl-C), the runner drains: it claims nothing more, finishes the pass under way (a request it has just claimed is
 started, never left working with nobody), tells the hub what it still owes, and exits with its sessions still running;
-the next runner adopts them. Stopped twice, it hands back: each of its sessions is stopped and its request handed back
-saying so. A third stop exits at once. A stop sent to a hung session that is still running five minutes later is sent
+the next runner adopts them. Stopped twice, it hands back: the pass under way settles first (for up to 20 seconds), then each
+of its sessions is stopped and its request handed back saying so; a claim that comes back meanwhile starts nothing and
+is handed back too. A third stop exits at once. A stop sent to a hung session that is still running five minutes later is sent
 again, and said. A runner that has started three times in 15 minutes is said to be starting over and over (once, not at
 every start).
 
@@ -174,7 +175,9 @@ the command wrote to stderr, and it is tried again later: a failed `git ls-remot
 `gh pr list` is not "no pull request", a hooks file that cannot be read stops the worktree (no session starts unguarded),
 a log that cannot be read never makes a session "silent", a base branch not read is never guessed as `main`. A state
 file that is not whole JSON stops the runner from starting anything (it is said once, and left as it is): look at
-`runner-state.json` in its state folder, then fix or remove it. If the sessions from before a restart cannot be looked
+`runner-state.json` in its state folder, then fix or remove it — the runner reads it again each pass and goes on, with
+no restart. While it is broken, the sessions it records cannot be watched. A session whose start could not be read
+when it began is still counted and kept; the read is tried again each pass. If the sessions from before a restart cannot be looked
 for (the hub or /proc not read), nothing new starts until they are.
 
 ### Jobs from the ready list

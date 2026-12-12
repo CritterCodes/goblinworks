@@ -24,7 +24,7 @@ import { bootMsOf, liveSessions, logAt, bytesOf, sessionDeps } from '../src/mach
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
 import { stopTree, startOf } from '../src/procTree.mjs'
-import { takeRunnerTurn } from '../src/runnerLock.mjs'
+import { takeRunnerTurn, runnerTurnFile } from '../src/runnerLock.mjs'
 
 const say = (m) => process.stderr.write(`[goblinworks runner] ${m}\n`)
 const quit = (m) => { say(m); process.exit(2) }
@@ -124,7 +124,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   runner.handBack().then((ns) => { say(`handed back ${ns.join(', ') || 'nothing'}`); process.exit(0) }, (e) => { say(`handing back: ${e.message}`); process.exit(1) })
 })
 
-const giveTurn = await takeRunnerTurn({ say })
+const giveTurn = await takeRunnerTurn({ file: runnerTurnFile(stateDir), say })
 runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, log: say })
 setInterval(() => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); process.exit(70) } }, 60_000)
 
