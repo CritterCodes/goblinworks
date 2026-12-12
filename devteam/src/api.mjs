@@ -13,6 +13,8 @@
 //   POST /requests/<ref>/refile       {words}                       owner, runner
 //   POST /requests/<ref>/move-on      {pull, commit}                runner
 //   POST /requests/<ref>/row-check    a ready row, on main again, before its session    runner (its holder)
+//   POST /requests/<ref>/session      {key, model, kind?, startedAt | endedAt, exitCode, tokens, costUsd, turns}: a build
+//                                     session noted on it (A4; merged by key, never a move)   runner (its holder)
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
 //
@@ -359,6 +361,11 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       }
       if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); await own(); return [200, { request: await store.refile(ref, { words: body.words, check }) }] }
       if (c === 'row-check') { only(who, ['runner'], 'Checking a row'); await own(); const r = await store.get(ref); if (!r.claim || r.claim.machine !== who.machine) no(403, 'Only the runner holding it checks it.'); return await rowCheck(project, store, ref, who) }
+      if (c === 'session') { // A4: a build session noted on the request it builds — only by the runner holding it
+        only(who, ['runner'], 'Noting a session')
+        const holds = async (r) => { await ownRule(r); if (!r.claim || r.claim.machine !== who.machine) no(403, 'Only the runner holding it notes its sessions.') }
+        return [200, { request: await store.noteSession(ref, body, { check: holds }) }]
+      }
       if (c === 'move-on') { only(who, ['runner'], 'Moving it on'); await own(); return [200, { request: await store.moveOnWithPull(ref, { pull: body.pull, commit: body.commit, check }) }] }
     }
     if (a === 'runner' && write && rest.length === 2) {

@@ -524,7 +524,7 @@ test('A4: a note the hub did not take is tried again; the end is told only after
   assert.equal(w.reports().length, 0) // not told yet: the note first
   down = false
   await w.runner.pass()
-  assert.equal(w.calls.filter((x) => x[0] === 'note').at(-1)[3].exitCode, 0)
+  assert.equal(w.calls.filter((x) => x[0] === 'note' && x[3].endedAt).at(-1)[3].exitCode, 0)
   assert.equal(w.reports().length, 1)
 })
 

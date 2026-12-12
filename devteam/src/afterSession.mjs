@@ -14,6 +14,7 @@
 // Everything outside — the hub, git, GitHub, the log — comes in `deps`, so each path is tested without them.
 import { usageLimitLine, usageWait } from './runnerRules.mjs'
 import { leftPullPlan, requestTitle } from './requests.mjs'
+import { plainLines } from './stream.mjs'
 
 /**
  * `job`: { id, n, branch, base, words }. `code`: the session's exit code (null when it was adopted, not our child).
@@ -34,7 +35,7 @@ export async function afterSession(job, code, deps, o = {}) {
   const ended = code === null ? 'ended' : `ended (exit code ${code})`
   const said = o.said ?? (o.stopped ? `The runner stopped its build session: ${o.stopped}.` : `The build session ${ended} without saying it was done or stuck.`)
 
-  const line = usageLimitLine(await deps.tail())
+  const line = usageLimitLine(plainLines(await deps.tail()).join('\n')) // A4: the log is streamed JSON; its words are read
   if (line) {
     const w = usageWait(deps.now(), line)
     await deps.pause(w.until)

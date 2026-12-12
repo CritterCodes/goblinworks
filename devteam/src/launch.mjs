@@ -14,8 +14,9 @@
 // which adopts it again (runnerRules.mjs `sessionsOnRestart`) — nothing pipes into a runner that is gone.
 import { execFileSync, spawn } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { harnessOf } from '../../harness/src/installed.mjs'
+import { STREAM_ARGS } from './stream.mjs'
 import { MAIN_REFS } from '../../harness/src/config.mjs'
 
 export const PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan']
@@ -144,16 +145,40 @@ export function worktreeFor({ repo, n, branch, base, root }) {
   return { dir, branch, from, guarded: !!harness }
 }
 
-/** The command line a build session starts with. */
-export const sessionArgs = (prompt, settings) => ['-p', prompt, '--permission-mode', settings.permissionMode, ...(settings.model ? ['--model', settings.model] : [])]
+/** The command line a build session starts with: its output streamed (A4, stream.mjs). */
+export const sessionArgs = (prompt, settings) => ['-p', prompt, ...STREAM_ARGS, '--permission-mode', settings.permissionMode, ...(settings.model ? ['--model', settings.model] : [])]
+
+// A4, the end marker: the session runs under a small shell that, when it ends, writes "<nonce> <exit code>" to the marker
+// file (written whole, then renamed into place). A runner that was down when the session ended reads it and reports
+// the real result; the nonce, kept in the runner's state, tells this session's marker from a stale one. A session killed
+// with its whole process group (the runner's own stop) leaves none: its end is then not known, and said so.
+const WRAP = 'm=$1; k=$2; shift 2; "$@"; c=$?; printf \'%s %s\\n\' "$k" "$c" > "$m.tmp" && mv -f "$m.tmp" "$m"; exit $c'
+const NONCE = /^[0-9a-f]{16}$/
 
 /**
  * Starts the session: `claude` (or `bin`) in `cwd`, detached, its output appended to `log`. `env`: the session's
- * environment (session.mjs `sessionEnv`). Returns the child; its 'close' says how it ended.
+ * environment (session.mjs `sessionEnv`). `marker`: { file (absolute), nonce (16 hex) } — where its end is written.
+ * Returns the child (the wrapping shell, the leader of the session's process group); its 'close' says how it ended.
  */
-export function startSession({ cwd, prompt, settings, env, log, bin = 'claude' }) {
+export function startSession({ cwd, prompt, settings, env, log, bin = 'claude', marker = null }) {
+  if (marker !== null && (typeof marker?.file !== 'string' || !isAbsolute(marker.file) || !NONCE.test(marker.nonce ?? ''))) throw new Error('The end marker: { file: an absolute path, nonce: 16 hex digits }.')
   const fd = openSync(log, 'a', 0o600)
   try {
-    return spawn(bin, sessionArgs(prompt, settings), { cwd, env, stdio: ['ignore', fd, fd], detached: true })
+    if (!marker) return spawn(bin, sessionArgs(prompt, settings), { cwd, env, stdio: ['ignore', fd, fd], detached: true })
+    return spawn('/bin/sh', ['-c', WRAP, 'goblinworks-session', marker.file, marker.nonce, bin, ...sessionArgs(prompt, settings)], { cwd, env, stdio: ['ignore', fd, fd], detached: true })
   } finally { closeSync(fd) }
+}
+
+/**
+ * How a session ended, from its end marker: { code } when the marker is there and is this session's (its nonce); null
+ * when there is none (it has not ended, or it was killed with its group) or it is another's. A marker that is there but
+ * cannot be read throws (A2: unknown, never "none").
+ */
+export function endMarker(marker) {
+  if (!marker?.file) return null
+  let text
+  try { text = readFileSync(marker.file, 'utf8') } catch (e) { if (e.code === 'ENOENT') return null; throw new Error(`the session's end marker ${marker.file} cannot be read (${e.code ?? e.message})`) }
+  const m = /^([0-9a-f]{16}) (\d{1,3})\s*$/.exec(text)
+  if (!m || m[1] !== marker.nonce) return null
+  return { code: Number(m[2]) }
 }

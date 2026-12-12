@@ -83,6 +83,30 @@ function entryProblem(r) {
   if (r.waitsOn !== undefined && r.waitsOn !== null && (!Array.isArray(r.waitsOn) || !r.waitsOn.length || !r.waitsOn.every((q) => typeof q === 'string' && QUESTION.test(q)))) return 'bad waitsOn'
   if (r.startedAt !== undefined && r.startedAt !== null && (typeof r.startedAt !== 'string' || !Number.isFinite(Date.parse(r.startedAt)))) return 'bad startedAt'
   if (r.editedOnMain !== undefined && r.editedOnMain !== null && (typeof r.editedOnMain !== 'string' || !KEY.test(r.editedOnMain))) return 'bad editedOnMain'
+  if (r.sessions !== undefined && (!Array.isArray(r.sessions) || r.sessions.some((s) => sessionNoteProblem(s)))) return 'bad sessions'
+  return null
+}
+
+// A4: a build session noted on its request by the runner — which model ran, how many tokens, how it ended. Never a move.
+export const MAX_SESSIONS = 20
+const SESSION_FIELDS = new Set(['key', 'model', 'modelFrom', 'fallbackFrom', 'kind', 'startedAt', 'endedAt', 'exitCode', 'tokens', 'costUsd', 'turns'])
+const MODEL_NAME = /^[A-Za-z0-9][\w.:\[\]-]{0,79}$/
+const KIND_NAME = /^[a-z][a-z0-9-]{0,31}$/
+const TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite']
+const count = (v) => Number.isSafeInteger(v) && v >= 0
+/** What is wrong with a session note (one or a part of one, merged by its key), or null. */
+function sessionNoteProblem(s) {
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return 'not an object'
+  for (const k of Object.keys(s)) if (!SESSION_FIELDS.has(k)) return `${k} is not part of a session's note`
+  if (typeof s.key !== 'string' || !/^[0-9a-f]{16}$/.test(s.key)) return 'key: the session\'s 16 hex digits'
+  for (const k of ['model', 'fallbackFrom']) if (s[k] !== undefined && s[k] !== null && (typeof s[k] !== 'string' || !MODEL_NAME.test(s[k]))) return `${k}: a model's name`
+  if (s.modelFrom !== undefined && (typeof s.modelFrom !== 'string' || !s.modelFrom.trim() || s.modelFrom.length > 100 || /[\x00-\x1f]/.test(s.modelFrom))) return 'modelFrom: where its model came from, one short line'
+  if (s.kind !== undefined && (typeof s.kind !== 'string' || !KIND_NAME.test(s.kind))) return 'kind: a job kind'
+  for (const k of ['startedAt', 'endedAt']) if (s[k] !== undefined && (typeof s[k] !== 'string' || !ISO.test(s[k]))) return `${k}: a time (ISO)`
+  if (s.exitCode !== undefined && s.exitCode !== null && (!Number.isSafeInteger(s.exitCode) || s.exitCode < 0 || s.exitCode > 255)) return 'exitCode: 0 to 255, or null when not known'
+  if (s.tokens !== undefined && (!s.tokens || typeof s.tokens !== 'object' || Object.keys(s.tokens).length !== TOKEN_FIELDS.length || !TOKEN_FIELDS.every((k) => count(s.tokens[k])))) return `tokens: { ${TOKEN_FIELDS.join(', ')} }, each a count`
+  if (s.costUsd !== undefined && s.costUsd !== null && !(typeof s.costUsd === 'number' && Number.isFinite(s.costUsd) && s.costUsd >= 0)) return 'costUsd: a number'
+  if (s.turns !== undefined && !count(s.turns)) return 'turns: a count'
   return null
 }
 
@@ -390,6 +414,24 @@ export class RequestStore {
       const extra = sha ? { commit: sha } : {}
       if (state === 'blocked') extra.stop = stopWhen(r.stop, stopGivenFrom(stop), said, iso(this.now()))
       this.#move(r, state, said, extra)
+    }, check)
+  }
+
+  /**
+   * A4: the runner notes one of the request's build sessions — at its start (key, model asked for, kind, when) and at its
+   * end (the model that ran, tokens, exit code): merged by `key`, the last MAX_SESSIONS kept. Never a move: its state and
+   * updates stay as they are.
+   */
+  async noteSession(ref, note, { check = null } = {}) {
+    const why = sessionNoteProblem(note)
+    if (why) fail('invalid', `A session's note: ${why}.`)
+    return this.#change(ref, (r) => {
+      const all = Array.isArray(r.sessions) ? r.sessions : []
+      const i = all.findIndex((s) => s.key === note.key)
+      if (i >= 0) all[i] = { ...all[i], ...note }
+      else all.push({ ...note })
+      if (all.length > MAX_SESSIONS) all.splice(0, all.length - MAX_SESSIONS)
+      r.sessions = all
     }, check)
   }
 

@@ -19,6 +19,7 @@
 // filed by the hub already stopped for the owner; once main has the question closed, any runner names the row again and
 // the hub sends it back. The session marks the row in its own pull request. Before a ready-row session starts, the
 // runner reads the row on main again: one that now names an open question, or is no longer ready, is not built.
+import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { readState, writeState } from '../../harness/src/state.mjs'
 import { branchOf, pickedUpOn } from './requests.mjs'
@@ -59,6 +60,7 @@ export function createRunner(o) {
   // stopped twice, it hands back — its sessions stopped and their requests told, then it exits.
   let draining = false, wake = null
   const handed = new Set() // sessions handed back: their own end, later, is not told again
+  const gone = new Map() // request id → the record of a session found gone at the start (A4: its log and end marker)
 
   // A2: a state file that cannot be read is unknown, never empty (read as empty, the pause and the sessions it records
   // were forgotten, and a second session started beside a live one). Nothing new starts and nothing is adopted or handed
@@ -80,11 +82,30 @@ export function createRunner(o) {
   const pause = (until) => { mem.pausedUntil = Math.max(mem.pausedUntil, until.getTime()); save() }
   const sayOnce = (k, m) => { if (!said.has(k)) { said.add(k); log(m) } }
 
+  /**
+   * A4: the session noted on its request at its end — the model that ran, its tokens and exit code, from its streamed log.
+   * A hub that did not take it throws (tried again next pass); one that answers the request is no longer this runner's
+   * (403, 404, 409) is said and passed over. Returns the words for the runner's log.
+   */
+  async function noteEnd(f) {
+    let s = null
+    if (f.log) { try { s = sys.readStream(f.log) } catch (e) { log(`request ${f.job.n} in ${f.project}: its log was not read for its tokens (${e.message})`) } }
+    const note = { key: f.key, endedAt: now().toISOString(), exitCode: Number.isSafeInteger(f.code) ? f.code : null }
+    if (s?.model) note.model = s.model
+    if (s?.tokens) note.tokens = s.tokens
+    if (s?.result) { if (s.result.costUsd !== null) note.costUsd = s.result.costUsd; note.turns = s.result.turns }
+    const r = await hub.noteSession(f.project, f.job.id, note)
+    if (r?.status === 403 || r?.status === 404 || r?.status === 409) log(`request ${f.job.n} in ${f.project}: its session was not noted on it (the hub answered ${r.status}${r.error ? `: ${r.error}` : ''})`)
+    else told(r)
+    return [note.exitCode === null ? 'exit code not known' : `exit code ${note.exitCode}`, s?.model, s?.tokens ? `${s.tokens.input} in / ${s.tokens.output} out tokens` : null].filter(Boolean).join(', ')
+  }
+
   /** Tells the hub how a session ended; kept and tried again every pass until it is told. */
   async function settle(id) {
     const f = mem.finishing[id]
     if (!f) return
     try {
+      if (f.key && !f.noted) { f.said = await noteEnd(f); f.noted = true; save() }
       if (!f.job.base) { const got = sys.runnerSettings(projects.find((p) => p.name === f.project)?.dir); if (got?.settings?.base) f.job = { ...f.job, base: got.settings.base } } // A2: never guessed
       const r = await afterSession(f.job, f.code, {
         ...sys.sessionDeps(f.project, f.job, f.log),
@@ -93,7 +114,7 @@ export function createRunner(o) {
         now,
       }, f.words ? { said: f.words } : { stopped: f.stopped ?? null })
       delete mem.finishing[id]; save()
-      log(`request ${f.job.n} in ${f.project}: session ended — ${r.did}`)
+      log(`request ${f.job.n} in ${f.project}: session ended${f.said ? ` (${f.said})` : ''} — ${r.did}`)
     } catch (e) {
       f.tries = (f.tries ?? 0) + 1
       if (f.tries >= FINISH_TRIES) { delete mem.finishing[id]; log(`request ${f.job.n} in ${f.project}: the hub was not told how its session ended (${e.message}); given up — the orphan check takes it up`) }
@@ -107,9 +128,15 @@ export function createRunner(o) {
     const s = live.get(job.id)
     clearInterval(s?.timer)
     live.delete(job.id); delete mem.sessions[job.id]
-    mem.finishing[job.id] = { project, job, code, log: logFile, stopped: extra.stopped ?? s?.stopping ?? null, words: extra.words ?? null }
+    mem.finishing[job.id] = { project, job, code, log: logFile, key: s?.marker?.nonce ?? null, stopped: extra.stopped ?? s?.stopping ?? null, words: extra.words ?? null }
     save()
     await settle(job.id)
+  }
+
+  /** A4: a gone session's exit code from its end marker — null when it left none, or it cannot be read (said). */
+  function markerCode(job, rec) {
+    if (!rec?.marker) return null
+    try { return sys.endMarker(rec.marker)?.code ?? null } catch (e) { log(`request ${job.n}: ${e.message}; its exit code is not known`); return null }
   }
 
   /** Watches a session this runner did not start (adopted): gone when its pid is no longer the process recorded — read, never guessed (A2). */
@@ -117,7 +144,7 @@ export function createRunner(o) {
     const t = setInterval(() => {
       let start
       try { start = sys.procStart(rec.pid) } catch (e) { sayOnce(`watch:${job.id}`, `request ${job.n} in ${project}: whether its session still runs is not known (${e.message}); looked at again`); return }
-      if (start !== rec.start) { clearInterval(t); finish(project, job, null, rec.log) }
+      if (start !== rec.start) { clearInterval(t); finish(project, job, markerCode(job, rec), rec.log) } // A4: its real exit code, when its marker says
     }, o.watchEveryMs ?? 30_000)
     t.unref?.()
     live.set(job.id, { ...rec, project, n: job.n, job, timer: t })
@@ -154,17 +181,22 @@ export function createRunner(o) {
       const logFile = join(stateDir, 'logs', project, `request-${r.n}-${today.toISOString().replace(/[:.]/g, '-')}.log`)
       const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today, ready, identity: { name: who.name, email: who.email } })
       const env = sessionEnv(o.env ?? process.env, { requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity: { name: who.name, email: who.email } })
-      const child = sys.startSession({ cwd: wt.dir, prompt, settings: got.settings, env, log: logFile })
+      const marker = { file: `${logFile}.end`, nonce: randomBytes(8).toString('hex') } // A4: its end, written even when no runner listens
+      const model = got.settings.model ?? null
+      const child = sys.startSession({ cwd: wt.dir, prompt, settings: got.settings, env, log: logFile, marker })
       let ended = false
       const end = (code) => { if (!ended) { ended = true; finish(project, job, code, logFile) } }
       child.on('error', (e) => { log(`request ${r.n} in ${project}: claude did not start: ${e.message}`); if (!child.pid) end(1) })
       child.on('close', (code) => end(code ?? 1))
       if (child.pid) {
-        const rec = { project, n: r.n, pid: child.pid, start: sys.procStart(child.pid), at: today.getTime(), log: logFile, job }
+        const rec = { project, n: r.n, pid: child.pid, start: sys.procStart(child.pid), at: today.getTime(), log: logFile, job, marker }
         live.set(r.id, rec)
         mem.sessions[r.id] = rec; save()
       }
-      log(`request ${r.n} in ${project}: build session started in ${wt.dir} as ${who.name} <${who.email}>; log ${logFile}`)
+      log(`request ${r.n} in ${project}: build session started in ${wt.dir} as ${who.name} <${who.email}> on ${model ?? 'Claude Code\'s default model'}; log ${logFile}`)
+      // A4: noted on the request at once (the model asked for; null: Claude Code's own, named from its stream at the end).
+      // A note not taken is said, never a reason to stop the session; the end's note is kept until the hub takes it.
+      try { const n = await hub.noteSession(project, r.id, { key: marker.nonce, model, startedAt: today.toISOString() }); if (n?.status !== 200) log(`request ${r.n} in ${project}: its session was not noted at its start (the hub answered ${n?.status})`) } catch (e) { log(`request ${r.n} in ${project}: its session was not noted at its start (${e.message})`) }
       return true
     } catch (e) {
       log(`request ${r.n} in ${project}: could not start its session: ${e.message}`)
@@ -322,7 +354,7 @@ export function createRunner(o) {
       if (live.has(id)) continue
       // a process that cannot be read throws (A2): its record kept, the adoption tried again by the next pass
       if (rec && Number.isSafeInteger(rec.pid) && rec.start && sys.procStart(rec.pid) === rec.start) found.push({ ...rec, id, ageMin: (t - rec.at) / 60_000 })
-      else delete mem.sessions[id] // gone, or the pid is another process's now
+      else { if (rec && typeof rec === 'object') gone.set(id, rec); delete mem.sessions[id] } // gone, or the pid is another process's now: its log and end marker kept for its end (A4)
     }
     save()
     const trees = sys.trees(root)
@@ -344,7 +376,11 @@ export function createRunner(o) {
         done.stopped.push(s.n)
       }
       for (const e of plan.ended) {
-        mem.finishing[e.id] = { project: p.name, job: jobOf(e), code: null, log: null, words: 'Its build session was gone when the runner restarted.' }
+        // A4: one this runner recorded ended while no runner was running — its end marker says how, and its log is read
+        const rec = gone.get(e.id), code = markerCode(e, rec)
+        const words = code === null ? 'Its build session was gone when the runner restarted.' : `The build session ended (exit code ${code}) while the runner was not running, without saying it was done or stuck.`
+        mem.finishing[e.id] = { project: p.name, job: rec?.job ?? jobOf(e), code, log: rec?.log ?? null, key: rec?.marker?.nonce ?? null, words }
+        gone.delete(e.id)
         await settle(e.id)
         done.ended.push(e.n)
       }

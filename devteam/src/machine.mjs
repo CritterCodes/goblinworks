@@ -55,12 +55,18 @@ export function liveSessions(root, { proc = '/proc', bootMs = bootMsOf(proc), no
 }
 
 /** The last `bytes` of `file`, as text: '' when there is no such file; a throw when it is there but cannot be read. */
-export function tail(file, bytes = 8192) {
+export function tail(file, bytes = 64 * 1024) { // A4: a streamed log's last event (its result) alone can be several KB
   if (!file) return ''
   let fd
   try { fd = openSync(file, 'r') } catch (e) { if (e.code === 'ENOENT') return ''; throw new Error(`the session's log ${file} cannot be read (${e.code ?? e.message})`) }
   try { const size = fstatSync(fd).size; const b = Buffer.alloc(Math.min(bytes, size)); readSync(fd, b, 0, b.length, size - b.length); return b.toString('utf8') } catch (e) { throw new Error(`the session's log ${file} cannot be read (${e.code ?? e.message})`) } finally { closeSync(fd) }
 }
+
+/**
+ * A session's whole log as text, for its token counts (A4) — its last `max` bytes when it is bigger (the end, which holds
+ * the result's own count). '' when there is no such file; a throw when it is there but cannot be read.
+ */
+export const logText = (file, max = 32 * 1024 ** 2) => tail(file, max)
 
 /** When `file` was last written (ms) — null when that is not known (no file named, or it cannot be read). */
 export const logAt = (file) => { try { return file ? statSync(file).mtimeMs : null } catch { return null } }

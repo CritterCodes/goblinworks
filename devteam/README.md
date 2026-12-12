@@ -156,6 +156,19 @@ A session it starts is recorded in its state file (pid and the process's start t
 that still run and are under eight hours old, stops older ones, and takes up requests whose session is gone. It never
 adopts another process that happens to work in the worktree.
 
+**Session logs, the model and tokens, the end marker.** Sessions run `claude -p … --output-format stream-json
+--verbose`, so a session's log (`<state>/logs/<project>/request-<n>-<time>.log`, named in the runner's own log when the
+session starts) grows as the session works: one JSON event per line. To read it as words, live:
+`node devteam/bin/session-log.mjs <log> --follow`. Each session is noted on its request (`sessions` in the request,
+the last 20, by the runner that holds it: `POST /projects/<p>/requests/<n>/session`): at its start the model asked for
+(`null` when the project names none: Claude Code's own default, named from the stream at the end), and at its end the
+model that ran, its tokens (input, output, cache read and written, the session's own count from its last event), its
+cost as Claude Code reckons it, its turns and its exit code. A note the hub did not take at the end is tried again each
+pass before the session's end is reported. Each session runs under a small shell that, when it ends, writes its exit
+code and a random word the runner keeps to `<log>.end`. A session that ended while no runner was running reports its
+real exit code when the runner starts again (a marker with another word is someone else's and is not read). A session
+stopped with its whole process group leaves no marker; its end is said as not known.
+
 **One runner per machine, and a gentle stop.** A runner first takes the machine's runner turn (the harness's heavy-turn
 code, a turn named `runner` in `~/.local/state/goblinworks/turns`, or `GOBLIN_HEAVY_TURN_DIR`) and beats it every
 minute. A second runner on the machine waits, saying so once, for as long as it takes. A holder that has gone away is

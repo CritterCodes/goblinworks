@@ -18,9 +18,10 @@ import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
-import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn, endMarker } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
-import { bootMsOf, liveSessions, logAt, bytesOf, sessionDeps } from '../src/machine.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOf, sessionDeps, logText } from '../src/machine.mjs'
+import { readStream } from '../src/stream.mjs'
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
 import { stopTree, startOf } from '../src/procTree.mjs'
@@ -65,6 +66,7 @@ const hub = {
   fileRow: (p, row) => call('POST', `${P(p)}/requests`, { row }),
   rowCheck: (p, n) => call('POST', `${P(p)}/requests/${n}/row-check`, {}),
   tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused })),
+  noteSession: (p, id, body) => call('POST', `${P(p)}/requests/${id}/session`, body), // A4
 }
 
 // ── this machine (src/machine.mjs) ──
@@ -111,6 +113,8 @@ const sys = {
   startSession: (o) => { mkdirSync(dirname(o.log), { recursive: true }); mkdirSync(join(stateDir, 'bodies'), { recursive: true }); return startSession(o) },
   // the session and every process under it, each process group, each only while still the same process (src/procTree.mjs)
   stop: (pid, start) => stopTree(pid, start).then((r) => { if (!r.stopped) say(`process ${pid} was already gone (or is another process now): nothing stopped`) }, (e) => say(`stopping ${pid}: ${e.message}`)),
+  readStream: (log) => readStream(logText(log)), // A4: its model and tokens
+  endMarker,
   sessionDeps: (project, job, log) => sessionDeps({ repo: projects.find((p) => p.name === project).dir, project, job, log, stateDir }),
 }
 
