@@ -218,5 +218,5 @@ setting refused when it cannot match, known tokens kept on disk (across a restar
 day, a broken file, removals kept, times after now), the install's secret and the refusal of a state folder or file
 others may write, connections capped per caller and silent ones cut, a caller gone while it waited, an unset `${VARIABLE}` as the token, the server's deadlines,
 the sign-in cache, the hub down or broken (its detail never reaching the caller), its 429 passed
-on, Host and Origin, the hub's role checks passed on (a filer cannot answer, a runner cannot file, a token stays in its
+on, Host and Origin, the hub's role checks passed on (a filer cannot answer, a runner files only ready-list rows, never words, a token stays in its
 projects), and each tool's normal use through the SDK's own client.

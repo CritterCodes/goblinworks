@@ -209,7 +209,7 @@ test('role checks are the hub\'s: a filer reads and files as itself but does not
 
   const runner = (await book.issue({ name: 'bench runner', role: 'runner', machine: 'bench' })).token
   const r = await connect(runner)
-  assert.match((await r.call('request_build', { project: 'demo', words: 'x' })).text, /^Not for this token: Filing is not for a runner token/)
+  assert.match((await r.call('request_build', { project: 'demo', words: 'x' })).text, /^Not for this token: A runner files only ready-list rows/)
   await r.close()
 })
 
