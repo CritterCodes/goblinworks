@@ -15,6 +15,24 @@ export function queuedPrompt(r) {
   return a.prompt ?? null
 }
 
+/**
+ * A session's line, not the owner's (2026-12-12): the chief's question (ask_session) or a session's line to the chief
+ * (tell_bolin), as the channel tag (kind="ask" from="bolin") or the typed line (kind=ask from=bolin) marks it.
+ * {kind, from} or null.
+ */
+export function sessionLineOf(text) {
+  const t = String(text ?? '').trim()
+  const m = t.match(/^<channel ([^>]*)>/)?.[1]
+  if (m) { const kind = m.match(/\bkind="(tell|ask)"/)?.[1]; return kind ? { kind, from: m.match(/\bfrom="([a-z0-9-]*)"/)?.[1] ?? null } : null }
+  const typed = t.match(/^\[goblin-voice message_id=[^\]\s]*(?: call=1)? kind=(tell|ask) from=([a-z0-9-]*)\]/)
+  return typed ? { kind: typed[1], from: typed[2] } : null
+}
+
+const rowText = r => {
+  const c = queuedPrompt(r) ?? r?.message?.content
+  return typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
+}
+
 export function startsTurn(row) {
   // A message he sent while the turn was running (queued) starts the next turn, as the transcript shows it.
   if (queuedPrompt(row) != null) return true
@@ -32,6 +50,8 @@ export function turnToSpeak(rows, lastText = '') {
   let start = -1
   for (let i = rows.length - 1; i >= 0; i--) if (startsTurn(rows[i])) { start = i; break }
   if (start < 0) return null
+  // A turn for a session's line (the chief asked it something) is not the owner's: nothing is read in his glasses.
+  if (sessionLineOf(rowText(rows[start]))) return null
   const turn = rows.slice(start + 1)
   const replied = turn.some(r => r.type === 'assistant' && blocks(r).some(b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')))
   if (replied) return null

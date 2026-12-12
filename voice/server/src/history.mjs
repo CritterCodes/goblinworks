@@ -4,7 +4,7 @@ import { statSync, openSync, readSync, closeSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECTS_DIR } from './projects.mjs'
 import { splitAttachments } from './uploads.mjs'
-import { queuedPrompt, startsTurn, turnToSpeak } from './transcript.mjs'
+import { queuedPrompt, startsTurn, turnToSpeak, sessionLineOf } from './transcript.mjs'
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 
@@ -17,14 +17,16 @@ export function ownerText(r) {
   const pasted = Array.isArray(c) ? c.filter(b => b.type === 'image').length : 0
   let t = textOf(c).trim()
   if (!t && !pasted) return null
+  // a session's line (the chief's question, a tell; 2026-12-12): `line`, shown as a note, never as his words
+  const line = sessionLineOf(t)
   const channel = t.match(/^<channel ([^>]*)>\s*([\s\S]*?)\s*<\/channel>$/)
   if (channel) {
     const id = channel[1].match(/\bmessage_id="([^"]*)"/)?.[1]
-    return { ...splitAttachments(channel[2].trim()), via: 'voice', ...(id ? { id } : {}) }
+    return { ...splitAttachments(channel[2].trim()), via: 'voice', ...(id ? { id } : {}), ...(line ? { line } : {}) }
   }
   if (r.isMeta || t.startsWith('<')) return null
-  const typed = t.match(/^\[goblin-voice message_id=([^\]\s]*)(?: call=1)?\]\s*([\s\S]*)$/)
-  if (typed) return { ...splitAttachments(typed[2].trim()), via: 'voice', id: typed[1] }
+  const typed = t.match(/^\[goblin-voice message_id=([^\]\s]*)(?: call=1)?(?: kind=\w+ from=[a-z0-9-]*)?\]\s*([\s\S]*)$/)
+  if (typed) return { ...splitAttachments(typed[2].trim()), via: 'voice', id: typed[1], ...(line ? { line } : {}) }
   if (pasted) return { text: t, images: [], pasted }
   if (t.startsWith('This session is being continued from a previous conversation')) return { note: 'continued' }
   return { text: t }
@@ -45,6 +47,7 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
     if (owner) {
       flush()
       if (owner.note) items.push({ role: 'note', kind: owner.note, text: 'Continued from an earlier conversation', ts: r.timestamp })
+      else if (owner.line) items.push({ role: 'note', text: owner.text, ts: r.timestamp, ...(owner.id ? { id: owner.id } : {}) })
       else {
         const images = (owner.images || []).map(imageUrl).filter(Boolean)
         items.push({ role: 'you', text: owner.text, ts: r.timestamp, ...(owner.via ? { via: owner.via } : {}), ...(owner.id ? { id: owner.id } : {}),

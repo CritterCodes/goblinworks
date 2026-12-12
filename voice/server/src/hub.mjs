@@ -9,6 +9,7 @@ import { Outbox, SeenIds, SavedPrompts, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
 import { REPLACED } from './link.mjs'
 import { validName } from './sessions.mjs'
+import { fromSession } from './delivery.mjs'
 import { wire } from './chat.mjs'
 import { samePrompt, wirePrompt, spokenPrompt, paneShows, parsePane, keysFor, dialogText } from './approvals.mjs'
 
@@ -445,7 +446,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function tendOutbox() {
     for (const name of outbox.names()) {
       // a session's line to the chief, too old: dropped quietly (the owner never sent it; review, 2026-12-12)
-      const oldTells = outbox.removeWhere(name, d => d.kind === 'tell' && now() - d.at > KEEP_MS)
+      const oldTells = outbox.removeWhere(name, d => fromSession(d.kind) && now() - d.at > KEEP_MS)
       if (oldTells) log(`${name}: dropped ${oldTells} old line(s) from sessions`)
       const old = outbox.removeWhere(name, d => now() - d.at > KEEP_MS)
       if (old) { announce(`Dropped ${old} old message${old > 1 ? 's' : ''} for ${name}.`, { kind: 'dropped', session: name }); log(`${name}: dropped ${old} old message(s)`) }
@@ -666,10 +667,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (!chief) throw new Error('There is no chief on this hub (GOBLIN_CHIEF_SESSION is not set).')
     if (from === chief) throw new Error('The chief does not tell himself.')
     if (!registry.get(from) || !validName(from)) throw new Error(`unknown session ${from}`)
-    // one line: a newline or control character can't start a faked "[from other]" line (review, 2026-12-12)
-    const t = typeof text === 'string' ? text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : ''
-    if (!t) throw new Error('empty text')
-    if (t.length > MAX_TEXT) throw new Error(`too long (at most ${MAX_TEXT} characters)`)
+    const t = oneLine(text)
     const line = `[from ${from}] ${t}`
     const id = `t-${randomUUID().slice(0, 8)}`
     const queued = bridges.get(chief)?.readyState !== 1
@@ -677,6 +675,39 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     deliver(chief, { id, text: line, kind: 'tell', from })
     toChat(chief, { id, role: 'note', text: line })
     log(`${from} → ${chief}${queued ? ' (kept: he is away)' : ''}: ${t.slice(0, 80)}`)
+    return { id, queued }
+  }
+
+  /** A session's line, on one line: a newline or control character can't start a faked "[from other]" (review, 2026-12-12). */
+  function oneLine(text) {
+    const t = typeof text === 'string' ? text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : ''
+    if (!t) throw new Error('empty text')
+    if (t.length > MAX_TEXT) throw new Error(`too long (at most ${MAX_TEXT} characters)`)
+    return t
+  }
+
+  /**
+   * ask_session (the owner, 2026-12-12, option A: "i need him to get caught up"): the chief asks session `session` a
+   * question, nothing more. It is put in as "[Bolin asks] …", marked a session's line (kind 'ask', from him): the session's
+   * instructions say to answer with tell_bolin and change nothing for it, and its turn is never read to the owner
+   * (src/transcript.mjs). A session that is away gets it when it is back (the outbox, an hour), as a tell; one not on the
+   * list is an error naming the sessions there are. In its chat list, and his, as a note.
+   */
+  function ask(from, session, question) {
+    if (!chief || from !== chief) throw new Error('Only the chief may ask sessions questions.')
+    const name = typeof session === 'string' ? session.trim() : ''
+    if (!validName(name) || !registry.get(name) || name === chief) {
+      const there = registry.names.filter(n => n !== chief)
+      throw new Error(`There is no session called ${name || '(none)'}. Sessions: ${there.length ? there.join(', ') : 'none'}.`)
+    }
+    const q = oneLine(question)
+    const line = `[${chief[0].toUpperCase()}${chief.slice(1)} asks] ${q}`
+    const id = `k-${randomUUID().slice(0, 8)}`
+    const queued = bridges.get(name)?.readyState !== 1
+    deliver(name, { id, text: line, kind: 'ask', from: chief })
+    toChat(name, { id, role: 'note', text: line })
+    toChat(chief, { id, role: 'note', text: `[asked ${name}] ${q}` })
+    log(`${chief} asks ${name}${queued ? ' (kept: it is away)' : ''}: ${q.slice(0, 80)}`)
     return { id, queued }
   }
 
@@ -885,6 +916,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         try { send(ws, { type: 'told', call: j.call, queued: tell(name, j.text).queued }) }
         catch (e) { send(ws, { type: 'told', call: j.call, error: e.message }) }
       }
+      // ask_session, from the chief's bridge only: {type:'ask', call, session, question} → {type:'asked', call, queued | error}
+      if (j.type === 'ask') {
+        try { send(ws, { type: 'asked', call: j.call, queued: ask(name, j.session, j.question).queued }) }
+        catch (e) { send(ws, { type: 'asked', call: j.call, error: e.message }) }
+      }
     })
     // Back mid-turn (a hub restart, the bridge reconnecting): Claude Code says busy, so the phone shows it (item 1).
     if (!isChief && busyButIdle(name)) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking', { found: true }) }
@@ -918,7 +954,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,

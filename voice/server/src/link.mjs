@@ -6,6 +6,7 @@
 import WebSocket from 'ws'
 import { randomUUID } from 'node:crypto'
 import { Backoff } from './backoff.mjs'
+import { fromSession } from './delivery.mjs'
 
 const KEEP_IDS = 500          // message ids remembered as put in
 const KEEP_REPLIES = 50       // replies kept while the hub is away
@@ -37,7 +38,7 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
     let done
     handled.set(id, new Promise(r => { done = r }))
     let ok = false
-    try { ok = (await deliver({ id, text, files, ...(call ? { call: true } : {}), ...(kind === 'tell' ? { kind, from } : {}) })) !== false } catch (e) { log(`could not deliver ${id}: ${e.message}`) }
+    try { ok = (await deliver({ id, text, files, ...(call ? { call: true } : {}), ...(fromSession(kind) ? { kind, from } : {}) })) !== false } catch (e) { log(`could not deliver ${id}: ${e.message}`) }
     done(ok)
     if (!ok) { handled.delete(id); return }
     handled.set(id, 'done')
@@ -66,7 +67,7 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
       let j
       try { j = JSON.parse(String(raw)) } catch { return }
       if (j.type === 'deliver' && j.id && j.text) onDeliver(j)
-      if (j.type === 'replied' || j.type === 'told') {
+      if (j.type === 'replied' || j.type === 'told' || j.type === 'asked') {
         if (j.replyId) unsent.delete(j.replyId)          // stored (or refused for good): never sent again
         const w = waiting.get(j.call)
         if (w) { waiting.delete(j.call); w(j) }
@@ -106,17 +107,23 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
    * ({queued: whether he is away and it is kept for him} or {error}). Not kept here: with the hub unreachable, Claude is
    * told so and can try again later.
    */
-  function tell(text) {
+  const tell = text => request({ type: 'tell', text })
+
+  /** ask_session (the chief's bridge only): a question for `session`; the hub's answer as tell's ({queued} or {error}). */
+  const ask = (session, question) => request({ type: 'ask', session, question })
+
+  /** One frame to the hub, answered by its `call` (told, asked); not kept here when the hub is away. */
+  function request(frame) {
     if (!open()) return Promise.resolve({ error: 'The voice hub is not reachable now; nothing was sent. Try again later.' })
     return new Promise(resolve => {
       const call = ++calls
       waiting.set(call, resolve)
-      ws.send(JSON.stringify({ type: 'tell', call, text }))
+      ws.send(JSON.stringify({ ...frame, call }))
       setTimeout(() => { if (waiting.delete(call)) resolve({ error: 'The voice hub did not answer in time; it may or may not have it.' }) }, replyTimeoutMs)
     })
   }
 
   function stop() { stopped = true; clearTimeout(timer); clearTimeout(idle); ws?.terminate() }
 
-  return { connect, reply, tell, stop, get connected() { return open() } }
+  return { connect, reply, tell, ask, stop, get connected() { return open() } }
 }
