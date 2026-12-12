@@ -60,7 +60,9 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
    *Built 2026-12-12, app 0.23.0 (branch `work/2026-12-12-chief-app`, not yet reviewed or published):* the bar, Bolin's tab
    (his chat and a typed composer, from the hub's `chief` frame) and Projects (`MainActivity.kt`, `core/Overview.kt`).
    Claude's calls there: on Bolin's tab he is typed to only (no pictures or mic: both go to the active session); the goblin's
-   dot is an answer of his not seen yet; "what he watches and what fired" waits for the hub to send it.
+   dot is an answer of his not seen yet; "what he watches and what fired" waits for the hub to send it. After review
+   (2026-12-12, the building session's call, not the owner's): his answers are spoken in full whichever tab is open (he
+   speaks only when it is worth the owner's attention), never the "has an answer" cue; the dot stays until his tab is seen.
 3. **Bolin's machine** — his session as a service (tmux, resume, restart), his `CLAUDE.md` (role: Chief of Staff; reads
    through the window; changes nothing until the owner sets limits; keeps notes), the watcher handing alerts to him.
 4. **Live check** — the owner talks to Bolin from the Bolin tab; a session tells him something; an alert reaches him and he

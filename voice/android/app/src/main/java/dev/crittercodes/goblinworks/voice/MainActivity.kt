@@ -235,8 +235,9 @@ class MainActivity : ComponentActivity() {
         intent?.getStringExtra(Notifications.EXTRA_SESSION)?.let { s ->
             intent.removeExtra(Notifications.EXTRA_SESSION)
             if (!fromHistory) {
-                // Bolin's answer: his tab (he is never the active session).
-                if (s == AppState.chief.value?.name) goTab(Tab.BOLIN)
+                // Bolin's answer: his tab (he is never the active session). Before the hub has named him (a cold start), the
+                // name it last gave; failing that, kept as pending: his chief frame opens his tab (VoiceService).
+                if (s == (AppState.chief.value?.name ?: settings.chiefName)) goTab(Tab.BOLIN)
                 else {
                     AppState.pendingSession.value = s
                     VoiceService.instance?.openPendingSession()
@@ -352,6 +353,8 @@ class MainActivity : ComponentActivity() {
         }
         if (sidebarOpen.value) Sidebar()
         Dialogs()
+        // His notification tapped before the hub named him: his tab, once his chief frame came.
+        if (AppState.openChief.value) LaunchedEffect(Unit) { AppState.openChief.value = false; goTab(Tab.BOLIN) }
     }
 
     /** S1: 56 dp, the panel icon, the title (14 sp medium, 80 %) and a muted subtitle; nothing else. */
@@ -767,7 +770,7 @@ class MainActivity : ComponentActivity() {
                 else if (!moving && touched) { touched = false; follow = !list.canScrollForward; if (follow) unseen = false }
             }
         }
-                // Keyed on the newest item, not the count: older items loaded above ("load earlier") are not new messages.
+        // Keyed on the newest item, not the count: older items loaded above ("load earlier") are not new messages.
         // The bottom is worked out when it runs, from the list then (never -1: scrollToItem throws on it).
         LaunchedEffect(thread.lastOrNull(), working) {
             val current = thread
@@ -965,7 +968,12 @@ class MainActivity : ComponentActivity() {
                     results.isEmpty() -> Text("Nothing found", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(16.dp))
                     else -> LazyColumn {
                         items(results) { hit ->
-                            Column(Modifier.fillMaxWidth().clickable { onClose(); service?.jumpTo(hit) }.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            Column(Modifier.fillMaxWidth().clickable {
+                                onClose()
+                                service?.jumpTo(hit)
+                                // Bolin's chat is on his tab (he is not a session the chat can show).
+                                if (Overview.searchOpens(hit.session, AppState.active.value, AppState.chief.value?.name) == Overview.Opens.CHIEF) goTab(Tab.BOLIN)
+                            }.padding(horizontal = 16.dp, vertical = 10.dp)) {
                                 val who = when (hit.item.role) { "you" -> "You"; "tools" -> "Tools"; "note" -> "Note"; else -> "Claude" }
                                 val day = dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(hit.item.ts, now, zone)
                                 Text(listOfNotNull(hit.session, who, day).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = p.mutedForeground)
@@ -1243,7 +1251,7 @@ class MainActivity : ComponentActivity() {
             val sessionLine = session?.let { ChatText.sessionLine(it.connected, AppState.startedAt[it.name], now) }
             val status = when {
                 sending -> "Sending…" to p.mutedForeground
-                AppState.micDenied.value -> "The microphone isn't allowed · tap to allow it" to p.amber
+                to == null && AppState.micDenied.value -> "The microphone isn't allowed · tap to allow it" to p.amber
                 !AppState.connected.value -> dev.crittercodes.goblinworks.voice.core.LinkState.chatLine(AppState.link.value) to p.amber
                 to != null && AppState.chief.value?.connected == false -> "Bolin is offline" to p.amber
                 to != null -> null
@@ -1256,7 +1264,7 @@ class MainActivity : ComponentActivity() {
             if (status != null) Text(status.first, style = MaterialTheme.typography.labelMedium, color = status.second,
                 modifier = Modifier.padding(start = 64.dp, bottom = 6.dp).clickable(enabled = !sending) {
                     when {
-                        AppState.micDenied.value -> askMicAgain()
+                        to == null && AppState.micDenied.value -> askMicAgain()
                         AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED ||
                             AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.NOT_SET_UP -> go(Page.Settings)
                         !AppState.connected.value -> service?.reconnectNow() ?: startIfReady()
@@ -1688,6 +1696,8 @@ class MainActivity : ComponentActivity() {
         val c = AppState.chief.value
         // While this is on screen the chat list loaded is his (VoiceService.shown); the Chat tab loads its own again.
         DisposableEffect(Unit) { AppState.chiefShown.value = true; onDispose { AppState.chiefShown.value = false } }
+        // Seen here: the goblin's dot goes (and comes back with his next answer while the app is away).
+        LaunchedEffect(AppState.chiefUnseen.value, resumed.value) { if (resumed.value) AppState.chiefUnseen.value = false }
         val now by produceState(Instant.now()) { while (true) { kotlinx.coroutines.delay(30_000); value = Instant.now() } }
         BolinHeader(c, now)
         if (c == null) {

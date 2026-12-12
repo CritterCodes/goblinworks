@@ -43,6 +43,21 @@ class OverviewTest {
         assertEquals("Last message 2 h ago", Overview.nowLine(s("a"), "  ", "2026-12-12T10:00:00Z", null, now))
     }
 
+    @Test fun `Bolin's answers are said in full whatever is active, other sessions' get the cue`() {
+        assertEquals(Overview.Voice.ANSWER, Overview.voiceFor("demo", active = "demo", chief = "bolin"))
+        assertEquals(Overview.Voice.ANSWER, Overview.voiceFor("bolin", active = "demo", chief = "bolin"))
+        assertEquals(Overview.Voice.ANSWER, Overview.voiceFor(null, active = "demo", chief = "bolin"))   // a script's notice
+        assertEquals(Overview.Voice.CUE, Overview.voiceFor("other", active = "demo", chief = "bolin"))
+        assertEquals(Overview.Voice.CUE, Overview.voiceFor("bolin", active = "demo", chief = null))     // no chief: a session like any
+    }
+
+    @Test fun `a search result in Bolin's chat opens his tab, never the chat as a session`() {
+        assertEquals(Overview.Opens.CHIEF, Overview.searchOpens("bolin", active = "demo", chief = "bolin"))
+        assertEquals(Overview.Opens.ACTIVE, Overview.searchOpens("demo", active = "demo", chief = "bolin"))
+        assertEquals(Overview.Opens.READ, Overview.searchOpens("other", active = "demo", chief = "bolin"))
+        assertEquals(Overview.Opens.READ, Overview.searchOpens("bolin", active = "demo", chief = null))
+    }
+
     @Test fun `ago reads ISO times and says nothing for none`() {
         assertEquals("just now", Overview.ago("2026-12-12T11:59:30Z", now))
         assertEquals("1 day ago", Overview.ago("2026-12-11T11:00:00Z", now))

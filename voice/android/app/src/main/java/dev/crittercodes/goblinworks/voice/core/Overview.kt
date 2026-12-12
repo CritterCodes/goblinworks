@@ -51,6 +51,26 @@ object Overview {
         }
     }
 
+    /** How an answer is said: in full ([ANSWER]), or as "<session> has an answer." ([CUE], double tap to hear it). */
+    enum class Voice { ANSWER, CUE }
+
+    /**
+     * The active session's answers are said in full; so are Bolin's, whichever tab is open: he speaks only when it is
+     * worth the owner's attention (he is the filter, 2026-12-12), and no double tap reaches him (he is never active).
+     * Every other session's: the cue.
+     */
+    fun voiceFor(session: String?, active: String?, chief: String?): Voice =
+        if (session == null || session == active || (chief != null && session == chief)) Voice.ANSWER else Voice.CUE
+
+    /** Where a search result opens: Bolin's tab, the active session's chat, or another session's chat to read. */
+    enum class Opens { CHIEF, ACTIVE, READ }
+
+    fun searchOpens(session: String, active: String?, chief: String?): Opens = when {
+        chief != null && session == chief -> Opens.CHIEF
+        session == active -> Opens.ACTIVE
+        else -> Opens.READ
+    }
+
     /** Bolin's header line: connected or offline, and when he last did something. */
     fun chiefLine(c: Protocol.Chief, now: Instant): String =
         (if (c.connected) "Connected" else "Offline") + (ago(c.lastActivity, now)?.let { " · active $it" } ?: "")

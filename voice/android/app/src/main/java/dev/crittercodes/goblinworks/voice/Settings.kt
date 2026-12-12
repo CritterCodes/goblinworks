@@ -21,6 +21,14 @@ class Settings(context: Context) {
         get() = dev.crittercodes.goblinworks.voice.core.HeldReplies.decode(p.getString("heldReplies", null))
         set(v) { p.edit().putString("heldReplies", dev.crittercodes.goblinworks.voice.core.HeldReplies.encode(v)).apply() }
 
+    /**
+     * Bolin's session name, as the hub last named him (null: none): known on a cold start before the hub's frames, so
+     * his answers caught up are said like his, and a notification of his opens his tab.
+     */
+    var chiefName: String?
+        get() = p.getString("chiefName", null)
+        set(v) = p.edit().putString("chiefName", v).apply()
+
     /** The last message number the app has shown; the server sends what came after. */
     var lastSeq: Long
         get() = p.getLong("lastSeq", 0)
