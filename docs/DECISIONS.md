@@ -461,3 +461,7 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     runs through my accounts."* So Bolin's rules now allow the workshop and his requests (65–66), his session may run
     commands on his own machine (no ssh, sudo or push), and the owner sets the token himself with a script that reads
     it without showing it.
+68. **Bolin gets the owner's Codex subscription for his own projects** (2026-12-12, by voice). The owner: *"im giving
+    the codex sub to bolin for his personal projects"*. So the Codex CLI is installed on Bolin's machine, signed in by
+    the owner himself (device sign-in, never through chat), for Bolin's workshop (67); Bolin's Claude usage stays for
+    ops first.
