@@ -1774,10 +1774,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Text(pr.text, style = MaterialTheme.typography.bodyMedium, color = p.foreground, maxLines = 10, overflow = TextOverflow.Ellipsis)
+            Text(pr.text, style = MaterialTheme.typography.bodyMedium, color = p.foreground)   // all of it: he approves only what he read (review, 2026-12-12)
             P.why(pr)?.let {
                 Spacer(Modifier.height(4.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

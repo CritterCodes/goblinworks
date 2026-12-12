@@ -270,6 +270,8 @@ object Protocol {
         JSONObject().put("type", type).apply { for ((k, v) in kv) if (v != null) put(k, v) }.toString()
 
     fun hello(since: Long, log: String? = null) = frame("hello", "since" to since, "log" to log)
+    /** A new id for his words ("s-…"; never "p-", the hub's proposals', review 2026-12-12). */
+    fun sayId() = "s-" + java.util.UUID.randomUUID().toString().take(8)
     /** `typed`: written in the app, so the hub never reads it as a voice command ("back" typed is for Claude). */
     /** `session`: the one it is for (a reply from a notification); none: the hub's active session. */
     fun say(id: String, text: String, typed: Boolean = false, session: String? = null) =

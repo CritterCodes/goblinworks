@@ -49,8 +49,24 @@ object Prompts {
 object Proposals {
     val buttons = listOf("Approve" to "approve", "Deny" to "deny")
 
-    /** The hub's proposal ids start "p-" (a prompt's "a-"): which an answer from the notification is for. */
+    /** The hub's proposal ids start "p-" (a prompt's "a-"; the phone's own message ids "s-"): what an answer is for. */
     fun isProposal(id: String) = id.startsWith("p-")
+
+    /** The longest why the notification shows whole. */
+    const val MAX_WHY_SHOWN = 200
+
+    /**
+     * The whole proposal fits on its notification (review, 2026-12-12: he must never approve words he can't see): only
+     * then does it carry Approve / Deny; otherwise a tap opens the Waiting tab, where all of it shows.
+     */
+    fun fitsNotification(p: Protocol.Proposal) =
+        "${p.session}: ${p.text}".length <= Prompts.MAX_BODY && (p.why?.length ?: 0) <= MAX_WHY_SHOWN
+
+    /** Each Approve / Deny intent its own (the intent's data), so one notification's button never answers another's. */
+    fun answerUri(session: String, id: String, choice: String) = "goblinworks://answer/$session/$id/$choice"
+
+    /** A notification's answer is sent only while that proposal still waits, for that session. */
+    fun stillWaiting(list: List<Protocol.Proposal>, id: String, session: String) = list.any { it.id == id && it.session == session }
 
     private fun named(name: String) = name.replaceFirstChar { it.uppercase() }
 

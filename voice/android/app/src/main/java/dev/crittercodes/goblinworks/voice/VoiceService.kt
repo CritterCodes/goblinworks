@@ -308,7 +308,14 @@ class VoiceService : Service() {
             ACTION_ANSWER -> {
                 val s = intent.getStringExtra(Notifications.EXTRA_SESSION); val id = intent.getStringExtra(EXTRA_PROMPT)
                 val c = intent.getStringExtra(EXTRA_CHOICE)
-                if (s != null && id != null && c != null) answerPrompt(s, id, c)
+                val P = dev.crittercodes.goblinworks.voice.core.Proposals
+                if (s != null && id != null && c != null) {
+                    // A proposal's button: only for the proposal its data names, and only while that one still waits for
+                    // that session (review, 2026-12-12); otherwise the stale notification just goes.
+                    if (P.isProposal(id) && (intent.dataString != P.answerUri(s, id, c) || !P.stillWaiting(AppState.proposals.toList(), id, s)))
+                        Notifications.cancelProposal(this, id)
+                    else answerPrompt(s, id, c)
+                }
             }
         }
         return START_STICKY
@@ -346,7 +353,7 @@ class VoiceService : Service() {
      */
     fun sendText(text: String, session: String? = null): Boolean {
         val t = text.trim()
-        val id = "p-" + UUID.randomUUID().toString().take(8)
+        val id = dev.crittercodes.goblinworks.voice.core.Protocol.sayId()
         val sent = t.isNotEmpty() && send(Protocol.say(id, t, typed = true, session = session))
         if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
         // Words to Bolin: his reply to them is the answer he waits for (onMessage).
@@ -364,7 +371,7 @@ class VoiceService : Service() {
      */
     fun reply(session: String, words: String) {
         val t = words.trim()
-        val id = "p-" + UUID.randomUUID().toString().take(8)
+        val id = dev.crittercodes.goblinworks.voice.core.Protocol.sayId()
         val r = when {
             t.isEmpty() -> NotifyThreads.Reply.SENT                    // nothing to send: ends the spinner only
             connection.refused -> NotifyThreads.Reply.REFUSED
@@ -572,7 +579,7 @@ class VoiceService : Service() {
                 chimeRule.turnEnded()
                 // From Bolin's tab's mic: to him (DECISIONS 66), and outside a call his answer is the one awaited.
                 val to = micTarget.take()
-                val sayId = "p-" + UUID.randomUUID().toString().take(8)
+                val sayId = dev.crittercodes.goblinworks.voice.core.Protocol.sayId()
                 val frame = Protocol.say(sayId, a.text, session = to)
                 if (to != null && to == chiefName() && !machine.conversation) { chiefAsked.add(sayId); while (chiefAsked.size > 20) chiefAsked.remove(chiefAsked.first()) }
                 // In a call, words said while the hub is away (a restart) wait and go when it is back (round 3).

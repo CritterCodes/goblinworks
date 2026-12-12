@@ -203,4 +203,7 @@ prompts' own `answer` frame; only then does the session get it, as your word, an
 "you approved, via Bolin". His **small requests** to sessions show as a silent notification "Bolin asked demo: …".
 His tab has a **mic**: it records and sends to him the way the Chat tab's mic does (one utterance, then the next mic
 goes to the active session again; `core/MicTarget.kt`); his answers are spoken in full, as before. By voice, "Bolin, …"
-at the start of what you say in any session goes to him too (the hub's doing). Tests: `ProposalTest`.
+at the start of what you say in any session goes to him too (the hub's doing). Tests: `ProposalTest`. After review
+(2026-12-12): the Waiting card shows the whole message and why; the notification has Approve / Deny only when all of it
+fits there (otherwise it says to open Waiting); each button's intent is its own (a fresh request code, the proposal in
+its data) and is taken only while that proposal still waits for that session; your own message ids start "s-".

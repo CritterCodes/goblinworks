@@ -27,7 +27,7 @@ class NotificationReceiver : BroadcastReceiver() {
                 val words = android.app.RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.KEY_REPLY)?.toString()?.trim().orEmpty()
                 val service = VoiceService.instance
                 if (service != null) { service.reply(session, words); return }
-                val id = "p-" + UUID.randomUUID().toString().take(8)
+                val id = dev.crittercodes.goblinworks.voice.core.Protocol.sayId()
                 if (words.isNotEmpty()) {
                     val s = Settings(context)
                     s.heldReplies = s.heldReplies + HeldReplies.Held(id, session, words, System.currentTimeMillis())
