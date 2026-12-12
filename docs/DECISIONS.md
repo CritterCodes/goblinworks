@@ -465,3 +465,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     the codex sub to bolin for his personal projects"*. So the Codex CLI is installed on Bolin's machine, signed in by
     the owner himself (device sign-in, never through chat), for Bolin's workshop (67); Bolin's Claude usage stays for
     ops first.
+69. **Goblinworks owns the runner and builders; [another project] becomes its first user** (2026-12-12, by voice).
+    The owner: *"im starting to feel confusion with [another project] being in control of the runner and builders
+    instead of goblin works"*. Claude proposed: that project's session finishes only the five runner fixes already in
+    flight and adds no new runner features, each fix noted as something the Goblinworks runner must handle; when
+    building resumes (61), finish the parked Goblinworks runner (pull request 1, READY R5) with those fixes; then switch
+    that project onto it and retire its own runner, Bolin watching the Goblinworks one. The owner: *"yes that's what we
+    need to do, but I need to get another subscription because were about to run out of usage"*.
