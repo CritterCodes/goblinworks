@@ -437,7 +437,3 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     trying to give reference to what I want th[e] bottom nav to look like"*). To Claude's proposal (Chat · Dashboard ·
     [Bolin] · Waiting · Projects, Projects being every project and its sessions with what each is doing now):
     *"do it"*. The plan: `docs/GOAL-CHIEF-OF-STAFF.md`.
-65. **Bolin may ask sessions questions, nothing more** (2026-12-12, relayed by the coordinating session). Of the options
-    for what Bolin may do to a session, the owner chose A: *"a i need him to get caught up on [another project]"*. He
-    may ask any session a question (`ask_session`); the session answers him (`tell_bolin`) and changes, starts, stops
-    or builds nothing for it. Anything more stays undecided (`docs/GOAL-CHIEF-OF-STAFF.md`, "To decide").
