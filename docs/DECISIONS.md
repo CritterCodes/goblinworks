@@ -437,3 +437,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     trying to give reference to what I want th[e] bottom nav to look like"*). To Claude's proposal (Chat · Dashboard ·
     [Bolin] · Waiting · Projects, Projects being every project and its sessions with what each is doing now):
     *"do it"*. The plan: `docs/GOAL-CHIEF-OF-STAFF.md`.
+65. **Bolin may ask sessions questions, nothing more** (2026-12-11, by voice). The owner: *"why cant bolin talk to
+    them"*; Claude offered A (ask only), B (ask and nudge: small safe requests) or C (direct sessions like the owner),
+    recommending A; the owner: *"a i need him to get caught up on kuzu"*. So Bolin gets a way to ask a session a question
+    (sessions answer him and change nothing because of it), and read access to that project's docs, recent commits and
+    open pull requests through his read-only window. B and C stay open (GOAL-CHIEF-OF-STAFF "To decide").
