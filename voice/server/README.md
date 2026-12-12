@@ -333,7 +333,8 @@ none (the hub refuses to start with only some):
 | `GOBLIN_CHIEF_FROM` | The exact address(es) his bridge connects from (his machine's Tailscale address), comma-separated. No ranges or wildcards. IPv6 is lowercased and compressed (`FD7A:0:0::0001` → `fd7a::1`), as the hub sees a socket's. |
 
 On **his** machine, his session's bridge (`src/bridge.mjs`) needs `GOBLIN_VOICE_HUB_URL=ws://<the hub's Tailscale
-address>:8790/bridge` and the same `GOBLIN_CHIEF_TOKEN`; it signs in with that token and, the hub being remote,
+address>:8790/bridge`, the same `GOBLIN_CHIEF_TOKEN`, and `GOBLIN_CHIEF_SESSION` set to his own name (without it his
+bridge doesn't get the chief's instructions: that session lines and `[alert]` lines are not the owner); it signs in with that token and, the hub being remote,
 reconnects at a remote link's pace (1 s doubling to 30 s; `Backoff.REMOTE_HUB`). The hub must listen on its Tailscale
 address (`GOBLIN_VOICE_HOSTS`, the default).
 
