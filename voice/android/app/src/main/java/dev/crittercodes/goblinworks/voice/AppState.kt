@@ -16,6 +16,8 @@ data class Answer(val seq: Long, val speak: String, val text: String, val ts: St
  */
 object AppState {
     val sessions = mutableStateListOf<Protocol.Session>()
+    /** Bolin's proposals waiting for the owner's OK (DECISIONS 66), from the hub's proposals frame. */
+    val proposals = mutableStateListOf<Protocol.Proposal>()
     val active = mutableStateOf<String?>(null)
     /** The project (folder) the drawer shows; null = the active session's. */
     val selectedProject = mutableStateOf<String?>(null)

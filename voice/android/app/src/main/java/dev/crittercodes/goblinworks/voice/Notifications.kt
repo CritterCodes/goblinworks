@@ -294,6 +294,71 @@ object Notifications {
     fun cancelPrompt(context: Context, session: String) =
         context.getSystemService(NotificationManager::class.java).cancel(PROMPT_TAG, promptId(session))
 
+    // ---- Bolin's proposals and requests (DECISIONS 66) ----
+
+    private const val PROPOSAL_TAG = "proposal"
+    private const val NUDGE_TAG = "nudge"
+    private fun proposalId(id: String) = 6000 + (id.hashCode() and 0xffff)
+
+    /**
+     * Bolin asks the owner's OK on a message for a session: "Bolin asks your OK", the session, the message and why, with
+     * Bolin's head, and Approve / Deny (each needing the phone unlocked, as a prompt's). A tap opens the Waiting tab. One
+     * per proposal, gone when it is answered (here or elsewhere) or expires.
+     */
+    fun proposal(context: Context, p: dev.crittercodes.goblinworks.voice.core.Protocol.Proposal, quiet: Boolean = false) =
+        safely("proposal") { proposalNow(context, p, quiet) }
+
+    private fun proposalNow(context: Context, p: dev.crittercodes.goblinworks.voice.core.Protocol.Proposal, quiet: Boolean) {
+        val P = dev.crittercodes.goblinworks.voice.core.Proposals
+        val code = p.id.hashCode() and 0xfff   // not codeOf: one id per proposal would fill its store
+        val tap = PendingIntent.getActivity(context, 70_000 + code,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_OPEN, "waiting"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val body = listOfNotNull(P.body(p), P.why(p)).joinToString("\n")
+        val head = runCatching { android.graphics.drawable.Icon.createWithResource(context, R.drawable.goblin_head) }.getOrNull()
+        val n = Notification.Builder(context, if (quiet) QUIET_CHANNEL else MESSAGE_CHANNEL)
+            .setContentTitle(P.title(p))
+            .setContentText(P.body(p))
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setSmallIcon(R.drawable.ic_mic)
+            .apply { if (head != null) setLargeIcon(head) }
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_REMINDER)
+            .apply {
+                P.buttons.forEachIndexed { i, (label, choice) ->
+                    addAction(Notification.Action.Builder(null, label, answerIntent(context, p.session, p.id, choice, 4_000 * 10 + code * 2 + i))
+                        .setAuthenticationRequired(true).build())
+                }
+            }
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(PROPOSAL_TAG, proposalId(p.id), n)
+    }
+
+    fun cancelProposal(context: Context, id: String) =
+        context.getSystemService(NotificationManager::class.java).cancel(PROPOSAL_TAG, proposalId(id))
+
+    /** Bolin sent a session a small request: "Bolin asked demo: …", silent (the quiet channel), a tap opens his tab. */
+    fun nudge(context: Context, n: dev.crittercodes.goblinworks.voice.core.Protocol.Frame.Nudge) = safely("nudge") {
+        val code = n.id.hashCode() and 0xfff
+        val tap = PendingIntent.getActivity(context, 80_000 + code,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_SESSION, n.from),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val text = dev.crittercodes.goblinworks.voice.core.Proposals.nudgeText(n)
+        val head = runCatching { android.graphics.drawable.Icon.createWithResource(context, R.drawable.goblin_head) }.getOrNull()
+        val built = Notification.Builder(context, QUIET_CHANNEL)
+            .setContentTitle("${n.from.replaceFirstChar { it.uppercase() }} asked ${n.session}")
+            .setContentText(n.request)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setSmallIcon(R.drawable.ic_mic)
+            .apply { if (head != null) setLargeIcon(head) }
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(NUDGE_TAG, 7000 + (n.id.hashCode() and 0xffff), built)
+    }
+
     private fun promptId(session: String) = 3000 + (session.hashCode() and 0xffff)
 
     private fun answerIntent(context: Context, session: String, id: String, choice: String, code: Int) = PendingIntent.getService(

@@ -19,7 +19,7 @@ class ProposalTest {
         {"kind":"proposal","session":"x","text":"no id"},
         {"id":"p-3","kind":"proposal","from":"bolin","text":"no session"}]}"""
 
-    @Test fun `the proposals frame parses; items without an id or a session are dropped`() {
+    @Test fun `the proposals frame parses, items without an id or a session are dropped`() {
         val f = Protocol.parse(frame) as Protocol.Frame.Proposals
         assertEquals(listOf("p-1", "p-2"), f.list.map { it.id })
         assertEquals(Protocol.Proposal("p-1", "bolin", "demo", "merge the nav branch", "tests pass"), f.list[0])
@@ -59,7 +59,7 @@ class ProposalTest {
         assertTrue(Proposals.isProposal("p-1")); assertFalse(Proposals.isProposal("a-1"))
     }
 
-    @Test fun `each proposal is notified once; one answered or gone is cleared`() {
+    @Test fun `each proposal is notified once, one answered or gone is cleared`() {
         val n = Proposals.Notified()
         val p1 = Protocol.Proposal("p-1", "bolin", "demo", "a", null)
         val p2 = Protocol.Proposal("p-2", "bolin", "goblin", "b", null)
@@ -79,7 +79,7 @@ class ProposalTest {
         assertFalse(Protocol.historyItem(JSONObject("""{"key":"m-1","seq":5,"role":"you","text":"hi","via":"voice"}"""))!!.viaBolin)
     }
 
-    @Test fun `the mic on Bolin's tab sends that one utterance to him; any other mic start does not`() {
+    @Test fun `the mic on Bolin's tab sends that one utterance to him, any other mic start does not`() {
         val t = MicTarget()
         assertNull(t.take())
         t.aim("bolin"); assertEquals("bolin", t.take()); assertNull("one utterance only", t.take())

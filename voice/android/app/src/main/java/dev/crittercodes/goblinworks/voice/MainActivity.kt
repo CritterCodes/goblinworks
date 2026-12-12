@@ -255,6 +255,11 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(Notifications.EXTRA_OPEN)
             if (!fromHistory) go(Page.Settings)
         }
+        // Bolin's proposal (DECISIONS 66): the Waiting tab, where it is listed with its Approve / Deny.
+        if (intent?.getStringExtra(Notifications.EXTRA_OPEN) == "waiting") {
+            intent.removeExtra(Notifications.EXTRA_OPEN)
+            if (!fromHistory) goTab(Tab.WAITING)
+        }
         val data = intent?.data?.toString() ?: return
         when (val r = Pairing.parseLink(data)) {
             is Pairing.Result.Ok -> pendingPair.value = r.settings
@@ -537,7 +542,7 @@ class MainActivity : ComponentActivity() {
                     NavTab(Tab.CHAT, current)
                     NavTab(Tab.DASHBOARD, current)
                     Spacer(Modifier.width(NavLayout.middle.dp))
-                    NavTab(Tab.WAITING, current, badge = AppState.sessions.any { hasNews(it.name) })
+                    NavTab(Tab.WAITING, current, badge = AppState.sessions.any { hasNews(it.name) } || AppState.proposals.isNotEmpty())
                     NavTab(Tab.PROJECTS, current)
                 }
                 // The edge itself, thin and sharp, over the bar.
@@ -1140,8 +1145,14 @@ class MainActivity : ComponentActivity() {
                         .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
                         .padding(horizontal = 14.dp, vertical = 8.dp))
             }
-            if (time.isNotEmpty() && !m.viaVoice) Text(time, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground,
+            if (time.isNotEmpty() && !m.viaVoice && !m.viaBolin) Text(time, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground,
                 modifier = Modifier.padding(top = 4.dp, end = 4.dp))
+            // His Approve on Bolin's proposal (DECISIONS 66): his word, that came through Bolin.
+            if (m.viaBolin) Row(Modifier.padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.goblin_head), null, Modifier.size(12.dp))
+                Spacer(Modifier.width(3.dp))
+                Text(if (time.isNotEmpty()) "you approved, via Bolin · $time" else "you approved, via Bolin", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+            }
             if (m.viaVoice) Row(Modifier.padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Mic, null, Modifier.size(12.dp), tint = p.mutedForeground)
                 Spacer(Modifier.width(3.dp))
@@ -1305,9 +1316,10 @@ class MainActivity : ComponentActivity() {
             val sessionLine = session?.let { ChatText.sessionLine(it.connected, AppState.startedAt[it.name], now) }
             val status = when {
                 sending -> "Sending…" to p.mutedForeground
-                to == null && AppState.micDenied.value -> "The microphone isn't allowed · tap to allow it" to p.amber
+                AppState.micDenied.value -> "The microphone isn't allowed · tap to allow it" to p.amber
                 !AppState.connected.value -> dev.crittercodes.goblinworks.voice.core.LinkState.chatLine(AppState.link.value) to p.amber
                 to != null && AppState.chief.value?.connected == false -> "Bolin is offline" to p.amber
+                to != null && listening -> "Listening · to Bolin" to p.amber
                 to != null -> null
                 sessionLine != null -> sessionLine to (if (sessionLine.startsWith("Starting")) p.mutedForeground else p.amber)
                 listening -> "Listening" to p.amber
@@ -1318,7 +1330,7 @@ class MainActivity : ComponentActivity() {
             if (status != null) Text(status.first, style = MaterialTheme.typography.labelMedium, color = status.second,
                 modifier = Modifier.padding(start = 64.dp, bottom = 6.dp).clickable(enabled = !sending) {
                     when {
-                        to == null && AppState.micDenied.value -> askMicAgain()
+                        AppState.micDenied.value -> askMicAgain()
                         AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED ||
                             AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.NOT_SET_UP -> go(Page.Settings)
                         !AppState.connected.value -> service?.reconnectNow() ?: startIfReady()
@@ -1338,7 +1350,8 @@ class MainActivity : ComponentActivity() {
                             cursorBrush = SolidColor(p.accentInk), maxLines = 6)
                     }
                     // Round 3: in a call this cancels only the turn it listens for; the call button ends the call.
-                    if (to == null) IconButton(onClick = { if (service != null) VoiceService.mic(this@MainActivity) else startIfReady() }) {
+                    // On Bolin's tab the mic sends to him (DECISIONS 66): the same path, his name on the words.
+                    IconButton(onClick = { if (service != null) VoiceService.mic(this@MainActivity, to) else startIfReady() }) {
                         Icon(Icons.Outlined.Mic, if (listening) "Stop listening" else "Talk", Modifier.size(22.dp), tint = if (listening) p.amber else p.foreground)
                     }
                 }
@@ -1737,6 +1750,45 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Bolin's proposal (DECISIONS 66): his head, "Bolin asks your OK", the session, the message it would get and why,
+     * and Approve / Deny (the prompts' own answer frame). Only Approve sends it to the session, as the owner's word.
+     */
+    @Composable
+    private fun ProposalCard(pr: Protocol.Proposal) {
+        val p = LocalPalette.current
+        val P = dev.crittercodes.goblinworks.voice.core.Proposals
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                .clip(RoundedCornerShape(14.dp)).background(p.card).border(1.dp, p.accent, RoundedCornerShape(14.dp))
+                .padding(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(32.dp).clip(CircleShape).background(p.secondary).border(1.5.dp, p.accent, CircleShape), contentAlignment = Alignment.Center) {
+                    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.goblin_head), "Bolin", Modifier.size(24.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(P.title(pr), style = MaterialTheme.typography.titleSmall, color = p.foreground)
+                    Text("for ${pr.session}", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(pr.text, style = MaterialTheme.typography.bodyMedium, color = p.foreground, maxLines = 10, overflow = TextOverflow.Ellipsis)
+            P.why(pr)?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((label, choice) in P.buttons) {
+                    if (choice == "deny") OutlinedButton(onClick = { service?.answerPrompt(pr.session, pr.id, choice) }) { Text(label) }
+                    else Button(onClick = { service?.answerPrompt(pr.session, pr.id, choice) }) { Text(label) }
+                }
+            }
+        }
+    }
+
     // ================================================================ Bolin, the Chief of Staff (DECISIONS 64)
 
     /**
@@ -1866,13 +1918,19 @@ class MainActivity : ComponentActivity() {
     private fun ColumnScope.WaitingPage() {
         val waiting = AppState.sessions.filter { hasNews(it.name) }
         val asking = AppState.sessions.filter { it.prompt != null }
-        Header("Waiting for You", if (waiting.isEmpty() && asking.isEmpty()) "Nothing waiting"
-            else listOfNotNull(asking.size.takeIf { it > 0 }?.let { "$it asking you" },
+        // Bolin's proposals waiting for his OK (DECISIONS 66), first: they wait on nobody but him.
+        val proposals = AppState.proposals.toList()
+        val needs = asking.size + proposals.size
+        Header("Waiting for You", if (waiting.isEmpty() && needs == 0) "Nothing waiting"
+            else listOfNotNull(needs.takeIf { it > 0 }?.let { "$it asking you" },
                 waiting.size.takeIf { it > 0 }?.let { "$it with an answer you haven't heard" }).joinToString(" · "))
-        if (waiting.isEmpty() && asking.isEmpty()) { EmptyPage("Nothing needs your attention.", ""); return }
+        if (waiting.isEmpty() && needs == 0) { EmptyPage("Nothing needs your attention.", ""); return }
         PageBody {
-            if (asking.isNotEmpty()) item {
-                KCard("Needs you", asking.size) { for (s in asking) s.prompt?.let { PromptCard(s, it, inList = true) } }
+            if (needs > 0) item {
+                KCard("Needs you", needs) {
+                    for (pr in proposals) ProposalCard(pr)
+                    for (s in asking) s.prompt?.let { PromptCard(s, it, inList = true) }
+                }
             }
             if (waiting.isNotEmpty()) item {
                 KCard("Answers waiting", waiting.size) {
