@@ -485,3 +485,7 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     that project has today, each covered before its switch-over, which is checked on the real project with a way back;
     and every capability works for a brand-new project through its own settings (its checks, deploys, areas, shipping
     rules), proven by onboarding a fresh project end to end.
+72. **The Goblinworks hub is every project's job board, [another project]'s included** (2026-12-12, by voice). Asked
+    whether the hub becomes that project's job board (requests, claims, notes) or the runner reads its existing board
+    through an adapter, Claude recommending the hub (any new project gets the same board; an adapter fits only one), the
+    owner: *"hub"*.
