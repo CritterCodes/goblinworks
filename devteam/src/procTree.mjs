@@ -9,22 +9,27 @@
 // is not found (its parent is no longer in the tree).
 import { readFileSync, readdirSync } from 'node:fs'
 
-/** pid → its start (clock ticks since boot, as text), its parent, its process group — null when there is no such process. */
-export function statOf(pid) {
-  try {
-    const st = readFileSync(`/proc/${pid}/stat`, 'utf8')
-    const f = st.slice(st.lastIndexOf(')') + 2).split(' ') // from the 3rd field: state, ppid, pgrp, …, starttime the 22nd
-    return { pid: Number(pid), ppid: Number(f[1]), pgrp: Number(f[2]), start: f[19] ?? null }
-  } catch { return null }
+/**
+ * pid → its start (clock ticks since boot, as text), its parent, its process group — null when there is no such process.
+ * A process that is there but cannot be read throws (A2: read as gone, an adopted session was taken for ended).
+ */
+export function statOf(pid, { proc = '/proc' } = {}) {
+  let st
+  try { st = readFileSync(`${proc}/${pid}/stat`, 'utf8') } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ESRCH') return null
+    throw new Error(`${proc}/${pid}/stat cannot be read (${e.code ?? e.message})`)
+  }
+  const f = st.slice(st.lastIndexOf(')') + 2).split(' ') // from the 3rd field: state, ppid, pgrp, …, starttime the 22nd
+  return { pid: Number(pid), ppid: Number(f[1]), pgrp: Number(f[2]), start: f[19] ?? null }
 }
-/** When `pid` started, or null when it is gone: with the pid, it names one process. */
-export const startOf = (pid) => (Number.isSafeInteger(pid) && pid > 0 ? statOf(pid)?.start ?? null : null)
+/** When `pid` started, or null when it is gone: with the pid, it names one process. Throws when that is not known. */
+export const startOf = (pid, o) => (Number.isSafeInteger(pid) && pid > 0 ? statOf(pid, o)?.start ?? null : null)
 
-/** Every process now: [{ pid, ppid, pgrp, start }]. */
-export function snapshot() {
+/** Every process now: [{ pid, ppid, pgrp, start }]. Throws when the processes cannot be listed; one that cannot be read is left out. */
+export function snapshot({ proc = '/proc' } = {}) {
   let pids = []
-  try { pids = readdirSync('/proc').filter((x) => /^\d+$/.test(x)) } catch { return [] }
-  return pids.map(statOf).filter(Boolean)
+  try { pids = readdirSync(proc).filter((x) => /^\d+$/.test(x)) } catch (e) { throw new Error(`${proc} cannot be listed (${e.code ?? e.message})`) }
+  return pids.map((p) => { try { return statOf(p, { proc }) } catch { return null } }).filter(Boolean)
 }
 
 /** The processes in the tree under `pid` (it included), from `procs` — none unless `pid` is still the process that started at `start`. */
@@ -55,8 +60,9 @@ export async function stopTree(pid, start, { graceMs = 15_000, read = snapshot, 
   const signal = (sig) => {
     const done = new Set()
     for (const p of tree) {
-      if (startOf(p.pid) !== p.start) continue // gone, or another process now
-      const whole = inTree.has(p.pgrp) && startOf(p.pgrp) === tree.find((x) => x.pid === p.pgrp)?.start
+      const same = (pid, start) => { try { return startOf(pid) === start } catch { return false } } // not known: not signalled
+      if (!same(p.pid, p.start)) continue // gone, or another process now
+      const whole = inTree.has(p.pgrp) && same(p.pgrp, tree.find((x) => x.pid === p.pgrp)?.start)
       const target = whole ? -p.pgrp : p.pid
       if (done.has(target)) continue
       done.add(target)
