@@ -1,0 +1,63 @@
+# Goal: Bolin, the always-on Chief of Staff, with his own place in the app
+
+**Kind:** plan
+**Status:** approved 2026-12-11 (DECISIONS 64: *"do it"*); building.
+
+**Why:** the owner, 2026-12-11, about Bolin (IDEAS 12): *"I want him to be my second in command … keeping things healthy …
+problems being caught as soon as they're happening"*; then *"no I want to make him always on"* and *"yes chief of staff"*
+(DECISIONS 63, 64).
+
+## What exists today (2026-12-11)
+
+- **Bolin's machine** (DECISIONS 63): a small board on the owner's Tailscale. On it: a heartbeat (main machine and hub up?),
+  the rule-only watcher (`voice/server/src/watch.mjs`, DECISIONS 62) reading the main machine through a read-only SSH
+  window, alerts through ntfy, and Claude Code (both of the owner's accounts, claude-swap) that looks into each new alert
+  once and sends a short "what and why". None of that glue is in the repo yet (the owner's machine notes hold it).
+- **The hub** accepts a session's bridge only from its own machine (`voice/server/src/http.mjs`, `/bridge`, loopback only).
+- **The app** has three plain tabs, Chat · Dashboard · Waiting (`MainActivity.kt`, `Tab`, `TabBar()`); sessions live in
+  the sidebar by project; Bolin the animated mascot is hidden (DECISIONS 60).
+
+## Decided
+
+- Bolin is the **Chief of Staff**, a **live Claude session on his machine, always on**, keeping context; the owner talks to
+  him in the app; **alerts go to him first** and he decides what reaches the owner; **sessions can tell him things**, so
+  he knows the why (DECISIONS 64).
+- He is **not a session in the sidebar**: he has a **place in the bottom nav**, which is **redesigned**: a floating bar with
+  a raised goblin in the middle, **Chat · Dashboard · [Bolin] · Waiting · Projects**; Projects = every project and its
+  sessions, each with what it is doing now (DECISIONS 64).
+
+## To decide (later, one at a time, never by Claude)
+
+- What Bolin may **do** beyond reading and telling (start a fix, nudge a session, pause a runner): the owner's limits
+  (IDEAS 12, "start fixes within limits he sets"). Until he sets them: Bolin reads, explains, tells sessions and the owner,
+  and changes nothing.
+
+## Developer calls (Claude's, overrulable)
+
+1. **How Bolin joins the hub:** his session's bridge connects from his machine over Tailscale. The hub accepts a remote
+   bridge only for one configured name (`GOBLIN_CHIEF_SESSION`, e.g. `bolin`), from configured addresses, with its own
+   token (`GOBLIN_CHIEF_TOKEN`, not the phones' token); every other bridge stays loopback-only. Failing tests first
+   (sign-in and tokens, CLAUDE.md).
+2. **The hub treats that session as the chief:** left out of the session list (so not in the sidebar or Projects), shown
+   on the Bolin tab; the phone talks to him with the same say/reply frames, addressed to his name.
+3. **Sessions tell Bolin** through one new bridge tool, `tell_bolin` (a line, from the session's name), delivered to him
+   as a channel message. He keeps what matters in his own notes file.
+4. **Alerts go to him first:** the watcher on his machine hands each new alert to his session; he decides whether to tell
+   the owner (by `reply`, which reaches the app, and ntfy for anything urgent). The heartbeat stays direct to ntfy (it
+   must work when the main machine is down).
+5. **Always on:** his Claude runs in tmux under a systemd service on his machine, restarted if it exits, resuming its
+   last conversation; his role, rules and tools are in his own `CLAUDE.md` there. Idle costs nothing; he spends tokens
+   only on messages and alerts.
+6. **The nav:** a floating rounded bar over the content, four tabs with icon + label, the goblin raised in the centre
+   (the static head art; his animation stays parked, DECISIONS 60); the goblin shows a dot when Bolin has something new.
+
+## The build, in order (each job reviewed by a fresh agent, fixed until clean)
+
+1. **Hub: the chief session** — remote bridge for the one name, its token and addresses (tests first); the chief left out
+   of the session list and given to the app as `chief`; `tell_bolin` for every session.
+2. **App: the new nav + Bolin page + Projects page** — the floating bar; Bolin's page (his conversation with the owner,
+   what he watches and what fired); Projects (projects → sessions → what each is doing, tap to open).
+3. **Bolin's machine** — his session as a service (tmux, resume, restart), his `CLAUDE.md` (role: Chief of Staff; reads
+   through the window; changes nothing until the owner sets limits; keeps notes), the watcher handing alerts to him.
+4. **Live check** — the owner talks to Bolin from the Bolin tab; a session tells him something; an alert reaches him and he
+   decides.

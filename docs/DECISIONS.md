@@ -426,3 +426,14 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     account), which works when the main machine is down; Bolin reads the main machine only through a read-only SSH window
     (a forced command that tails the runner's logs and runs two health checks, nothing else); Claude runs under its own
     user, not root. All of it lives on the machines for now, not in the repo (machine notes: `CLAUDE.local.md`).
+64. **Bolin is the owner's Chief of Staff, always on, with his own place in the app** (2026-12-11, by voice). After his
+    first look got the *what* right and the *why* wrong (builders were off on purpose, for engine work), the owner:
+    *"no I want to make him always on"*; to Claude's reading (a live Claude session on Bolin around the clock that keeps
+    context, is talked to in the app, gets alerts first and decides what reaches the owner, and hears from sessions so he
+    knows the why): *"yeah pretty much!"*. Title: Claude proposed Chief of Staff over CTO (a CTO owns technical
+    direction; this role keeps the operation healthy); the owner: *"yes chief of staff"*. Place in the app: *"I dont want
+    him in a session in the sidebar, i want him to have a place in the bottom nav. let's also redesign the bottom nav"*,
+    with a picture for the look (a floating bar, a raised goblin in the middle; *"tools was just filler … I was just
+    trying to give reference to what I want th[e] bottom nav to look like"*). To Claude's proposal (Chat · Dashboard ·
+    [Bolin] · Waiting · Projects, Projects being every project and its sessions with what each is doing now):
+    *"do it"*. The plan: `docs/GOAL-CHIEF-OF-STAFF.md`.
