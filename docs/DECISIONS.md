@@ -416,3 +416,13 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     design, not decided beyond "start simple". Built 2026-12-11 (what the code does: `voice/server/src/watch.mjs`, its
     README section "Watching a project"): five check kinds, a reminder after 2 h while firing, "resolved" shown not
     spoken, `GET /watch`; the app's Dashboard is left alone for now.
+63. **Bolin gets his own machine** (2026-12-11, by voice, in order). A spare single-board computer, run headless:
+    *"alright, I have this pi in my hand … we will get Colin [Bolin] set up"*; *"we will never have it plugged into a
+    screen so we need to get into it by ssh immediately"*. On it, in the owner's words: a heartbeat that tells him when the
+    main machine or the voice hub is down (*"sure, not very exciting but if its actually useful or a backbone"*); then
+    *"1 then 2"*: (1) the rule-only watcher of DECISIONS 62 moved onto Bolin, (2) Claude Code on Bolin so he can look into
+    what fires; *"then get him in all my machines .ssh config including termux on my phone"*; Claude accounts: *"both"*
+    (his two, rotated with claude-swap). Claude's design, not the owner's: alerts go through ntfy (free, open source, no
+    account), which works when the main machine is down; Bolin reads the main machine only through a read-only SSH window
+    (a forced command that tails the runner's logs and runs two health checks, nothing else); Claude runs under its own
+    user, not root. All of it lives on the machines for now, not in the repo (machine notes: `CLAUDE.local.md`).
