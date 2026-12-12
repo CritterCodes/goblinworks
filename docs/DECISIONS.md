@@ -479,3 +479,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     week (and 61's pause ends for this work): that project's builders and night shift off, its runner left running for
     what is live; first a read-only study of both runners, the lessons, a friend's dev-system notes (private: used, never
     quoted or committed) and Bolin's own researched upgrades; then a plan of small jobs, each reviewed.
+71. **No regression for [another project]; all of its dev ops move, general for any new project** (2026-12-12, by
+    voice). The owner: *"we cant regress on [another project], I need to be able to fully migrate dev ops here.
+    everything applicable to a new project"*. So the runner move (70) carries a parity list: every dev-ops capability
+    that project has today, each covered before its switch-over, which is checked on the real project with a way back;
+    and every capability works for a brand-new project through its own settings (its checks, deploys, areas, shipping
+    rules), proven by onboarding a fresh project end to end.
