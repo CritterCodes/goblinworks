@@ -1,0 +1,237 @@
+// The chief (Bolin, DECISIONS 64; docs/GOAL-CHIEF-OF-STAFF.md job 1): one session whose bridge runs on another machine.
+// The hub takes a /bridge from off this machine only for that one name, from the listed addresses, with its own token;
+// every other bridge stays loopback-only. Tests first (sign-in and tokens, CLAUDE.md).
+//
+// A "remote" bridge here connects from 127.0.0.2 (Linux routes all of 127/8 to loopback): the hub sees that address,
+// which is not one of its three loopback names, so it is treated as off this machine.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import WebSocket from 'ws'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { MessageStore } from '../src/store.mjs'
+import { Registry } from '../src/sessions.mjs'
+import { createHub } from '../src/hub.mjs'
+import { startHttp } from '../src/http.mjs'
+import { bridgeAccess } from '../src/auth.mjs'
+import { loadChief, bridgeSettings } from '../src/config.mjs'
+import { Backoff } from '../src/backoff.mjs'
+import { parseClientFrame } from '../src/protocol.mjs'
+import { until, closeAfter } from './support.mjs'
+
+const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
+const CHIEF_TOKEN = 'c41ef0123456789abcdef0123456789abcdef9876'
+const CHIEF = { session: 'bolin', token: CHIEF_TOKEN, from: ['127.0.0.2'] }
+
+// ---- who may open a bridge (src/auth.mjs) ----
+
+const access = (address, authorization, name, chief = CHIEF) => bridgeAccess({ address, authorization, name }, { token: TOKEN, chief })
+
+test('a bridge from this machine with the token is let in, whatever its name (as before)', () => {
+  for (const a of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) assert.equal(access(a, `Bearer ${TOKEN}`, 'demo'), 'local')
+  assert.equal(access('127.0.0.1', `Bearer ${TOKEN}`, 'demo', null), 'local')
+  assert.equal(access('127.0.0.1', 'Bearer nope', 'demo'), null)
+  assert.equal(access('127.0.0.1', undefined, 'demo'), null)
+})
+
+test('the chief from a listed address, naming the chief, with the chief token, is let in', () => {
+  assert.equal(access('127.0.0.2', `Bearer ${CHIEF_TOKEN}`, 'bolin'), 'chief')
+  assert.equal(access('::ffff:127.0.0.2', `Bearer ${CHIEF_TOKEN}`, 'bolin'), 'chief')
+})
+
+test('a remote bridge is refused: the phones\' token, a wrong name, a wrong address, no chief set', () => {
+  assert.equal(access('127.0.0.2', `Bearer ${TOKEN}`, 'bolin'), null)              // the phones' token
+  assert.equal(access('127.0.0.2', `Bearer ${CHIEF_TOKEN}`, 'demo'), null)          // another name
+  assert.equal(access('127.0.0.2', `Bearer ${CHIEF_TOKEN}`, 'bolin2'), null)
+  assert.equal(access('127.0.0.2', `Bearer ${CHIEF_TOKEN}`, ''), null)
+  assert.equal(access('127.0.0.3', `Bearer ${CHIEF_TOKEN}`, 'bolin'), null)         // not a listed address
+  assert.equal(access('127.0.0.20', `Bearer ${CHIEF_TOKEN}`, 'bolin'), null)        // exact match, not a prefix
+  assert.equal(access('127.0.0.2', `Bearer ${CHIEF_TOKEN}`, 'bolin', null), null)   // no chief set
+  assert.equal(access('127.0.0.2', `Bearer ${TOKEN}`, 'demo', null), null)          // as before: never from off the machine
+  assert.equal(access('127.0.0.2', undefined, 'bolin'), null)
+  assert.equal(access('127.0.0.2', `Bearer ${CHIEF_TOKEN}x`, 'bolin'), null)
+})
+
+test('the chief token is not the phones\' token: from this machine it opens nothing', () => {
+  assert.equal(access('127.0.0.1', `Bearer ${CHIEF_TOKEN}`, 'demo'), null)
+})
+
+// ---- the settings (src/config.mjs) ----
+
+test('no chief settings: no chief', () => {
+  assert.equal(loadChief({ GOBLIN_VOICE_TOKEN: TOKEN }), null)
+})
+
+test('the chief needs all three settings, a good token of its own, a session name and exact addresses', () => {
+  const env = { GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_CHIEF_SESSION: 'bolin', GOBLIN_CHIEF_TOKEN: CHIEF_TOKEN, GOBLIN_CHIEF_FROM: ' 100.64.0.9 , ::ffff:100.64.0.10 ' }
+  assert.deepEqual(loadChief(env), { session: 'bolin', token: CHIEF_TOKEN, from: ['100.64.0.9', '100.64.0.10'] })
+  for (const k of ['GOBLIN_CHIEF_SESSION', 'GOBLIN_CHIEF_TOKEN', 'GOBLIN_CHIEF_FROM']) assert.throws(() => loadChief({ ...env, [k]: '' }), /GOBLIN_CHIEF/)
+  assert.throws(() => loadChief({ ...env, GOBLIN_CHIEF_TOKEN: TOKEN }), /GOBLIN_CHIEF_TOKEN/)              // the phones' token
+  assert.throws(() => loadChief({ ...env, GOBLIN_CHIEF_TOKEN: 'short' }), /GOBLIN_CHIEF_TOKEN/)
+  assert.throws(() => loadChief({ ...env, GOBLIN_CHIEF_TOKEN: 'changeme-changeme-changeme-changeme' }), /GOBLIN_CHIEF_TOKEN/)
+  assert.throws(() => loadChief({ ...env, GOBLIN_CHIEF_SESSION: 'Bolin!' }), /GOBLIN_CHIEF_SESSION/)
+  for (const bad of ['*', '0.0.0.0', '::', '100.64.0.0/10', '100.64.*', 'a b']) assert.throws(() => loadChief({ ...env, GOBLIN_CHIEF_FROM: bad }), /GOBLIN_CHIEF_FROM/)
+})
+
+test('the bridge: the local hub by default; a remote hub with the chief token and a slower backoff', () => {
+  const local = bridgeSettings({ GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_VOICE_SESSION_NAME: 'demo', GOBLIN_VOICE_PORT: '8791' })
+  assert.equal(local.url, 'ws://127.0.0.1:8791/bridge')
+  assert.equal(local.token, TOKEN)
+  assert.deepEqual(local.backoff, Backoff.LOCAL_HUB)
+  assert.equal(local.tell, null)                                                       // no chief: no tell_bolin
+  const remote = bridgeSettings({ GOBLIN_VOICE_SESSION_NAME: 'bolin', GOBLIN_VOICE_HUB_URL: 'ws://100.64.0.1:8790/bridge', GOBLIN_CHIEF_TOKEN: CHIEF_TOKEN, GOBLIN_CHIEF_SESSION: 'bolin' })
+  assert.equal(remote.url, 'ws://100.64.0.1:8790/bridge')
+  assert.equal(remote.token, CHIEF_TOKEN)
+  assert.deepEqual(remote.backoff, Backoff.REMOTE_HUB)
+  assert.ok(Backoff.REMOTE_HUB.maxMs > Backoff.LOCAL_HUB.maxMs)
+  assert.equal(remote.tell, null)                                                      // the chief does not tell himself
+  const other = bridgeSettings({ GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_VOICE_SESSION_NAME: 'demo', GOBLIN_CHIEF_SESSION: 'bolin' })
+  assert.equal(other.tell, 'bolin')
+  // a remote hub without the chief token: the session's own token
+  assert.equal(bridgeSettings({ GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_VOICE_HUB_URL: 'wss://hub.example/bridge' }).token, TOKEN)
+  assert.throws(() => bridgeSettings({ GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_VOICE_HUB_URL: 'http://100.64.0.1:8790/bridge' }), /GOBLIN_VOICE_HUB_URL/)
+  assert.throws(() => bridgeSettings({ GOBLIN_VOICE_SESSION_NAME: 'demo' }), /GOBLIN_VOICE_TOKEN/)
+  assert.throws(() => bridgeSettings({ GOBLIN_VOICE_HUB_URL: 'ws://100.64.0.1:8790/bridge', GOBLIN_CHIEF_TOKEN: 'short' }), /GOBLIN_CHIEF_TOKEN/)
+})
+
+// ---- the hub, over real sockets ----
+
+async function setup({ chief = CHIEF, names = ['demo', 'goblin'] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'chief-'))
+  const store = new MessageStore()
+  const registry = new Registry(join(dir, 'sessions.json'))
+  for (const name of names) registry.add({ name, dir })
+  const chat = { items: [], add: async (session, item) => { chat.items.push({ session, ...item }) } }
+  const hub = createHub({ store, registry, chat, chief: chief?.session ?? null })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, chief, hosts: ['127.0.0.1'], port: 0 }))
+  return { store, registry, hub, srv, chat, base: `127.0.0.1:${srv.port}` }
+}
+
+function open(url, headers, localAddress) {
+  const ws = new WebSocket(url, { headers, ...(localAddress ? { localAddress } : {}) })
+  const frames = [], waiters = []
+  ws.on('message', d => {
+    const f = JSON.parse(d); frames.push(f)
+    for (const w of [...waiters]) if (w.pred(f)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(f) }
+  })
+  ws.next = pred => { const hit = frames.find(pred); return hit ? Promise.resolve(hit) : new Promise(resolve => waiters.push({ pred, resolve })) }
+  ws.frames = frames
+  ws.opened = new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); ws.on('unexpected-response', (_, r) => reject(new Error(String(r.statusCode)))) })
+  return ws
+}
+const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); return ws }
+/** A bridge with receipts: confirms each delivery, answers nothing by itself. */
+const bridge = async (base, name, { token = TOKEN, from = null } = {}) => {
+  const ws = open(`ws://${base}/bridge`, { authorization: `Bearer ${token}`, 'x-goblin-session': name, 'x-goblin-receipts': '1' }, from)
+  ws.on('message', d => { const j = JSON.parse(d); if (j.type === 'deliver') ws.send(JSON.stringify({ type: 'delivered', id: j.id })) })
+  await ws.opened
+  return ws
+}
+const chiefBridge = base => bridge(base, 'bolin', { token: CHIEF_TOKEN, from: '127.0.0.2' })
+
+test('over the wire: the chief gets in from its address; every other remote bridge is refused', async () => {
+  const { base } = await setup()
+  const b = await chiefBridge(base)
+  assert.equal(b.readyState, 1)
+  await assert.rejects(bridge(base, 'bolin', { token: TOKEN, from: '127.0.0.2' }), /401/)          // the phones' token
+  await assert.rejects(bridge(base, 'demo', { token: CHIEF_TOKEN, from: '127.0.0.2' }), /401/)     // another name
+  await assert.rejects(bridge(base, 'bolin', { token: CHIEF_TOKEN, from: '127.0.0.3' }), /401/)    // another address
+  await assert.rejects(bridge(base, 'demo', { token: TOKEN, from: '127.0.0.2' }), /401/)           // as before
+  // the chief token opens no phone socket, here or from his address
+  await assert.rejects(open(`ws://${base}/ws`, { authorization: `Bearer ${CHIEF_TOKEN}` }, '127.0.0.2').opened, /401/)
+  await assert.rejects(open(`ws://${base}/ws`, { authorization: `Bearer ${CHIEF_TOKEN}` }).opened, /401/)
+  // and loopback bridges work as before
+  assert.equal((await bridge(base, 'demo')).readyState, 1)
+})
+
+test('over the wire: with no chief set, nothing gets in from off this machine', async () => {
+  const { base } = await setup({ chief: null })
+  await assert.rejects(bridge(base, 'bolin', { token: CHIEF_TOKEN, from: '127.0.0.2' }), /401/)
+  await assert.rejects(bridge(base, 'demo', { token: TOKEN, from: '127.0.0.2' }), /401/)
+  assert.equal((await bridge(base, 'demo')).readyState, 1)
+})
+
+test('the chief is left out of the sessions list; phones get a chief frame, and another when he comes and goes', async () => {
+  const { base } = await setup()
+  const p = await phone(base)
+  const first = await p.next(f => f.type === 'chief')
+  assert.deepEqual({ ...first, lastActivity: undefined }, { type: 'chief', name: 'bolin', connected: false, lastActivity: undefined })
+  const b = await chiefBridge(base)
+  await p.next(f => f.type === 'chief' && f.connected === true)
+  for (const f of p.frames.filter(f => f.type === 'sessions')) assert.ok(!f.list.some(s => s.name === 'bolin'), 'not in the list')
+  b.close()
+  await until(() => p.frames.filter(f => f.type === 'chief').at(-1).connected === false, 'the chief frame saying he left')
+})
+
+test('with no chief set, phones get no chief frame', async () => {
+  const { base } = await setup({ chief: null })
+  const p = await phone(base)
+  assert.ok(!p.frames.some(f => f.type === 'chief'))
+})
+
+test('the phone talks to the chief with say, addressed to his name; his reply comes back under his name', async () => {
+  const { base, chat, hub } = await setup()
+  const b = await chiefBridge(base)
+  const p = await phone(base)
+  // "go back" to him is words for him, never a voice command
+  p.send(JSON.stringify({ type: 'say', id: 'p-1', text: 'go back', session: 'bolin' }))
+  const d = await b.next(f => f.type === 'deliver')
+  assert.equal(d.text, 'go back')
+  await p.next(f => f.type === 'ack' && f.id === 'p-1')
+  assert.ok(!p.frames.some(f => f.type === 'error'))
+  b.send(JSON.stringify({ type: 'reply', call: 1, replyId: 'tu-1', args: { speak: 'All quiet.', in_reply_to: 'p-1' } }))
+  const r = await p.next(f => f.type === 'message' && f.from === 'claude')
+  assert.equal(r.session, 'bolin')
+  assert.equal(hub.lastAnswered, null, 'his answers never make him a session to jump to')
+  const last = p.frames.filter(f => f.type === 'chief').at(-1)
+  assert.ok(Number.isFinite(last.lastActivity), 'his last activity is shown')
+  // his chat list fills like any session's
+  await until(() => chat.items.some(i => i.session === 'bolin' && i.role === 'claude'), 'his reply in his chat list')
+  assert.ok(chat.items.some(i => i.session === 'bolin' && i.role === 'you' && i.text === 'go back'))
+  // the hub cannot see his turns end (no Stop hook reaches it from his machine): never "Queued for bolin"
+  p.send(JSON.stringify({ type: 'say', id: 'p-2', text: 'and the runner', session: 'bolin' }))
+  await b.next(f => f.type === 'deliver' && f.text === 'and the runner')
+  await p.next(f => f.type === 'ack' && f.id === 'p-2')
+  assert.ok(!p.frames.some(f => f.type === 'announce' && f.kind === 'queued'))
+})
+
+test('a say may name the chief (the phone\'s Bolin page)', () => {
+  assert.equal(parseClientFrame(JSON.stringify({ type: 'say', id: 'x', text: 'hi', session: 'bolin' })).session, 'bolin')
+})
+
+test('tell_bolin: a session\'s line reaches the chief from its name', async () => {
+  const { base, chat } = await setup()
+  const b = await chiefBridge(base)
+  const demo = await bridge(base, 'demo')
+  demo.send(JSON.stringify({ type: 'tell', call: 3, text: 'builders are off on purpose: engine work' }))
+  const told = await demo.next(f => f.type === 'told')
+  assert.equal(told.call, 3); assert.equal(told.queued, false); assert.equal(told.error, undefined)
+  const d = await b.next(f => f.type === 'deliver')
+  assert.equal(d.text, '[from demo] builders are off on purpose: engine work')
+  await until(() => chat.items.some(i => i.session === 'bolin' && i.text === d.text), 'the line in his chat list')
+})
+
+test('tell_bolin while the chief is away: kept and delivered when he is back', async () => {
+  const { base } = await setup()
+  const demo = await bridge(base, 'demo')
+  demo.send(JSON.stringify({ type: 'tell', call: 1, text: 'paused the runner' }))
+  const told = await demo.next(f => f.type === 'told')
+  assert.equal(told.queued, true)
+  const b = await chiefBridge(base)
+  assert.equal((await b.next(f => f.type === 'deliver')).text, '[from demo] paused the runner')
+})
+
+test('tell_bolin is refused from the chief himself, when empty, and when no chief is set', async () => {
+  const one = await setup()
+  const b = await chiefBridge(one.base)
+  b.send(JSON.stringify({ type: 'tell', call: 1, text: 'hi me' }))
+  assert.match((await b.next(f => f.type === 'told')).error, /chief/i)
+  const demo = await bridge(one.base, 'demo')
+  demo.send(JSON.stringify({ type: 'tell', call: 2, text: '   ' }))
+  assert.match((await demo.next(f => f.type === 'told')).error, /empty/)
+  const two = await setup({ chief: null })
+  const d2 = await bridge(two.base, 'demo')
+  d2.send(JSON.stringify({ type: 'tell', call: 1, text: 'anyone?' }))
+  assert.match((await d2.next(f => f.type === 'told')).error, /no chief/i)
+})

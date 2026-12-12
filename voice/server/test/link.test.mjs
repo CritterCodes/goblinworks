@@ -109,3 +109,15 @@ test('the bridge reconnects to a local hub within a few seconds, however long it
   let last = 0; for (let i = 0; i < 20; i++) last = b.next()
   assert.ok(last >= 3000 && last <= 5000, `tops out at ${last} ms`)
 })
+
+test('tell (tell_bolin): a line to the hub, answered with whether the chief has it or it is kept', async () => {
+  const hub = await fakeHub()
+  hub.wss.on('connection', ws => ws.on('message', d => { const j = JSON.parse(d); if (j.type === 'tell') ws.send(JSON.stringify({ type: 'told', call: j.call, queued: true })) }))
+  const l = link(hub.port)
+  assert.match((await l.tell('too soon')).error, /not reachable/)       // no hub yet: said, not kept
+  l.connect(); await hub.connected()
+  const r = await l.tell('paused the runner on purpose')
+  assert.equal(r.queued, true)
+  assert.deepEqual(hub.got.filter(j => j.type === 'tell').map(j => j.text), ['paused the runner on purpose'])
+  l.stop(); await hub.close()
+})
