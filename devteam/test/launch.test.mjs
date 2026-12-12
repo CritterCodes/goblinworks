@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn, endMarker } from '../src/launch.mjs'
 
 const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-launch-')))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -33,8 +33,9 @@ test('settings: the project\'s user picks the permission mode; no silent default
   assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'acceptEdits', model: null, base: 'main', identity: null, readyList: false })
   settingsIn(d, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop' })
   assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop', identity: null, readyList: false })
-  assert.deepEqual(sessionArgs('go', runnerSettings(d).settings), ['-p', 'go', '--permission-mode', 'bypassPermissions', '--model', 'opus'])
-  assert.deepEqual(sessionArgs('go', { permissionMode: 'plan', model: null }), ['-p', 'go', '--permission-mode', 'plan'])
+  // A4: always streamed
+  assert.deepEqual(sessionArgs('go', runnerSettings(d).settings), ['-p', 'go', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus'])
+  assert.deepEqual(sessionArgs('go', { permissionMode: 'plan', model: null }), ['-p', 'go', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan'])
 })
 
 test('a worktree from the local base; built again, it keeps its branch; a dirty leftover is left for a person', () => {
@@ -81,7 +82,7 @@ test('the session: detached, in its worktree, its mode and model, everything it 
   const code = await new Promise((r) => child.on('close', r))
   assert.equal(code, 3)
   const out = readFileSync(log, 'utf8')
-  assert.match(out, /args: -p build it --permission-mode acceptEdits --model sonnet/)
+  assert.match(out, /args: -p build it --output-format stream-json --verbose --permission-mode acceptEdits --model sonnet/)
   assert.match(out, new RegExp(`cwd: ${cwd}`)); assert.match(out, /req: req_0123456789ab/); assert.match(out, /oops/)
 })
 
@@ -158,4 +159,28 @@ test('A2: a settings file main has that git cannot read is a problem said, never
   assert.equal(got.settings, undefined)
   assert.doesNotMatch(got.problem, /There is no \.goblinworks\/runner\.json/)
   assert.match(got.problem, /could not be read/)
+})
+
+test('A4: an end marker with the exit code — read after the runner was down, only when it is this session\'s', async () => {
+  const bin = join(TOP, 'fake-claude-a4'); writeFileSync(bin, '#!/bin/sh\necho \'{"type":"system","subtype":"init","model":"m"}\'\nexit 7\n'); chmodSync(bin, 0o755)
+  const cwd = repo(), log = join(TOP, 'a4.log'), marker = { file: `${log}.end`, nonce: '0123456789abcdef' }
+  // started, and nobody listens for its end (the runner was down): the marker says how it ended
+  const child = startSession({ cwd, prompt: 'p', settings: { permissionMode: 'plan', model: null }, env: { PATH: process.env.PATH }, log, bin, marker })
+  await new Promise((r) => child.on('close', r))
+  assert.deepEqual(endMarker(marker), { code: 7 })
+  assert.match(readFileSync(log, 'utf8'), /"subtype":"init"/)
+  assert.equal(endMarker({ file: marker.file, nonce: 'fedcba9876543210' }), null) // another session's (a stale file): not this one's end
+  assert.equal(endMarker({ file: join(TOP, 'none.end'), nonce: marker.nonce }), null) // no marker: it has not ended, or was killed
+  mkdirSync(join(TOP, 'dir.end'))
+  assert.throws(() => endMarker({ file: join(TOP, 'dir.end'), nonce: marker.nonce }), /cannot be read/) // A2: unknown, never "none"
+  // the session itself ended by a signal: the wrapper still writes its marker, 128 + the signal
+  const sleeper = join(TOP, 'fake-claude-sleep'); writeFileSync(sleeper, '#!/bin/sh\nsleep 30\n'); chmodSync(sleeper, 0o755)
+  const m2 = { file: join(TOP, 'a4b.end'), nonce: 'aaaaaaaaaaaaaaaa' }
+  const c2 = startSession({ cwd, prompt: 'p', settings: { permissionMode: 'plan', model: null }, env: { PATH: process.env.PATH }, log: join(TOP, 'a4b.log'), bin: sleeper, marker: m2 })
+  await new Promise((r) => setTimeout(r, 300))
+  const kids = execFileSync('pgrep', ['-P', String(c2.pid)], { encoding: 'utf8' }).trim().split('\n').map(Number)
+  for (const p of kids) process.kill(p, 'SIGTERM')
+  await new Promise((r) => c2.on('close', r))
+  assert.deepEqual(endMarker(m2), { code: 143 })
+  assert.throws(() => startSession({ cwd, prompt: 'p', settings: { permissionMode: 'plan', model: null }, env: {}, log, bin, marker: { file: 'relative.end', nonce: 'x' } }), /marker/)
 })

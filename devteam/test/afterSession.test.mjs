@@ -33,6 +33,17 @@ test('usage ran out: every session paused until it resets, the request stopped f
   assert.deepEqual(d.sent[0].body.stop, { for: 'runner', why: 'usage' }); assert.deepEqual(d.sent[0].body.onlyFrom, ['working'])
 })
 
+test('A4: a streamed log (stream-json) — the usage end is read from its words, not its JSON', async () => {
+  const words = "You've hit your 5-hour limit · resets 3pm (America/Chicago)"
+  const tail = [
+    JSON.stringify({ type: 'assistant', message: { id: 'm1', model: '<synthetic>', content: [{ type: 'text', text: words }] } }),
+    JSON.stringify({ type: 'result', subtype: 'success', is_error: true, num_turns: 1, result: words, usage: { input_tokens: 0, output_tokens: 0 } }),
+  ].join('\n')
+  const d = deps({ tail })
+  assert.equal((await afterSession(JOB, 1, d)).did, 'usage')
+  assert.match(d.sent[0].body.words, /usage ran out \("You've hit your 5-hour limit/)
+})
+
 test('pushed without a pull request: opened from the saved body, the request ready', async () => {
   const d = deps({ sha: 'abc1234', pulls: 0, body: `Adds a dark mode.\n\nRequest: ${JOB.id}\n` })
   const r = await afterSession(JOB, 0, d)

@@ -36,6 +36,8 @@ function world(o = {}) {
     },
     // S1e review 2: the hub checks a ready row on its own fetched main before the session starts
     rowCheck: async (p, n) => { calls.push(['rowCheck', p, n]); const a = (o.rowChecks ?? {})[n]; if (a instanceof Error) throw a; return a ?? { status: 200, go: true, file: o.ready?.file ?? 'docs/READY.md' } },
+    // A4: each session noted on its request (model, tokens, exit code)
+    noteSession: async (p, id, body) => { calls.push(['note', p, id, body]); if (o.noteFails?.()) throw new Error('hub down'); return { status: 200 } },
   }
   const procOf = (pid) => (o.procs ?? {})[pid] ?? (pid >= 1000 && pid < 1100 && !(o.dead ?? []).includes(pid) ? `t${pid}` : null)
   const sys = {
@@ -51,7 +53,10 @@ function world(o = {}) {
     logAt: () => (o.logAt === undefined ? 0 : o.logAt),
     stop: (pid, start) => calls.push(['stop', pid, start]),
     readyList: async () => o.ready ?? { problem: 'none' },
-    sessionDeps: (p, job) => ({ tail: async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async (x) => { calls.push(['openPull', x.base]); return { number: 9 } }, ...(o.deps?.(job) ?? {}) }),
+    // A4: what the session's streamed log says (stream.mjs readStream), and its end marker
+    readStream: (log) => { calls.push(['readStream', log]); return typeof o.stream === 'function' ? o.stream(log) : o.stream ?? { model: null, models: [], output: false, tokens: null, result: null, words: '' } },
+    endMarker: (m) => { calls.push(['marker', m?.file]); return o.marker ? o.marker(m) : null },
+    sessionDeps: (p, job, log) => (calls.push(['deps', job.n, log]), { tail:async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async (x) => { calls.push(['openPull', x.base]); return { number: 9 } }, ...(o.deps?.(job) ?? {}) }),
   }
   const stateDir = o.stateDir ?? mkdtempSync(join(TOP, `s${k++}-`))
   if (o.mem) writeFileSync(join(stateDir, 'runner-state.json'), JSON.stringify(o.mem))
@@ -475,4 +480,75 @@ test('A3: three starts in fifteen minutes are said once — a runner starting ov
   assert.equal(at(10), null) // said once
   assert.equal(at(60), null); assert.equal(at(61), null) // calm again
   assert.match(at(62), /started 3 times in 15 minutes/)
+})
+
+const STREAM = { model: 'claude-opus-5-5', models: ['claude-opus-5-5'], output: true, tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 }, result: { ok: true, text: 'done', turns: 3, costUsd: 0.5 }, words: 'done' }
+
+test('A4: each session is noted on its request — the model named at its start; at its end the model that ran, its tokens, its exit code', async () => {
+  const w = world({ settings: { settings: { ...SETTINGS.settings, model: 'opus' } }, stream: STREAM })
+  await w.runner.pass()
+  const c = w.children[0].args
+  assert.match(c.marker.file, /request-1-.*\.log\.end$/); assert.match(c.marker.nonce, /^[0-9a-f]{16}$/)
+  assert.equal(c.marker.file, `${c.log}.end`)
+  const rec = JSON.parse(readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')).sessions[req(1).id]
+  assert.deepEqual(rec.marker, c.marker) // kept: a restarted runner reads the same marker
+  const notes = () => w.calls.filter((x) => x[0] === 'note')
+  assert.equal(notes().length, 1)
+  assert.deepEqual(notes()[0].slice(1, 3), ['demo', req(1).id])
+  const start = notes()[0][3]
+  assert.equal(start.key, c.marker.nonce); assert.equal(start.model, 'opus'); assert.equal(start.startedAt, NOW.replace('Z', '.000Z'))
+  assert.match(w.logs.join('\n'), /request 1 in demo: build session started .* on opus/)
+  w.children[0].emit('close', 0)
+  await tick()
+  const end = notes()[1][3]
+  assert.deepEqual(end, { key: c.marker.nonce, model: 'claude-opus-5-5', endedAt: NOW.replace('Z', '.000Z'), exitCode: 0, tokens: STREAM.tokens, costUsd: 0.5, turns: 3 })
+  assert.ok(w.calls.some((x) => x[0] === 'readStream' && x[1] === c.log))
+  assert.match(w.logs.join('\n'), /request 1 in demo: session ended \(exit code 0, claude-opus-5-5, 10 in \/ 20 out tokens\)/)
+})
+
+test('A4: no model named by the project: Claude Code\'s own, named from its stream once it starts', async () => {
+  const w = world({ stream: STREAM })
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'note')[0][3].model, null)
+  assert.match(w.logs.join('\n'), /on Claude Code's default model/)
+  w.children[0].emit('close', 0); await tick()
+  assert.equal(w.calls.filter((x) => x[0] === 'note')[1][3].model, 'claude-opus-5-5')
+})
+
+test('A4: a note the hub did not take is tried again; the end is told only after it', async () => {
+  let down = true
+  const w = world({ stream: STREAM, noteFails: () => down })
+  await w.runner.pass() // the note at the start failing does not stop the session
+  assert.equal(w.children.length, 1)
+  w.children[0].emit('close', 0); await tick()
+  assert.equal(w.reports().length, 0) // not told yet: the note first
+  down = false
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'note').at(-1)[3].exitCode, 0)
+  assert.equal(w.reports().length, 1)
+})
+
+test('A4: a session that ended while the runner was down reports its real exit code, from its end marker', async () => {
+  const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } })]
+  const marker = { file: '/state/logs/demo/request-1-x.log.end', nonce: '0123456789abcdef' }
+  const mem = { sessions: { [req(1).id]: rec(1, 1011, '2026-12-10T17:00:00Z', { log: '/state/logs/demo/request-1-x.log', marker }) } }
+  const w = world({ list, mem, dead: [1011], trees: [{ project: 'demo', n: 1 }], marker: (m) => (m.nonce === marker.nonce ? { code: 0 } : null), stream: STREAM })
+  assert.deepEqual(await w.runner.adopt(), { adopted: [], stopped: [], ended: [1] })
+  const r = w.reports()[0][3]
+  assert.match(r.words, /ended \(exit code 0\) while the runner was not running/)
+  assert.ok(w.calls.some((x) => x[0] === 'deps' && x[2] === '/state/logs/demo/request-1-x.log')) // its own log read: a usage end is seen
+  assert.equal(w.calls.filter((x) => x[0] === 'note').at(-1)[3].exitCode, 0)
+  // no marker (killed with the runner's own stop, or the machine went down): said as not known
+  const k = world({ list, mem, dead: [1011], trees: [{ project: 'demo', n: 1 }] })
+  await k.runner.adopt()
+  assert.match(k.reports()[0][3].words, /gone when the runner restarted/)
+})
+
+test('A4: an adopted session that ends later reports its exit code from its marker', async () => {
+  const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } })]
+  const marker = { file: '/x.end', nonce: 'aaaaaaaaaaaaaaaa' }
+  const w = world({ list, mem: { sessions: { [req(1).id]: rec(1, 1011, '2026-12-10T17:00:00Z', { log: '/x', marker }) } }, watchEveryMs: 5, marker: () => ({ code: 3 }) })
+  await w.runner.adopt()
+  w.o.dead = [1011]; await tick(); await tick()
+  assert.match(w.reports()[0][3].words, /exit code 3/)
 })

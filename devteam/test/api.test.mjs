@@ -21,7 +21,7 @@ const OWNER = 'o'.repeat(20) + 'wner-token-for-tests-0123456789'
 const REPORT = fileURLToPath(new URL('../bin/report.mjs', import.meta.url))
 
 for (const [kind, openKind] of storageKinds(DIR)) {
-async function hub({ projects = ['demo', 'other'], storeFor = null, now, mains = {} } = {}) {
+async function hub({ projects = ['demo', 'other'], storeFor = null, now, mains = {}, notice } = {}) {
   const dir = mkdtempSync(join(DIR, 'h-'))
   const storage = await openKind()
   const state = { down: false } // the token book's storage, cut off on demand
@@ -36,7 +36,7 @@ async function hub({ projects = ['demo', 'other'], storeFor = null, now, mains =
   // a project's main as the board reads it (readBoard's view): `mains[p]` — { readyText, questions }, changeable mid-test;
   // staleText, when set, is what a plain read (no fresh fetch asked for) still sees
   const boardFor = (p) => (mains[p] ? { read: async (o) => { if (mains[p].sawRead) mains[p].sawRead.push(o ?? null); const at = { questions: mains[p].questions ?? [], readyText: (!o?.waitFetchMs && mains[p].staleText) || (mains[p].readyText ?? null) }; const gate = mains[p].gate; if (mains[p].once) delete mains[p].gate; if (gate) await gate; if (mains[p].fails) throw new RequestError('broken', mains[p].fails); return { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', settings: { ready: 'docs/READY.md' }, questions: at.questions, closed: [], recorded: new Set(), problems: [], readyText: at.readyText, readyProblem: mains[p].readyProblem ?? null } }, answers: null } : null)
-  const handle = createRequestsApi({ book, storeFor: open, boardFor, listProjects: () => projects.map((name) => ({ name, dir: name === 'demo' ? '/somewhere/demo' : null })), owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}) })
+  const handle = createRequestsApi({ book, storeFor: open, boardFor, listProjects: () => projects.map((name) => ({ name, dir: name === 'demo' ? '/somewhere/demo' : null })), owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}), ...(notice ? { notice } : {}) })
   const server = createServer(async (req, res) => { if (!(await handle(req, res, new URL(req.url, 'http://x')))) { res.writeHead(418); res.end() } })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${server.address().port}`
@@ -700,6 +700,34 @@ test(`${kind}: S1e final check: a row check that finds the edit answers the requ
   mains.demo.readyText = READY_MD('**The runner, edited**')
   const rc = await h.call('POST', '/projects/demo/requests/1/row-check', a)
   assert.equal(rc.body.go, true); assert.equal(rc.body.noted, true); assert.equal(typeof rc.body.request.editedOnMain, 'string')
+})
+
+test(`${kind}: A4: the runner holding a request notes each of its sessions on it — the model, the tokens, the exit code`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const runner = (await h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' })).token
+  const other = (await h.book.issue({ name: 'r2', role: 'runner', machine: 'laptop' })).token
+  const sam = (await h.book.issue({ name: 'Sam', role: 'filer' })).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'first' })
+  const claim = await h.call('POST', '/projects/demo/requests/1/claim', runner)
+  const start = { key: '0123456789abcdef', model: 'opus', modelFrom: 'runner.json model', kind: 'build', startedAt: '2026-12-12T10:00:00.000Z' }
+  const a = await h.call('POST', '/projects/demo/requests/1/session', runner, start)
+  assert.equal(a.status, 200); assert.deepEqual(a.body.request.sessions, [start])
+  assert.equal(a.body.request.state, 'working') // a note, never a move
+  const end = { key: '0123456789abcdef', model: 'claude-opus-5-5', endedAt: '2026-12-12T11:00:00.000Z', exitCode: 0, tokens: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 }, costUsd: 1.25, turns: 7 }
+  const b = await h.call('POST', '/projects/demo/requests/1/session', runner, end)
+  assert.deepEqual(b.body.request.sessions, [{ ...start, ...end }]) // the same session: merged
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/session', runner, { ...start, key: 'fedcba9876543210' })).body.request.sessions.length, 2)
+  // only the runner that holds it; never a filer or the session itself
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/session', other, start)).status, 403)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/session', sam, start)).status, 403)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/session', claim.body.sessionToken, start)).status, 403)
+  // what is noted is checked
+  for (const bad of [{}, { ...start, key: 'x' }, { ...start, model: 'a b' }, { ...end, tokens: { input: -1, output: 0, cacheRead: 0, cacheWrite: 0 } }, { ...end, tokens: { input: 1 } }, { ...end, exitCode: 1.5 }, { ...end, costUsd: 'lots' }, { ...start, startedAt: 'yesterday' }, { ...start, extra: 1 }])
+    assert.equal((await h.call('POST', '/projects/demo/requests/1/session', runner, bad)).status, 400, JSON.stringify(bad))
+  // kept to the last twenty
+  for (let i = 0; i < 25; i++) await h.call('POST', '/projects/demo/requests/1/session', runner, { key: `${String(i).padStart(2, '0')}23456789abcdef`, model: null, startedAt: '2026-12-12T12:00:00.000Z' })
+  const s = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request.sessions
+  assert.equal(s.length, 20); assert.equal(s.at(-1).key, '2423456789abcdef')
 })
 }
 
