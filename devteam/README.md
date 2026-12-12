@@ -156,6 +156,18 @@ A session it starts is recorded in its state file (pid and the process's start t
 that still run and are under eight hours old, stops older ones, and takes up requests whose session is gone. It never
 adopts another process that happens to work in the worktree.
 
+**One runner per machine, and a gentle stop.** A runner first takes the machine's runner turn (the harness's heavy-turn
+code, a turn named `runner` in `~/.local/state/goblinworks/turns`, or `GOBLIN_HEAVY_TURN_DIR`) and beats it every
+minute. A second runner on the machine waits, saying so once, for as long as it takes. A holder that has gone away is
+taken over at once; one still running but silent for 50 minutes (hung so hard its own 45-minute stall exit never came)
+is sent SIGTERM, then SIGKILL 15 seconds later, and taken over. Stopped once (SIGTERM, as `systemctl --user stop` sends,
+or Ctrl-C), the runner drains: it claims nothing more, finishes the pass under way (a request it has just claimed is
+started, never left working with nobody), tells the hub what it still owes, and exits with its sessions still running;
+the next runner adopts them. Stopped twice, it hands back: each of its sessions is stopped and its request handed back
+saying so. A third stop exits at once. A stop sent to a hung session that is still running five minutes later is sent
+again, and said. A runner that has started three times in 15 minutes is said to be starting over and over (once, not at
+every start).
+
 **A read that failed is "unknown", never "nothing there".** When git, `gh`, /proc, the state file, the project's hooks
 file, a session's log or `du` cannot be read, the decision that needed it is not taken, the failure is logged with what
 the command wrote to stderr, and it is tried again later: a failed `git ls-remote` is not "not pushed", a failed

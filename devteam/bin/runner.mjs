@@ -7,8 +7,11 @@
 //   GOBLIN_RUNNER_MACHINE   this machine's name, as in its token (default: the host name)
 //   GOBLIN_RUNNER_STATE     its folder (DECISIONS 43; default ~/.local/state/goblinworks-runner)
 //   GOBLIN_RUNNER_MAX       sessions at once (default 1)
+// One runner per machine (A3, src/runnerLock.mjs): it takes the machine's runner turn first; a second runner waits.
 // A pass every minute. A loop that has not come round in 45 minutes has hung: the runner exits and systemd starts it
-// again. SIGTERM stops it gently: nothing new starts, and the running sessions are left — the next runner adopts them.
+// again. Stopped once (SIGTERM or SIGINT), it drains: nothing more is claimed, the pass under way finishes, and it exits
+// with its sessions running — the next runner adopts them. Stopped twice, it hands back: its sessions are stopped and
+// their requests told, then it exits. A third stop exits at once.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, statSync, statfsSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
@@ -21,6 +24,7 @@ import { bootMsOf, liveSessions, logAt, bytesOf, sessionDeps } from '../src/mach
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
 import { stopTree, startOf } from '../src/procTree.mjs'
+import { takeRunnerTurn } from '../src/runnerLock.mjs'
 
 const say = (m) => process.stderr.write(`[goblinworks runner] ${m}\n`)
 const quit = (m) => { say(m); process.exit(2) }
@@ -106,20 +110,30 @@ const sys = {
   readyList: async (dir) => readReady(dir, { fetchEvery: FETCH_EVERY, log: say }), // the fetch shared with fetchSoon's
   startSession: (o) => { mkdirSync(dirname(o.log), { recursive: true }); mkdirSync(join(stateDir, 'bodies'), { recursive: true }); return startSession(o) },
   // the session and every process under it, each process group, each only while still the same process (src/procTree.mjs)
-  stop: (pid, start) => { stopTree(pid, start).then((r) => { if (!r.stopped) say(`process ${pid} was already gone (or is another process now): nothing stopped`) }, (e) => say(`stopping ${pid}: ${e.message}`)) },
+  stop: (pid, start) => stopTree(pid, start).then((r) => { if (!r.stopped) say(`process ${pid} was already gone (or is another process now): nothing stopped`) }, (e) => say(`stopping ${pid}: ${e.message}`)),
   sessionDeps: (project, job, log) => sessionDeps({ repo: projects.find((p) => p.name === project).dir, project, job, log, stateDir }),
 }
 
 // ── the loop ──
-const runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, log: say })
-let loopAt = Date.now(), stopping = false
+let runner = null, stops = 0, loopAt = Date.now()
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
+  stops++
+  if (!runner || stops >= 3) { say(stops >= 3 ? 'stopped a third time: exiting now' : 'stopped before it began: exiting'); process.exit(0) }
+  if (stops === 1) { say('stopping gently: nothing more is claimed; the pass under way finishes, and running sessions are left for the next runner (stop again to hand them back)'); runner.drain(); return }
+  say('stopped again: stopping its sessions and handing their requests back')
+  runner.handBack().then((ns) => { say(`handed back ${ns.join(', ') || 'nothing'}`); process.exit(0) }, (e) => { say(`handing back: ${e.message}`); process.exit(1) })
+})
+
+const giveTurn = await takeRunnerTurn({ say })
+runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, log: say })
 setInterval(() => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); process.exit(70) } }, 60_000)
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { say('stopping: nothing new starts; running sessions are left for the next runner'); stopping = true; process.exit(0) })
 
 say(`ready on ${machine}: ${projects.map((p) => p.name).join(', ')}; state in ${stateDir}`)
-try { const a = await runner.adopt(); if (a.adopted.length + a.stopped.length + a.ended.length) say(`at start: adopted ${a.adopted.join(', ') || 'none'}, stopped ${a.stopped.join(', ') || 'none'}, handed back ${a.ended.join(', ') || 'none'}`) } catch (e) { say(`at start: ${e.message}`) }
-while (!stopping) {
-  try { const r = await runner.pass(); if (r.did === 'started') say(`started request ${r.n} in ${r.project}`) } catch (e) { say(`a pass failed: ${e.message}`) }
-  loopAt = Date.now()
-  await new Promise((r) => setTimeout(r, 60_000))
+runner.noteStart()
+try { const a = await runner.adopt(); if (a.adopted.length + a.stopped.length + a.ended.length) say(`at start: adopted ${a.adopted.join(', ') || 'none'}, stopped ${a.stopped.join(', ') || 'none'}, handed back ${a.ended.join(', ') || 'none'}`) } catch (e) { say(`at start: ${e.message} — tried again by each pass; nothing new starts until then`) }
+await runner.run({ everyMs: 60_000, onPass: () => { loopAt = Date.now() } })
+if (stops < 2) { // drained: its sessions run on, recorded for the next runner
+  say(`stopped: ${runner.live.size ? `${runner.live.size} session(s) left running for the next runner to adopt` : 'no session running'}`)
+  giveTurn()
+  process.exit(0)
 }

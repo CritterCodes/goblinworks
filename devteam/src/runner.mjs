@@ -27,6 +27,9 @@ import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOv
 import { afterSession } from './afterSession.mjs'
 
 const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
+const STOP_AGAIN_MS = 5 * 60_000 // a hung session still running this long after its stop is stopped again (A3)
+const STARTS_WINDOW_MS = 15 * 60_000, STARTS_SAID = 3 // a runner started this often in the window is starting over and over (A3)
+const HANDED_BACK = 'the runner was stopped twice, so its sessions are handed back'
 /** A hub answer that told it: 200, or 409 (it had moved on — the answer wanted), or 404 (it is gone). Else a throw: kept and tried again. */
 const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !== 404) throw new Error(`the hub answered ${r?.status}${r?.error ? ` (${r.error})` : ''}`); return r }
 
@@ -51,6 +54,11 @@ export function createRunner(o) {
   const taken = new Set() // ready-row keys the hub already has (409): not asked again while this runner lives
   const said = new Set()  // problems said once
   let lastDiskWords = 0
+  // A3, a gentle stop: stopped once, the runner drains — nothing more is claimed, the pass under way finishes (a claim it
+  // holds is started, never left), and it exits with its sessions running, recorded for the next runner to adopt;
+  // stopped twice, it hands back — its sessions stopped and their requests told, then it exits.
+  let draining = false, wake = null
+  const handed = new Set() // sessions handed back: their own end, later, is not told again
 
   // A2: a state file that cannot be read is unknown, never empty (read as empty, the pause and the sessions it records
   // were forgotten, and a second session started beside a live one). Nothing new starts and nothing is adopted or handed
@@ -61,7 +69,8 @@ export function createRunner(o) {
     if (r.state === 'broken') stateUnknown = r.why
     const v = r.state === 'ok' && r.value && typeof r.value === 'object' ? r.value : {}
     const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {})
-    return { pausedUntil: Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0, sessions: obj(v.sessions), finishing: obj(v.finishing) }
+    const starts = Array.isArray(v.starts) ? v.starts.filter(Number.isFinite) : []
+    return { pausedUntil: Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0, sessions: obj(v.sessions), finishing: obj(v.finishing), starts, startsSaid: Number.isFinite(v.startsSaid) ? v.startsSaid : 0 }
   })()
   const save = () => { if (stateUnknown) return; try { writeState(memFile, mem) } catch (e) { log(`could not keep the runner's state: ${e.message}`) } }
   const sayUnknown = () => sayOnce('state', `${stateUnknown} — nothing new starts until then (the sessions it records and the usage pause are not known)`)
@@ -94,7 +103,9 @@ export function createRunner(o) {
   }
 
   async function finish(project, job, code, logFile, extra = {}) {
+    if (handed.has(job.id) && !extra.handBack) return // told already, when it was handed back
     const s = live.get(job.id)
+    clearInterval(s?.timer)
     live.delete(job.id); delete mem.sessions[job.id]
     mem.finishing[job.id] = { project, job, code, log: logFile, stopped: extra.stopped ?? s?.stopping ?? null, words: extra.words ?? null }
     save()
@@ -103,13 +114,13 @@ export function createRunner(o) {
 
   /** Watches a session this runner did not start (adopted): gone when its pid is no longer the process recorded — read, never guessed (A2). */
   function watch(project, job, rec) {
-    live.set(job.id, { ...rec, project, n: job.n, job })
     const t = setInterval(() => {
       let start
       try { start = sys.procStart(rec.pid) } catch (e) { sayOnce(`watch:${job.id}`, `request ${job.n} in ${project}: whether its session still runs is not known (${e.message}); looked at again`); return }
       if (start !== rec.start) { clearInterval(t); finish(project, job, null, rec.log) }
     }, o.watchEveryMs ?? 30_000)
     t.unref?.()
+    live.set(job.id, { ...rec, project, n: job.n, job, timer: t })
   }
 
   /** Starts request `r`'s session. Anything failing after the claim hands the request back — never left working. */
@@ -164,14 +175,22 @@ export function createRunner(o) {
     }
   }
 
-  /** Ends the sessions that hung: past eight hours, or silent two (runnerRules.mjs `sessionOverdue`). */
+  /** Ends the sessions that hung: past eight hours, or silent two (runnerRules.mjs `sessionOverdue`); a stop that did not take is sent again (A3). */
   function endHung(lists, t) {
     for (const [id, s] of live) {
-      if (s.stopping || !s.pid) continue
+      if (!s.pid) continue
+      if (s.stopping) {
+        if (!(t - (s.stopAt ?? 0) >= STOP_AGAIN_MS)) continue
+        let still; try { still = sys.procStart(s.pid) === s.start } catch { still = false } // not known: looked at next pass
+        if (!still) continue
+        log(`request ${s.n} in ${s.project}: its session is still running ${Math.round((t - s.stopAt) / 60_000)} minutes after the runner stopped it — stopped again`)
+        s.stopAt = t; sys.stop(s.pid, s.start)
+        continue
+      }
       const req = (lists.get(s.project) ?? []).find((x) => x.id === id)
       const why = sessionOverdue({ startedAt: s.at, lastWordAt: Date.parse(req?.updatedAt), logAt: sys.logAt(s.log) }, t)
       if (!why) continue
-      s.stopping = why
+      s.stopping = why; s.stopAt = t
       log(`request ${s.n} in ${s.project}: ${why} — the runner stops its session`)
       sys.stop(s.pid, s.start)
     }
@@ -223,6 +242,7 @@ export function createRunner(o) {
         if (!questionClosed && !edited && !rewait && !unedited) continue
         if (unedited) { askedBack.set(backKey, now().getTime()); if (askedBack.size > 1000) askedBack.delete(askedBack.keys().next().value) }
       } else if (taken.has(row.key)) continue
+      if (draining) return { did: 'draining' }
       const f = await hub.fileRow(p.name, row.id)
       if (held && f.status === 200 && f.did === 'unedited') askedBack.set(`${p.name}:${row.id}`, Infinity)
       if (f.status === 409) { if (!held) taken.add(row.key); continue } // filed already, by this runner or another
@@ -230,6 +250,7 @@ export function createRunner(o) {
       if (f.status !== 201) { log(`${p.name}: naming ready-list row ${row.id} answered ${f.status}${f.error ? ` (${f.error})` : ''}`); return null }
       log(`${p.name}: ready-list row ${row.id} filed as request ${f.request.n}${f.replaced ? ` (replacing ${f.replaced}, its words edited)` : ''}`)
       if (f.request.state !== 'filed') { log(`${p.name}: ready-list row ${row.id} (request ${f.request.n}) waits on ${(f.request.waitsOn ?? []).join(', ') || 'an open question'} (the hub's)`); continue }
+      if (draining) return { did: 'draining' } // filed, not claimed: any runner claims it later
       const c = await hub.claim(p.name, f.request.n)
       if (c.status === 409) continue // another runner took it
       if (c.status !== 200) { log(`${p.name}: claiming request ${f.request.n} answered ${c.status}`); return null }
@@ -255,6 +276,7 @@ export function createRunner(o) {
     }
     endHung(lists, t)
     await takeUpOrphans(lists)
+    if (draining) return { did: 'draining' }
     if (live.size >= max) return { did: 'busy' }
     if (usagePaused) return { did: 'usage', until: new Date(mem.pausedUntil) }
     const free = sys.freeBytes(root)
@@ -274,6 +296,7 @@ export function createRunner(o) {
       let queue
       try { queue = await hub.queue(p.name) } catch (e) { log(`${p.name}: the hub did not answer: ${e.message}`); continue }
       for (const r of queue.filter((x) => x.state === 'filed')) {
+        if (draining) return { did: 'draining' }
         const c = await hub.claim(p.name, r.n)
         if (c.status === 409) continue // another runner took it
         if (c.status !== 200) { log(`${p.name}: claiming request ${r.n} answered ${c.status}`); break }
@@ -281,6 +304,7 @@ export function createRunner(o) {
       }
     }
     for (const p of projects) {
+      if (draining) return { did: 'draining' }
       if (!sys.runnerSettings(p.dir).settings?.readyList || !lists.has(p.name)) continue
       try { const r = await fromReady(p, lists.get(p.name)); if (r) return r } catch (e) { log(`${p.name}: the ready list: ${e.message}`) }
     }
@@ -305,7 +329,7 @@ export function createRunner(o) {
     const done = { adopted: [], stopped: [], ended: [] }
     for (const p of projects) {
       let list
-      try { list = await hub.list(p.name) } catch (e) { log(`${p.name}: the hub did not answer at start: ${e.message}`); complete = false; continue }
+      try { list = await hub.list(p.name) } catch (e) { sayOnce(`adopt:${p.name}:${e.message}`, `${p.name}: the hub did not answer at start: ${e.message} — asked again each pass; nothing new starts until it answers`); complete = false; continue }
       const working = list.filter((r) => r.state === 'working').map((r) => ({ ...r, host: r.claim?.machine ?? pickedUpOn(r.updates) }))
       const here = found.filter((s) => s.project === p.name)
       const plan = sessionsOnRestart(working, here, trees.filter((x) => x.project === p.name).map((x) => x.n), new Set([...live.keys(), ...Object.keys(mem.finishing)]), machine)
@@ -329,5 +353,52 @@ export function createRunner(o) {
     return done
   }
 
-  return { pass, adopt, live, mem }
+  /** Stop once (A3): nothing more is claimed; the loop ends after the pass under way. */
+  function drain() { draining = true; wake?.() }
+
+  /**
+   * Stop twice (A3): every session of this runner stopped (its tree, each process only while still the same one) and
+   * its request handed back, saying so. Returns the request numbers.
+   */
+  async function handBack() {
+    drain()
+    const out = []
+    for (const [id, s] of [...live]) {
+      handed.add(id)
+      s.stopping = HANDED_BACK
+      try { await sys.stop(s.pid, s.start) } catch (e) { log(`request ${s.n} in ${s.project}: stopping its session: ${e.message}`) }
+      await finish(s.project, s.job, null, s.log, { stopped: HANDED_BACK, handBack: true })
+      out.push(s.n)
+    }
+    return out
+  }
+
+  /** The loop: a pass every `everyMs` until drained (then once more for what the hub is still owed). `onPass` after each. */
+  async function run({ everyMs = 60_000, onPass = () => {} } = {}) {
+    while (!draining) {
+      try { const r = await pass(); if (r.did === 'started') log(`started request ${r.n} in ${r.project}`) } catch (e) { log(`a pass failed: ${e.message}`) }
+      onPass()
+      if (draining) break
+      await new Promise((r) => { const t = setTimeout(r, everyMs); wake = () => { clearTimeout(t); r() } })
+      wake = null
+    }
+    for (const id of Object.keys(mem.finishing)) await settle(id)
+  }
+
+  /**
+   * Notes this runner's start (A3): a runner started STARTS_SAID times in STARTS_WINDOW_MS is starting over and over (a
+   * crash at start, a stop that keeps coming) — said once, not at every start, until it is calm again. Returns the words or null.
+   */
+  function noteStart() {
+    const t = now().getTime()
+    mem.starts = [...mem.starts.filter((x) => t - x < STARTS_WINDOW_MS), t]
+    let words = null
+    if (mem.starts.length >= STARTS_SAID) {
+      if (!(t - mem.startsSaid < STARTS_WINDOW_MS)) { words = `the runner has started ${mem.starts.length} times in ${STARTS_WINDOW_MS / 60_000} minutes: it is starting over and over (look at its log for why it stopped)`; mem.startsSaid = t; log(words) }
+    }
+    save()
+    return words
+  }
+
+  return { pass, adopt, run, drain, handBack, noteStart, live, mem }
 }

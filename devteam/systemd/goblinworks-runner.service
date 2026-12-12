@@ -20,6 +20,8 @@ Restart=always
 RestartSec=30
 # Stopping or restarting the runner must not stop its build sessions: the next runner adopts them.
 KillMode=process
+# A stop drains: the pass under way finishes (a claimed request is started, never left) before the runner exits.
+TimeoutStopSec=300
 
 [Install]
 WantedBy=default.target
