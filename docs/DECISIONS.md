@@ -489,3 +489,13 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     whether the hub becomes that project's job board (requests, claims, notes) or the runner reads its existing board
     through an adapter, Claude recommending the hub (any new project gets the same board; an adapter fits only one), the
     owner: *"hub"*.
+73. **[another project] keeps building; it moves to the Goblinworks runner after its launch; core first** (2026-12-12,
+    by voice). The owner: *"we are trying to launch [another project] Jan 1st"*, *"I dont have 2 weeks for this
+    migration, we need to get it done ASAP"*. Claude advised against swapping that project's dev ops in the weeks before
+    its launch: its builds resume now (on the laptop, as before), the Goblinworks runner is built alongside, and the
+    switch-over comes after launch with the parity list (71) and a way back. On memory the owner said *"we only have so
+    much ram … bushcat is mostly idle i think, and I might have another laptop laying around"*, *"close bushcat chrome
+    and claude and remeasure … tell [another project] to resume building"*, and on the estimate: *"im pretty sure we set
+    up [another project] runner in like a single day"*. So: core first (the runner taking jobs and building Goblinworks
+    itself in a day or two), the rest grown by the runner; Goblinworks builds on BenchGoblin and BushCat, one at a time,
+    and a spare laptop joins if found.
