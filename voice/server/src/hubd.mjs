@@ -22,6 +22,7 @@ import { chatAdapterFromEnv } from './chat-mongo.mjs'
 import { liveSession, linkChecker } from './rclink.mjs'
 import { UsageMonitor, usageCommand } from './usage.mjs'
 import { CrashStore } from './crashes.mjs'
+import { startWatch } from './watch.mjs'
 import { homedir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -249,12 +250,17 @@ async function requestsApi() {
   })
 }
 
+// The project watcher (Bolin v0, src/watch.mjs, DECISIONS 62): optional, on when its config file exists; its alerts are
+// the hub's own notices, as /notify.
+const watch = startWatch({ env: process.env, stateDir: config.stateDir, notify: n => hub.notice(n), log })
+
 await startHttp({
   hub, store, token: config.token, hosts: config.hosts, port: config.port, appDir: config.appDir, uploadsDir, log,
   // the dev team's piece failing to start leaves the voice hub running without it, said in the log
   requestsApi: await requestsApi().catch(e => { log(`request API off: ${e.message}`); return null }),
-  sessions: () => ({ active: registry.active, sessions: registry.sessions }), usage, crashes,
+  sessions: () => ({ active: registry.active, sessions: registry.sessions }), usage, crashes, watch,
 })
+watch?.start()
 usage.start()
 if (usage.enabled) log(`usage: from ${usage.cmd.join(' ')}`)
 // Keep every session running: start them now, and every minute start any that stopped ("start" is a no-op for a
@@ -317,6 +323,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => {
   if (stopping) process.exit(0)
   stopping = true
   usage.stop()
+  watch?.stop()
   try { store.flush() } catch (e) { log(`messages: ${e.message}`) }
   try { if (!await chat.close({ capMs: 3000 })) log('stopping: some chat writes were not finished in 3 s') }
   catch (e) { log(`stopping: ${e.message}`) }

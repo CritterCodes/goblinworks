@@ -413,4 +413,6 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     session and starts IDEAS 12's first step despite the pause (DECISIONS 61), as the owner asked: a watcher in the hub
     with no model, rules over local files and commands, alerts to his phone (voice and notification) when a rule fires,
     each alert once until it clears. Rules for a project live in a git-ignored local config, never in the repo. Claude's
-    design, not decided beyond "start simple".
+    design, not decided beyond "start simple". Built 2026-12-11 (what the code does: `voice/server/src/watch.mjs`, its
+    README section "Watching a project"): five check kinds, a reminder after 2 h while firing, "resolved" shown not
+    spoken, `GET /watch`; the app's Dashboard is left alone for now.

@@ -606,8 +606,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     return m
   }
 
-  /** From a script, or a session's Stop hook (from: "claude", session: its name). */
-  function notice({ speak, text, from, session, src }) {
+  /**
+   * From a script, or a session's Stop hook (from: "claude", session: its name). `silent`: shown, never spoken (marked
+   * said; the watcher's "resolved" notices, src/watch.mjs).
+   */
+  function notice({ speak, text, from, session, src, silent = false }) {
     const s = String(speak || '').trim()
     const t = String(text || '').trim()
     if (!s && !t) throw new Error('notice needs speak or text')
@@ -624,7 +627,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // Spoken now: the final row, landing after this, must not be spoken again as Claude's writing.
     if (from === 'claude' && name) spokenBy.get(name)?.addSaid(t || s)
     const m = store.append({ ...normalizeReply({ speak: s, text: t }), from: from === 'claude' ? 'claude' : 'notice', session: name,
-      ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}), ...(hush ? { said: true } : {}) })
+      ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}), ...(hush || silent === true ? { said: true } : {}) })
     if (m.from === 'claude') recordAnswer(name, m, { endsTurn: true })
     else toPhones(asWire(m))
     // The Stop hook's answer under its row's id (matched by words if the row turns out another); a script's, a note.

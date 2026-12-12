@@ -268,6 +268,48 @@ folder (one JSON file each, the newest 50), and answers `{type:"crashSaved", id}
 copy (a write that fails is not answered: the phone sends it again next time). `GET /crashes` (with the token) lists
 them, newest first. No third-party SDK. Restart needed: the hub.
 
+## Watching a project (optional, 2026-12-11)
+
+Bolin v0 (DECISIONS 62; Claude's design, `src/watch.mjs`): a watcher in the hub with **no AI model**. It checks rules
+over local files and commands and tells you when one fires. It is off unless its config file exists:
+`GOBLIN_WATCH_CONFIG`, default `~/.config/goblinworks/watch.json` (`$XDG_CONFIG_HOME/goblinworks/watch.json`). Keep
+it outside any repo: rules name a project's own paths. With no file, the hub logs one line and does nothing more.
+
+The file is a JSON list of rules (or `{ "rules": [...] }`); a rule with a mistake is skipped and named in the log and
+at `GET /watch`, the others still run. The file is read again when it changes. Each rule:
+
+```json
+{ "id": "swap", "title": "Swap is high", "every": 60,
+  "check": { "kind": "memory" }, "fire": { "swapPercent": 80 }, "clear": { "swapPercent": 60 },
+  "message": "Swap is high: {output}", "remindAfter": 7200 }
+```
+
+- `every`: seconds between checks (default 60, at least 5). `remindAfter`: seconds before it reminds you while it
+  keeps firing (default 7200). `speak`: the spoken line (default: the title). `message`: the full text; `{output}`
+  (cut to 300 characters), `{title}`, and the check's numbers (`{minutes}`, `{count}`, `{signature}`, `{value}` …).
+- `check.kind`, kept cheap (no network unless a command of yours does it):
+  - `command`: `cmd` is a list (`["~/bin/check.sh", "arg"]`), run without a shell, `timeout` seconds (default 20).
+    Gives `exit` and `output` (stdout).
+  - `file-age`: `path` (a `*`/`?` glob in its last part is fine). Gives `minutes` since the newest match changed.
+  - `file-match`: `path` and `json` (a dotted path, `a.b.0.c`): gives `value`. Or `path`, `lines` (the tail, default
+    200) and optionally `select` (a regex: only the last line matching it): gives `output`.
+  - `repeat`: `path`, `regex`, `lines` (default 500). Each match's signature is its capture groups (or the whole
+    match). Gives `count` (of the commonest signature), `signature`, and `distinct` (how many different ones).
+  - `memory`: from `/proc/meminfo`. Gives `swapPercent` and `memPercent`.
+- `fire`: it fires when **any** of its tests holds: `exit: "nonzero"`, `match` / `noMatch` (a regex over the output),
+  a number for `minutes`, `count`, `distinct`, `swapPercent`, `memPercent` (at or above), `equals` / `notEquals` /
+  `above` / `below` (the JSON value). `for`: seconds it must stay bad first. A command's default `fire` is a non-zero
+  exit.
+- `clear` (optional): it clears only when **all** of its tests hold (numbers: below). Without it, it clears when
+  `fire` no longer holds.
+
+What you get: when a rule fires, one notice (the same as `/notify`: a short spoken line and the full text; the phone
+holds it in quiet mode and never speaks it then). Nothing more until it clears, or until `remindAfter` while it keeps
+firing. When it clears, a "Resolved: …" notice, shown and never spoken. A check that cannot run (a missing file or
+command, a timeout) is an `error`, shown at `GET /watch` and logged once, never an alert. The states are kept in
+`watch-state.json` in the state folder, so a restart does not alert again. `GET /watch` (with the token): each rule's
+state (`ok`, `pending`, `firing`, `error`), since when, its last check and output. Restart needed: the hub.
+
 ## Tests
 
 `npm test` — the token check, config (never listens on every interface), protocol, store, delivery, and an end-to-end
