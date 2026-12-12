@@ -4,7 +4,7 @@ import { statSync, openSync, readSync, closeSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECTS_DIR } from './projects.mjs'
 import { splitAttachments } from './uploads.mjs'
-import { queuedPrompt, startsTurn, turnToSpeak, sessionLineOf } from './transcript.mjs'
+import { queuedPrompt, startsTurn, turnToSpeak, sessionLineOf, decidesTurn } from './transcript.mjs'
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 
@@ -111,7 +111,8 @@ export function turnFromFile(file, lastText = '', bytes = 2 * 1024 * 1024) {
   const size = statSync(file).size
   for (;;) {
     const rows = readTail(file, bytes)
-    if (bytes >= size || rows.some(startsTurn)) return turnToSpeak(rows, lastText)
+    // (a session's line queued mid-turn is not where it began: read on to the row before it)
+    if (bytes >= size || rows.some(decidesTurn)) return turnToSpeak(rows, lastText)
     bytes *= 2
   }
 }

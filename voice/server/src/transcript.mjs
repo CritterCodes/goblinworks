@@ -33,6 +33,23 @@ const rowText = r => {
   return typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 }
 
+/**
+ * Where the turn that just ended began (-1: none, or not the owner's). A session's line (the chief's question, a tell)
+ * that came while a turn ran (a queued row) joins that turn, so the row before it decides (review, 2026-12-12: an ask
+ * mid-way through his turn took his answer away); one that started a turn of its own makes it not the owner's: nothing
+ * is read in his glasses.
+ */
+export function turnStart(rows) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (!decidesTurn(rows[i])) continue
+    return sessionLineOf(rowText(rows[i])) ? -1 : i
+  }
+  return -1
+}
+
+/** A row that says whose the turn is: one that starts a turn, unless it is a session's line queued mid-turn. */
+export const decidesTurn = r => startsTurn(r) && !(sessionLineOf(rowText(r)) && queuedPrompt(r) != null)
+
 export function startsTurn(row) {
   // A message he sent while the turn was running (queued) starts the next turn, as the transcript shows it.
   if (queuedPrompt(row) != null) return true
@@ -47,11 +64,8 @@ export function startsTurn(row) {
  * hook can run before the transcript file shows the final message, so prefer it for the text.
  */
 export function turnToSpeak(rows, lastText = '') {
-  let start = -1
-  for (let i = rows.length - 1; i >= 0; i--) if (startsTurn(rows[i])) { start = i; break }
+  const start = turnStart(rows)
   if (start < 0) return null
-  // A turn for a session's line (the chief asked it something) is not the owner's: nothing is read in his glasses.
-  if (sessionLineOf(rowText(rows[start]))) return null
   const turn = rows.slice(start + 1)
   const replied = turn.some(r => r.type === 'assistant' && blocks(r).some(b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')))
   if (replied) return null
