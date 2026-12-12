@@ -38,6 +38,8 @@ migrateSingleSession()
 // The chief (Bolin, DECISIONS 64): his session runs on his own machine; only his bridge may connect from there.
 const chiefName = config.chief?.session ?? null
 if (chiefName) log(`chief: ${chiefName}, his bridge allowed from ${config.chief.from.length} address(es)`)
+/** Names a new session may not take: the sessions', and the chief's. */
+const taken = () => chiefName ? [...registry.names, chiefName] : registry.names
 
 /** v1 had one session, with its state at the top of the state folder: make it the session "goblinworks". */
 function migrateSingleSession() {
@@ -185,12 +187,12 @@ hub = createHub({
     async newProject({ name, github }) {
       const p = await makeProject({ name, github, root: projectsRoot })
       log(`new project ${p.dir}${p.github ? ` (${p.github})` : ''}`)
-      return { ...p, session: sessionNameFor(name, registry.names) }
+      return { ...p, session: sessionNameFor(name, taken()) }
     },
     async importRepo({ url }) {
       const p = await importRepo({ url, root: projectsRoot })
       log(`imported ${p.github} into ${p.dir}`)
-      return { ...p, session: sessionNameFor(p.dir.split('/').pop(), registry.names) }
+      return { ...p, session: sessionNameFor(p.dir.split('/').pop(), taken()) }
     },
     projects: () => projects(),
     conversations: dir => listConversations(dir),
@@ -269,12 +271,23 @@ usage.start()
 if (usage.enabled) log(`usage: from ${usage.cmd.join(' ')}`)
 // Keep every session running: start them now, and every minute start any that stopped ("start" is a no-op for a
 // running one).
-const keepRunning = async () => { for (const s of [...registry.sessions]) await launcher('start', s, { quiet: true }) }
+// A session here under the chief's name (made before he was set) is never started: his runs on his machine, and two
+// bridges for one name would replace each other. Said in the log once (review, 2026-12-12).
+let saidChiefClash = false
+const keepRunning = async () => {
+  for (const s of [...registry.sessions]) {
+    if (s.name === chiefName) {
+      if (!saidChiefClash) { saidChiefClash = true; log(`session ${s.name} has the chief's name: not started here (remove it, or rename the chief)`) }
+      continue
+    }
+    await launcher('start', s, { quiet: true })
+  }
+}
 await keepRunning()
 setInterval(keepRunning, 60_000)
 // Phones that stopped answering (off Tailscale, asleep) are dropped every 20 s (item 11); a "thinking" Claude Code
 // says is over is ended (item 3, the watchdog: idle for 15 s).
-setInterval(() => hub.pingPhones(), 20_000)
+setInterval(() => { hub.pingPhones(); hub.pingBridges() }, 20_000)
 setInterval(() => hub.checkStuck(), 5_000)
 // Every session's transcript, followed into its chat list every 2 s (a stat, and the new bytes only); the first look at
 // a session reads the end of its transcript in.

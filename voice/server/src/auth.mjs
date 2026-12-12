@@ -29,8 +29,15 @@ export function checkBearer(header, token) {
 /** This machine, as a socket's remote address: exactly these three (the rest of 127/8 is not counted, as before). */
 export const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1']
 
-/** An IPv4 address as an IPv6 socket names it ("::ffff:100.64.0.9") → as written ("100.64.0.9"). */
-export const plainAddress = a => String(a ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '')
+/**
+ * One address, written one way: an IPv4 address as an IPv6 socket names it ("::ffff:100.64.0.9") → "100.64.0.9"; an
+ * IPv6 address lowercased and compressed, as Node names a socket's ("FD7A:0:0::0001" → "fd7a::1"). Anything else as is.
+ */
+export function plainAddress(a) {
+  const s = String(a ?? '').trim().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '')
+  if (!s.includes(':')) return s
+  try { return new URL(`http://[${s}]/`).hostname.slice(1, -1) } catch { return s }
+}
 
 /**
  * Who may open a /bridge (DECISIONS 64, docs/GOAL-CHIEF-OF-STAFF.md job 1): 'local' — this machine, with the token, as

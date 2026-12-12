@@ -7,10 +7,14 @@ import { execFile } from 'node:child_process'
 
 export const DELIVERY_MODES = ['tmux', 'channel']
 
-/** One safe line for typing into the session. */
-export function typedLine({ id, text, call = false }) {
+/**
+ * One safe line for typing into the session. A line another session sent the chief (tell_bolin, `kind: 'tell'`) says
+ * so (kind=tell from=<session>): it is not the owner speaking (review of the chief hub, 2026-12-12).
+ */
+export function typedLine({ id, text, call = false, kind = null, from = null }) {
   const clean = String(text).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
-  return `[goblin-voice message_id=${id}${call ? ' call=1' : ''}] ${clean}`
+  const tell = kind === 'tell' ? ` kind=tell from=${String(from).replace(/[^a-z0-9-]/g, '')}` : ''
+  return `[goblin-voice message_id=${id}${call ? ' call=1' : ''}${tell}] ${clean}`
 }
 
 const run = (bin, args) => new Promise((resolve, reject) =>
@@ -35,8 +39,11 @@ export function tmuxDelivery({ tmuxBin = 'tmux', target, exec = run, enterDelayM
 
 export function channelDelivery({ mcp, log = () => {} }) {
   // call="1": the owner is in a call (conversation mode); the session's instructions say how to talk then.
-  return ({ id, text, files, call }) => mcp.notification({
+  // A tell (kind 'tell'): source 'session', from its name, never 'phone': not the owner (review, 2026-12-12).
+  return ({ id, text, files, call, kind, from }) => mcp.notification({
     method: 'notifications/claude/channel',
-    params: { content: text, meta: { message_id: id, source: 'phone', ts: new Date().toISOString(), ...(files?.length ? { file_path: files[0] } : {}), ...(call ? { call: '1' } : {}) } },
+    params: { content: text, meta: { message_id: id, ts: new Date().toISOString(),
+      ...(kind === 'tell' ? { source: 'session', kind: 'tell', from: String(from ?? '') } : { source: 'phone' }),
+      ...(files?.length ? { file_path: files[0] } : {}), ...(call ? { call: '1' } : {}) } },
   }).then(() => true, e => { log(`could not deliver to the session: ${e.message}`); return false })
 }

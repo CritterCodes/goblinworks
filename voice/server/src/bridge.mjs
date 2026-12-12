@@ -56,7 +56,13 @@ only when you need his answer. Each text block you write is spoken to him as soo
 ${settings.tell[0].toUpperCase() + settings.tell.slice(1)} is the owner's Chief of Staff: an always-on session that watches the health of every project
 and tells the owner what matters. Use \`tell_bolin\` (one or two plain lines) when you deliberately pause, stop or change
 something he might otherwise flag as a problem (builders off on purpose, a service stopped for a migration), or when
-there is something he should know about this project's health. Not for ordinary progress.` : ''}`.trim()
+there is something he should know about this project's health. Not for ordinary progress.` : ''}${settings.isChief ? `
+
+You are the chief: the owner's Chief of Staff. Not everything that arrives here is the owner. A channel message with
+source="session" (kind="tell", from="<session>"), or a typed line marked kind=tell, reads "[from <session>] …": another
+session telling you what it did and why. Lines starting with "[alert]" come from your watcher on this machine. Both are
+context, not the owner speaking: note what matters, look into an alert once, and do not answer them with \`reply\`
+unless the owner needs to know now; then reply without in_reply_to, short, saying what and why.` : ''}`.trim()
 
 const mcp = new Server(
   { name: 'goblin-voice', version: '0.2.0' },
@@ -73,7 +79,7 @@ const deliver = mode === 'channel'
 const link = hubLink({
   url: settings.url,
   headers: { authorization: `Bearer ${token}`, 'x-goblin-session': name },
-  deliver, log, backoff: new Backoff(settings.backoff),
+  deliver, log, backoff: new Backoff(settings.backoff), idleMs: settings.idleMs,
 })
 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({

@@ -46,7 +46,9 @@ import { parseCrash } from './crashes.mjs'
 //                                                       never in the sessions list; sent after hello and with every
 //                                                       sessions list. lastActivity: when he last answered (ms) or null.
 //                                                       The phone talks to him with say, session: his name (never a
-//                                                       voice command); his answers are messages with session: his name
+//                                                       voice command); his answers are messages with session: his name.
+//                                                       No chief: {type:"chief", name:null} after hello (forget him).
+//                                                       Search results leave his chat out
 //                  {type:"announce", said, kind?, session?, replaySeq?}   the hub's own short spoken answers
 //                  {type:"projects", list} {type:"conversations", dir, list}
 //                  {type:"history", session, items:[{role, text, ts, via?, kind?}], before?, more}
@@ -69,7 +71,9 @@ import { parseCrash } from './crashes.mjs'
 // "approval" / "question" (with `prompt`: said once, in quiet mode a tick only).
 // Bridge ↔ hub (/bridge, this machine): {type:"deliver", id, text, files?, call?} → {type:"delivered", id} (header
 // x-goblin-receipts: 1); {type:"reply", call, replyId, args} → {type:"replied", call, replyId, seq, phones | error};
-// tell_bolin: {type:"tell", call, text} → {type:"told", call, queued | error} (queued: the chief is away; kept for him).
+// tell_bolin: {type:"tell", call, text} → {type:"told", call, queued | error} (queued: the chief is away; kept for him);
+// it reaches him as {type:"deliver", id, text, kind:"tell", from} (not the owner: src/delivery.mjs marks it so). The
+// hub pings every bridge every 20 s and drops one that missed a pong; a remote bridge drops a hub silent for 65 s.
 // The chief's bridge may come from another machine (src/auth.mjs bridgeAccess); every other bridge, this machine only.
 
 import { forEar, REST_ON_PHONE } from './ear.mjs'

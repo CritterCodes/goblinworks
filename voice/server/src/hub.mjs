@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { Outbox, SeenIds, SavedPrompts, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
 import { REPLACED } from './link.mjs'
+import { validName } from './sessions.mjs'
 import { wire } from './chat.mjs'
 import { samePrompt, wirePrompt, spokenPrompt, paneShows, parsePane, keysFor, dialogText } from './approvals.mjs'
 
@@ -443,6 +444,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    */
   function tendOutbox() {
     for (const name of outbox.names()) {
+      // a session's line to the chief, too old: dropped quietly (the owner never sent it; review, 2026-12-12)
+      const oldTells = outbox.removeWhere(name, d => d.kind === 'tell' && now() - d.at > KEEP_MS)
+      if (oldTells) log(`${name}: dropped ${oldTells} old line(s) from sessions`)
       const old = outbox.removeWhere(name, d => now() - d.at > KEEP_MS)
       if (old) { announce(`Dropped ${old} old message${old > 1 ? 's' : ''} for ${name}.`, { kind: 'dropped', session: name }); log(`${name}: dropped ${old} old message(s)`) }
       const ws = bridges.get(name)
@@ -661,14 +665,16 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function tell(from, text) {
     if (!chief) throw new Error('There is no chief on this hub (GOBLIN_CHIEF_SESSION is not set).')
     if (from === chief) throw new Error('The chief does not tell himself.')
-    if (!registry.get(from)) throw new Error(`unknown session ${from}`)
-    const t = typeof text === 'string' ? text.trim() : ''
+    if (!registry.get(from) || !validName(from)) throw new Error(`unknown session ${from}`)
+    // one line: a newline or control character can't start a faked "[from other]" line (review, 2026-12-12)
+    const t = typeof text === 'string' ? text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : ''
     if (!t) throw new Error('empty text')
     if (t.length > MAX_TEXT) throw new Error(`too long (at most ${MAX_TEXT} characters)`)
     const line = `[from ${from}] ${t}`
     const id = `t-${randomUUID().slice(0, 8)}`
     const queued = bridges.get(chief)?.readyState !== 1
-    deliver(chief, { id, text: line })
+    // marked: a session's line, not the owner's words (the chief's bridge says so to Claude, src/delivery.mjs)
+    deliver(chief, { id, text: line, kind: 'tell', from })
     toChat(chief, { id, role: 'note', text: line })
     log(`${from} → ${chief}${queued ? ' (kept: he is away)' : ''}: ${t.slice(0, 80)}`)
     return { id, queued }
@@ -678,6 +684,19 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function pingPhones() {
     for (const ws of phones) {
       if (ws.alive === false) { phones.delete(ws); ws.terminate(); continue }
+      ws.alive = false
+      try { ws.ping() } catch {}
+    }
+  }
+
+  /**
+   * Every 20 s (hubd, with pingPhones): a bridge that did not answer the last ping is dropped, so a half-open socket (the
+   * chief's machine gone off the tailnet) shows as away and his lines are kept, not claimed delivered (review, 2026-12-12).
+   * Its close runs as usual (bridge down). The link on his side notices a silent hub too (src/link.mjs idleMs).
+   */
+  function pingBridges() {
+    for (const ws of new Set(bridges.values())) {
+      if (ws.alive === false) { log('a bridge stopped answering; dropped'); ws.terminate(); continue }
       ws.alive = false
       try { ws.ping() } catch {}
     }
@@ -725,7 +744,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, { type: 'log', id: store.logId })
             for (const m of store.since(f.log && f.log !== store.logId ? 0 : f.since)) send(ws, asWire(m))
             send(ws, sessionsFrame())
-            if (chief) send(ws, chiefFrame())
+            // no chief: said, so an app forgets one that was removed
+            send(ws, chief ? chiefFrame() : { type: 'chief', name: null })
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
             // Claude usage (src/usage.mjs), when the hub has a source and a reading
             if (usage?.enabled && usage.frame) send(ws, usage.frame)
@@ -805,8 +825,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             break
           }
           case 'search':
+            // the chief's chat is left out: he has his own page, never a session to open (review, 2026-12-12)
             send(ws, { type: 'search', q: f.q, ...(f.session ? { session: f.session } : {}),
-              results: (await control.search?.(f.q, { session: f.session ?? null })) ?? [] })
+              results: ((await control.search?.(f.q, { session: f.session ?? null })) ?? []).filter(r => !chief || r?.session !== chief) })
             break
         }
       } catch (e) {
@@ -828,6 +849,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     }
     held?.close(REPLACED, 'replaced')
     bridges.set(name, ws)
+    ws.alive = true
+    ws.on('pong', () => { ws.alive = true })
     madeAt.delete(name)
     bridgeStarted.set(ws, started)
     if (withReceipts) receipts.add(ws)
@@ -895,7 +918,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, pingPhones, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,

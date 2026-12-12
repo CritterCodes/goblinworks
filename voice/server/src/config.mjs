@@ -68,6 +68,8 @@ export function loadConfig(env = process.env, lookupTailscale = tailscaleIp) {
 }
 
 const CHIEF_SETTINGS = ['GOBLIN_CHIEF_SESSION', 'GOBLIN_CHIEF_TOKEN', 'GOBLIN_CHIEF_FROM']
+/** A remote bridge's idle limit: three of the hub's 20-second pings missed. */
+export const REMOTE_IDLE_MS = 65_000
 
 /**
  * The chief (Bolin, DECISIONS 64): one session whose bridge runs on another machine. null when none of its settings is
@@ -108,6 +110,10 @@ export function bridgeSettings(env = process.env) {
     name, token,
     url: hubUrl || `ws://127.0.0.1:${Number(env.GOBLIN_VOICE_PORT || 8790)}/bridge`,
     backoff: hubUrl ? Backoff.REMOTE_HUB : Backoff.LOCAL_HUB,
+    // a remote hub silent this long (it pings every bridge every 20 s) is a dead link: connect again (src/link.mjs)
+    idleMs: hubUrl ? REMOTE_IDLE_MS : null,
     tell: chief && chief !== name ? chief : null,
+    // this bridge is the chief's own: his instructions say what the lines from sessions and his watcher are
+    isChief: !!chief && chief === name,
   }
 }

@@ -5,7 +5,8 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** What a bridge is sent: the words, not the outbox's own bookkeeping. */
-export const payload = d => ({ id: d.id, text: d.text, ...(d.files ? { files: d.files } : {}), ...(d.call ? { call: true } : {}) })
+export const payload = d => ({ id: d.id, text: d.text, ...(d.files ? { files: d.files } : {}), ...(d.call ? { call: true } : {}),
+  ...(d.kind === 'tell' ? { kind: 'tell', from: d.from } : {}) })   // a session's line to the chief (tell_bolin)
 
 export class Outbox {
   constructor({ file = null } = {}) {
