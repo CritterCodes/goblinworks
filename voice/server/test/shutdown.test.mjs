@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { pause } from './support.mjs'
 
 const HUBD = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'hubd.mjs')
-const TOKEN = 'sd0a1b2c3d4e5f60718293a4b5c6d7e8f9fedcba'
+const TOKEN = 'test-token-'.padEnd(40, 'x') // a made-up test value, never a real token
 const ID = '33333333-3333-4333-8333-333333333333'
 
 test('SIGTERM: a note posted just before is in the chat list and the message log', async () => {
