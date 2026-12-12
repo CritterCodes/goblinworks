@@ -409,7 +409,7 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     ideas (chat, dashboard, app) and a study of companion assistants to `docs/research/`, proposals only.
 62. **Start Bolin simple: a rule-only watcher** (2026-12-11). After a read-only look at a day lost on his other project
     (releases waiting hours on a check that restarted, a looping job, a fix stuck unnoticed for hours), the owner, by
-    voice: *"so should we send this to kuzu dev and start simple with bolin?"* Claude sent the findings to that project's
+    voice: *"so should we send this to [another project] and start simple with bolin?"* Claude sent the findings to that project's
     session and starts IDEAS 12's first step despite the pause (DECISIONS 61), as the owner asked: a watcher in the hub
     with no model, rules over local files and commands, alerts to his phone (voice and notification) when a rule fires,
     each alert once until it clears. Rules for a project live in a git-ignored local config, never in the repo. Claude's
@@ -439,7 +439,7 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     *"do it"*. The plan: `docs/GOAL-CHIEF-OF-STAFF.md`.
 65. **Bolin may ask sessions questions, nothing more** (2026-12-11, by voice). The owner: *"why cant bolin talk to
     them"*; Claude offered A (ask only), B (ask and nudge: small safe requests) or C (direct sessions like the owner),
-    recommending A; the owner: *"a i need him to get caught up on kuzu"*. So Bolin gets a way to ask a session a question
+    recommending A; the owner: *"a i need him to get caught up on [another project]"*. So Bolin gets a way to ask a session a question
     (sessions answer him and change nothing because of it), and read access to that project's docs, recent commits and
     open pull requests through his read-only window. B and C stay open (GOAL-CHIEF-OF-STAFF "To decide").
 66. **All four Bolin upgrades, plus the owner's explicit OK on a plan** (2026-12-12, by voice). Asked for the next
