@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { sessionDeps, liveSessions, tail, logAt, bytesOf } from '../src/machine.mjs'
+import { sessionDeps, liveSessions, tail, logAt, bytesOf, latestLog } from '../src/machine.mjs'
 
 const TOP = mkdtempSync(join(tmpdir(), 'gw-machine-'))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -51,6 +51,14 @@ test('A2: /proc that cannot be listed is unknown — never "no session runs here
   symlinkSync(join(root, 'demo', 'request-5'), join(proc, '4242', 'cwd'))
   writeFileSync(join(proc, '4242', 'stat'), `4242 (claude) S 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0`)
   assert.deepEqual(liveSessions(root, { proc, bootMs: 0, now: 0 }).map((s) => [s.project, s.n, s.pid]), [['demo', 5, 4242]])
+})
+
+test('review: a request\'s logs folder that cannot be listed is unknown; one not there is none', async () => {
+  const stateDir = join(TOP, 'state-logs')
+  assert.equal(latestLog(stateDir, 'demo', 1), null)
+  mkdirSync(join(stateDir, 'logs'), { recursive: true }); writeFileSync(join(stateDir, 'logs', 'demo'), 'a file, not a folder')
+  assert.throws(() => latestLog(stateDir, 'demo', 1), /logs\/demo.*cannot be listed/)
+  await assert.rejects(deps({}, { stateDir }).tail(), /cannot be listed/)
 })
 
 test('A2: a folder du cannot measure has no size (null), never 0', () => {

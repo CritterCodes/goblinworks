@@ -476,3 +476,71 @@ test('A3: three starts in fifteen minutes are said once — a runner starting ov
   assert.equal(at(60), null); assert.equal(at(61), null) // calm again
   assert.match(at(62), /started 3 times in 15 minutes/)
 })
+
+// ── review of the runner core (2026-12-12) ──
+
+test('review: a session started whose process start cannot be read is still tracked — never handed back, never built twice', async () => {
+  let fail = true
+  const w = world({ procFails: () => fail })
+  assert.deepEqual(await w.runner.pass(), { did: 'started', project: 'demo', n: 1 })
+  assert.equal(w.reports().length, 0) // a child exists: never handed back
+  assert.equal(w.runner.live.size, 1); assert.ok(w.runner.mem.sessions[req(1).id])
+  assert.equal(w.runner.mem.sessions[req(1).id].start, null) // not known yet
+  assert.equal((await w.runner.pass()).did, 'busy') // counts: no second session
+  assert.equal(w.children.length, 1)
+  fail = false
+  await w.runner.pass()
+  assert.equal(w.runner.mem.sessions[req(1).id].start, 't1000') // read again, and kept
+  assert.equal(JSON.parse(readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')).sessions[req(1).id].start, 't1000')
+})
+
+test('review: stopped twice during a claim — the pass under way settles first; a claim it gets is handed back, no session starts', async () => {
+  let open; const gate = new Promise((r) => { open = r })
+  const w = world({ claimGate: gate })
+  const p = w.runner.pass()
+  await tick()
+  const h = w.runner.handBack({ waitMs: 2000 })
+  await tick()
+  open()
+  assert.deepEqual(await h, [])
+  await p
+  assert.equal(w.children.length, 0)
+  const r = w.reports()
+  assert.equal(r.length, 1); assert.equal(r[0][2], req(1).id); assert.deepEqual(r[0][3].stop, { for: 'runner', why: 'ended' }); assert.match(r[0][3].words, /stopped twice/)
+})
+
+test('review: stopped twice while a claim hangs past the bound — handed back after it, and the late claim never starts a session', async () => {
+  let open; const gate = new Promise((r) => { open = r })
+  const w = world({ claimGate: gate })
+  const p = w.runner.pass()
+  await tick()
+  assert.deepEqual(await w.runner.handBack({ waitMs: 30 }), [])
+  open(); await p
+  assert.equal(w.children.length, 0)
+  assert.match(w.reports().at(-1)[3].words, /stopped twice/)
+})
+
+test('review: a broken runner-state.json is read again each pass — fixed or removed, the runner goes on without a restart', async () => {
+  const stateDir = mkdtempSync(join(TOP, 'fixed-'))
+  writeFileSync(join(stateDir, 'runner-state.json'), '{broken')
+  const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } })]
+  const w = world({ stateDir, list })
+  assert.equal((await w.runner.pass()).did, 'unknown')
+  writeFileSync(join(stateDir, 'runner-state.json'), JSON.stringify({ sessions: { [req(1).id]: rec(1, 1011, '2026-12-10T17:00:00Z') } }))
+  assert.equal((await w.runner.pass()).did, 'busy') // its recorded session adopted
+  assert.equal(w.runner.live.size, 1)
+  const gone = mkdtempSync(join(TOP, 'removed-'))
+  writeFileSync(join(gone, 'runner-state.json'), '{broken')
+  const v = world({ stateDir: gone })
+  assert.equal((await v.runner.pass()).did, 'unknown')
+  rmSync(join(gone, 'runner-state.json'))
+  assert.equal((await v.runner.pass()).did, 'started')
+})
+
+test('review: while the state file is broken, the sessions it would record cannot be watched — said', async () => {
+  const stateDir = mkdtempSync(join(TOP, 'blind-'))
+  writeFileSync(join(stateDir, 'runner-state.json'), '{broken')
+  const w = world({ stateDir })
+  await w.runner.pass()
+  assert.match(w.logs.join('\n'), /cannot be watched/)
+})
