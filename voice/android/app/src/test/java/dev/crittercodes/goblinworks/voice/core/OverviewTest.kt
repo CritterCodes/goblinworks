@@ -1,0 +1,65 @@
+package dev.crittercodes.goblinworks.voice.core
+
+import dev.crittercodes.goblinworks.voice.core.Protocol.Session
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.time.Instant
+
+/** The Projects tab and Bolin's tab (DECISIONS 64): grouping, the "doing now" line, and the hub's `chief` frame. */
+class OverviewTest {
+    private val now = Instant.parse("2026-12-12T12:00:00Z")
+    private fun s(name: String, dir: String = "/w/a", working: Boolean = false, connected: Boolean = true, activity: String? = null,
+                  prompt: Protocol.Prompt? = null) = Session(name, dir, working, connected, null, activity, prompt)
+
+    @Test fun `sessions are grouped by project in the hub's order, and the chief is never among them`() {
+        val list = listOf(s("a1", "/w/a"), s("b1", "/w/b"), s("bolin", "/w/chief"), s("a2", "/w/a"))
+        val g = Overview.groups(list, chief = "bolin")
+        assertEquals(listOf("/w/a", "/w/b"), g.map { it.first })
+        assertEquals(listOf("a1", "a2"), g[0].second.map { it.name })
+        assertEquals(listOf("a1", "b1", "a2"), Overview.withoutChief(list, "bolin").map { it.name })
+        assertEquals(4, Overview.withoutChief(list, null).size)
+    }
+
+    @Test fun `a prompt waiting for him comes first`() {
+        val approval = Protocol.Prompt("1", "approval", "Bash", "rm -rf build", null, emptyList())
+        assertEquals("Waiting for your OK: Bash", Overview.nowLine(s("a", working = true, prompt = approval), "Done.", null, null, now))
+        val question = Protocol.Prompt("2", "question", null, null, "Which?", listOf("x", "y"))
+        assertEquals("Asking you a question", Overview.nowLine(s("a", prompt = question), null, null, null, now))
+    }
+
+    @Test fun `not running, then what its hooks say while it works`() {
+        assertEquals("Session not running", Overview.nowLine(s("a", connected = false), "Done.", null, null, now))
+        assertEquals("Starting session…", Overview.nowLine(s("a", connected = false), null, null, now.toEpochMilli() - 5_000, now))
+        assertEquals("Running tests…", Overview.nowLine(s("a", working = true, activity = "testing"), null, null, null, now))
+        assertEquals("Compacting its memory…", Overview.nowLine(s("a", working = true, activity = "compacting"), null, null, null, now))
+        assertEquals("Working…", Overview.nowLine(s("a", working = true), null, null, null, now))
+    }
+
+    @Test fun `idle - its last answer's first line and when, else idle`() {
+        assertEquals("Tests pass. · 5 min ago", Overview.nowLine(s("a"), "## Tests pass.\nMore detail", "2026-12-12T11:55:00Z", null, now))
+        assertEquals("All done.", Overview.nowLine(s("a"), "All done.", null, null, now))
+        assertEquals("Idle", Overview.nowLine(s("a"), null, null, null, now))
+        assertEquals("Last message 2 h ago", Overview.nowLine(s("a"), "  ", "2026-12-12T10:00:00Z", null, now))
+    }
+
+    @Test fun `ago reads ISO times and says nothing for none`() {
+        assertEquals("just now", Overview.ago("2026-12-12T11:59:30Z", now))
+        assertEquals("1 day ago", Overview.ago("2026-12-11T11:00:00Z", now))
+        assertEquals("3 days ago", Overview.ago("2026-12-09T11:00:00Z", now))
+        assertNull(Overview.ago(null, now))
+        assertNull(Overview.ago("yesterday", now))
+    }
+
+    @Test fun `the chief frame - a name, connected and last activity, and no name means no chief`() {
+        val f = Protocol.parse("""{"type":"chief","name":"bolin","connected":true,"lastActivity":"2026-12-12T11:50:00Z"}""") as Protocol.Frame.Chief
+        assertEquals(Protocol.Chief("bolin", true, "2026-12-12T11:50:00Z"), f.chief)
+        assertEquals("Connected · active 10 min ago", Overview.chiefLine(f.chief!!, now))
+        val ms = Protocol.parse("""{"type":"chief","name":"bolin","connected":false,"lastActivity":${now.toEpochMilli()}}""") as Protocol.Frame.Chief
+        assertEquals(now.toString(), ms.chief?.lastActivity)
+        assertEquals("Offline · active just now", Overview.chiefLine(ms.chief!!, now))
+        assertEquals(Protocol.Frame.Chief(null), Protocol.parse("""{"type":"chief","name":null}"""))
+        assertEquals(Protocol.Frame.Chief(null), Protocol.parse("""{"type":"chief"}"""))
+        assertEquals("Connected", Overview.chiefLine(Protocol.Chief("bolin", true, null), now))
+    }
+}

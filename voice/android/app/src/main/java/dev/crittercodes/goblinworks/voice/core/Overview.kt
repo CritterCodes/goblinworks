@@ -1,0 +1,57 @@
+package dev.crittercodes.goblinworks.voice.core
+
+import java.time.Duration
+import java.time.Instant
+
+/**
+ * The Projects tab and Bolin's place (DECISIONS 64, GOAL-CHIEF-OF-STAFF.md): every project with its sessions, and a line
+ * for each saying what it is doing now, from what the app already knows (the hub's sessions list and the last answer).
+ * Kept out of the screen code so it can be tested.
+ */
+object Overview {
+    /** Sessions by project (folder), in the order the hub lists them, as the sidebar groups them; never the chief. */
+    fun groups(sessions: List<Protocol.Session>, chief: String?): List<Pair<String, List<Protocol.Session>>> =
+        sessions.filter { it.name != chief }.groupBy { it.dir }.toList()
+
+    /** The sessions list without the chief (an older hub, or one that lists him anyway: he has his own tab). */
+    fun withoutChief(sessions: List<Protocol.Session>, chief: String?): List<Protocol.Session> =
+        if (chief == null) sessions else sessions.filter { it.name != chief }
+
+    /**
+     * What a session is doing now, in a few words: a prompt waiting for him first, then not running, then what its
+     * hooks say while it works, then its last answer (and when); else when it was last heard from, or "Idle".
+     */
+    fun nowLine(s: Protocol.Session, lastAnswer: String?, lastAnswerTs: String?, startedAtMs: Long?, now: Instant): String {
+        val pr = s.prompt
+        return when {
+            pr != null && pr.kind == "approval" -> "Waiting for your OK" + (pr.tool?.let { ": $it" } ?: "")
+            pr != null -> "Asking you a question"
+            !s.connected -> ChatText.sessionLine(false, startedAtMs, now.toEpochMilli()) ?: "Session not running"
+            s.working -> (ChatText.doing(s.activity) ?: if (s.activity == "compacting") "Compacting its memory" else "Working") + "…"
+            lastAnswer != null && lastAnswer.isNotBlank() ->
+                firstLine(lastAnswer) + (ago(lastAnswerTs, now)?.let { " · $it" } ?: "")
+            else -> ago(lastAnswerTs, now)?.let { "Last message $it" } ?: "Idle"
+        }
+    }
+
+    /** The first line of an answer, without markdown's marks at its start. */
+    fun firstLine(text: String): String =
+        text.lineSequence().map { it.trim().trimStart('#', '>', '-', '*', ' ') }.firstOrNull { it.isNotEmpty() } ?: ""
+
+    /** "just now", "5 min ago", "3 h ago", "2 days ago"; null for no time or one that can't be read. */
+    fun ago(ts: String?, now: Instant): String? {
+        val then = ts?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+        val d = Duration.between(then, now)
+        return when {
+            d.toMinutes() < 1 -> "just now"
+            d.toMinutes() < 60 -> "${d.toMinutes()} min ago"
+            d.toHours() < 24 -> "${d.toHours()} h ago"
+            d.toDays() == 1L -> "1 day ago"
+            else -> "${d.toDays()} days ago"
+        }
+    }
+
+    /** Bolin's header line: connected or offline, and when he last did something. */
+    fun chiefLine(c: Protocol.Chief, now: Instant): String =
+        (if (c.connected) "Connected" else "Offline") + (ago(c.lastActivity, now)?.let { " · active $it" } ?: "")
+}

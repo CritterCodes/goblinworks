@@ -17,6 +17,7 @@ import android.os.IBinder
 import android.os.Looper
 import dev.crittercodes.goblinworks.voice.core.HeldReplies
 import dev.crittercodes.goblinworks.voice.core.NotifyThreads
+import dev.crittercodes.goblinworks.voice.core.Overview
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.TurnMachine
 import dev.crittercodes.goblinworks.voice.core.TurnMachine.Action
@@ -332,12 +333,12 @@ class VoiceService : Service() {
     // ---- what the screen can ask for ----
 
     /**
-     * Typed in the app's composer: goes to the active session as written (marked typed, so "back" or "goodbye" is never
+     * Typed in the app's composer: goes to the active session (or [session]: Bolin, from his tab) as written (marked typed, so "back" or "goodbye" is never
      * taken for a voice command). False when it could not be sent: the composer keeps the words.
      */
-    fun sendText(text: String): Boolean {
+    fun sendText(text: String, session: String? = null): Boolean {
         val t = text.trim()
-        val sent = t.isNotEmpty() && send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true))
+        val sent = t.isNotEmpty() && send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true, session = session))
         if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
         return sent
     }
@@ -448,7 +449,8 @@ class VoiceService : Service() {
         val s = AppState.pendingSession.value ?: return
         if (!isConnected) return
         AppState.pendingSession.value = null
-        if (s != AppState.active.value) switchTo(s)
+        // Bolin's answer: he is never the active session (his tab opens instead, MainActivity.handleLink).
+        if (s != AppState.active.value && s != AppState.chief.value?.name) switchTo(s)
     }
 
     /** Quiet mode from the app's button or the notification. */
@@ -689,11 +691,18 @@ class VoiceService : Service() {
                 AppState.projectBusy.value = false; AppState.projectReady.value = f
                 f.session?.let { AppState.startedAt[it] = System.currentTimeMillis() }
             }
+            // Bolin (DECISIONS 64): his own tab, never in the sessions list; his chat loads if his tab is open.
+            is Protocol.Frame.Chief -> {
+                val was = AppState.chief.value?.name
+                AppState.chief.value = f.chief
+                f.chief?.let { c -> if (AppState.sessions.any { it.name == c.name }) AppState.sessions.replaceWith(Overview.withoutChief(AppState.sessions, c.name)) }
+                if (AppState.chiefShown.value && f.chief != null && f.chief.name != was) loadHistory(f.chief.name)
+            }
             is Protocol.Frame.Sessions -> {
-                AppState.sessions.replaceWith(f.list)
+                AppState.sessions.replaceWith(Overview.withoutChief(f.list, AppState.chief.value?.name))
                 // Reading another session's chat (a search result): it stays until he switches there, or it goes.
                 AppState.viewing.value?.let { v -> if (v == f.active || f.list.none { it.name == v }) AppState.viewing.value = null }
-                if (f.active != AppState.active.value && AppState.viewing.value == null) f.active?.let { loadHistory(it) }
+                if (f.active != AppState.active.value && AppState.viewing.value == null && !AppState.chiefShown.value) f.active?.let { loadHistory(it) }
                 // Going to a session counts as seeing its answer: no badge for it when he leaves again.
                 if (f.active != AppState.active.value) AppState.markSessionHeard(f.active)
                 if (f.active != null && f.active == AppState.starting.value) AppState.starting.value = null
@@ -746,8 +755,8 @@ class VoiceService : Service() {
         }
     }
 
-    /** The session whose chat is on screen: the one he reads (a search result), else the active one. */
-    private fun shown(): String? = AppState.viewing.value ?: AppState.active.value
+    /** The session whose chat is on screen: Bolin's on his tab, the one he reads (a search result), else the active one. */
+    private fun shown(): String? = AppState.chief.value?.name?.takeIf { AppState.chiefShown.value } ?: AppState.viewing.value ?: AppState.active.value
 
     private fun onMessage(m: Protocol.Message) {
         AppState.bySeq[m.seq] = m
@@ -774,7 +783,8 @@ class VoiceService : Service() {
         if (!recent || !canHear()) return  // off the face, in the case, or long ago: it waits as a notification
         // Heard already as Claude wrote it (the hub's mark, or the same transcript id): shown, never said twice.
         if (m.said || !saidOnce.first(m.src)) return
-        val elsewhere = session != null && session != AppState.active.value
+        // Bolin answering while his tab is open is read out like the active session's answer.
+        val elsewhere = session != null && session != AppState.active.value && !(AppState.chiefShown.value && session == AppState.chief.value?.name)
         if (elsewhere) { if (!m.live) say("$session has an answer.", Cue.OTHER_SESSION) }  // double tap to hear it
         else say(spoken(m), Cue.ANSWER, m.seq, more = m.live)
     }
