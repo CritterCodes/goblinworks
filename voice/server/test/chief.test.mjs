@@ -18,6 +18,7 @@ import { bridgeAccess } from '../src/auth.mjs'
 import { loadChief, bridgeSettings } from '../src/config.mjs'
 import { Backoff } from '../src/backoff.mjs'
 import { parseClientFrame } from '../src/protocol.mjs'
+import { toolsFor, extraInstructions } from '../src/bridge-tools.mjs'
 import { until, closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
@@ -315,4 +316,63 @@ test('phone search leaves the chief\'s chat out', async () => {
   const p = await phone(base)
   p.send(JSON.stringify({ type: 'search', q: 'runner' }))
   assert.deepEqual((await p.next(f => f.type === 'search')).results.map(r => r.session), ['demo'])
+})
+
+// ---- ask_session: the chief may ask sessions questions, nothing more (the owner, 2026-12-12, option A) ----
+
+test('ask_session is the chief\'s tool only; tell_bolin every other session\'s; the instructions say how each is used', () => {
+  const chief = bridgeSettings({ GOBLIN_VOICE_SESSION_NAME: 'bolin', GOBLIN_VOICE_HUB_URL: 'ws://100.64.0.1:8790/bridge', GOBLIN_CHIEF_TOKEN: CHIEF_TOKEN, GOBLIN_CHIEF_SESSION: 'bolin' })
+  const other = bridgeSettings({ GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_VOICE_SESSION_NAME: 'demo', GOBLIN_CHIEF_SESSION: 'bolin' })
+  const none = bridgeSettings({ GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_VOICE_SESSION_NAME: 'demo' })
+  assert.deepEqual(toolsFor(chief).map(t => t.name), ['reply', 'ask_session'])
+  assert.deepEqual(toolsFor(other).map(t => t.name), ['reply', 'tell_bolin'])
+  assert.deepEqual(toolsFor(none).map(t => t.name), ['reply'])
+  assert.match(extraInstructions(chief), /ask_session/)
+  assert.match(extraInstructions(other), /Bolin asks/)
+  assert.match(extraInstructions(other), /tell_bolin/)
+  assert.match(extraInstructions(other), /do not change, start, stop or build/i)
+  assert.equal(extraInstructions(none), '')
+})
+
+test('the chief asks a session: it gets the question marked as his, on one line; the answer comes back as a tell', async () => {
+  const { base, chat } = await setup()
+  const b = await chiefBridge(base)
+  const demo = await bridge(base, 'demo')
+  b.send(JSON.stringify({ type: 'ask', call: 4, session: 'demo', question: 'why are the\nbuilders off?\u0007' }))
+  const asked = await b.next(f => f.type === 'asked')
+  assert.equal(asked.call, 4); assert.equal(asked.queued, false); assert.equal(asked.error, undefined)
+  const d = await demo.next(f => f.type === 'deliver')
+  assert.deepEqual([d.kind, d.from, d.text], ['ask', 'bolin', '[Bolin asks] why are the builders off?'])
+  await until(() => chat.items.some(i => i.session === 'demo' && i.role === 'note' && i.text === d.text), 'the question in demo\'s chat, as a note')
+  // demo answers with tell_bolin
+  demo.send(JSON.stringify({ type: 'tell', call: 1, text: 'engine work, on purpose' }))
+  assert.equal((await b.next(f => f.type === 'deliver')).text, '[from demo] engine work, on purpose')
+})
+
+test('a question for a session that is away is kept and delivered when it is back', async () => {
+  const { base } = await setup()
+  const b = await chiefBridge(base)
+  b.send(JSON.stringify({ type: 'ask', call: 1, session: 'goblin', question: 'status?' }))
+  assert.equal((await b.next(f => f.type === 'asked')).queued, true)
+  const g = await bridge(base, 'goblin')
+  assert.equal((await g.next(f => f.type === 'deliver')).text, '[Bolin asks] status?')
+})
+
+test('ask is refused: from any bridge but the chief\'s, for an unknown session, for himself, when empty, with no chief', async () => {
+  const one = await setup()
+  const b = await chiefBridge(one.base)
+  const demo = await bridge(one.base, 'demo')
+  demo.send(JSON.stringify({ type: 'ask', call: 1, session: 'goblin', question: 'status?' }))
+  assert.match((await demo.next(f => f.type === 'asked')).error, /only the chief/i)
+  b.send(JSON.stringify({ type: 'ask', call: 2, session: 'nope', question: 'status?' }))
+  const unknown = await b.next(f => f.type === 'asked' && f.call === 2)
+  assert.match(unknown.error, /no session called nope/i); assert.match(unknown.error, /demo, goblin/)
+  b.send(JSON.stringify({ type: 'ask', call: 3, session: 'bolin', question: 'me?' }))
+  assert.match((await b.next(f => f.type === 'asked' && f.call === 3)).error, /no session called bolin/i)
+  b.send(JSON.stringify({ type: 'ask', call: 4, session: 'demo', question: ' \n ' }))
+  assert.match((await b.next(f => f.type === 'asked' && f.call === 4)).error, /empty/)
+  const two = await setup({ chief: null })
+  const d2 = await bridge(two.base, 'demo')
+  d2.send(JSON.stringify({ type: 'ask', call: 1, session: 'goblin', question: 'status?' }))
+  assert.match((await d2.next(f => f.type === 'asked')).error, /only the chief/i)
 })

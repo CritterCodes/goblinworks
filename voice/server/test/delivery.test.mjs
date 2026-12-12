@@ -62,3 +62,12 @@ test('a tell is marked as from a session, not the phone: on the channel and on a
   assert.equal(sent.params.meta.kind, undefined)
   assert.equal(typedLine({ id: 't-1', text: '[from demo] x', kind: 'tell', from: 'demo' }), '[goblin-voice message_id=t-1 kind=tell from=demo] [from demo] x')
 })
+
+
+test('the chief\'s question (ask) is marked like a tell: source session, kind ask, from him', async () => {
+  let sent
+  const ch = channelDelivery({ mcp: { notification: async n => { sent = n } } })
+  await ch({ id: 'k-1', text: '[Bolin asks] status?', kind: 'ask', from: 'bolin' })
+  assert.deepEqual([sent.params.meta.source, sent.params.meta.kind, sent.params.meta.from], ['session', 'ask', 'bolin'])
+  assert.equal(typedLine({ id: 'k-1', text: '[Bolin asks] status?', kind: 'ask', from: 'bolin' }), '[goblin-voice message_id=k-1 kind=ask from=bolin] [Bolin asks] status?')
+})
