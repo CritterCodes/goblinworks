@@ -1,8 +1,13 @@
 // What the runner reads on its own machine (job 2i; moved out of bin/runner.mjs for A2 so each read is tested): the
 // sessions working in its worktrees (/proc), a session's log, and what git and GitHub say about a request's branch.
 // `run(cwd, cmd, args, timeout)` → { code, out, err } runs a command; the real one is `exec`.
+//
+// A2, unknown is not none (the lessons of the system this generalises: a failed lookup read as "nothing there" rebuilt
+// a pushed request, forgot running sessions and started a second beside one): every read here either worked — and may
+// then say "nothing there" — or throws, saying what failed and what the command wrote to stderr, so the decision that
+// needed it is not taken this time and is tried again.
 import { spawnSync } from 'node:child_process'
-import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { prBodyFile } from './session.mjs'
 
@@ -12,15 +17,26 @@ export function exec(cwd, cmd, args, timeout = 60_000) {
   return { code: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() || (r.error ? r.error.message : '') }
 }
 
+/** The command's output when it worked; else a throw naming it, its exit, and the first lines of its stderr. */
+export function need(r, what) {
+  if (r.code === 0) return r.out
+  const err = String(r.err ?? '').trim().split('\n').slice(0, 3).join(' / ').slice(0, 400)
+  throw new Error(`${what} failed (${r.code === null || r.code === undefined ? 'it did not finish' : `exit ${r.code}`})${err ? `: ${err}` : ''}`)
+}
+const jsonOf = (text, what) => { try { return JSON.parse(text) } catch { throw new Error(`${what} answered something that is not JSON: ${String(text).slice(0, 120)}`) } }
+
 const TICKS = 100
 /** When this machine started (ms), from /proc/stat — null when it cannot be read. */
 export const bootMsOf = (proc = '/proc') => { try { return Number(/^btime (\d+)$/m.exec(readFileSync(join(proc, 'stat'), 'utf8'))[1]) * 1000 } catch { return null } }
 
-/** Per worktree under `root`, whether any process works in it: [{ project, n, pid (its group), ageMin }]. */
+/**
+ * Per worktree under `root`, whether any process works in it: [{ project, n, pid (its group), ageMin }]. Throws when
+ * the processes cannot be listed at all; one that ends while it is read is gone.
+ */
 export function liveSessions(root, { proc = '/proc', bootMs = bootMsOf(proc), now = Date.now() } = {}) {
   const out = new Map()
   let pids = []
-  try { pids = readdirSync(proc).filter((x) => /^\d+$/.test(x)) } catch { return [] }
+  try { pids = readdirSync(proc).filter((x) => /^\d+$/.test(x)) } catch (e) { throw new Error(`${proc} cannot be listed (${e.code ?? e.message}): which sessions run here is not known`) }
   for (const pid of pids) {
     let cwd
     try { cwd = readlinkSync(join(proc, pid, 'cwd')) } catch { continue }
@@ -38,34 +54,39 @@ export function liveSessions(root, { proc = '/proc', bootMs = bootMsOf(proc), no
   return [...out.values()]
 }
 
-/** The last `bytes` of `file`, as text. */
+/** The last `bytes` of `file`, as text: '' when there is no such file; a throw when it is there but cannot be read. */
 export function tail(file, bytes = 8192) {
   if (!file) return ''
-  try { const fd = openSync(file, 'r'); try { const size = fstatSync(fd).size; const b = Buffer.alloc(Math.min(bytes, size)); readSync(fd, b, 0, b.length, size - b.length); return b.toString('utf8') } finally { closeSync(fd) } } catch { return '' }
+  let fd
+  try { fd = openSync(file, 'r') } catch (e) { if (e.code === 'ENOENT') return ''; throw new Error(`the session's log ${file} cannot be read (${e.code ?? e.message})`) }
+  try { const size = fstatSync(fd).size; const b = Buffer.alloc(Math.min(bytes, size)); readSync(fd, b, 0, b.length, size - b.length); return b.toString('utf8') } catch (e) { throw new Error(`the session's log ${file} cannot be read (${e.code ?? e.message})`) } finally { closeSync(fd) }
 }
 
-/** When `file` was last written (ms). */
-export const logAt = (file) => { try { return file ? statSync(file).mtimeMs : 0 } catch { return 0 } }
+/** When `file` was last written (ms) — null when that is not known (no file named, or it cannot be read). */
+export const logAt = (file) => { try { return file ? statSync(file).mtimeMs : null } catch { return null } }
 
 /** The newest log of request `n` in `project`, under `stateDir`/logs. */
 export const latestLog = (stateDir, project, n) => { const d = join(stateDir, 'logs', project); try { const f = readdirSync(d).filter((x) => x.startsWith(`request-${n}-`)).sort().at(-1); return f ? join(d, f) : null } catch { return null } }
 
-/** The size of folder `dir` in bytes (du). */
-export const bytesOf = (dir, run = exec) => { const r = run(dir, 'du', ['-sb', '.'], 120_000); return Number((r.code === 0 ? r.out : '0').split(/\s/)[0]) || 0 }
+/** The size of folder `dir` in bytes (du) — null when du could not say. */
+export const bytesOf = (dir, run = exec) => { const r = run(dir, 'du', ['-sb', '.'], 120_000); const b = r.code === 0 ? Number(r.out.split(/\s/)[0]) : NaN; return Number.isSafeInteger(b) && b >= 0 ? b : null }
 
 /** afterSession's reads and GitHub calls for `job` of `project`, whose checkout is `repo` (afterSession.mjs `deps`, less hub, pause and now). */
 export function sessionDeps({ repo, project, job, log, stateDir, run = exec }) {
-  const out = (cwd, cmd, args, timeout) => { const r = run(cwd, cmd, args, timeout); return r.code === 0 ? r.out : null }
+  const gh = (args, what) => need(run(repo, 'gh', args), what)
+  const list = (more) => { const what = `gh pr list --head ${job.branch}`; const v = jsonOf(gh(['pr', 'list', '--head', job.branch, '--state', 'all', ...more], what), what); if (!Array.isArray(v)) throw new Error(`${what} answered something that is not a list`); return v }
   return {
-    tail: async () => tail(log ?? latestLog(stateDir, project, job.n)),
-    pushedSha: async () => (out(repo, 'git', ['ls-remote', 'origin', `refs/heads/${job.branch}`]) ?? '').split(/\s/)[0] || null,
-    pullCount: async () => { const o = out(repo, 'gh', ['pr', 'list', '--head', job.branch, '--state', 'all', '--json', 'number']); try { return o === null ? null : JSON.parse(o).length } catch { return null } },
-    newestPull: async () => { const o = out(repo, 'gh', ['pr', 'list', '--head', job.branch, '--state', 'all', '--limit', '1', '--json', 'number,state']); try { const [p] = JSON.parse(o); return p && Number.isSafeInteger(p.number) ? { number: p.number, state: String(p.state).toUpperCase() } : null } catch { return null } },
-    savedBody: async () => { try { return readFileSync(join(stateDir, 'bodies', project, prBodyFile(job.n)), 'utf8') } catch { return null } },
+    // the named log, else the newest for the request; none at all is nothing to read (an orphan's), a log not readable is unknown
+    tail: async () => { const f = log ?? latestLog(stateDir, project, job.n); const t = tail(f); return t === '' && log && !existsSync(log) ? tail(latestLog(stateDir, project, job.n)) : t },
+    pushedSha: async () => need(run(repo, 'git', ['ls-remote', 'origin', `refs/heads/${job.branch}`]), `git ls-remote origin ${job.branch}`).split(/\s/)[0] || null,
+    pullCount: async () => list(['--json', 'number']).length,
+    newestPull: async () => { const [p] = list(['--limit', '1', '--json', 'number,state']); return p && Number.isSafeInteger(p.number) ? { number: p.number, state: String(p.state).toUpperCase() } : null },
+    savedBody: async () => {
+      const f = join(stateDir, 'bodies', project, prBodyFile(job.n))
+      try { return readFileSync(f, 'utf8') } catch (e) { if (e.code === 'ENOENT') return null; throw new Error(`the pull request body the session saved, ${f}, cannot be read (${e.code ?? e.message})`) }
+    },
     openPull: async ({ branch, base, title, body }) => {
-      const r = run(repo, 'gh', ['pr', 'create', '--head', branch, '--base', base, '--title', title, '--body', body])
-      if (r.code !== 0) throw new Error(`Command failed: gh pr create\n${r.err}`)
-      const url = r.out.split('\n').at(-1)
+      const url = gh(['pr', 'create', '--head', branch, '--base', base, '--title', title, '--body', body], `gh pr create --head ${branch} --base ${base}`).split('\n').at(-1)
       return { number: Number(/\/pull\/(\d+)/.exec(url)?.[1]), url }
     },
   }

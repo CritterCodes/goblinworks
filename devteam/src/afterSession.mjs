@@ -48,6 +48,9 @@ export async function afterSession(job, code, deps, o = {}) {
     const body = pulls === 0 ? await deps.savedBody() : null
     const plan = leftPullPlan({ id: job.id, pushed: sha, pulls, body })
     if (plan.do === 'open') {
+      // A2: the base comes from the project's settings; when they were not read it is not known, and nothing is opened
+      // against a guess — this throws, and the runner tries again when it is known
+      if (!job.base) throw new Error(`the base branch of ${job.branch} is not known (the project's runner settings were not read); its pull request waits`)
       const pr = await deps.openPull({ branch: job.branch, base: job.base, title: requestTitle(job.words), body })
       await deps.hub.report(job.id, { state: 'ready', commit: sha, words: `The build session pushed its branch but did not open its pull request; the runner opened it from the body the session saved: #${pr.number}.`, onlyFrom: ['working'] })
       return { did: 'opened', pull: pr.number }

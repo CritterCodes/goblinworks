@@ -52,14 +52,22 @@ export function createRunner(o) {
   const said = new Set()  // problems said once
   let lastDiskWords = 0
 
+  // A2: a state file that cannot be read is unknown, never empty (read as empty, the pause and the sessions it records
+  // were forgotten, and a second session started beside a live one). Nothing new starts and nothing is adopted or handed
+  // back until a person fixes or removes it; it is never written over.
+  let stateUnknown = null
   const mem = (() => {
     const r = readState(memFile)
+    if (r.state === 'broken') stateUnknown = r.why
     const v = r.state === 'ok' && r.value && typeof r.value === 'object' ? r.value : {}
     const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {})
-    // unreadable: nothing remembered, never a pause for ever
     return { pausedUntil: Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0, sessions: obj(v.sessions), finishing: obj(v.finishing) }
   })()
-  const save = () => { try { writeState(memFile, mem) } catch (e) { log(`could not keep the runner's state: ${e.message}`) } }
+  const save = () => { if (stateUnknown) return; try { writeState(memFile, mem) } catch (e) { log(`could not keep the runner's state: ${e.message}`) } }
+  const sayUnknown = () => sayOnce('state', `${stateUnknown} — nothing new starts until then (the sessions it records and the usage pause are not known)`)
+  // adoption at start (bin/runner.mjs calls adopt() first): one that could not finish — the hub or /proc not read — is
+  // tried again by every pass, and nothing new starts before it finishes (A2)
+  let adoption = 'not run'
   const pause = (until) => { mem.pausedUntil = Math.max(mem.pausedUntil, until.getTime()); save() }
   const sayOnce = (k, m) => { if (!said.has(k)) { said.add(k); log(m) } }
 
@@ -68,6 +76,7 @@ export function createRunner(o) {
     const f = mem.finishing[id]
     if (!f) return
     try {
+      if (!f.job.base) { const got = sys.runnerSettings(projects.find((p) => p.name === f.project)?.dir); if (got?.settings?.base) f.job = { ...f.job, base: got.settings.base } } // A2: never guessed
       const r = await afterSession(f.job, f.code, {
         ...sys.sessionDeps(f.project, f.job, f.log),
         hub: { report: async (rid, body) => told(await hub.report(f.project, rid, body)) },
@@ -92,12 +101,14 @@ export function createRunner(o) {
     await settle(job.id)
   }
 
-  /** Watches a session this runner did not start (adopted): gone when its pid is no longer the process recorded. */
+  /** Watches a session this runner did not start (adopted): gone when its pid is no longer the process recorded — read, never guessed (A2). */
   function watch(project, job, rec) {
     live.set(job.id, { ...rec, project, n: job.n, job })
     const t = setInterval(() => {
-      if (sys.procStart(rec.pid) !== rec.start) { clearInterval(t); finish(project, job, null, rec.log) }
-    }, 30_000)
+      let start
+      try { start = sys.procStart(rec.pid) } catch (e) { sayOnce(`watch:${job.id}`, `request ${job.n} in ${project}: whether its session still runs is not known (${e.message}); looked at again`); return }
+      if (start !== rec.start) { clearInterval(t); finish(project, job, null, rec.log) }
+    }, o.watchEveryMs ?? 30_000)
     t.unref?.()
   }
 
@@ -174,7 +185,7 @@ export function createRunner(o) {
       const working = list.filter((r) => r.state === 'working').map((r) => ({ ...r, host: r.claim?.machine ?? pickedUpOn(r.updates), since: r.updatedAt }))
       const watched = new Set([...live.keys(), ...Object.keys(mem.finishing)])
       for (const w of workingOrphans(working, { host: machine, live: [...live.values()].filter((s) => s.project === p.name).map((s) => s.n), watched, now: now() })) {
-        const base = sys.runnerSettings(p.dir).settings?.base ?? 'main'
+        const base = sys.runnerSettings(p.dir).settings?.base ?? null // not known: filled in when it is (settle), never guessed (A2)
         const job = { id: w.id, n: w.n, branch: branchOf(w.n, new Date(w.claim?.at ?? w.updatedAt)), base, words: w.words }
         const rec = mem.sessions[w.id]
         if (rec && rec.start && sys.procStart(rec.pid) === rec.start) { watch(p.name, rec.job ?? job, rec); log(`request ${w.n} in ${p.name}: its session still runs — watched again`); continue }
@@ -229,6 +240,11 @@ export function createRunner(o) {
 
   /** One pass of the loop. Returns what it did, for the log and the tests. */
   async function pass() {
+    if (stateUnknown) { sayUnknown(); return { did: 'unknown', words: stateUnknown } }
+    if (adoption === 'incomplete') {
+      try { await adopt() } catch (e) { sayOnce(`adopt:${e.message}`, `the sessions from before this runner started are not known yet (${e.message}); nothing new starts until they are`) }
+      if (adoption !== 'done') return { did: 'unknown', words: 'the sessions from before this runner started are not known yet' }
+    }
     const t = now().getTime()
     for (const id of Object.keys(mem.finishing)) await settle(id)
     const usagePaused = !sessionMayStart(t, mem.pausedUntil)
@@ -273,10 +289,14 @@ export function createRunner(o) {
 
   /** At start: the sessions it recorded that still run, adopted or stopped; requests whose session is gone, taken up. */
   async function adopt() {
+    if (stateUnknown) { sayUnknown(); return { adopted: [], stopped: [], ended: [], unknown: stateUnknown } }
+    adoption = 'incomplete'
+    let complete = true
     const t = now().getTime()
     const found = []
     for (const [id, rec] of Object.entries(mem.sessions)) {
       if (live.has(id)) continue
+      // a process that cannot be read throws (A2): its record kept, the adoption tried again by the next pass
       if (rec && Number.isSafeInteger(rec.pid) && rec.start && sys.procStart(rec.pid) === rec.start) found.push({ ...rec, id, ageMin: (t - rec.at) / 60_000 })
       else delete mem.sessions[id] // gone, or the pid is another process's now
     }
@@ -285,11 +305,11 @@ export function createRunner(o) {
     const done = { adopted: [], stopped: [], ended: [] }
     for (const p of projects) {
       let list
-      try { list = await hub.list(p.name) } catch (e) { log(`${p.name}: the hub did not answer at start: ${e.message}`); continue }
+      try { list = await hub.list(p.name) } catch (e) { log(`${p.name}: the hub did not answer at start: ${e.message}`); complete = false; continue }
       const working = list.filter((r) => r.state === 'working').map((r) => ({ ...r, host: r.claim?.machine ?? pickedUpOn(r.updates) }))
       const here = found.filter((s) => s.project === p.name)
       const plan = sessionsOnRestart(working, here, trees.filter((x) => x.project === p.name).map((x) => x.n), new Set([...live.keys(), ...Object.keys(mem.finishing)]), machine)
-      const base = sys.runnerSettings(p.dir).settings?.base ?? 'main'
+      const base = sys.runnerSettings(p.dir).settings?.base ?? null // not known: filled in when it is (settle), never guessed (A2)
       const jobOf = (a) => ({ id: a.id, n: a.n, branch: branchOf(a.n, new Date(a.claim?.at ?? a.updatedAt)), base, words: a.words })
       for (const a of plan.adopt) { const rec = here.find((s) => s.pid === a.pid); watch(p.name, rec.job ?? jobOf(a), rec); done.adopted.push(a.n) }
       for (const s of plan.stop) {
@@ -305,6 +325,7 @@ export function createRunner(o) {
         done.ended.push(e.n)
       }
     }
+    if (complete) adoption = 'done'
     return done
   }
 

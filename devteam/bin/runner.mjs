@@ -96,7 +96,8 @@ const sys = {
     execFileSync('git', ['worktree', 'remove', '--force', f.dir], { cwd: repo, timeout: 120_000, stdio: 'ignore' })
     say(`cleared ${f.name} for disk`)
   },
-  trees: (root) => projects.flatMap((p) => { try { return readdirSync(join(root, p.name)).map((x) => /^request-(\d+)$/.exec(x)).filter(Boolean).map((m) => ({ project: p.name, n: Number(m[1]) })) } catch { return [] } }),
+  // a project's folder not there: no worktrees; one that cannot be listed is unknown (A2), and the adoption waits
+  trees: (root) => projects.flatMap((p) => { let xs; try { xs = readdirSync(join(root, p.name)) } catch (e) { if (e.code === 'ENOENT') return []; throw new Error(`${join(root, p.name)} cannot be listed (${e.code ?? e.message})`) } return xs.map((x) => /^request-(\d+)$/.exec(x)).filter(Boolean).map((m) => ({ project: p.name, n: Number(m[1]) })) }),
   runnerSettings: (dir) => { fetchSoon(dir); return runnerSettings(dir) }, // from origin's main: fetched now and then
   worktreeFor,
   identity: (dir, settings) => gitIdentity(dir, settings),

@@ -34,8 +34,11 @@ export function fromMain(repo, path) {
   const ref = MAIN_REFS.find((r) => refs.get(r))
   if (!ref) return { problem: `${repo} has no main branch yet (${MAIN_REFS.join(', ')}).` }
   if (ref.startsWith('refs/heads/') && gitOk(repo, 'config', '--get', 'remote.origin.url')) return { problem: `${repo} has a remote (origin) whose main is not fetched here: run \`git fetch origin && git remote set-head origin -a\` in it.` }
-  if (!gitOk(repo, 'cat-file', '-e', `${ref}:${path}`)) return { missing: true, ref }
-  try { return { text: git(repo, 'cat-file', 'blob', `${ref}:${path}`), ref } } catch (e) { return { problem: `${path} on ${ref} could not be read (${String(e.message).split('\n')[0]})` } }
+  // listed or not: a read that worked (A2: `cat-file -e` failing for any reason had read as "no such file")
+  let entry
+  try { entry = git(repo, 'ls-tree', '--name-only', ref, '--', path) } catch (e) { return { problem: `${path} on ${ref} could not be read (${String(e.stderr || e.message).trim().split('\n')[0]})` } }
+  if (entry === '') return { missing: true, ref }
+  try { return { text: git(repo, 'cat-file', 'blob', `${ref}:${path}`), ref } } catch (e) { return { problem: `${path} on ${ref} could not be read (${String(e.stderr || e.message).trim().split('\n')[0]})` } }
 }
 
 /**
@@ -112,6 +115,7 @@ export function worktreeFor({ repo, n, branch, base, root }) {
   if (!Number.isSafeInteger(n) || n < 1) throw new Error('Which request: its number.')
   if (!BRANCH.test(branch) || !BRANCH.test(base)) throw new Error('A branch name.')
   const dir = join(root, `request-${n}`)
+  const harness = harnessOf(repo) // before anything is made: a hooks file not read stops here (A2), never a worktree unguarded
   mkdirSync(root, { recursive: true })
   gitOk(repo, 'worktree', 'prune')
   if (existsSync(dir)) {
@@ -131,7 +135,6 @@ export function worktreeFor({ repo, n, branch, base, root }) {
     if (!gitOk(repo, 'rev-parse', '--verify', '-q', `${from}^{commit}`)) throw new Error(`The base ${from} is not in ${repo}.`)
     git(repo, 'worktree', 'add', '-q', '--no-track', '-b', branch, dir, from)
   }
-  const harness = harnessOf(repo)
   if (harness) {
     try { execFileSync(harness.node, [harness.installer, dir], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }) } catch (e) {
       gitOk(repo, 'worktree', 'remove', '--force', dir)

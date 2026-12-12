@@ -392,6 +392,7 @@ test('A2: a base not known (settings unread) is never guessed as main for the pu
   assert.equal(w.calls.filter((x) => x[0] === 'openPull').length, 0)
   assert.ok(w.runner.mem.finishing[id]) // kept, tried again when the base is known
   w.o.settings = { settings: { ...SETTINGS.settings, base: 'staging' } }
+  w.o.list = [] // the hub has it as ready after this pass's report: not an orphan again
   await w.runner.pass()
   assert.deepEqual(w.calls.filter((x) => x[0] === 'openPull'), [['openPull', 'staging']])
 })

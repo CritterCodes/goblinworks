@@ -156,6 +156,15 @@ A session it starts is recorded in its state file (pid and the process's start t
 that still run and are under eight hours old, stops older ones, and takes up requests whose session is gone. It never
 adopts another process that happens to work in the worktree.
 
+**A read that failed is "unknown", never "nothing there".** When git, `gh`, /proc, the state file, the project's hooks
+file, a session's log or `du` cannot be read, the decision that needed it is not taken, the failure is logged with what
+the command wrote to stderr, and it is tried again later: a failed `git ls-remote` is not "not pushed", a failed
+`gh pr list` is not "no pull request", a hooks file that cannot be read stops the worktree (no session starts unguarded),
+a log that cannot be read never makes a session "silent", a base branch not read is never guessed as `main`. A state
+file that is not whole JSON stops the runner from starting anything (it is said once, and left as it is): look at
+`runner-state.json` in its state folder, then fix or remove it. If the sessions from before a restart cannot be looked
+for (the hub or /proc not read), nothing new starts until they are.
+
 ### Jobs from the ready list
 
 With `"readyList": true`, the runner also builds the rows of the project's ready list (`docs/READY.md`, or where

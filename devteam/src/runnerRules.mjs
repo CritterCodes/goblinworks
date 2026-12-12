@@ -161,10 +161,12 @@ export const SILENT_MIN = 120
 /**
  * Why a running session is ended as hung — null while it is not (review 1, 2026-12-10: a hung session was never ended
  * and held the machine). Past ADOPT_MAX_MIN from its start, or SILENT_MIN with no report (`lastWordAt`) and no new line in
- * its log (`logAt`), counted from its start at the least. Times in ms; one not known is NaN or 0.
+ * its log (`logAt`), counted from its start at the least. Times in ms; a report not known is NaN or 0. A log whose time
+ * could not be read (`logAt` null) never makes a session silent (A2): only the time limit ends it.
  */
 export function sessionOverdue({ startedAt, lastWordAt, logAt }, now) {
   if (now - startedAt > ADOPT_MAX_MIN * 60_000) return `it ran past ${ADOPT_MAX_MIN / 60 === 8 ? 'eight' : ADOPT_MAX_MIN / 60} hours`
+  if (logAt === null) return null
   const heard = Math.max(startedAt, Number.isFinite(lastWordAt) ? lastWordAt : 0, Number.isFinite(logAt) ? logAt : 0)
   return now - heard > SILENT_MIN * 60_000 ? 'it said nothing and wrote nothing to its log for two hours' : null
 }
