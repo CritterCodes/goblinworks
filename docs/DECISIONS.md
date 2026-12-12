@@ -472,3 +472,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     building resumes (61), finish the parked Goblinworks runner (pull request 1, READY R5) with those fixes; then switch
     that project onto it and retire its own runner, Bolin watching the Goblinworks one. The owner: *"yes that's what we
     need to do, but I need to get another subscription because were about to run out of usage"*.
+70. **Pause [another project]'s building; all usage to moving the runner into Goblinworks, now** (2026-12-12, by voice).
+    After a third Claude account was added, the owner: *"ok so now we can pause [another project] work so we can put all
+    our usage towards migrating the runner to goblinworks?"*, and: *"we need to work in the research from my friends
+    system i brought up earlier and whatever upgrades to bolin that bolin researched"*. So 69 starts now instead of next
+    week (and 61's pause ends for this work): that project's builders and night shift off, its runner left running for
+    what is live; first a read-only study of both runners, the lessons, a friend's dev-system notes (private: used, never
+    quoted or committed) and Bolin's own researched upgrades; then a plan of small jobs, each reviewed.
