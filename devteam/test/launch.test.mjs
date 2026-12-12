@@ -30,9 +30,9 @@ test('settings: the project\'s user picks the permission mode; no silent default
   settingsIn(d, { permissionMode: 'plan', model: 'a b' }); assert.match(runnerSettings(d).problem, /model/)
   settingsIn(d, { permissionMode: 'plan', base: '../x' }); assert.match(runnerSettings(d).problem, /base/)
   settingsIn(d, { permissionMode: 'acceptEdits' })
-  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'acceptEdits', model: null, base: 'main', identity: null, readyList: false })
+  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'acceptEdits', model: null, models: {}, fallbackModel: null, base: 'main', identity: null, readyList: false })
   settingsIn(d, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop' })
-  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop', identity: null, readyList: false })
+  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'bypassPermissions', model: 'opus', models: {}, fallbackModel: null, base: 'develop', identity: null, readyList: false })
   // A4: always streamed
   assert.deepEqual(sessionArgs('go', runnerSettings(d).settings), ['-p', 'go', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus'])
   assert.deepEqual(sessionArgs('go', { permissionMode: 'plan', model: null }), ['-p', 'go', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan'])
@@ -159,6 +159,15 @@ test('A2: a settings file main has that git cannot read is a problem said, never
   assert.equal(got.settings, undefined)
   assert.doesNotMatch(got.problem, /There is no \.goblinworks\/runner\.json/)
   assert.match(got.problem, /could not be read/)
+})
+
+test('A5: a model per job kind, a default, and a fallback — each a model\'s name, kinds named plainly', () => {
+  const d = repo()
+  settingsIn(d, { permissionMode: 'plan', model: 'opus', models: { ready: 'sonnet', records: 'haiku' }, fallbackModel: 'sonnet' })
+  const s = runnerSettings(d).settings
+  assert.deepEqual(s.models, { ready: 'sonnet', records: 'haiku' }); assert.equal(s.model, 'opus'); assert.equal(s.fallbackModel, 'sonnet')
+  for (const bad of [{ models: 'opus' }, { models: ['opus'] }, { models: { Build: 'opus' } }, { models: { build: 'a b' } }, { models: { build: 7 } }, { fallbackModel: 'a b' }, { fallbackModel: 3 }])
+    { settingsIn(d, { permissionMode: 'plan', ...bad }); assert.match(runnerSettings(d).problem, /"models"|"fallbackModel"/, JSON.stringify(bad)) }
 })
 
 test('A4: an end marker with the exit code — read after the runner was down, only when it is this session\'s', async () => {

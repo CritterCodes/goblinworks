@@ -544,6 +544,50 @@ test('A4: a session that ended while the runner was down reports its real exit c
   assert.match(k.reports()[0][3].words, /gone when the runner restarted/)
 })
 
+const MODELS = { settings: { ...SETTINGS.settings, model: 'opus', models: { ready: 'sonnet' }, fallbackModel: 'haiku', readyList: true } }
+
+test('A5: a request\'s kind picks its model — named in the log and on the request, with where it came from', async () => {
+  const w = world({ settings: MODELS })
+  await w.runner.pass()
+  assert.equal(w.children[0].args.settings.model, 'opus')
+  const start = w.calls.find((x) => x[0] === 'note')[3]
+  assert.equal(start.model, 'opus'); assert.equal(start.kind, 'build'); assert.equal(start.modelFrom, 'runner.json model')
+  assert.match(w.logs.join('\n'), /request 1 in demo: build session started .* on opus \(runner\.json model\)/)
+  // a ready-list row: its kind's model
+  const r = world({ queue: [], settings: MODELS, ready: { file: 'docs/READY.md', commit: 'c', rows: [{ id: 'R1', key: 'ready:R1:0123456789ab', openKey: 'ready:R1', needs: [] }] } })
+  assert.equal((await r.runner.pass()).did, 'started')
+  assert.equal(r.children[0].args.settings.model, 'sonnet')
+  const rs = r.calls.find((x) => x[0] === 'note')[3]
+  assert.equal(rs.kind, 'ready'); assert.equal(rs.modelFrom, 'runner.json models.ready')
+})
+
+test('A5: a session that failed before any output is started again once on the fallback model; one that had output is not', async () => {
+  const outputs = []
+  const w = world({ settings: MODELS, stream: () => ({ ...STREAM, output: outputs.shift() ?? false, words: 'API Error: 404 model not found' }) })
+  await w.runner.pass()
+  outputs.push(false)
+  w.children[0].emit('close', 1); await tick()
+  assert.equal(w.children.length, 2) // the same request, again, on the fallback
+  assert.equal(w.children[1].args.settings.model, 'haiku'); assert.equal(w.children[1].args.cwd, w.children[0].args.cwd)
+  assert.notEqual(w.children[1].args.log, w.children[0].args.log)
+  assert.equal(w.reports().length, 0) // not handed back: it goes on
+  const notes = w.calls.filter((x) => x[0] === 'note').map((x) => x[3])
+  assert.equal(notes.find((n) => n.endedAt).exitCode, 1) // the failed one noted as it ended
+  const second = notes.filter((n) => n.startedAt).at(-1)
+  assert.equal(second.model, 'haiku'); assert.equal(second.fallbackFrom, 'opus')
+  assert.match(w.logs.join('\n'), /failed before any output .* started again on haiku/)
+  assert.equal(w.runner.live.size, 1)
+  // the fallback fails too: no third — handed back as any other
+  outputs.push(false)
+  w.children[1].emit('close', 1); await tick()
+  assert.equal(w.children.length, 2); assert.equal(w.reports().length, 1)
+  // a session that had begun to work is never started again on another model
+  const o = world({ settings: MODELS, stream: { ...STREAM, output: true } })
+  await o.runner.pass()
+  o.children[0].emit('close', 1); await tick()
+  assert.equal(o.children.length, 1); assert.equal(o.reports().length, 1)
+})
+
 test('A4: an adopted session that ends later reports its exit code from its marker', async () => {
   const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } })]
   const marker = { file: '/x.end', nonce: 'aaaaaaaaaaaaaaaa' }

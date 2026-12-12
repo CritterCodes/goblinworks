@@ -1,6 +1,35 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { usageLimitLine, usageResetFrom, usageWait, sessionMayStart, runnerStalled, STALL_MIN, sessionsOnRestart, ADOPT_MAX_MIN, workingOrphans, sessionOverdue, SILENT_MIN, hubAddressOk } from '../src/runnerRules.mjs'
+import { usageLimitLine, usageResetFrom, usageWait, sessionMayStart, runnerStalled, STALL_MIN, sessionsOnRestart, ADOPT_MAX_MIN, workingOrphans, sessionOverdue, SILENT_MIN, hubAddressOk, kindOf, modelFor, fallbackModelFor } from '../src/runnerRules.mjs'
+
+test('A5: a request\'s kind — its own when it names one, a ready-list row\'s, else a build', () => {
+  assert.equal(kindOf({ n: 1 }), 'build')
+  assert.equal(kindOf({ n: 1, openKey: 'ready:R5' }), 'ready')
+  assert.equal(kindOf({ n: 1, kind: 'records', openKey: 'ready:R5' }), 'records')
+  assert.equal(kindOf({ n: 1, kind: 'Not A Kind' }), 'build')
+})
+
+test('A5: the model for a kind — the project\'s for that kind, else its default, else Claude Code\'s own — and where it came from', () => {
+  const s = { model: 'opus', models: { ready: 'sonnet' } }
+  assert.deepEqual(modelFor(s, 'ready'), { model: 'sonnet', from: 'runner.json models.ready' })
+  assert.deepEqual(modelFor(s, 'build'), { model: 'opus', from: 'runner.json model' })
+  assert.deepEqual(modelFor({ model: null, models: {} }, 'build'), { model: null, from: 'Claude Code\'s default' })
+  assert.deepEqual(modelFor({ model: null }, 'build'), { model: null, from: 'Claude Code\'s default' })
+})
+
+test('A5: a fallback model only for a session that failed before any output — never after, never twice, never for usage', () => {
+  const failed = { code: 1, output: false, words: 'API Error: model not found', model: 'opus', fallback: 'sonnet', fellBack: false, stopped: false }
+  assert.equal(fallbackModelFor(failed), 'sonnet')
+  assert.equal(fallbackModelFor({ ...failed, output: true }), null) // it had started working: its work is not thrown away
+  assert.equal(fallbackModelFor({ ...failed, code: 0 }), null)
+  assert.equal(fallbackModelFor({ ...failed, code: null }), null) // how it ended is not known
+  assert.equal(fallbackModelFor({ ...failed, fellBack: true }), null) // once
+  assert.equal(fallbackModelFor({ ...failed, fallback: null }), null)
+  assert.equal(fallbackModelFor({ ...failed, fallback: 'opus' }), null) // the same model again is no fallback
+  assert.equal(fallbackModelFor({ ...failed, stopped: true }), null) // the runner stopped it
+  assert.equal(fallbackModelFor({ ...failed, words: "You've hit your 5-hour limit · resets 3pm (America/Chicago)" }), null) // usage: paused, not switched
+  assert.equal(fallbackModelFor({ ...failed, model: null }), 'sonnet') // Claude Code's default failed: the named fallback
+})
 
 test('a usage limit is read only from a short last line', () => {
   for (const l of ["You're out of usage credits", "You've hit your 5-hour limit · resets 3pm (America/Chicago)", 'Claude AI usage limit reached|1765400000', 'API Error: 429 rate limit', 'Credit balance is too low'])
