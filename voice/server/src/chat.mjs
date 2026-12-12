@@ -80,7 +80,7 @@ export function toolSummary(tools) {
  * more than once (the tool line grows); the last one is the whole of it.
  *
  * A voice turn answered with `reply` (2026-12-12, the owner: "im still getting double messages from you"): the text
- * Claude writes after the reply, or in the reply's own message, restates it and isn't spoken, so it comes out with
+ * Claude writes right after the reply (no tool call between), or in the reply's own message, restates it and isn't spoken, so it comes out with
  * `hidden: true` (kept and searchable, left out of the list). `turn.voice`, `turn.replied` and `turn.last` (the turn's
  * latest text item) carry this between reads too. Typed turns, and text before the reply, show as before.
  */
@@ -109,13 +109,15 @@ export function chatItemsFrom(rows, turn = { tools: null }, imageUrl = () => nul
       else if (isReply(b)) {
         const t = String(b.input?.text || b.input?.speak || '').trim()
         if (t && b.id) out.push({ id: b.id, role: 'claude', text: t, ts })
-        if (turn.voice && !turn.replied) {
+        if (turn.voice) {
           turn.replied = true
           // words written just before, in the reply's own message (Claude Code writes each block as its own row)
           const l = turn.last
           if (l && mid && l.msg === mid) out.push({ id: l.id, role: 'claude', text: l.text, ts: l.ts, hidden: true })
         }
       } else if (b.type === 'tool_use') {
+        // work after the reply ("On it." first, then the job): the words that end it are the answer, shown
+        if (turn.replied) turn.replied = false
         if (!turn.tools) turn.tools = { id: `tools-${b.id || r.uuid || ts}`, ts, tools: [] }
         if (turn.tools.tools.length < MAX_TOOLS) turn.tools.tools.push(toolOf(b))
         out.push({ id: turn.tools.id, role: 'tools', text: toolSummary(turn.tools.tools), ts: turn.tools.ts, tools: [...turn.tools.tools] })
@@ -287,7 +289,7 @@ export class ChatLog {
       if (!m.file) { m.offset = Math.max(0, size - this.backfillBytes); m.cut = m.offset > 0; m.guard = null }
       else { m.offset = 0; m.cut = false; m.guard = m.newest || null }
       m.file = file; m.turn = null; m.flow = null
-    } else if (size < m.offset) { m.offset = 0; m.cut = false; m.guard = m.newest || null }   // replaced or cut
+    } else if (size < m.offset) { m.offset = 0; m.cut = false; m.guard = m.newest || null; m.turn = null; m.flow = null }   // replaced or cut
     const changed = []
     while (m.offset < size) {
       const start = m.offset, len = Math.min(size - start, READ_BYTES)

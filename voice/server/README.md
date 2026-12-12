@@ -171,9 +171,12 @@ later … Tool activity shows as one folded line per turn"*). What the code does
   answers `{type:"search", q, results}`: items holding all of q's words, newest first, 50 at most. If the list fails,
   `history` falls back to reading the transcript as before.
 - **No double answers** (2026-12-12; the owner: *"im still getting double messages from you"*): in a turn started by
-  a voice message and answered with `reply`, the text Claude writes after the reply, or in the reply's own message,
-  restated it. Those items are now kept with `hidden: true`: left out of `history` pages and `chat` pushes, still
-  found by `search`. Typed and terminal turns, and text written before the reply, show as before. The app's tools
+  a voice message and answered with `reply`, the text Claude writes right after the reply (no tool call between), or
+  in the reply's own message, restated it. Those items are now kept with `hidden: true`: left out of `history` pages
+  and `chat` pushes, still found by `search`. Typed and terminal turns, text written before the reply, and text after
+  further work (a reply "On it." first, the answer at the end) show as before. Known limit: words already pushed
+  before the reply's row was read (the same message, read in two looks; a call's spoken block) stay on an open phone
+  until the list is reloaded; the app has no removal yet. The app's tools
   line shows one ellipsized line per tool, so the words were not folded there. The session's instructions
   (`src/bridge.mjs`) now say to end the turn after `reply` without restating. Doubles already stored stay as they are
   (not fixed on read); new ones are not made.

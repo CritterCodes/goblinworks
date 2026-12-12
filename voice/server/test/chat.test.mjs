@@ -202,6 +202,10 @@ test('a voice turn answered with reply: its restating text is left out of the li
   await hub.chat.add('demo', { id: 'r-1', role: 'claude', text: 'Done, all green.' })
   appendFileSync(hub.file, jsonl([reply('a1', 'tu-1', 'Done, all green.', 1), said('a2', 'Everything passed and it is pushed.', 2)]))
   assert.deepEqual(shown((await hub.chat.page('demo')).items), [['you', 'go'], ['claude', 'Done, all green.']])
+  // review, 2026-12-12: "On it." first, then work, then the answer in text: the answer shows (the Stop hook says nothing)
+  const { chat: c2 } = setup({ rows: [voice('p-1', 'fix the build', 0), reply('a1', 'tu-1', 'On it.', 1),
+    tool('a2', 'tu-2', 'Bash', { command: 'npm test' }, 2), result('r2', 2), said('a3', 'Fixed: the import path was wrong.', 3)] })
+  assert.deepEqual(shown((await c2.page('demo')).items).at(-1), ['claude', 'Fixed: the import path was wrong.'])
 })
 
 test('the turn is remembered across a restart: on files and in the database (2026-12-12)', async () => {
