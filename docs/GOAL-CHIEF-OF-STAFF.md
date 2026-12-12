@@ -30,7 +30,7 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
 
 - What Bolin may **do** beyond reading and telling (start a fix, nudge a session, pause a runner): the owner's limits
   (IDEAS 12, "start fixes within limits he sets"). Until he sets them: Bolin reads, explains, tells sessions and the owner,
-  and changes nothing.
+  asks sessions questions (DECISIONS 65), and changes nothing.
 
 ## Developer calls (Claude's, overrulable)
 
@@ -65,6 +65,10 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
    as such (not the owner's words) and his instructions say so, and that `[alert]` lines are his watcher's; bridges are
    pinged and a silent remote hub is dropped; his chat is left out of phone search; `{type:"chief", name:null}` when
    there is no chief.
+   **He may ask sessions questions** (DECISIONS 65; the owner, 2026-12-12, option A: *"a i need him to get caught up on [another
+   project]"*): `ask_session`, his bridge only; sessions answer with `tell_bolin` and change nothing for it; built
+   2026-12-12 on `work/2026-12-12-chief-ask` (`voice/server/src/bridge-tools.mjs`, `src/hub.mjs` `ask`; a session's turn
+   for a question is never read to the owner, `src/transcript.mjs`). Awaiting review.
 2. **App: the new nav + Bolin page + Projects page** — the floating bar; Bolin's page (his conversation with the owner,
    what he watches and what fired); Projects (projects → sessions → what each is doing, tap to open).
    *Built 2026-12-12, app 0.23.0 (branch `work/2026-12-12-chief-app`, not yet reviewed or published):* the bar, Bolin's tab

@@ -95,6 +95,8 @@ export function chatItemsFrom(rows, turn = { tools: null }, imageUrl = () => nul
       if (owner.note) { if (r.uuid) out.push({ id: r.uuid, role: 'note', kind: owner.note, text: 'Continued from an earlier conversation', ts }) ; continue }
       const id = owner.id || r.uuid
       if (!id) continue
+      // a session's line (the chief's question): a note under the hub's id for it, never his words
+      if (owner.line) { out.push({ id, role: 'note', text: owner.text, ts }); continue }
       const images = (owner.images || []).map(imageUrl).filter(Boolean)
       out.push({ id, role: 'you', text: owner.text, ts, ...(owner.via ? { via: owner.via } : {}),
         ...(images.length ? { images } : {}), ...(owner.pasted ? { pasted: owner.pasted } : {}) })

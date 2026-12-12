@@ -372,7 +372,17 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   never announced to the phones) and delivered when his bridge is back; the tool says "kept". If the hub itself is unreachable the tool says so and nothing is kept. His own bridge
   has no such tool. The tool is allowed without a prompt by default (`GOBLIN_VOICE_ALLOWED_TOOLS`).
 
-Restart needed: the hub (for the settings), and each session (for the tool).
+- **`ask_session`** (the owner, 2026-12-12, option A: *"i need him to get caught up"*): the chief, and only he, may
+  **ask** a session a question — nothing more. His bridge offers `ask_session({ session, question })`; the hub puts it
+  into that session as `[Bolin asks] <question>` (one line, as a tell), marked `kind="ask" from="<chief>"` (typed:
+  `kind=ask from=<chief>`). Every other session's instructions say: a question from the Chief of Staff, not the owner;
+  answer it with `tell_bolin`, plain, factual, brief; change, start, stop or build nothing for it; no `reply` to the
+  owner for it. The session's turn for it is **never read to the owner** (the Stop hook only ends it) and shows in its
+  chat as a note, not his words. A session not on the list is an error naming those there are; one that is away gets
+  the question when it is back (the outbox, an hour), as a tell. Asks from any other bridge are refused. Allowed without
+  a prompt by default, like `tell_bolin` (`src/bridge-tools.mjs`, `src/hub.mjs` `ask`).
+
+Restart needed: the hub (for the settings), and each session (for the tools).
 
 ## Tests
 

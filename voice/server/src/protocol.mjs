@@ -71,6 +71,8 @@ import { parseCrash } from './crashes.mjs'
 // "approval" / "question" (with `prompt`: said once, in quiet mode a tick only).
 // Bridge ↔ hub (/bridge, this machine): {type:"deliver", id, text, files?, call?} → {type:"delivered", id} (header
 // x-goblin-receipts: 1); {type:"reply", call, replyId, args} → {type:"replied", call, replyId, seq, phones | error};
+// ask_session (the chief's bridge only): {type:"ask", call, session, question} → {type:"asked", call, queued | error};
+// it reaches the session as {type:"deliver", id, text:"[Bolin asks] …", kind:"ask", from:<chief>}, answered by tell_bolin.
 // tell_bolin: {type:"tell", call, text} → {type:"told", call, queued | error} (queued: the chief is away; kept for him);
 // it reaches him as {type:"deliver", id, text, kind:"tell", from} (not the owner: src/delivery.mjs marks it so). The
 // hub pings every bridge every 20 s and drops one that missed a pong; a remote bridge drops a hub silent for 65 s.

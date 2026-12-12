@@ -154,3 +154,18 @@ test('tell (tell_bolin): a line to the hub, answered with whether the chief has 
   assert.deepEqual(hub.got.filter(j => j.type === 'tell').map(j => j.text), ['paused the runner on purpose'])
   l.stop(); await hub.close()
 })
+
+test('ask (ask_session, the chief): a question for a session goes to the hub; its marker reaches a delivery', async () => {
+  const hub = await fakeHub()
+  hub.wss.on('connection', ws => ws.on('message', d => { const j = JSON.parse(d); if (j.type === 'ask') ws.send(JSON.stringify({ type: 'asked', call: j.call, queued: false })) }))
+  const put = []
+  const l = link(hub.port, async m => { put.push(m); return true })
+  assert.match((await l.ask('demo', 'status?')).error, /not reachable/)
+  l.connect(); await hub.connected()
+  assert.equal((await l.ask('demo', 'status?')).queued, false)
+  assert.deepEqual(hub.got.filter(j => j.type === 'ask').map(j => [j.session, j.question]), [['demo', 'status?']])
+  hub.conns[0].send(JSON.stringify({ type: 'deliver', id: 'k1', text: '[Bolin asks] x', kind: 'ask', from: 'bolin' }))
+  await until(() => put.length, 'the delivery')
+  assert.deepEqual([put[0].kind, put[0].from], ['ask', 'bolin'])
+  l.stop(); await hub.close()
+})

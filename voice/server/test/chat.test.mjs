@@ -372,3 +372,12 @@ test('settings: files unless a database is set; a database that cannot be used f
   assert.match(logs.join(), /kept on files/)
   assert.doesNotMatch(logs.join(), /secret/)
 })
+
+
+test('a session\'s line (the chief\'s question) shows in the chat as a note, not as the owner\'s words', () => {
+  const items = chatItemsFrom([
+    user('row-k', '<channel source="goblin-voice" message_id="k-1" kind="ask" from="bolin">[Bolin asks] why are the builders off?</channel>', 0),
+    user('row-k2', '[goblin-voice message_id=k-2 kind=ask from=bolin] [Bolin asks] and the runner?', 1),
+  ])
+  assert.deepEqual(items.map(i => [i.id, i.role, i.text]), [['k-1', 'note', '[Bolin asks] why are the builders off?'], ['k-2', 'note', '[Bolin asks] and the runner?']])
+})
