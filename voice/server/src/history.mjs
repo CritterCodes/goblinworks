@@ -8,6 +8,12 @@ import { queuedPrompt, startsTurn, turnToSpeak, sessionLineOf, decidesTurn } fro
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
 
+/**
+ * The owner's OK on the chief's proposal (DECISIONS 66): his own word, shown as his message with "via Bolin" (`via:
+ * 'bolin'`), the "[The owner approved, via Bolin]" mark left off.
+ */
+const approved = (body, id) => ({ text: String(body).trim().replace(/^\[The owner approved, via [^\]]*\]\s*/, ''), via: 'bolin', ...(id ? { id } : {}) })
+
 export function ownerText(r) {
   const queued = queuedPrompt(r)
   if (r.type !== 'user' && queued == null) return null
@@ -22,11 +28,13 @@ export function ownerText(r) {
   const channel = t.match(/^<channel ([^>]*)>\s*([\s\S]*?)\s*<\/channel>$/)
   if (channel) {
     const id = channel[1].match(/\bmessage_id="([^"]*)"/)?.[1]
+    if (/\bkind="approved"/.test(channel[1])) return approved(channel[2], id)
     return { ...splitAttachments(channel[2].trim()), via: 'voice', ...(id ? { id } : {}), ...(line ? { line } : {}) }
   }
   if (r.isMeta || t.startsWith('<')) return null
-  const typed = t.match(/^\[goblin-voice message_id=([^\]\s]*)(?: call=1)?(?: kind=\w+ from=[a-z0-9-]*)?\]\s*([\s\S]*)$/)
-  if (typed) return { ...splitAttachments(typed[2].trim()), via: 'voice', id: typed[1], ...(line ? { line } : {}) }
+  const typed = t.match(/^\[goblin-voice message_id=([^\]\s]*)(?: call=1)?(?: kind=(\w+) from=[a-z0-9-]*)?\]\s*([\s\S]*)$/)
+  if (typed && typed[2] === 'approved') return approved(typed[3], typed[1])
+  if (typed) return { ...splitAttachments(typed[3].trim()), via: 'voice', id: typed[1], ...(line ? { line } : {}) }
   if (pasted) return { text: t, images: [], pasted }
   if (t.startsWith('This session is being continued from a previous conversation')) return { note: 'continued' }
   return { text: t }

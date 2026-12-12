@@ -38,6 +38,21 @@ export const NEW_SESSION_GRACE_MS = 90_000
 /** In a call, the followed transcript is read this often (a stat, and the new bytes only). */
 export const FOLLOW_MS = 400
 
+/** A proposal of the chief's not answered in this long expires, and he is told (DECISIONS 66). */
+export const PROPOSAL_TTL_MS = 24 * 60 * 60_000
+/** At most this many wait at once: one more is refused (his phone's list stays readable). */
+export const MAX_PROPOSALS = 20
+/** A proposal's message and its why, at most (review, 2026-12-12: he must read all of it on his phone before Approve). */
+export const MAX_PROPOSAL = 1200
+export const MAX_WHY = 300
+
+/** What a session's hooks say it is doing (src/activity.mjs), in words: the app's core/ChatText.kt `doing`. */
+const DOING = { coding: 'Editing code', testing: 'Running tests', reading: 'Reading files', searching: 'Searching the code',
+  terminal: 'Running a command', git_commit: 'Committing', git_merge: 'Merging', agent_spawn: 'Sending out a helper',
+  needs_approval: 'Waiting for the owner\'s OK', needs_input: 'Waiting for the owner' }
+/** An answer's first line, without markdown's marks at its start (the app's core/Overview.kt `firstLine`). */
+const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().replace(/^[#>*\- ]+/, '')).find(Boolean)?.slice(0, 200) ?? ''
+
 /**
  * `outbox`: words waiting for a session's bridge to confirm them (src/outbox.mjs, on disk in the hub).
  * `liveStatus(name)`: Claude Code's own status for the session ('idle', 'busy', 'waiting' …, or null), for the watchdog.
@@ -46,11 +61,12 @@ export const FOLLOW_MS = 400
  * `chief`: the chief's session name (Bolin, DECISIONS 64), or null. His bridge runs on another machine (src/auth.mjs
  * bridgeAccess); he is not in the registry or the sessions list: phones get him in a `chief` frame, talk to him with say
  * addressed to his name, and every other session can tell him things (`tell`, the bridges' tell_bolin).
+ * `savedProposals`: the chief's proposals waiting for the owner's OK, on disk (same shape of store as `savedPrompts`).
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts(), crashes = null, chief = null }) {
+  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts() }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -77,6 +93,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   /** A session words may go to and a bridge may name: one in the registry, or the chief. */
   const known = name => !!registry.get(name) || (!!chief && name === chief)
+  /** His name as said and written ("Bolin"). */
+  const chiefTitle = () => chief ? `${chief[0].toUpperCase()}${chief.slice(1)}` : ''
 
   const send = (ws, obj) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)) }
   const toPhones = obj => { for (const ws of phones) send(ws, obj) }
@@ -454,12 +472,18 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       // a session's line to the chief, too old: dropped quietly (the owner never sent it; review, 2026-12-12)
       const oldTells = outbox.removeWhere(name, d => fromSession(d.kind) && now() - d.at > KEEP_MS)
       if (oldTells) log(`${name}: dropped ${oldTells} old line(s) from sessions`)
-      const old = outbox.removeWhere(name, d => now() - d.at > KEEP_MS)
+      // the owner's approved message (DECISIONS 66): kept for the proposal's whole window, not the hour (review, 2026-12-12)
+      const lapsed = d => d.kind === 'approved' && now() > (d.keepUntil ?? d.at + PROPOSAL_TTL_MS)
+      for (const d of outbox.of(name).filter(lapsed)) undelivered(name, d, 'never delivered')
+      outbox.removeWhere(name, lapsed)
+      const old = outbox.removeWhere(name, d => d.kind !== 'approved' && now() - d.at > KEEP_MS)
       if (old) { announce(`Dropped ${old} old message${old > 1 ? 's' : ''} for ${name}.`, { kind: 'dropped', session: name }); log(`${name}: dropped ${old} old message(s)`) }
       const ws = bridges.get(name)
       // held behind a prompt: not sent, so not counted as failing to go in
       if (ws?.readyState !== 1 || !receipts.has(ws) || holding(name)) continue
-      const failed = outbox.removeWhere(name, d => d.tries >= MAX_TRIES && now() - d.sent >= RESEND_MS)
+      const failing = d => d.tries >= MAX_TRIES && now() - d.sent >= RESEND_MS
+      for (const d of outbox.of(name).filter(d => d.kind === 'approved' && failing(d))) undelivered(name, d, 'never confirmed')
+      const failed = outbox.removeWhere(name, failing)
       if (failed) {
         announce(`Couldn't deliver to ${name}.`, { kind: 'undelivered', session: name }); log(`${name}: ${failed} message(s) never confirmed`)
         // Its "thinking" was for words that never got in: with nothing else behind it (no words waiting, Claude Code
@@ -477,8 +501,24 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /** Claude Code says busy while the hub shows idle, and the hub did not just end a turn: show thinking (item 1). */
   const busyButIdle = name => stateOf(name) === 'idle' && statusOf(name) === 'busy' && now() - (idleAt.get(name) ?? -Infinity) >= IDLE_GRACE_MS
 
-  /** A session removed: nothing waits for it any more (review 1). */
+  /**
+   * The owner's approved message for `name` (DECISIONS 66) never got in: the chief hears "[undelivered] <session>: …"
+   * and the owner gets a quiet notice (shown, not spoken; review, 2026-12-12).
+   */
+  function undelivered(name, d, why) {
+    const text = String(d.text ?? '').replace(/^\[The owner approved, via [^\]]*\]\s*/, '')
+    toChiefLine(`[undelivered] ${name}: ${text}`, name)
+    try { notice({ text: `Your approved message for ${name} was ${why}: ${text}`, speak: `Your approved message for ${name} was not delivered.`, silent: true }) }
+    catch (e) { log(`undelivered notice: ${e.message}`) }
+    log(`${name}: an approved message was ${why}`)
+  }
+
+  /** A session removed: nothing waits for it any more (review 1); the chief's proposals for it go, and he is told. */
   function forgetSession(name) {
+    for (const p of [...proposals.values()].filter(p => p.session === name)) {
+      dropProposal(p.id)
+      toChiefLine(`[expired] ${name}: ${p.text} (the session was removed)`, name)
+    }
     stopFollow(name); spokenBy.delete(name); hushed.delete(name); sessionTurn.delete(name)
     outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name)
     if (prompts.delete(name)) savePrompts()
@@ -510,9 +550,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   function sayOnce(text, id, images, typed, session, call, ws) {
     // Words for the chief are all for him: "go back" said on his page is never a command.
-    const toChief = !!chief && session === chief
-    const command = images.length || typed || toChief ? null : parseCommand(text, registry.names)
-    if (command) return runCommand(command, ws)
+    let toChief = !!chief && session === chief
+    const command = images.length || typed || toChief ? null : parseCommand(text, registry.names, { chief })
+    // "Bolin, …" said in any session (DECISIONS 66): his words go to the chief, as from his page
+    if (command?.cmd === 'chief') { session = chief; toChief = true }
+    else if (command) return runCommand(command, ws)
     // Words naming a session that is not there (a notification's reply after it was removed) go nowhere: never to the
     // active session (test drive round 4, 2026-12-11). The phone is told; `final`: sending them again will not help.
     if (session && !known(session)) {
@@ -693,6 +735,18 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   /**
+   * The chief's own words (ask, nudge, propose), on one line, with anything that looks like the owner's approval mark or a
+   * message's envelope defanged: only the hub writes "[The owner approved …" (review, 2026-12-12).
+   */
+  function chiefLine(text) {
+    return oneLine(text)
+      .replace(/\[(\s*the owner approved)/gi, '($1')
+      .replace(/kind\s*=\s*"?approved"?/gi, 'kind approved')
+      .replace(/<(\s*\/?\s*channel)/gi, '‹$1')
+      .replace(/\[(\s*goblin-voice)/gi, '($1')
+  }
+
+  /**
    * ask_session (the owner, 2026-12-12, option A: "i need him to get caught up"): the chief asks session `session` a
    * question, nothing more. It is put in as "[Bolin asks] …", marked a session's line (kind 'ask', from him): the session's
    * instructions say to answer with tell_bolin and change nothing for it, and its turn is never read to the owner
@@ -701,12 +755,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    */
   function ask(from, session, question) {
     if (!chief || from !== chief) throw new Error('Only the chief may ask sessions questions.')
-    const name = typeof session === 'string' ? session.trim() : ''
-    if (!validName(name) || !registry.get(name) || name === chief) {
-      const there = registry.names.filter(n => n !== chief)
-      throw new Error(`There is no session called ${name || '(none)'}. Sessions: ${there.length ? there.join(', ') : 'none'}.`)
-    }
-    const q = oneLine(question)
+    const name = chiefTarget(session)
+    const q = chiefLine(question)
     const line = `[${chief[0].toUpperCase()}${chief.slice(1)} asks] ${q}`
     const id = `k-${randomUUID().slice(0, 8)}`
     const queued = bridges.get(name)?.readyState !== 1
@@ -715,6 +765,158 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     toChat(chief, { id, role: 'note', text: `[asked ${name}] ${q}` })
     log(`${chief} asks ${name}${queued ? ' (kept: it is away)' : ''}: ${q.slice(0, 80)}`)
     return { id, queued }
+  }
+
+  /**
+   * nudge_session (DECISIONS 66, option B of 65): the chief's small, safe request to session `session` — re-run a failed
+   * job, rebase, restart a stuck process, re-check something. Put in as "[Bolin requests] …", a session's line (kind
+   * 'nudge', from him): the session's instructions say what it may do for it and to answer him with tell_bolin; its turn
+   * is never read to the owner (as an ask). The owner is told each time, quietly: a note in Bolin's chat, and a
+   * {type:'nudge'} frame the app shows as a silent notification. Kept like a question while the session is away.
+   */
+  function nudge(from, session, request) {
+    if (!chief || from !== chief) throw new Error('Only the chief may send sessions requests.')
+    const name = chiefTarget(session)
+    const r = chiefLine(request)
+    const line = `[${chiefTitle()} requests] ${r}`
+    const id = `n-${randomUUID().slice(0, 8)}`
+    const queued = bridges.get(name)?.readyState !== 1
+    deliver(name, { id, text: line, kind: 'nudge', from: chief })
+    toChat(name, { id, role: 'note', text: line })
+    toChat(chief, { id, role: 'note', text: `[requested of ${name}] ${r}` })
+    toPhones({ type: 'nudge', id, from: chief, session: name, request: r })
+    log(`${chief} requests of ${name}${queued ? ' (kept: it is away)' : ''}: ${r.slice(0, 80)}`)
+    return { id, queued }
+  }
+
+  /** A session the chief may address (ask, propose, nudge): on the list and not himself; else an error naming those there are. */
+  function chiefTarget(session) {
+    const name = typeof session === 'string' ? session.trim() : ''
+    if (!validName(name) || !registry.get(name) || name === chief) {
+      const there = registry.names.filter(n => n !== chief)
+      throw new Error(`There is no session called ${name || '(none)'}. Sessions: ${there.length ? there.join(', ') : 'none'}.`)
+    }
+    return name
+  }
+
+  // ---- the owner's OK on a plan (DECISIONS 66: "a path for me to give him explicit permission on a plan") ----
+  // id → { id, from: the chief, session, text, why, at }. Shown on the phones beside the permission prompts, answered
+  // only by a phone's Approve / Deny (the `answer` frame; the chief's bridge has no way to answer). Kept on disk.
+  const proposals = new Map()
+  const wireProposal = p => ({ id: p.id, kind: 'proposal', from: p.from, session: p.session, text: p.text, why: p.why ?? null,
+    at: p.at, expiresAt: p.at + PROPOSAL_TTL_MS })
+  const proposalsFrame = () => ({ type: 'proposals', list: [...proposals.values()].map(wireProposal) })
+  function saveProposals() {
+    try { savedProposals.save(Object.fromEntries(proposals)) } catch (e) { log(`proposals: ${e.message}`) }
+  }
+  // No chief on this hub (any more): none are loaded, and the file is emptied (review, 2026-12-12).
+  for (const p of chief ? Object.values(savedProposals.load()) : []) {
+    if (p && typeof p.id === 'string' && /^p-[\w-]{1,36}$/.test(p.id) && typeof p.session === 'string' && typeof p.text === 'string' && Number.isFinite(p.at))
+      proposals.set(p.id, { id: p.id, from: String(p.from || chief || ''), session: p.session, text: p.text, why: typeof p.why === 'string' ? p.why : null, at: p.at })
+  }
+  if (proposals.size) log(`proposals kept from before the restart: ${proposals.size}`)
+  if (!chief) saveProposals()
+  const publishProposals = () => toPhones(proposalsFrame())
+
+  /** A line from the hub to the chief about his proposal ("[approved] demo: …"): not the owner speaking (kind 'outcome'). */
+  function toChiefLine(text, about) {
+    if (!chief) return
+    const id = `o-${randomUUID().slice(0, 8)}`
+    deliver(chief, { id, text, kind: 'outcome', from: about })
+    toChat(chief, { id, role: 'note', text })
+  }
+
+  /**
+   * propose_to_session (DECISIONS 66): the chief puts a message for session `session` in front of the owner. Nothing
+   * reaches the session until a phone taps Approve; then it goes in as the owner's own word ("[The owner approved, via
+   * Bolin] …", kind 'approved'). Said once on the phones ("Bolin asks your OK for demo."), listed with the prompts.
+   */
+  function propose(from, session, message, why) {
+    if (!chief || from !== chief) throw new Error('Only the chief may propose to sessions.')
+    const name = chiefTarget(session)
+    const text = chiefLine(message)
+    // he must be able to read all of it before he taps Approve (review, 2026-12-12)
+    if (text.length > MAX_PROPOSAL) throw new Error(`The message is ${text.length} characters; the owner reads it on his phone, at most ${MAX_PROPOSAL}. Shorten it.`)
+    let w = null
+    try { w = chiefLine(why) } catch (e) { if (!/empty/.test(e.message)) throw e }
+    if (w && w.length > MAX_WHY) throw new Error(`The why is ${w.length} characters; at most ${MAX_WHY}. Shorten it.`)
+    if (proposals.size >= MAX_PROPOSALS) throw new Error(`${MAX_PROPOSALS} proposals already wait for the owner; wait for his answers.`)
+    const p = { id: `p-${randomUUID().slice(0, 8)}`, from: chief, session: name, text, why: w, at: now() }
+    proposals.set(p.id, p)
+    saveProposals()
+    publishProposals()
+    announce(`${chiefTitle()} asks your OK for ${name}.`, { kind: 'proposal', session: name, prompt: wireProposal(p) })
+    toChat(chief, { id: p.id, role: 'note', text: `[proposed to ${name}] ${text}${w ? ` (why: ${w})` : ''}` })
+    log(`${chief} proposes to ${name}: ${text.slice(0, 80)}`)
+    return { id: p.id }
+  }
+
+  /** The proposal is done (answered, expired): off the list, on disk and on the phones. */
+  function dropProposal(id) {
+    if (!proposals.delete(id)) return
+    saveProposals()
+    publishProposals()
+  }
+
+  /**
+   * A phone's Approve / Deny on a proposal (the same `answer` frame as a prompt's). Approve: the session gets it as the
+   * owner's word and works on it as his turn (spoken as usual); the chief gets "[approved] …". Deny: "[declined] …".
+   */
+  function answerProposal(session, id, choice) {
+    const p = chief ? proposals.get(id) : null
+    if (!p || p.session !== session) { publishProposals(); throw new Error('That proposal is no longer waiting.') }
+    if (choice !== 'approve' && choice !== 'deny') throw new Error('A proposal is answered with Approve or Deny.')
+    dropProposal(id)
+    if (choice === 'deny') { toChiefLine(`[declined] ${p.session}: ${p.text}`, p.session); log(`proposal ${id} for ${p.session}: declined`); return }
+    if (!registry.get(p.session)) {
+      toChiefLine(`[expired] ${p.session}: ${p.text} (the session is gone)`, p.session)
+      throw new Error(`There's no session called ${p.session} any more; nothing was sent.`)
+    }
+    const name = p.session
+    // kept for a session that is away for the proposal's 24 h, not the outbox's hour (review, 2026-12-12)
+    deliver(name, { id: p.id, text: `[The owner approved, via ${chiefTitle()}] ${p.text}`, kind: 'approved', from: p.from, keepUntil: now() + PROPOSAL_TTL_MS })
+    // in its chat as his own message, marked "via Bolin"
+    toChat(name, { id: p.id, role: 'you', text: p.text, via: 'bolin' })
+    // his turn, as his words would start one (held behind a prompt, like them)
+    if (!frontOf(name)) setState(name, 'thinking')
+    toChiefLine(`[approved] ${name}: ${p.text}`, name)
+    log(`proposal ${id} for ${name}: approved`)
+  }
+
+  /**
+   * sessions_now (DECISIONS 66: "Bolin sees what every session is doing"): for each session but him, what the phones'
+   * Projects tab shows (the sessions list, its last answer; the app's core/Overview.kt nowLine), from what the hub
+   * already sends phones. `state`: "waiting" (a prompt open for the owner), "thinking" or "idle".
+   */
+  function sessionsNow(from) {
+    if (!chief || from !== chief) throw new Error('Only the chief may look at every session.')
+    return registry.sessions.filter(s => s.name !== chief).map(s => {
+      const name = s.name
+      const prompt = wirePrompt(frontOf(name)) ?? null
+      const running = bridges.get(name)?.readyState === 1
+      const state = prompt ? 'waiting' : stateOf(name)
+      const activity = activities.get(name) ?? null
+      const last = store.messages.findLast(m => m.session === name && m.from === 'claude')
+      const line = prompt ? (prompt.kind === 'approval' ? `Waiting for the owner's OK${prompt.tool ? `: ${prompt.tool}` : ''}` : 'Asking the owner a question')
+        : !running ? 'Session not running'
+        : state === 'thinking' ? `${DOING[activity] ?? (activity === 'compacting' ? 'Compacting its memory' : 'Working')}…`
+        : 'Idle'
+      return {
+        name, dir: s.dir, running, active: registry.active === name, state, activity, now: line,
+        lastAnswer: last ? firstLine(last.text) || null : null, lastAnswerAt: last?.ts ?? null,
+        waiting: { prompt, proposals: [...proposals.values()].filter(p => p.session === name).map(p => ({ id: p.id, text: p.text })) },
+      }
+    })
+  }
+
+  /** Every few seconds (checkStuck): a proposal older than PROPOSAL_TTL_MS expires; the chief is told. */
+  function tendProposals() {
+    for (const p of [...proposals.values()]) {
+      if (now() - p.at < PROPOSAL_TTL_MS) continue
+      dropProposal(p.id)
+      toChiefLine(`[expired] ${p.session}: ${p.text}`, p.session)
+      log(`proposal ${p.id} for ${p.session}: expired`)
+    }
   }
 
   /** Every 20 s (hubd): a phone that did not answer the last ping is dropped (item 11). */
@@ -743,6 +945,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function checkStuck() {
     tendOutbox()
     checkPrompts()
+    tendProposals()
     for (const s of registry.sessions) {
       const name = s.name
       // Idle on the phone while Claude Code works (a missed turn start): thinking, after two looks (item 1, test drive).
@@ -783,6 +986,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, sessionsFrame())
             // no chief: said, so an app forgets one that was removed
             send(ws, chief ? chiefFrame() : { type: 'chief', name: null })
+            // the chief's proposals waiting for his OK (an empty list too: the app forgets ones answered elsewhere)
+            send(ws, proposalsFrame())
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
             // Claude usage (src/usage.mjs), when the hub has a source and a reading
             if (usage?.enabled && usage.frame) send(ws, usage.frame)
@@ -813,7 +1018,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           }
           case 'call': setCall(ws, f.on); break
           // A prompt's button (never his voice, DECISIONS 56): keys in the pane, if it still shows the prompt.
-          case 'answer': await answerPrompt(f.session, f.id, f.choice); break
+          // The same buttons answer the chief's proposals (DECISIONS 66): only a phone, never his bridge.
+          case 'answer':
+            if (/^p-/.test(f.id)) answerProposal(f.session, f.id, f.choice)
+            else await answerPrompt(f.session, f.id, f.choice)
+            break
           case 'switch': switchTo(f.session); break
           case 'jump': runCommand({ cmd: 'jump' }); break
           case 'back': runCommand({ cmd: 'back' }); break
@@ -935,6 +1144,21 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         try { send(ws, { type: 'asked', call: j.call, queued: ask(name, j.session, j.question).queued }) }
         catch (e) { send(ws, { type: 'asked', call: j.call, error: e.message }) }
       }
+      // propose_to_session, the chief's bridge only: {type:'propose', call, session, message, why} → {type:'proposed', call, id | error}
+      if (j.type === 'propose') {
+        try { send(ws, { type: 'proposed', call: j.call, id: propose(name, j.session, j.message, j.why).id }) }
+        catch (e) { send(ws, { type: 'proposed', call: j.call, error: e.message }) }
+      }
+      // nudge_session, the chief's bridge only: {type:'nudge', call, session, request} → {type:'nudged', call, queued | error}
+      if (j.type === 'nudge') {
+        try { send(ws, { type: 'nudged', call: j.call, queued: nudge(name, j.session, j.request).queued }) }
+        catch (e) { send(ws, { type: 'nudged', call: j.call, error: e.message }) }
+      }
+      // sessions_now, the chief's bridge only: {type:'sessions?', call} → {type:'sessionsNow', call, sessions | error}
+      if (j.type === 'sessions?') {
+        try { send(ws, { type: 'sessionsNow', call: j.call, sessions: sessionsNow(name) }) }
+        catch (e) { send(ws, { type: 'sessionsNow', call: j.call, error: e.message }) }
+      }
     })
     // Back mid-turn (a hub restart, the bridge reconnecting): Claude Code says busy, so the phone shows it (item 1).
     if (!isChief && busyButIdle(name)) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking', { found: true }) }
@@ -968,7 +1192,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, ask, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,

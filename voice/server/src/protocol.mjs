@@ -3,7 +3,9 @@ import { parseCrash } from './crashes.mjs'
 //
 // phone → server   {type:"hello", since:<seq>, log?}  what I last saw (in message log `log`); send me what I missed
 //                  {type:"say", id:<string>, text, typed?}  something the owner said (or typed: typed:true is
-//                                                       never read as a voice command, so "back" reaches Claude)
+//                                                       never read as a voice command, so "back" reaches Claude);
+//                                                       spoken "Bolin, …" / "hey Bolin …" / "tell Bolin …" at its
+//                                                       start goes to the chief (DECISIONS 66, src/commands.mjs)
 //                  {type:"interrupt", session?}         stop that session's turn (Escape; default: the active one)
 //                  {type:"call", on}                    a call (conversation mode) started / ended on this phone: in a
 //                                                       call his words reach the session with call="1", and each text
@@ -49,6 +51,16 @@ import { parseCrash } from './crashes.mjs'
 //                                                       voice command); his answers are messages with session: his name.
 //                                                       No chief: {type:"chief", name:null} after hello (forget him).
 //                                                       Search results leave his chat out
+//                  {type:"proposals", list:[{id, kind:"proposal", from, session, text, why, at, expiresAt}]}
+//                                                       the chief's proposals waiting for the owner's OK (DECISIONS 66),
+//                                                       after hello (an empty list too) and on every change; shown with
+//                                                       the prompts, answered with the same answer frame:
+//                                                       {type:"answer", session:<its session>, id, choice:"approve"|"deny"}.
+//                                                       A new one is also announced: {type:"announce", said:"Bolin asks
+//                                                       your OK for demo.", kind:"proposal", session, prompt:<the item>}
+//                  {type:"nudge", id, from, session, request}   the chief sent a session a small request
+//                                                       (nudge_session, DECISIONS 66): shown as a quiet notification
+//                                                       ("Bolin asked demo: …"), never spoken
 //                  {type:"announce", said, kind?, session?, replaySeq?}   the hub's own short spoken answers
 //                  {type:"projects", list} {type:"conversations", dir, list}
 //                  {type:"history", session, items:[{role, text, ts, via?, kind?}], before?, more}
@@ -76,6 +88,18 @@ import { parseCrash } from './crashes.mjs'
 // tell_bolin: {type:"tell", call, text} → {type:"told", call, queued | error} (queued: the chief is away; kept for him);
 // it reaches him as {type:"deliver", id, text, kind:"tell", from} (not the owner: src/delivery.mjs marks it so). The
 // hub pings every bridge every 20 s and drops one that missed a pong; a remote bridge drops a hub silent for 65 s.
+// propose_to_session (the chief's bridge only; DECISIONS 66): {type:"propose", call, session, message, why} →
+// {type:"proposed", call, id | error}; nothing reaches the session until a phone answers "approve"; then it gets
+// {type:"deliver", id, text:"[The owner approved, via Bolin] …", kind:"approved", from:<chief>} (the owner's word: on the
+// channel source "phone"), and the chief a line {kind:"outcome", from:<session>}: "[approved] <session>: …"; on "deny"
+// "[declined] …"; unanswered after 24 h, "[expired] …". Kept on disk (proposals.json); at most 20 wait; the message at
+// most 1200 characters, the why 300. Approved for a session that is away: kept 24 h, then "[undelivered] …".
+// nudge_session (the chief's bridge only; DECISIONS 66): {type:"nudge", call, session, request} → {type:"nudged", call,
+// queued | error}; it reaches the session as {type:"deliver", id, text:"[Bolin requests] …", kind:"nudge", from:<chief>}
+// (a session's line: its turn is never spoken), answered by tell_bolin; phones get {type:"nudge"} (above).
+// sessions_now (the chief's bridge only; DECISIONS 66): {type:"sessions?", call} → {type:"sessionsNow", call, sessions:
+// [{name, dir, running, active, state:"thinking"|"idle"|"waiting", activity, now, lastAnswer, lastAnswerAt,
+// waiting:{prompt, proposals:[{id, text}]}}] | error}: what the phones' Projects tab shows, never the chief himself.
 // The chief's bridge may come from another machine (src/auth.mjs bridgeAccess); every other bridge, this machine only.
 
 import { forEar, REST_ON_PHONE } from './ear.mjs'

@@ -89,7 +89,7 @@ export function chatItemsFrom(rows, turn = { tools: null }, imageUrl = () => nul
   for (const r of rows) {
     if (!r || r.isSidechain) continue
     const owner = ownerText(r)
-    if (startsTurn(r)) Object.assign(turn, { tools: null, voice: owner?.via === 'voice', replied: false, last: null })
+    if (startsTurn(r)) Object.assign(turn, { tools: null, voice: owner?.via === 'voice' || owner?.via === 'bolin', replied: false, last: null })
     if (owner) {
       const ts = r.timestamp || null
       if (owner.note) { if (r.uuid) out.push({ id: r.uuid, role: 'note', kind: owner.note, text: 'Continued from an earlier conversation', ts }) ; continue }

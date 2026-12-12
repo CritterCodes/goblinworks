@@ -14,7 +14,8 @@ phone ◄── {speak, text, session} ── hub ◄── reply tool, or the S
 **One session is active**: what you say goes there. Answers from every session reach the phone, tagged with their
 session. The hub answers some things itself, at no Claude usage: "switch to demo", "go there" (jump to the session
 that answered last, and hear its answer), "go back", "which sessions are there". The app does the same with buttons
-and the glasses' double and triple tap.
+and the glasses' double and triple tap. With a chief set (below), "Bolin, …", "hey Bolin …" or "tell Bolin …" at the
+start of what you say goes to him instead of the active session.
 
 Based on the channel-server idea of [VisionClaude](https://github.com/mrdulasolutions/visionclaude) (MIT), rewritten for
 Node and Android.
@@ -383,6 +384,57 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   turn are answered aloud (`src/transcript.mjs` `turnStart`, `src/hub.mjs` `sessionTurn`). A session not on the list is an error naming those there are; one that is away gets
   the question when it is back (the outbox, an hour), as a tell. Asks from any other bridge are refused. Allowed without
   a prompt by default, like `tell_bolin` (`src/bridge-tools.mjs`, `src/hub.mjs` `ask`).
+
+- **`propose_to_session`** (DECISIONS 66, the owner: *"a path for me to give him explicit permission on a plan, hes
+  making me copy and paste right now"*): the chief, and only he, may put a message for a session **in front of the
+  owner** — `propose_to_session({ session, message, why })`. Nothing reaches the session yet. The message is at most
+  1200 characters and the why 300 (longer is refused, "Shorten it": he must be able to read all of it before he
+  approves); text of his that looks like the approval mark or a message's envelope (`[The owner approved`,
+  `kind=approved`, `<channel`, `[goblin-voice`) is defanged, in asks and requests too. The hub keeps it (on disk,
+  `proposals.json`; at most 20 at once; none loaded when no chief is set; dropped, and he is told `[expired] <session>:
+  … (the session was removed)`, when its session is removed) and sends phones `{type:"proposals", list:[{id, kind:"proposal", from, session,
+  text, why, at, expiresAt}]}` (after `hello`, and on every change), and announces it once (`kind:"proposal"`, "Bolin
+  asks your OK for demo."); the app lists it with the permission prompts and posts a notification with Approve / Deny.
+  Answered with the phones' usual `{type:"answer", session, id, choice:"approve"|"deny"}`: **only a phone can answer**
+  (the chief's token opens no phone socket; an `answer` from any bridge is ignored).
+  - **Approve:** the session gets one line, `[The owner approved, via Bolin] <message>`, marked `kind="approved"
+    from="<chief>"` (on the channel `source="phone"`: the owner's word). Its instructions say it carries the owner's
+    authority — act on it as if he typed it, answer it with `reply` as his voice messages, and tell Bolin with
+    `tell_bolin` when done. Its turn is his: spoken as usual. In its chat it shows as his message with "via Bolin"
+    (`via:"bolin"`). The chief gets `[approved] <session>: <message>` (`kind="outcome"`: not the owner speaking).
+    A session that is away gets it when it is back, kept for 24 hours (not the outbox's hour); never delivered, the
+    chief hears `[undelivered] <session>: …` and the owner gets a quiet notice (shown, not spoken).
+  - **Deny:** the chief gets `[declined] <session>: <message>`; the session nothing.
+  - **No answer in 24 hours:** it goes; the chief gets `[expired] <session>: <message>`.
+  The proposal shows in his chat as a note (`[proposed to demo] …`), and each outcome too (`src/hub.mjs` `propose`,
+  `answerProposal`; tests `test/chief-plans.test.mjs`).
+
+- **`sessions_now`** (DECISIONS 66: Bolin sees what every session is doing): his bridge only, no arguments. For each
+  session but him, what the phones' Projects tab shows, from what the hub already sends them: `name`, `dir`, `running`
+  (its bridge is up), `active`, `state` (`thinking`, `idle`, or `waiting` when a prompt waits for the owner),
+  `activity` (its hooks' word: `testing`, `coding` …), `now` (the overview's line: "Running tests…", "Waiting for the
+  owner's OK: Bash", "Session not running", "Idle"), `lastAnswer` (its last answer's first line) and `lastAnswerAt`,
+  and `waiting: {prompt, proposals}` (`src/hub.mjs` `sessionsNow`). Reading it changes nothing.
+
+- **`nudge_session`** (DECISIONS 66, option B of 65: small safe requests): his bridge only,
+  `nudge_session({ session, request })`. The session gets one line, `[Bolin requests] <request>`, marked `kind="nudge"
+  from="<chief>"` (a session's line, like an ask: its turn is never read to the owner). Its instructions (Claude's
+  proposal of what is small and safe, to be changed by use): do it only if it is small, safe and within its normal
+  rules — re-run or rebuild a failed or stuck job, rebase, restart a stuck process it owns, re-check something;
+  anything else (new work, deleting, merging, shipping, spending, changing plans) it does not do, and tells Bolin it
+  needs the owner (he may then `propose_to_session`). Either way it answers him with `tell_bolin`. **The owner is told
+  each time**, quietly: a note in Bolin's chat (`[requested of demo] …`) and phones get `{type:"nudge", id, from,
+  session, request}`, which the app shows as a silent notification "Bolin asked demo: …". Kept for a session that is
+  away (the outbox, an hour), as an ask.
+
+- **Voice to Bolin** (DECISIONS 66): said in any session, "Bolin, …", "tell Bolin …" or "hey Bolin …" **at the start**
+  of an utterance goes to him as the owner's words (source phone, stored and shown in his chat), not to the active
+  session (`src/commands.mjs` `parseCommand(text, names, {chief})` → `{cmd:"chief", text}`, the words as said). What
+  counts (review, 2026-12-12): "hey / tell / ask Bolin …" (there a near miss of his name counts: one letter off, same
+  first letter, "Bolan"); "Bolin," with a comma or other pause mark after the name; "Bolin can you / could you / would
+  you / please …". His bare name followed by anything else ("Bolin should …", "Bolin the heartbeat is broken") and a
+  mention later in a sentence ("the build is fixed, tell Bolin") stay with the active session; typed words are never
+  commands. The app's Bolin tab has its own mic too (app 0.24.0).
 
 Restart needed: the hub (for the settings), and each session (for the tools).
 

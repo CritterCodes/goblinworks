@@ -58,6 +58,8 @@ class VoiceService : Service() {
         const val ACTION_ANSWER = "answer"
         const val EXTRA_PROMPT = "prompt"
         const val EXTRA_CHOICE = "choice"
+        /** On ACTION_MIC: where the words go (Bolin's tab names him, DECISIONS 66); none: the active session. */
+        const val EXTRA_TO = "to"
         /** In a call, while the session works: a soft tick this often. */
         private const val TICK_MS = 8_000L
         /** Answers missed while away are spoken only if this recent; older ones wait as notifications. */
@@ -70,7 +72,9 @@ class VoiceService : Service() {
 
         fun start(context: Context) = context.startForegroundService(Intent(context, VoiceService::class.java))
         fun tap(context: Context) = context.startService(Intent(context, VoiceService::class.java).setAction(ACTION_TAP))
-        fun mic(context: Context) = context.startService(Intent(context, VoiceService::class.java).setAction(ACTION_MIC))
+        /** The screen's mic; [to]: the session its words go to (Bolin, from his tab), else the active one. */
+        fun mic(context: Context, to: String? = null) = context.startService(Intent(context, VoiceService::class.java).setAction(ACTION_MIC)
+            .apply { if (to != null) putExtra(EXTRA_TO, to) })
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -98,6 +102,10 @@ class VoiceService : Service() {
     private var spokeBefore: String? = null
     /** Which prompts have had their notification (core/Prompts.kt). */
     private val promptsNotified = dev.crittercodes.goblinworks.voice.core.Prompts.Notified()
+    /** Which of Bolin's proposals have had their notification (core/Prompts.kt Proposals, DECISIONS 66). */
+    private val proposalsNotified = dev.crittercodes.goblinworks.voice.core.Proposals.Notified()
+    /** Where the next spoken words go: Bolin, for one utterance from his tab's mic; else the active session. */
+    private val micTarget = dev.crittercodes.goblinworks.voice.core.MicTarget()
 
     val isConnected: Boolean get() = ::connection.isInitialized && connection.isUp
 
@@ -242,7 +250,7 @@ class VoiceService : Service() {
             onFocusLost = { if (machine.state == TurnMachine.State.SPEAKING) feed(Input.Tap) },
         )
         buttons = ButtonClaim(this,
-            onTap = { feed(Input.Tap) },
+            onTap = { micTarget.clear(); feed(Input.Tap) },
             onDoubleTap = { jump() },
             onTripleTap = { back() },
             onClaimed = { settings.claims += 1 },
@@ -292,15 +300,22 @@ class VoiceService : Service() {
         if (!foreground) { stopSelf(); return START_NOT_STICKY }
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
-            ACTION_TAP -> feed(Input.Tap)
-            ACTION_MIC -> feed(Input.MicButton)
+            ACTION_TAP -> { micTarget.clear(); feed(Input.Tap) }
+            ACTION_MIC -> { micTarget.aim(intent.getStringExtra(EXTRA_TO)); feed(Input.MicButton) }
             ACTION_END_CALL -> if (machine.conversation) setConversation(false)
             ACTION_QUIET -> setQuiet(!machine.quiet)
             ACTION_PLAY -> playSeq(intent.getLongExtra(EXTRA_SEQ, 0))
             ACTION_ANSWER -> {
                 val s = intent.getStringExtra(Notifications.EXTRA_SESSION); val id = intent.getStringExtra(EXTRA_PROMPT)
                 val c = intent.getStringExtra(EXTRA_CHOICE)
-                if (s != null && id != null && c != null) answerPrompt(s, id, c)
+                val P = dev.crittercodes.goblinworks.voice.core.Proposals
+                if (s != null && id != null && c != null) {
+                    // A proposal's button: only for the proposal its data names, and only while that one still waits for
+                    // that session (review, 2026-12-12); otherwise the stale notification just goes.
+                    if (P.isProposal(id) && (intent.dataString != P.answerUri(s, id, c) || !P.stillWaiting(AppState.proposals.toList(), id, s)))
+                        Notifications.cancelProposal(this, id)
+                    else answerPrompt(s, id, c)
+                }
             }
         }
         return START_STICKY
@@ -338,7 +353,7 @@ class VoiceService : Service() {
      */
     fun sendText(text: String, session: String? = null): Boolean {
         val t = text.trim()
-        val id = "p-" + UUID.randomUUID().toString().take(8)
+        val id = dev.crittercodes.goblinworks.voice.core.Protocol.sayId()
         val sent = t.isNotEmpty() && send(Protocol.say(id, t, typed = true, session = session))
         if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
         // Words to Bolin: his reply to them is the answer he waits for (onMessage).
@@ -356,7 +371,7 @@ class VoiceService : Service() {
      */
     fun reply(session: String, words: String) {
         val t = words.trim()
-        val id = "p-" + UUID.randomUUID().toString().take(8)
+        val id = dev.crittercodes.goblinworks.voice.core.Protocol.sayId()
         val r = when {
             t.isEmpty() -> NotifyThreads.Reply.SENT                    // nothing to send: ends the spinner only
             connection.refused -> NotifyThreads.Reply.REFUSED
@@ -408,7 +423,10 @@ class VoiceService : Service() {
      * shows it. Buttons only: his voice never answers a prompt (DECISIONS 56).
      */
     fun answerPrompt(session: String, id: String, choice: String) {
-        if (send(Protocol.answer(session, id, choice))) Notifications.cancelPrompt(this, session)
+        if (!send(Protocol.answer(session, id, choice))) return
+        // Bolin's proposal (DECISIONS 66): the same answer frame; its own notification goes, not the session's prompt's.
+        if (dev.crittercodes.goblinworks.voice.core.Proposals.isProposal(id)) Notifications.cancelProposal(this, id)
+        else Notifications.cancelPrompt(this, session)
     }
 
     /** The chat's stop button: the hub stops the session's current turn. */
@@ -550,7 +568,7 @@ class VoiceService : Service() {
             Action.StopListening -> mic.close()
             // He started talking over Claude: the hub stops speaking the old turn at once (or, off, it was nothing).
             is Action.Barge -> connection.send(Protocol.barge(AppState.active.value, a.on))
-            Action.CancelListening -> mic.cancel()
+            Action.CancelListening -> { micTarget.clear(); mic.cancel() }
             is Action.Send -> {
                 // "continue" / "repeat that": the phone answers these itself.
                 val c = dev.crittercodes.goblinworks.voice.core.Playback.command(a.text)
@@ -559,7 +577,11 @@ class VoiceService : Service() {
                     continue
                 }
                 chimeRule.turnEnded()
-                val frame = Protocol.say("p-" + UUID.randomUUID().toString().take(8), a.text)
+                // From Bolin's tab's mic: to him (DECISIONS 66), and outside a call his answer is the one awaited.
+                val to = micTarget.take()
+                val sayId = dev.crittercodes.goblinworks.voice.core.Protocol.sayId()
+                val frame = Protocol.say(sayId, a.text, session = to)
+                if (to != null && to == chiefName() && !machine.conversation) { chiefAsked.add(sayId); while (chiefAsked.size > 20) chiefAsked.remove(chiefAsked.first()) }
                 // In a call, words said while the hub is away (a restart) wait and go when it is back (round 3).
                 if (!connection.send(frame)) {
                     if (machine.conversation) { heldWords.hold(frame); flash("Offline · sending that when the hub is back") }
@@ -733,7 +755,8 @@ class VoiceService : Service() {
             }
             is Protocol.Frame.Announce -> {
                 // A prompt opened: said once ("demo needs your OK."); in quiet mode a tick only. Answered by buttons only.
-                if (f.prompt != null) {
+                // Bolin asking the owner's OK on a proposal is said the same way (DECISIONS 66).
+                if (f.prompt != null || f.proposal) {
                     if (canHear()) { if (machine.quiet) tones.tick(callLink.held) else say(f.said, Cue.HUB) }
                     flash(f.said)
                     return
@@ -746,6 +769,15 @@ class VoiceService : Service() {
                 // "Go there": after "Switched to demo.", the answer that was waiting there.
                 f.replaySeq?.let { AppState.bySeq[it] }?.let { m -> if (canHear()) say(spoken(m), Cue.ANSWER, m.seq, replay = true) }
             }
+            // Bolin's proposals waiting for the owner's OK (DECISIONS 66): listed, and a notification for each new one.
+            is Protocol.Frame.Proposals -> {
+                AppState.proposals.replaceWith(f.list)
+                val (fresh, gone) = proposalsNotified.update(f.list)
+                for (p in fresh) Notifications.proposal(this, p, quiet = machine.quiet)
+                for (id in gone) Notifications.cancelProposal(this, id)
+            }
+            // Bolin sent a session a small request: a quiet notification, never spoken.
+            is Protocol.Frame.Nudge -> Notifications.nudge(this, f)
             is Protocol.Frame.Projects -> { AppState.projects.replaceWith(f.list); AppState.projectsLoaded.value = true }
             is Protocol.Frame.Conversations -> { AppState.conversations.replaceWith(f.list) }
             // Changed items are set in place (round 3: the whole list was cleared and filled again each time).

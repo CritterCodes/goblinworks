@@ -195,3 +195,15 @@ in one, so the screen never sees it empty or half-filled. The hub's frames were 
 
 **0.22.7 (2026-12-11): Bolin hidden for now (DECISIONS 60).** The chat's top is the buttons and the session's name in a
 pill under them (104 dp, was 246), so the replies get the room. `HeaderGoblin` and `BolinView` stay for his return.
+
+**0.24.0 (2026-12-12): Bolin's upgrades (DECISIONS 66).** His **proposals** (a message for a session that waits for
+your OK) are listed first on the Waiting tab, with his head, "Bolin asks your OK", the session, the message and why,
+and Approve / Deny; each gets a notification with the same buttons (the phone unlocked to answer). Approve sends the
+prompts' own `answer` frame; only then does the session get it, as your word, and its chat shows it as your message
+"you approved, via Bolin". His **small requests** to sessions show as a silent notification "Bolin asked demo: …".
+His tab has a **mic**: it records and sends to him the way the Chat tab's mic does (one utterance, then the next mic
+goes to the active session again; `core/MicTarget.kt`); his answers are spoken in full, as before. By voice, "Bolin, …"
+at the start of what you say in any session goes to him too (the hub's doing). Tests: `ProposalTest`. After review
+(2026-12-12): the Waiting card shows the whole message and why; the notification has Approve / Deny only when all of it
+fits there (otherwise it says to open Waiting); each button's intent is its own (a fresh request code, the proposal in
+its data) and is taken only while that proposal still waits for that session; your own message ids start "s-".

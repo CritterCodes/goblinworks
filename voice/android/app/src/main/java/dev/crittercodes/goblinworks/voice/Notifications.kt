@@ -294,6 +294,88 @@ object Notifications {
     fun cancelPrompt(context: Context, session: String) =
         context.getSystemService(NotificationManager::class.java).cancel(PROMPT_TAG, promptId(session))
 
+    // ---- Bolin's proposals and requests (DECISIONS 66) ----
+
+    private const val PROPOSAL_TAG = "proposal"
+    private const val NUDGE_TAG = "nudge"
+    private fun proposalId(id: String) = 6000 + (id.hashCode() and 0xffff)
+
+    /** A request code for a proposal's intents, never one used before (a counter, kept; 200 000 up, apart from the rest). */
+    @Synchronized
+    private fun nextProposalCode(context: Context): Int {
+        val prefs = context.getSharedPreferences("notification-codes", Context.MODE_PRIVATE)
+        val n = prefs.getInt("proposal-next", 0)
+        prefs.edit().putInt("proposal-next", (n + 1) % 1_000_000).apply()
+        return 200_000 + n
+    }
+
+    /**
+     * Bolin asks the owner's OK on a message for a session: "Bolin asks your OK", the session, the message and why, with
+     * Bolin's head, and Approve / Deny (each needing the phone unlocked, as a prompt's). A tap opens the Waiting tab. One
+     * per proposal, gone when it is answered (here or elsewhere) or expires.
+     */
+    fun proposal(context: Context, p: dev.crittercodes.goblinworks.voice.core.Protocol.Proposal, quiet: Boolean = false) =
+        safely("proposal") { proposalNow(context, p, quiet) }
+
+    private fun proposalNow(context: Context, p: dev.crittercodes.goblinworks.voice.core.Protocol.Proposal, quiet: Boolean) {
+        val P = dev.crittercodes.goblinworks.voice.core.Proposals
+        // Each intent its own (review, 2026-12-12): a request code never used before, and the proposal in its data, so
+        // FLAG_UPDATE_CURRENT can never turn an older notification's button into an answer to a newer proposal.
+        // (the tap only opens Waiting, the same for every proposal; no data on it: the activity reads data as a pairing link)
+        val tap = PendingIntent.getActivity(context, nextProposalCode(context),
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_OPEN, "waiting"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        // Approve only when he can read all of it here; otherwise he reads it on the Waiting tab and answers there.
+        val fits = P.fitsNotification(p)
+        val body = if (fits) listOfNotNull(P.body(p), P.why(p)).joinToString("\n") else "${p.session} · too long to show here: open Waiting to read it all and answer"
+        val head = runCatching { android.graphics.drawable.Icon.createWithResource(context, R.drawable.goblin_head) }.getOrNull()
+        val n = Notification.Builder(context, if (quiet) QUIET_CHANNEL else MESSAGE_CHANNEL)
+            .setContentTitle(P.title(p))
+            .setContentText(if (fits) P.body(p) else "for ${p.session} · open Waiting to read it")
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setSmallIcon(R.drawable.ic_mic)
+            .apply { if (head != null) setLargeIcon(head) }
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_REMINDER)
+            .apply {
+                if (fits) for ((label, choice) in P.buttons) {
+                    val pi = PendingIntent.getService(context, nextProposalCode(context),
+                        Intent(context, VoiceService::class.java).setAction(VoiceService.ACTION_ANSWER)
+                            .setData(android.net.Uri.parse(P.answerUri(p.session, p.id, choice)))
+                            .putExtra(EXTRA_SESSION, p.session).putExtra(VoiceService.EXTRA_PROMPT, p.id).putExtra(VoiceService.EXTRA_CHOICE, choice),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                    addAction(Notification.Action.Builder(null, label, pi).setAuthenticationRequired(true).build())
+                }
+            }
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(PROPOSAL_TAG, proposalId(p.id), n)
+    }
+
+    fun cancelProposal(context: Context, id: String) =
+        context.getSystemService(NotificationManager::class.java).cancel(PROPOSAL_TAG, proposalId(id))
+
+    /** Bolin sent a session a small request: "Bolin asked demo: …", silent (the quiet channel), a tap opens his tab. */
+    fun nudge(context: Context, n: dev.crittercodes.goblinworks.voice.core.Protocol.Frame.Nudge) = safely("nudge") {
+        val code = n.id.hashCode() and 0xfff
+        val tap = PendingIntent.getActivity(context, 80_000 + code,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_SESSION, n.from),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val text = dev.crittercodes.goblinworks.voice.core.Proposals.nudgeText(n)
+        val head = runCatching { android.graphics.drawable.Icon.createWithResource(context, R.drawable.goblin_head) }.getOrNull()
+        val built = Notification.Builder(context, QUIET_CHANNEL)
+            .setContentTitle("${n.from.replaceFirstChar { it.uppercase() }} asked ${n.session}")
+            .setContentText(n.request)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setSmallIcon(R.drawable.ic_mic)
+            .apply { if (head != null) setLargeIcon(head) }
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(NUDGE_TAG, 7000 + (n.id.hashCode() and 0xffff), built)
+    }
+
     private fun promptId(session: String) = 3000 + (session.hashCode() and 0xffff)
 
     private fun answerIntent(context: Context, session: String, id: String, choice: String, code: Int) = PendingIntent.getService(

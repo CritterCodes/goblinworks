@@ -30,7 +30,8 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
 
 - What Bolin may **do** beyond reading and telling (start a fix, nudge a session, pause a runner): the owner's limits
   (IDEAS 12, "start fixes within limits he sets"). Until he sets them: Bolin reads, explains, tells sessions and the owner,
-  asks sessions questions (DECISIONS 65), and changes nothing.
+  asks sessions questions (DECISIONS 65), and changes nothing. DECISIONS 66 (2026-12-12) adds small safe requests to
+  sessions and plans that wait for the owner's OK (below, job 1).
 
 ## Developer calls (Claude's, overrulable)
 
@@ -69,6 +70,20 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
    project]"*): `ask_session`, his bridge only; sessions answer with `tell_bolin` and change nothing for it; built
    2026-12-12 on `work/2026-12-12-chief-ask` (`voice/server/src/bridge-tools.mjs`, `src/hub.mjs` `ask`; a session's turn
    for a question is never read to the owner, `src/transcript.mjs`). Awaiting review.
+   **His upgrades** (DECISIONS 66, 2026-12-12: *"I want all of it. plus a path for me to give him explicit permission on
+   a plan"*), built on `work/2026-12-12-bolin-upgrades`, awaiting review:
+   - *The owner's OK on a plan:* `propose_to_session({session, message, why})`, his bridge only; waits on the phones with
+     the prompts (Approve / Deny, a notification), 24 h; Approve sends it to the session as the owner's word
+     (`[The owner approved, via Bolin] …`, kind `approved`; at most 1200 characters), and he hears `[approved]` / `[declined]` / `[expired]`
+     (`voice/server/src/hub.mjs` `propose`, tests `voice/server/test/chief-plans.test.mjs`).
+   - *He sees what every session is doing:* `sessions_now()`, his bridge only: each session's running?, state, current
+     step, last answer's first line, and what waits for the owner there, as the Projects tab shows it (`sessionsNow`).
+   - *Small safe requests (option B of 65):* `nudge_session({session, request})`, his bridge only; the session gets
+     `[Bolin requests] …` (kind `nudge`, never spoken) and does it only if small and safe (re-run, rebuild, rebase,
+     restart a stuck process it owns, re-check), else tells him it needs the owner; the owner gets a quiet notification
+     and a note in Bolin's chat. What counts as small and safe is Claude's proposal, changed by use (DECISIONS 66).
+   - *Voice to Bolin:* "Bolin, …" / "hey Bolin …" / "tell Bolin …" at the start of what he says, in any session, goes
+     to Bolin as the owner's words (`voice/server/src/commands.mjs`); the app's Bolin tab gets a mic (app 0.24.0).
 2. **App: the new nav + Bolin page + Projects page** — the floating bar; Bolin's page (his conversation with the owner,
    what he watches and what fired); Projects (projects → sessions → what each is doing, tap to open).
    *Built 2026-12-12, app 0.23.0 (branch `work/2026-12-12-chief-app`, not yet reviewed or published):* the bar, Bolin's tab

@@ -39,6 +39,11 @@ object Protocol {
      * with its options when one can be picked from here). Answered with [answer], never by voice.
      */
     data class Prompt(val id: String, val kind: String, val tool: String?, val detail: String?, val question: String?, val options: List<String>)
+    /**
+     * Bolin's proposal (DECISIONS 66): a message for [session] that waits for the owner's OK. Shown with the prompts and
+     * answered with the same [answer] frame (Approve / Deny); only on Approve does the session get it, as his word.
+     */
+    data class Proposal(val id: String, val from: String, val session: String, val text: String, val why: String?)
     data class Project(val dir: String, val conversations: Int, val lastActive: String)
     /** One item of a session's real conversation: role "you", "claude" or "note". */
     data class HistoryItem(
@@ -49,6 +54,8 @@ object Protocol {
         val id: String? = null, val ids: List<String> = emptyList(),
         /** From the hub's chat list (2026-12-11): its stable id, its place in the list, and a folded tool line's tools. */
         val key: String? = null, val seq: Long = 0, val tools: List<Tool> = emptyList(),
+        /** His words that reached the session through Bolin's proposal, on his Approve (DECISIONS 66): "via Bolin". */
+        val viaBolin: Boolean = false,
     )
     /** One tool call in a turn's folded line: its name and a few words of what it did. */
     data class Tool(val name: String, val detail: String?)
@@ -87,7 +94,13 @@ object Protocol {
         /** The hub's own short spoken answer ("Switched to demo."), maybe with an answer to replay after it. */
         data class Announce(val said: String, val switchedTo: String?, val replaySeq: Long?, val conversation: Boolean? = null,
                             /** A prompt just opened in [promptSession] ("demo needs your OK."): said once, a tick when quiet. */
-                            val prompt: Prompt? = null, val promptSession: String? = null) : Frame
+                            val prompt: Prompt? = null, val promptSession: String? = null,
+                            /** Bolin asks the owner's OK ("Bolin asks your OK for demo."): said once, a tick when quiet. */
+                            val proposal: Boolean = false) : Frame
+        /** Bolin's proposals waiting for the owner's OK (DECISIONS 66), all of them: an empty list when none. */
+        data class Proposals(val list: List<Proposal>) : Frame
+        /** Bolin sent [session] a small request (nudge_session, DECISIONS 66): a quiet notification, never spoken. */
+        data class Nudge(val id: String, val from: String, val session: String, val request: String) : Frame
         data class Projects(val list: List<Project>) : Frame
         data class Conversations(val dir: String, val list: List<Conversation>) : Frame
         /** A page of it: the latest, or (with `before`) the one older than that time; `more`: older items remain. */
@@ -141,7 +154,17 @@ object Protocol {
                 Frame.Announce(said, if (j.optString("kind") == "switched") j.str("session") else null,
                     if (j.isNull("replaySeq") || !j.has("replaySeq")) null else j.optLong("replaySeq"),
                     if (j.optString("kind") == "conversation") j.optBoolean("on") else null,
-                    parsePrompt(j.optJSONObject("prompt")), if (j.has("prompt")) j.str("session") else null)
+                    parsePrompt(j.optJSONObject("prompt")), if (j.has("prompt")) j.str("session") else null,
+                    proposal = j.optString("kind") == "proposal")
+            }
+            "proposals" -> Frame.Proposals(j.optJSONArray("list").items { p ->
+                val id = p.str("id") ?: return@items null
+                val session = p.str("session") ?: return@items null
+                Proposal(id, p.str("from") ?: "bolin", session, p.optString("text"), p.str("why"))
+            })
+            "nudge" -> {
+                val id = j.str("id"); val session = j.str("session"); val request = j.str("request")
+                if (id == null || session == null || request == null) null else Frame.Nudge(id, j.str("from") ?: "bolin", session, request)
             }
             "projects" -> Frame.Projects(j.optJSONArray("list").items { p ->
                 Project(p.optString("dir").ifEmpty { return@items null }, p.optInt("conversations"), p.optString("lastActive"))
@@ -200,7 +223,8 @@ object Protocol {
         val role = h.optString("role").takeIf { it in ROLES } ?: return null
         return HistoryItem(role, h.optString("text"), if (h.isNull("ts")) "" else h.optString("ts"), h.optString("via") == "voice",
             h.optJSONArray("images").strings(), h.optInt("pasted", 0), h.str("id"), h.optJSONArray("ids").strings(),
-            h.str("key"), h.optLong("seq", 0), h.optJSONArray("tools").items { t -> t.str("name")?.let { Tool(it, t.str("detail")) } })
+            h.str("key"), h.optLong("seq", 0), h.optJSONArray("tools").items { t -> t.str("name")?.let { Tool(it, t.str("detail")) } },
+            viaBolin = h.optString("via") == "bolin")
     }
 
     fun parsePrompt(p: JSONObject?): Prompt? {
@@ -246,6 +270,8 @@ object Protocol {
         JSONObject().put("type", type).apply { for ((k, v) in kv) if (v != null) put(k, v) }.toString()
 
     fun hello(since: Long, log: String? = null) = frame("hello", "since" to since, "log" to log)
+    /** A new id for his words ("s-…"; never "p-", the hub's proposals', review 2026-12-12). */
+    fun sayId() = "s-" + java.util.UUID.randomUUID().toString().take(8)
     /** `typed`: written in the app, so the hub never reads it as a voice command ("back" typed is for Claude). */
     /** `session`: the one it is for (a reply from a notification); none: the hub's active session. */
     fun say(id: String, text: String, typed: Boolean = false, session: String? = null) =

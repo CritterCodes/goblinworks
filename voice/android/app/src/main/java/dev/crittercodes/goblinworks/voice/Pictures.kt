@@ -45,7 +45,7 @@ object Pictures {
         val server = Settings(context).server ?: error("Not connected to a server")
         val images = JSONArray()
         for (u in uris) images.put(JSONObject().put("mime", "image/jpeg").put("data", Base64.encodeToString(shrink(context, u), Base64.NO_WRAP)))
-        val body = JSONObject().put("text", text).put("id", "p-" + UUID.randomUUID().toString().take(8)).put("images", images).toString()
+        val body = JSONObject().put("text", text).put("id", dev.crittercodes.goblinworks.voice.core.Protocol.sayId()).put("images", images).toString()
         val req = Request.Builder().url("${server.httpBase}/upload").header("Authorization", server.authHeader)
             .post(body.toRequestBody("application/json".toMediaType())).build()
         http.newCall(req).execute().use { res ->
