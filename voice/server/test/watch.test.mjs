@@ -189,6 +189,12 @@ test('command: a non-zero exit or stdout matching fires; the output goes in the 
   assert.ok(sent[0].text.length < 400)
 })
 
+test('a real command: its exit; too much output is an error, not a failing exit (review)', async () => {
+  const { realIo } = await import('../src/watch.mjs')
+  assert.equal((await realIo.run(['/bin/sh', '-c', 'echo hi; exit 4'], { timeoutMs: 5000 })).code, 4)
+  await assert.rejects(realIo.run(['/bin/sh', '-c', 'head -c 300000 /dev/zero | tr "\\0" a; exit 0'], { timeoutMs: 5000 }), /256 KB/)
+})
+
 test('file-age: the newest file of a glob, in minutes', async () => {
   const now = 100 * MIN
   const io = fakeIo({ files: { '/l/a.log': { text: '', mtime: 10 * MIN }, '/l/b.log': { text: '', mtime: 80 * MIN }, '/l/c.txt': { text: '', mtime: 99 * MIN } } })

@@ -289,7 +289,7 @@ at `GET /watch`, the others still run. The file is read again when it changes. E
   (cut to 300 characters), `{title}`, and the check's numbers (`{minutes}`, `{count}`, `{signature}`, `{value}` …).
 - `check.kind`, kept cheap (no network unless a command of yours does it):
   - `command`: `cmd` is a list (`["~/bin/check.sh", "arg"]`), run without a shell, `timeout` seconds (default 20).
-    Gives `exit` and `output` (stdout).
+    Gives `exit` and `output` (stdout; more than 256 KB of it is an error).
   - `file-age`: `path` (a `*`/`?` glob in its last part is fine). Gives `minutes` since the newest match changed.
   - `file-match`: `path` and `json` (a dotted path, `a.b.0.c`): gives `value`. Or `path`, `lines` (the tail, default
     200) and optionally `select` (a regex: only the last line matching it): gives `output`.

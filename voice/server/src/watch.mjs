@@ -84,6 +84,8 @@ export const realIo = {
   run: (cmd, { timeoutMs }) => new Promise((done, fail) => execFile(cmd[0], cmd.slice(1), { timeout: timeoutMs, maxBuffer: 256 * 1024, encoding: 'utf8' },
     (err, stdout, stderr) => {
       if (err && (err.code === 'ENOENT' || err.code === 'EACCES')) return fail(err)
+      // too much output: the child was stopped, its exit is not known (review, 2026-12-11): an error, never an alert
+      if (err && err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return fail(new Error('more than 256 KB of output'))
       if (err && err.killed) return fail(new Error(`timed out after ${timeoutMs / 1000} s`))
       done({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: stdout || stderr || '' })
     })),
