@@ -24,7 +24,7 @@ function world(o = {}) {
     tidy: async (p, x) => { calls.push(['tidy', p, x.usagePaused]) },
     queue: async (p) => queues[p] ?? [],
     list: async (p) => { if (o.listFails?.()) throw new Error('the hub did not answer'); return o.list ?? [] },
-    claim: async (p, n) => { calls.push(['claim', p, n]); const s = (o.claims ?? {})[n] ?? 200; return s === 200 ? { status: 200, request: { ...(o.filedReq?.[n] ?? req(n)), state: 'working' }, sessionToken: `gws_tok_${n}` } : { status: s } },
+    claim: async (p, n) => { calls.push(['claim', p, n]); if (o.claimGate) await o.claimGate; const s = (o.claims ?? {})[n] ?? 200; return s === 200 ? { status: 200, request: { ...(o.filedReq?.[n] ?? req(n)), state: 'working' }, sessionToken: `gws_tok_${n}` } : { status: s } },
     report: async (p, id, body) => { calls.push(['report', p, id, body]); if (o.reportFails?.()) throw new Error('hub down'); return { status: o.reportStatus?.() ?? 200 } },
     // the hub reads the row from main itself (api.mjs fileRow): the stand-in answers per row id
     fileRow: async (p, id) => {
@@ -406,4 +406,73 @@ test('A2: a session whose log cannot be read is not called silent; past eight ho
   w.clock.t += 6 * 3_600_000
   await w.runner.pass()
   assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 1)
+})
+
+// ── A3: one runner per machine, a gentle stop ──
+
+test('A3: stopped once mid-claim, the runner drains — the claim it holds is started, never left; nothing more is claimed', async () => {
+  let open; const gate = new Promise((r) => { open = r })
+  const w = world({ claimGate: gate })
+  const p = w.runner.pass()
+  await tick()
+  w.runner.drain()
+  open()
+  assert.deepEqual(await p, { did: 'started', project: 'demo', n: 1 })
+  assert.ok(w.runner.mem.sessions[req(1).id]) // recorded: the next runner adopts it
+  w.o.claimGate = null
+  assert.equal((await w.runner.pass()).did, 'draining')
+  assert.equal(w.calls.filter((x) => x[0] === 'claim').length, 1)
+  assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 0) // its session is left running
+  // the session outlives the stop: a new runner on this machine adopts it
+  const next = world({ stateDir: w.stateDir, list: [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: NOW } })] })
+  assert.deepEqual(await next.runner.adopt(), { adopted: [1], stopped: [], ended: [] })
+})
+
+test('A3: the loop ends after the pass under way once drained, and tells the hub what it still owes', async () => {
+  const w = world({ queue: [] })
+  let passes = 0
+  const done = w.runner.run({ everyMs: 5, onPass: () => { passes++; if (passes === 2) w.runner.drain() } })
+  await done
+  assert.equal(passes, 2)
+  const after = passes; await tick(); assert.equal(passes, after) // no pass after the drain
+})
+
+test('A3: stopped twice, the runner hands back — its sessions stopped, their requests told once, the runner\'s own words', async () => {
+  const w = world()
+  await w.runner.pass()
+  w.runner.drain()
+  const handed = await w.runner.handBack()
+  assert.deepEqual(handed, [1])
+  assert.deepEqual(w.calls.filter((x) => x[0] === 'stop'), [['stop', 1000, 't1000']])
+  assert.equal(w.runner.live.size, 0)
+  const r = w.reports()
+  assert.equal(r.length, 1); assert.deepEqual(r[0][3].stop, { for: 'runner', why: 'ended' }); assert.match(r[0][3].words, /stopped twice/)
+  w.children[0].emit('close', null) // the session's own end, after: not told again
+  await tick()
+  assert.equal(w.reports().length, 1)
+})
+
+test('A3: a stop that did not take is sent again after five minutes, said', async () => {
+  const w = world()
+  await w.runner.pass()
+  w.clock.t += 9 * 3_600_000
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 1)
+  w.clock.t += 2 * 60_000; await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 1) // not yet
+  w.clock.t += 4 * 60_000; await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 2)
+  assert.match(w.logs.join('\n'), /still running .* stopped again/)
+  w.o.dead = [1000]; w.clock.t += 6 * 60_000; await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 2) // gone: not again
+})
+
+test('A3: three starts in fifteen minutes are said once — a runner starting over and over', async () => {
+  const stateDir = mkdtempSync(join(TOP, 'starts-'))
+  const at = (min) => { const w = world({ stateDir, now: new Date(Date.parse(NOW) + min * 60_000).toISOString() }); return w.runner.noteStart() }
+  assert.equal(at(0), null); assert.equal(at(4), null)
+  assert.match(at(8), /started 3 times in 15 minutes/)
+  assert.equal(at(10), null) // said once
+  assert.equal(at(60), null); assert.equal(at(61), null) // calm again
+  assert.match(at(62), /started 3 times in 15 minutes/)
 })
