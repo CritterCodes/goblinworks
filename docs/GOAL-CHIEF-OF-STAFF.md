@@ -55,6 +55,13 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
 
 1. **Hub: the chief session** — remote bridge for the one name, its token and addresses (tests first); the chief left out
    of the session list and given to the app as `chief`; `tell_bolin` for every session.
+   **Built 2026-12-12, awaiting review** (branch `work/2026-12-12-chief-hub`): who may open `/bridge` in
+   `voice/server/src/auth.mjs` (`bridgeAccess`), settings in `src/config.mjs` (`loadChief`, `bridgeSettings`), the
+   chief in `src/hub.mjs` (`chief` frame, `tell`), the bridge's `tell_bolin` and remote hub in `src/bridge.mjs` and
+   `src/link.mjs`; tests `voice/server/test/chief.test.mjs`; how to set it up: `voice/server/README.md` "The chief".
+   Claude's calls in it (overrulable): a `tell_bolin` while he is away is kept for him (the outbox, up to an hour),
+   not refused; the hub keeps no turn state for him (his Stop hook never reaches it); `lastActivity` is when he last
+   answered; `tell_bolin` is allowed without a prompt by default.
 2. **App: the new nav + Bolin page + Projects page** — the floating bar; Bolin's page (his conversation with the owner,
    what he watches and what fired); Projects (projects → sessions → what each is doing, tap to open).
 3. **Bolin's machine** — his session as a service (tmux, resume, restart), his `CLAUDE.md` (role: Chief of Staff; reads

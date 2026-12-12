@@ -51,7 +51,7 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
       let j
       try { j = JSON.parse(String(raw)) } catch { return }
       if (j.type === 'deliver' && j.id && j.text) onDeliver(j)
-      if (j.type === 'replied') {
+      if (j.type === 'replied' || j.type === 'told') {
         if (j.replyId) unsent.delete(j.replyId)          // stored (or refused for good): never sent again
         const w = waiting.get(j.call)
         if (w) { waiting.delete(j.call); w(j) }
@@ -85,7 +85,22 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
     })
   }
 
+  /**
+   * tell_bolin: a line for the chief, from this session (the hub puts its name on it). Resolves with the hub's answer
+   * ({queued: whether he is away and it is kept for him} or {error}). Not kept here: with the hub unreachable, Claude is
+   * told so and can try again later.
+   */
+  function tell(text) {
+    if (!open()) return Promise.resolve({ error: 'The voice hub is not reachable now; nothing was sent. Try again later.' })
+    return new Promise(resolve => {
+      const call = ++calls
+      waiting.set(call, resolve)
+      ws.send(JSON.stringify({ type: 'tell', call, text }))
+      setTimeout(() => { if (waiting.delete(call)) resolve({ error: 'The voice hub did not answer in time; it may or may not have it.' }) }, replyTimeoutMs)
+    })
+  }
+
   function stop() { stopped = true; clearTimeout(timer); ws?.terminate() }
 
-  return { connect, reply, stop, get connected() { return open() } }
+  return { connect, reply, tell, stop, get connected() { return open() } }
 }

@@ -184,8 +184,7 @@ test('the phone talks to the chief with say, addressed to his name; his reply co
   const r = await p.next(f => f.type === 'message' && f.from === 'claude')
   assert.equal(r.session, 'bolin')
   assert.equal(hub.lastAnswered, null, 'his answers never make him a session to jump to')
-  const last = p.frames.filter(f => f.type === 'chief').at(-1)
-  assert.ok(Number.isFinite(last.lastActivity), 'his last activity is shown')
+  await until(() => Number.isFinite(p.frames.filter(f => f.type === 'chief').at(-1).lastActivity), 'his last activity shown')
   // his chat list fills like any session's
   await until(() => chat.items.some(i => i.session === 'bolin' && i.role === 'claude'), 'his reply in his chat list')
   assert.ok(chat.items.some(i => i.session === 'bolin' && i.role === 'you' && i.text === 'go back'))

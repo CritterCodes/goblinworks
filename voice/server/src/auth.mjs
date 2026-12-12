@@ -4,12 +4,12 @@ import { randomBytes, timingSafeEqual, createHash } from 'node:crypto'
 
 const PLACEHOLDERS = /changeme|example|replace|your-token|xxxx/i
 
-/** Throws unless the token is fit to guard the server. */
-export function validateToken(token) {
-  if (!token) throw new Error('GOBLIN_VOICE_TOKEN is not set: run `npm run new-token` to make one in .env')
-  if (token.length < 32) throw new Error('GOBLIN_VOICE_TOKEN must be at least 32 characters')
-  if (PLACEHOLDERS.test(token)) throw new Error('GOBLIN_VOICE_TOKEN is still the example value: run `npm run new-token`')
-  if (new Set(token).size < 8) throw new Error('GOBLIN_VOICE_TOKEN looks too simple: run `npm run new-token`')
+/** Throws unless the token is fit to guard the server. `setting`: the name said in the error (the chief's has its own). */
+export function validateToken(token, setting = 'GOBLIN_VOICE_TOKEN') {
+  if (!token) throw new Error(`${setting} is not set: run \`npm run new-token\` to make one in .env`)
+  if (token.length < 32) throw new Error(`${setting} must be at least 32 characters`)
+  if (PLACEHOLDERS.test(token)) throw new Error(`${setting} is still the example value: run \`npm run new-token\``)
+  if (new Set(token).size < 8) throw new Error(`${setting} looks too simple: run \`npm run new-token\``)
   return true
 }
 
@@ -24,4 +24,22 @@ export function checkBearer(header, token) {
   const a = createHash('sha256').update(header.slice(7)).digest()
   const b = createHash('sha256').update(token).digest()
   return timingSafeEqual(a, b)
+}
+
+/** This machine, as a socket's remote address: exactly these three (the rest of 127/8 is not counted, as before). */
+export const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1']
+
+/** An IPv4 address as an IPv6 socket names it ("::ffff:100.64.0.9") → as written ("100.64.0.9"). */
+export const plainAddress = a => String(a ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '')
+
+/**
+ * Who may open a /bridge (DECISIONS 64, docs/GOAL-CHIEF-OF-STAFF.md job 1): 'local' — this machine, with the token, as
+ * before; 'chief' — off this machine, only the chief (`chief`: {session, token, from}, src/config.mjs loadChief): from
+ * a listed address (exact match), naming the chief's session, with the chief's own token; null — refused.
+ */
+export function bridgeAccess({ address, authorization, name }, { token, chief = null }) {
+  if (LOOPBACK.includes(address)) return checkBearer(authorization, token) ? 'local' : null
+  if (!chief?.session || !chief.token || !chief.from?.length) return null
+  if (!chief.from.includes(plainAddress(address)) || name !== chief.session) return null
+  return checkBearer(authorization, chief.token) ? 'chief' : null
 }

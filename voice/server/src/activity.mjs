@@ -49,7 +49,7 @@ export function activityOf(h) {
   if (h.hook_event_name === 'PreCompact') return 'compacting'
   if (h.hook_event_name !== 'PreToolUse') return null
   const name = String(h.tool_name || '')
-  if (name === 'mcp__goblin-voice__reply') return null
+  if (name === 'mcp__goblin-voice__reply' || name === 'mcp__goblin-voice__tell_bolin') return null
   if (name === 'Bash') {
     const c = String(h.tool_input?.command || '')
     if (/\bgh pr merge\b|\bgit merge\b/.test(c)) return 'git_merge'
