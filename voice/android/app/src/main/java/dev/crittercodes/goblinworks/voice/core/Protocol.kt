@@ -56,6 +56,9 @@ object Protocol {
     data class SearchHit(val session: String, val item: HistoryItem)
     data class Conversation(val id: String, val title: String, val lastPrompt: String, val lastActive: String, val sizeKb: Int)
 
+    /** The Chief of Staff's session (GOAL-CHIEF-OF-STAFF.md): talked to with say frames addressed to [name]. */
+    data class Chief(val name: String, val connected: Boolean, val lastActivity: String?)
+
     data class Commit(val sha: String, val subject: String, val ts: String)
 
     /** A usage window (5-hour, weekly, or a model's own weekly limit), with the weekly pace when the hub has it. */
@@ -105,6 +108,11 @@ object Protocol {
                          val autoSwitch: AutoSwitch? = null) : Frame
         /** The hub kept a crash report this phone sent (2026-12-11): its copy here can go. */
         data class CrashSaved(val id: String) : Frame
+        /**
+         * Bolin, the Chief of Staff (DECISIONS 64): his session's name, whether his Claude is connected, and when he last
+         * did something (ISO time, or null). The hub leaves him out of the sessions list; [chief] null: the hub has none.
+         */
+        data class Chief(val chief: Protocol.Chief?) : Frame
     }
 
     private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifEmpty { null }
@@ -154,8 +162,17 @@ object Protocol {
             "usage" -> Frame.Usage(j.optBoolean("available", false), j.optJSONArray("accounts").items(::usageAccount), j.str("zone"), j.str("day"),
                 j.optJSONObject("autoSwitch")?.let { s -> s.num("threshold")?.let { AutoSwitch(it, s.num("weeklyThreshold")) } })
             "crashSaved" -> j.str("id")?.let { Frame.CrashSaved(it) }
+            // No name: the hub has no chief (or he was taken away).
+            "chief" -> Frame.Chief(j.str("name")?.let { Chief(it, j.optBoolean("connected", false), time(j, "lastActivity")) })
             else -> null
         }
+    }
+
+    /** A time as the hub may send it: an ISO string, or milliseconds since 1970 (made ISO here). */
+    private fun time(j: JSONObject, k: String): String? = when (val v = if (j.has(k) && !j.isNull(k)) j.opt(k) else null) {
+        is Number -> java.time.Instant.ofEpochMilli(v.toLong()).toString()
+        is String -> v.ifEmpty { null }
+        else -> null
     }
 
     private fun JSONObject.num(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }

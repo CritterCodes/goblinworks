@@ -17,6 +17,7 @@ import android.os.IBinder
 import android.os.Looper
 import dev.crittercodes.goblinworks.voice.core.HeldReplies
 import dev.crittercodes.goblinworks.voice.core.NotifyThreads
+import dev.crittercodes.goblinworks.voice.core.Overview
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.TurnMachine
 import dev.crittercodes.goblinworks.voice.core.TurnMachine.Action
@@ -332,15 +333,21 @@ class VoiceService : Service() {
     // ---- what the screen can ask for ----
 
     /**
-     * Typed in the app's composer: goes to the active session as written (marked typed, so "back" or "goodbye" is never
+     * Typed in the app's composer: goes to the active session (or [session]: Bolin, from his tab) as written (marked typed, so "back" or "goodbye" is never
      * taken for a voice command). False when it could not be sent: the composer keeps the words.
      */
-    fun sendText(text: String): Boolean {
+    fun sendText(text: String, session: String? = null): Boolean {
         val t = text.trim()
-        val sent = t.isNotEmpty() && send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true))
+        val id = "p-" + UUID.randomUUID().toString().take(8)
+        val sent = t.isNotEmpty() && send(Protocol.say(id, t, typed = true, session = session))
         if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
+        // Words to Bolin: his reply to them is the answer he waits for (onMessage).
+        if (sent && session != null && session == chiefName()) { chiefAsked.add(id); while (chiefAsked.size > 20) chiefAsked.remove(chiefAsked.first()) }
         return sent
     }
+
+    /** The ids of his words to Bolin not answered yet (oldest first). */
+    private val chiefAsked = LinkedHashSet<String>()
 
     /**
      * Reply on an answer's notification (IDEAS 8, from NotificationReceiver): his words to that session, typed (never a
@@ -448,7 +455,8 @@ class VoiceService : Service() {
         val s = AppState.pendingSession.value ?: return
         if (!isConnected) return
         AppState.pendingSession.value = null
-        if (s != AppState.active.value) switchTo(s)
+        // Bolin's answer: he is never the active session (his tab opens instead, MainActivity.handleLink).
+        if (s != AppState.active.value && s != chiefName()) switchTo(s)
     }
 
     /** Quiet mode from the app's button or the notification. */
@@ -503,7 +511,10 @@ class VoiceService : Service() {
      */
     fun jumpTo(hit: Protocol.SearchHit) {
         AppState.jumpTo.value = hit
-        AppState.viewing.value = hit.session.takeIf { it != AppState.active.value }
+        // Bolin's chat: his tab opens (MainActivity), never "viewing" him as a session (he is not in the sessions list).
+        val chief = Overview.searchOpens(hit.session, AppState.active.value, AppState.chief.value?.name) == Overview.Opens.CHIEF
+        if (chief) AppState.chiefShown.value = true
+        AppState.viewing.value = hit.session.takeIf { it != AppState.active.value && !chief }
         if (AppState.historyOf.value != hit.session) loadHistory(hit.session) else loadDownTo()
     }
 
@@ -669,13 +680,16 @@ class VoiceService : Service() {
             // The active session's turn ended: in a call, if all of it was heard as Claude wrote it, the mic opens.
             is Protocol.Frame.Status -> if (!f.thinking) { chimeRule.turnEnded(); feed(Input.TurnOver) }
             is Protocol.Frame.Log -> {
+                chiefNamed = false   // the first frame after hello: whether the hub has a chief is said again before "ready"
                 // A new log: its numbers start again, so forget the old ones (they'd hide every new answer).
                 val before = settings.marks
                 settings.marks = dev.crittercodes.goblinworks.voice.core.Seen.onLog(before, f.id)
                 if (before.log != null && before.log != f.id) { AppState.bySeq.clear(); AppState.answers.clear(); AppState.tick.intValue++ }
             }
             // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
-            is Protocol.Frame.Ready -> { catchingUp = false; sendCrashes(); flushReplies(); if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
+            // No chief frame since this connection's hello: the hub has none now (removed, or an older hub).
+            is Protocol.Frame.Ready -> { if (!chiefNamed) { AppState.chief.value = null; settings.chiefName = null; AppState.chiefUnseen.value = false }
+                catchingUp = false; sendCrashes(); flushReplies(); if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
             // A hub not yet restarted for crash reports (2026-12-11) doesn't know the frame: no banner for that; sent again later.
             is Protocol.Frame.Error -> if (!f.error.startsWith("unknown type \"crash\"")) {
                 if (f.final && f.id != null) replyRefused(f.id)
@@ -689,11 +703,23 @@ class VoiceService : Service() {
                 AppState.projectBusy.value = false; AppState.projectReady.value = f
                 f.session?.let { AppState.startedAt[it] = System.currentTimeMillis() }
             }
+            // Bolin (DECISIONS 64): his own tab, never in the sessions list; his chat loads if his tab is open.
+            is Protocol.Frame.Chief -> {
+                val was = AppState.chief.value?.name
+                chiefNamed = true
+                AppState.chief.value = f.chief
+                settings.chiefName = f.chief?.name
+                if (f.chief == null) AppState.chiefUnseen.value = false
+                // His notification was tapped before the hub named him (a cold start): his tab, not a session switch.
+                if (f.chief != null && AppState.pendingSession.value == f.chief.name) { AppState.pendingSession.value = null; AppState.openChief.value = true }
+                f.chief?.let { c -> if (AppState.sessions.any { it.name == c.name }) AppState.sessions.replaceWith(Overview.withoutChief(AppState.sessions, c.name)) }
+                if (AppState.chiefShown.value && f.chief != null && f.chief.name != was) loadHistory(f.chief.name)
+            }
             is Protocol.Frame.Sessions -> {
-                AppState.sessions.replaceWith(f.list)
+                AppState.sessions.replaceWith(Overview.withoutChief(f.list, AppState.chief.value?.name))
                 // Reading another session's chat (a search result): it stays until he switches there, or it goes.
                 AppState.viewing.value?.let { v -> if (v == f.active || f.list.none { it.name == v }) AppState.viewing.value = null }
-                if (f.active != AppState.active.value && AppState.viewing.value == null) f.active?.let { loadHistory(it) }
+                if (f.active != AppState.active.value && AppState.viewing.value == null && !AppState.chiefShown.value) f.active?.let { loadHistory(it) }
                 // Going to a session counts as seeing its answer: no badge for it when he leaves again.
                 if (f.active != AppState.active.value) AppState.markSessionHeard(f.active)
                 if (f.active != null && f.active == AppState.starting.value) AppState.starting.value = null
@@ -746,8 +772,14 @@ class VoiceService : Service() {
         }
     }
 
-    /** The session whose chat is on screen: the one he reads (a search result), else the active one. */
-    private fun shown(): String? = AppState.viewing.value ?: AppState.active.value
+    /** A `chief` frame came on this connection (before its "ready"). */
+    private var chiefNamed = false
+
+    /** Bolin's name: as the hub named him, or as it last did (a cold start, before its frames). */
+    private fun chiefName(): String? = AppState.chief.value?.name ?: settings.chiefName
+
+    /** The session whose chat is on screen: Bolin's on his tab, the one he reads (a search result), else the active one. */
+    private fun shown(): String? = AppState.chief.value?.name?.takeIf { AppState.chiefShown.value } ?: AppState.viewing.value ?: AppState.active.value
 
     private fun onMessage(m: Protocol.Message) {
         AppState.bySeq[m.seq] = m
@@ -762,6 +794,8 @@ class VoiceService : Service() {
 
         val session = m.session
         if (session != null) AppState.answers[session] = Answer(m.seq, m.speak, m.text, m.ts, heard = false)
+        // Bolin's: the goblin's dot until his tab is seen, even once it has been said aloud.
+        if (session != null && session == chiefName()) AppState.chiefUnseen.value = true
         // The backup check may have notified this one already, while the service was away. A block said mid-turn (a call)
         // gets none: he is listening, and the turn's answer would be a dozen notifications.
         if (!m.live && dev.crittercodes.goblinworks.voice.core.Seen.shouldNotify(m.seq, settings.notifiedSeq)) {
@@ -774,9 +808,15 @@ class VoiceService : Service() {
         if (!recent || !canHear()) return  // off the face, in the case, or long ago: it waits as a notification
         // Heard already as Claude wrote it (the hub's mark, or the same transcript id): shown, never said twice.
         if (m.said || !saidOnce.first(m.src)) return
-        val elsewhere = session != null && session != AppState.active.value
-        if (elsewhere) { if (!m.live) say("$session has an answer.", Cue.OTHER_SESSION) }  // double tap to hear it
-        else say(spoken(m), Cue.ANSWER, m.seq, more = m.live)
+        // Bolin's answers are said in full whatever tab is open; as the answer only when it replies to his words to him
+        // outside a call, else as another session's line, which never touches the turn (core/Overview.voiceFor).
+        val repliesToHim = m.replyTo != null && m.replyTo in chiefAsked
+        if (repliesToHim && !m.live) chiefAsked.remove(m.replyTo)
+        when (Overview.voiceFor(session, AppState.active.value, chiefName(), repliesToHim, machine.conversation)) {
+            Overview.Voice.CUE -> if (!m.live) say("$session has an answer.", Cue.OTHER_SESSION)  // double tap to hear it
+            Overview.Voice.ASIDE -> say(spoken(m), Cue.OTHER_SESSION, m.seq)
+            Overview.Voice.ANSWER -> say(spoken(m), Cue.ANSWER, m.seq, more = m.live)
+        }
     }
 
     /** What is read aloud for an answer: its summary, or the whole answer made speakable (Settings → Read aloud). */

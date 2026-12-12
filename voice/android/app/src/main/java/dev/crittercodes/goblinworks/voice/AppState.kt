@@ -57,6 +57,14 @@ object AppState {
     /** Pictures picked for the next message, not sent yet. */
     val picked = mutableStateListOf<android.net.Uri>()
     val conversations = mutableStateListOf<Protocol.Conversation>()
+    /** Bolin, the Chief of Staff (DECISIONS 64), from the hub's `chief` frame: null until it names one. */
+    val chief = mutableStateOf<Protocol.Chief?>(null)
+    /** His tab is on screen: the chat list loaded is his, and words typed there go to him. */
+    val chiefShown = mutableStateOf(false)
+    /** He said something since his tab was last seen (spoken or not): the dot on the goblin. */
+    val chiefUnseen = mutableStateOf(false)
+    /** His tab should open (a notification of his tapped before the hub named him): MainActivity goes there. */
+    val openChief = mutableStateOf(false)
 
     /** "system", "light" or "dark": read by the theme, changed from the sidebar's footer. */
     val themeMode = mutableStateOf("system")
@@ -98,6 +106,9 @@ object AppState {
         val e = answers.entries.firstOrNull { it.value.seq == seq } ?: return
         answers[e.key] = e.value.copy(heard = true)
     }
+
+    /** Bolin has said something not seen yet: the dot on the goblin in the bottom bar. */
+    fun chiefUnread(): Boolean = chief.value != null && chiefUnseen.value
 
     /** He went to the session, or its chat is on screen: its last answer counts as seen (no badge when he leaves). */
     fun markSessionHeard(session: String?) {
