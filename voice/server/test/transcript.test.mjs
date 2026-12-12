@@ -65,3 +65,17 @@ test('a turn started by a session\'s line (channel or typed) is never spoken to 
   // the owner's own words still are
   assert.deepEqual(turnToSpeak([typed('[goblin-voice message_id=p-1] status?'), said('All green.')]), { text: 'All green.' })
 })
+
+// review, 2026-12-12: an ask arriving while the owner's turn runs (a queued_command row) does not take his answer away.
+test('owner message, then the chief\'s question mid-turn: the final text is still spoken; an ask alone is not', () => {
+  const queuedAsk = { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'channel' },
+    prompt: '<channel source="goblin-voice" message_id="k-1" kind="ask" from="bolin">[Bolin asks] status?</channel>' } }
+  const ask = { type: 'user', isMeta: true, origin: { kind: 'channel', server: 'goblin-voice' }, message: { role: 'user', content: '<channel source="goblin-voice" message_id="k-2" kind="ask" from="bolin">[Bolin asks] status?</channel>' } }
+  assert.deepEqual(turnToSpeak([channel('check the build'), said('Looking.'), queuedAsk, tool('Bash'), result(), said('The build passes.')]), { text: 'The build passes.' })
+  // his turn ended (answered), then the ask came on its own: not spoken, and his old answer not again
+  assert.equal(turnToSpeak([channel('check the build'), said('The build passes.'), sys(), ask, said('Told Bolin.')]), null)
+  assert.equal(turnToSpeak([ask, said('Told Bolin.')]), null)
+  // a typed ask queued mid-turn, the same
+  const queuedTyped = { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'human' }, prompt: '[goblin-voice message_id=k-3 kind=ask from=bolin] [Bolin asks] status?' } }
+  assert.deepEqual(turnToSpeak([typed('run the tests'), queuedTyped, said('All pass.')]), { text: 'All pass.' })
+})

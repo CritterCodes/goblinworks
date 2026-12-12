@@ -1,5 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { historyFrom, turnFromFile } from '../src/history.mjs'
 
 const user = (content, extra = {}) => ({ type: 'user', timestamp: '2026-12-09T20:00:00Z', message: { role: 'user', content }, ...extra })
@@ -147,4 +150,18 @@ test('paging back reads the transcript once per version, more only as needed, an
 test('a typed line from a call keeps its message id (call=1 is not part of it)', () => {
   const items = historyFrom([user('[goblin-voice message_id=p-8 call=1] are you there')])
   assert.deepEqual([items[0].id, items[0].text, items[0].via], ['p-8', 'are you there', 'voice'])
+})
+
+test('the Stop hook reads back past an ask queued mid-turn to the owner\'s message (review, 2026-12-12)', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'turn-')), 't.jsonl')
+  const rows = [
+    { type: 'user', message: { role: 'user', content: '[goblin-voice message_id=p-1] check the build' } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'x'.repeat(4000) }] } },
+    { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'channel' },
+      prompt: '<channel source="goblin-voice" message_id="k-1" kind="ask" from="bolin">[Bolin asks] status?</channel>' } },
+    { type: 'assistant', uuid: 'u-9', message: { content: [{ type: 'text', text: 'The build passes.' }] } },
+  ]
+  writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  // a first look small enough to hold only the queued ask and after
+  assert.deepEqual(turnFromFile(file, '', 600), { text: 'The build passes.', id: 'u-9' })
 })

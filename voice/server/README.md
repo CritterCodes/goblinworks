@@ -377,8 +377,10 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   into that session as `[Bolin asks] <question>` (one line, as a tell), marked `kind="ask" from="<chief>"` (typed:
   `kind=ask from=<chief>`). Every other session's instructions say: a question from the Chief of Staff, not the owner;
   answer it with `tell_bolin`, plain, factual, brief; change, start, stop or build nothing for it; no `reply` to the
-  owner for it. The session's turn for it is **never read to the owner** (the Stop hook only ends it) and shows in its
-  chat as a note, not his words. A session not on the list is an error naming those there are; one that is away gets
+  owner for it. The session's turn for it is **never read to the owner** (the Stop hook only ends it; in a call nothing
+  of it is spoken as it is written) and shows in its chat as a note, not his words. A question that arrives while his
+  own turn is running joins that turn, and his answer is spoken as usual; his own words arriving during a question's
+  turn are answered aloud (`src/transcript.mjs` `turnStart`, `src/hub.mjs` `sessionTurn`). A session not on the list is an error naming those there are; one that is away gets
   the question when it is back (the outbox, an hour), as a tell. Asks from any other bridge are refused. Allowed without
   a prompt by default, like `tell_bolin` (`src/bridge-tools.mjs`, `src/hub.mjs` `ask`).
 

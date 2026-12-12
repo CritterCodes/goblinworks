@@ -70,6 +70,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   // session name → { muted, waitFor }: he talked over Claude in this turn (kept apart from the follow, which a phone
   // reconnecting ends and starts again; review of round 2, 2026-12-11). A turn starting or ending clears it.
   const hushed = new Map()
+  // Sessions whose current turn a session's line started (the chief's question, ask_session): not the owner's, so in a
+  // call nothing of it is spoken. Cleared when the turn ends or his own words go in (review, 2026-12-12).
+  const sessionTurn = new Set()
   let chiefHeard = null       // when the chief last answered (a reply), for the phones' chief frame
 
   /** A session words may go to and a bridge may name: one in the registry, or the chief. */
@@ -290,6 +293,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function setState(name, state, { found = false } = {}) {
     if (!name || stateOf(name) === state) return
     states.set(name, state)
+    sessionTurn.delete(name)
     idleSeen.delete(name); busySeen.delete(name)
     if (state === 'idle') idleAt.set(name, now())
     // A new turn, or the end of one: no dialog is open any more.
@@ -328,6 +332,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const spoken = spokenBy.get(name)
     const blocks = []
     for (const r of rows) {
+      // a turn the chief's question started: written, never spoken (counted as spoken, so the Stop hook won't either)
+      if (sessionTurn.has(name)) { for (const b of textBlocks([r])) spoken.add(b); continue }
       // He talked over Claude: what it goes on writing for his old message is not said (counted as spoken), from the
       // moment he started (`muted`, the phone's barge) until his new message shows in the transcript (queued, or a new
       // turn); what follows that answers him. Claude Code's queue-operation row (written ~40 ms after delivery, with the
@@ -473,7 +479,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   /** A session removed: nothing waits for it any more (review 1). */
   function forgetSession(name) {
-    stopFollow(name); spokenBy.delete(name); hushed.delete(name)
+    stopFollow(name); spokenBy.delete(name); hushed.delete(name); sessionTurn.delete(name)
     outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name)
     if (prompts.delete(name)) savePrompts()
     busySeen.delete(name); idleAt.delete(name); madeAt.delete(name)
@@ -899,7 +905,15 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       try { j = JSON.parse(String(raw)) } catch { return }
       // `again`: the bridge had already put it in (before a reconnect): no new turn starts (review 1)
       if (j.type === 'delivered' && typeof j.id === 'string') {
-        if (outbox.done(name, j.id) && !j.again && !isChief) setState(name, 'thinking')
+        const d = outbox.of(name).find(x => x.id === j.id)
+        const fresh = stateOf(name) !== 'thinking'
+        if (outbox.done(name, j.id) && !j.again && !isChief) {
+          setState(name, 'thinking')
+          // a session's line starting a turn of its own (not joining his running turn): not his, never spoken
+          if (fresh && fromSession(d?.kind)) sessionTurn.add(name)
+        }
+        // his own words went in (mid-way through such a turn too): what follows answers him, and is spoken
+        if (d && !fromSession(d.kind)) sessionTurn.delete(name)
         pump(name)                               // the next waiting words, in order
       }
       if (j.type === 'reply') {
