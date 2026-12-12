@@ -217,3 +217,48 @@ test('an approved line is the owner\'s: marked on the wire, its turn spoken, sho
   // and an outcome line to the chief is not the owner speaking
   assert.deepEqual(sessionLineOf('<channel source="session" kind="outcome" from="demo" message_id="o-1">[approved] demo: x</channel>'), { kind: 'outcome', from: 'demo' })
 })
+
+// ---- 2. Bolin sees what every session is doing: sessions_now ----
+
+test('sessions_now is the chief\'s tool only, and his instructions name it', () => {
+  assert.ok(toolsFor(chiefSettings()).some(t => t.name === 'sessions_now'))
+  assert.ok(!toolsFor(otherSettings()).some(t => t.name === 'sessions_now'))
+  assert.match(extraInstructions(chiefSettings()), /sessions_now/)
+})
+
+test('sessions_now: each session (not him) with what the phones\' overview shows', async () => {
+  const { base, hub } = await setup({ names: ['demo', 'goblin', 'quiet'] })
+  const b = await chiefBridge(base)
+  const demo = await bridge(base, 'demo')
+  await bridge(base, 'goblin')
+  // demo answered, then started on something new
+  demo.send(JSON.stringify({ type: 'reply', call: 1, replyId: 'tu-1', args: { speak: 'Done.', text: '## Tests pass\nAll 40 of them.' } }))
+  await demo.next(f => f.type === 'replied')
+  hub.setState('demo', 'thinking'); hub.setActivity('demo', 'testing')
+  // goblin waits on a permission prompt
+  hub.setActivity('goblin', 'needs_approval', { prompt: { kind: 'approval', tool: 'Bash', detail: 'npm publish', match: 'npm publish' } })
+  // and a proposal of his waits for demo
+  b.send(JSON.stringify({ type: 'propose', call: 1, session: 'demo', message: 'merge it', why: 'green' }))
+  const { id } = await b.next(f => f.type === 'proposed')
+  b.send(JSON.stringify({ type: 'sessions?', call: 9 }))
+  const r = await b.next(f => f.type === 'sessionsNow')
+  assert.equal(r.call, 9); assert.equal(r.error, undefined)
+  assert.deepEqual(r.sessions.map(s => s.name), ['demo', 'goblin', 'quiet'], 'every session, never the chief')
+  const [d, g, q] = r.sessions
+  assert.ok(d.dir)
+  assert.deepEqual([d.running, d.state, d.activity, d.now], [true, 'thinking', 'testing', 'Running tests…'])
+  assert.equal(d.lastAnswer, 'Tests pass')
+  assert.ok(Number.isFinite(Date.parse(d.lastAnswerAt)))
+  assert.deepEqual(d.waiting.proposals, [{ id, text: 'merge it' }])
+  assert.equal(d.waiting.prompt, null)
+  assert.deepEqual([g.running, g.state, g.now], [true, 'waiting', 'Waiting for the owner\'s OK: Bash'])
+  assert.equal(g.waiting.prompt.kind, 'approval'); assert.equal(g.waiting.prompt.detail, 'npm publish')
+  assert.deepEqual([q.running, q.state, q.now, q.lastAnswer], [false, 'idle', 'Session not running', null])
+})
+
+test('sessions_now is refused from any bridge but the chief\'s', async () => {
+  const { base } = await setup()
+  const demo = await bridge(base, 'demo')
+  demo.send(JSON.stringify({ type: 'sessions?', call: 1 }))
+  assert.match((await demo.next(f => f.type === 'sessionsNow')).error, /only the chief/i)
+})
