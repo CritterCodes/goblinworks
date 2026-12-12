@@ -442,3 +442,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     recommending A; the owner: *"a i need him to get caught up on kuzu"*. So Bolin gets a way to ask a session a question
     (sessions answer him and change nothing because of it), and read access to that project's docs, recent commits and
     open pull requests through his read-only window. B and C stay open (GOAL-CHIEF-OF-STAFF "To decide").
+66. **All four Bolin upgrades, plus the owner's explicit OK on a plan** (2026-12-12, by voice). Asked for the next
+    upgrade, Claude listed: 1 voice to Bolin (from the glasses, his answers spoken), 2 Bolin sees what every session is
+    doing, 3 a morning and evening brief, 4 small safe requests to sessions (option B of 65), recommending 1. The owner:
+    *"I want all of it. plus a path for me to give him explicit permission on a plan, hes making me copy and paste right
+    now"* (Bolin had asked him to paste an approved plan into a session himself). So: all four, and a way for Bolin to put
+    a message for a session in front of the owner, which reaches that session as the owner's own word only when he taps
+    Approve. B's limits (what counts as small and safe) are Claude's proposal, to be changed by use (as 56).
