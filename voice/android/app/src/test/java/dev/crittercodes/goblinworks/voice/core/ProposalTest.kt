@@ -69,6 +69,35 @@ class ProposalTest {
         assertEquals(emptyList<Protocol.Proposal>() to listOf("p-2"), n.update(emptyList()))
     }
 
+    // ---- the review of 2026-12-12 ----
+
+    @Test fun `Approve goes on the notification only when the whole proposal fits in it`() {
+        val p = Protocol.Proposal("p-1", "bolin", "demo", "merge the nav branch", "tests pass")
+        assertTrue(Proposals.fitsNotification(p))
+        assertFalse(Proposals.fitsNotification(p.copy(text = "x".repeat(Prompts.MAX_BODY))))
+        assertFalse(Proposals.fitsNotification(p.copy(why = "y".repeat(Proposals.MAX_WHY_SHOWN + 1))))
+        assertTrue(Proposals.fitsNotification(p.copy(why = null)))
+    }
+
+    @Test fun `each answer intent is its own, by proposal, session and choice`() {
+        val a = Proposals.answerUri("demo", "p-1", "approve")
+        assertEquals("goblinworks://answer/demo/p-1/approve", a)
+        val all = setOf(a, Proposals.answerUri("demo", "p-1", "deny"), Proposals.answerUri("demo", "p-2", "approve"), Proposals.answerUri("goblin", "p-1", "approve"))
+        assertEquals(4, all.size)
+    }
+
+    @Test fun `a notification's answer is taken only while that proposal still waits, for that session`() {
+        val list = listOf(Protocol.Proposal("p-1", "bolin", "demo", "a", null))
+        assertTrue(Proposals.stillWaiting(list, "p-1", "demo"))
+        assertFalse(Proposals.stillWaiting(list, "p-1", "goblin"))
+        assertFalse(Proposals.stillWaiting(list, "p-2", "demo"))
+        assertFalse(Proposals.stillWaiting(emptyList(), "p-1", "demo"))
+    }
+
+    @Test fun `the phone's own message ids never look like a proposal's`() {
+        repeat(20) { val id = Protocol.sayId(); assertTrue(id, id.startsWith("s-")); assertFalse(Proposals.isProposal(id)) }
+    }
+
     @Test fun `a nudge's quiet notification says what Bolin asked of which session`() {
         assertEquals("Bolin asked demo: re-run the failed build", Proposals.nudgeText(Protocol.Frame.Nudge("n-1", "bolin", "demo", "re-run the failed build")))
     }

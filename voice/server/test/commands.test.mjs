@@ -44,9 +44,10 @@ test('conversation mode on and off by voice', () => {
 const chief = { chief: 'bolin' }
 const toChief = text => ({ cmd: 'chief', text })
 
-test('"Bolin, …", "tell Bolin …" and "hey Bolin …" at the start go to the chief, as said, however long', () => {
-  for (const t of ['Bolin, how are the builders doing?', 'bolin check the runner', 'Tell Bolin the migration is done and the builders can go back on now please',
-    'hey Bolin what failed overnight', 'Hey, Bolin. Anything new?', 'tell bolin: pause the night shift', 'Bolin.'])
+test('"Bolin, …", "tell / hey / ask Bolin …" and "Bolin can you / could you / please …" at the start go to the chief, as said', () => {
+  for (const t of ['Bolin, how are the builders doing?', 'Tell Bolin the migration is done and the builders can go back on now please',
+    'hey Bolin what failed overnight', 'Hey, Bolin. Anything new?', 'tell bolin: pause the night shift', 'Bolin.',
+    'ask Bolin why the runner stopped', 'Bolin can you check the runner', 'bolin could you look at the alerts', 'Bolin please pause the night shift'])
     assert.deepEqual(parseCommand(t, names, chief), toChief(t), t)
   // speech-to-text's near misses, after "hey" or "tell"
   assert.deepEqual(parseCommand('hey Bolan what broke', names, chief), toChief('hey Bolan what broke'))
@@ -56,7 +57,10 @@ test('"Bolin, …", "tell Bolin …" and "hey Bolin …" at the start go to the 
 test('sentences that only mention Bolin are not captured', () => {
   for (const t of ['can you tell Bolin the build is fixed', 'the build is fixed, tell Bolin', "Bolin's machine is offline again",
     'Bolin is wrong about the runner', 'ask the session what Bolin said', 'hey can you look at what Bolin flagged',
-    'Bolin said the runner was down', 'go back', 'tell Colin about it', 'bowling tonight?'])
+    'Bolin said the runner was down', 'go back', 'tell Colin about it', 'bowling tonight?',
+    // the review's ordinary talk (2026-12-12): his bare name, no comma, no direct address
+    'Bolin should restart the runner', 'Bolin will handle the alerts', 'Bolin gets too many alerts',
+    'Bolin the heartbeat is broken', 'bolin check the runner'])
     assert.notEqual(parseCommand(t, names, chief)?.cmd, 'chief', t)
   // and with no chief on the hub, nothing is
   assert.equal(parseCommand('Bolin, how are the builders?', names), null)
