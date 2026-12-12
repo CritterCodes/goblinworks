@@ -93,6 +93,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     if (r.error) return { content: [{ type: 'text', text: `propose_to_session: ${r.error}` }], isError: true }
     return { content: [{ type: 'text', text: `waiting for the owner's OK on his phone (${r.id}); ${session} gets it only if he approves. You hear back with an [approved], [declined] or [expired] line. Do not propose it again.` }] }
   }
+  if (req.params.name === 'nudge_session' && settings.isChief) {
+    const { session = '', request = '' } = req.params.arguments ?? {}
+    const r = await link.nudge(String(session), String(request))
+    if (r.error) return { content: [{ type: 'text', text: `nudge_session: ${r.error}` }], isError: true }
+    return { content: [{ type: 'text', text: r.queued ? `kept: ${session} is not connected now; it gets the request when it is back (within the hour), and answers with a tell line. Do not send it again.` : `sent; ${session} answers with a tell line (what it did, or that it needs the owner).` }] }
+  }
   if (req.params.name === 'sessions_now' && settings.isChief) {
     const r = await link.sessionsNow()
     if (r.error) return { content: [{ type: 'text', text: `sessions_now: ${r.error}` }], isError: true }

@@ -56,6 +56,9 @@ import { parseCrash } from './crashes.mjs'
 //                                                       {type:"answer", session:<its session>, id, choice:"approve"|"deny"}.
 //                                                       A new one is also announced: {type:"announce", said:"Bolin asks
 //                                                       your OK for demo.", kind:"proposal", session, prompt:<the item>}
+//                  {type:"nudge", id, from, session, request}   the chief sent a session a small request
+//                                                       (nudge_session, DECISIONS 66): shown as a quiet notification
+//                                                       ("Bolin asked demo: …"), never spoken
 //                  {type:"announce", said, kind?, session?, replaySeq?}   the hub's own short spoken answers
 //                  {type:"projects", list} {type:"conversations", dir, list}
 //                  {type:"history", session, items:[{role, text, ts, via?, kind?}], before?, more}
@@ -88,6 +91,9 @@ import { parseCrash } from './crashes.mjs'
 // {type:"deliver", id, text:"[The owner approved, via Bolin] …", kind:"approved", from:<chief>} (the owner's word: on the
 // channel source "phone"), and the chief a line {kind:"outcome", from:<session>}: "[approved] <session>: …"; on "deny"
 // "[declined] …"; unanswered after 24 h, "[expired] …". Kept on disk (proposals.json); at most 20 wait.
+// nudge_session (the chief's bridge only; DECISIONS 66): {type:"nudge", call, session, request} → {type:"nudged", call,
+// queued | error}; it reaches the session as {type:"deliver", id, text:"[Bolin requests] …", kind:"nudge", from:<chief>}
+// (a session's line: its turn is never spoken), answered by tell_bolin; phones get {type:"nudge"} (above).
 // sessions_now (the chief's bridge only; DECISIONS 66): {type:"sessions?", call} → {type:"sessionsNow", call, sessions:
 // [{name, dir, running, active, state:"thinking"|"idle"|"waiting", activity, now, lastAnswer, lastAnswerAt,
 // waiting:{prompt, proposals:[{id, text}]}}] | error}: what the phones' Projects tab shows, never the chief himself.

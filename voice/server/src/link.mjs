@@ -115,6 +115,9 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
   /** propose_to_session (the chief's bridge only): the hub's answer {id} (waiting for the owner's OK) or {error}. */
   const propose = (session, message, why) => request({ type: 'propose', session, message, why })
 
+  /** nudge_session (the chief's bridge only): the hub's answer as ask's ({queued} or {error}). */
+  const nudge = (session, what) => request({ type: 'nudge', session, request: what })
+
   /** sessions_now (the chief's bridge only): the hub's answer {sessions:[…]} or {error}. */
   const sessionsNow = () => request({ type: 'sessions?' })
 
@@ -131,5 +134,5 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
 
   function stop() { stopped = true; clearTimeout(timer); clearTimeout(idle); ws?.terminate() }
 
-  return { connect, reply, tell, ask, propose, sessionsNow, stop, get connected() { return open() } }
+  return { connect, reply, tell, ask, nudge, propose, sessionsNow, stop, get connected() { return open() } }
 }

@@ -2,7 +2,8 @@
 // settings (src/config.mjs bridgeSettings). Kept apart from the bridge, which starts an MCP server when loaded, so the
 // tests can read it. The chief (Bolin, DECISIONS 64): every other session may tell him things (tell_bolin); he may ask
 // any session a question (ask_session; the owner, 2026-12-12, option A), and put a message for a session in front of the
-// owner for his OK (propose_to_session; DECISIONS 66).
+// owner for his OK (propose_to_session), see what every session is doing (sessions_now) and send one a small, safe
+// request (nudge_session; DECISIONS 66).
 
 const title = name => name[0].toUpperCase() + name.slice(1)
 
@@ -50,6 +51,21 @@ export function toolsFor(settings) {
     },
   })
   if (settings.isChief) tools.push({
+    name: 'nudge_session',
+    description: 'Ask one of the owner\'s sessions to do something small and safe: re-run or rebuild a failed or stuck job, ' +
+      'rebase, restart a stuck process it owns, re-check something. It decides whether it is within its rules; anything ' +
+      'bigger (new work, deleting, merging, shipping, spending, changing plans) it refuses and says it needs the owner: then ' +
+      'use propose_to_session. It answers with tell_bolin. The owner is told quietly each time.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'The session\'s name, as it shows in the owner\'s session list.' },
+        request: { type: 'string', description: 'The small request, in a line.' },
+      },
+      required: ['session', 'request'],
+    },
+  })
+  if (settings.isChief) tools.push({
     name: 'sessions_now',
     description: 'What every one of the owner\'s sessions is doing now, as his phone\'s Projects tab shows it: for each, its ' +
       'name and project folder, whether it is running, its state (thinking, idle, or waiting on the owner), what it is doing ' +
@@ -90,6 +106,13 @@ A message marked as from ${t} (kind="ask" from="${settings.tell}", or a typed li
 a question from the owner's Chief of Staff, not from the owner. Answer it with \`tell_bolin\`: plain, factual, brief.
 Do not change, start, stop or build anything because of it, and do not answer the owner with \`reply\` for it.
 
+A message marked kind="nudge" from="${settings.tell}" (a typed line marked kind=nudge) reads "[${t} requests] …": a small
+request from the Chief of Staff, not from the owner. Do it only if it is small, safe and within your normal rules:
+re-run or rebuild a failed or stuck job, rebase, restart a stuck process you own, re-check something. Anything else (new
+work, deleting, merging, shipping, spending money, changing plans) do not do: tell ${t} with \`tell_bolin\` that it
+needs the owner. Either way answer ${t} with \`tell_bolin\` (what you did, or why not), and do not answer the owner with
+\`reply\` for it.
+
 A message marked kind="approved" from="${settings.tell}" (a typed line marked kind=approved) reads
 "[The owner approved, via ${t}] …": the owner read ${t}'s proposal on his phone and tapped Approve. It carries the owner's own authority: act on it
 as if he typed it himself, and answer it as you answer his voice messages (\`reply\`, in_reply_to its message_id). When
@@ -104,7 +127,10 @@ watcher on this machine. Both are context, not the owner speaking: note what mat
 not answer them with \`reply\` unless the owner needs to know now; then reply without in_reply_to, short, saying what
 and why. To see what every session is doing right now, call \`sessions_now\` (what the owner's Projects tab shows);
 to get caught up on one, ask it with \`ask_session\` ({session, question}); it answers with a tell line.
-Asking is all you may do to a session by yourself: you never tell it to change, start, stop or build anything.
+Beyond asking, you may send a session a small, safe request with \`nudge_session\` ({session, request}): re-run or
+rebuild a failed or stuck job, rebase, restart a stuck process, re-check something. Nothing bigger: never new work,
+deleting, merging, shipping, spending or changing plans. The session decides; it answers with a tell line, and says so
+when a request needs the owner. The owner is told quietly each time.
 
 When something needs the owner's OK (a plan he agreed with you, a next step for a session), never ask him to copy and
 paste it: use \`propose_to_session\` ({session, message, why}). It waits on his phone with Approve / Deny; only his tap

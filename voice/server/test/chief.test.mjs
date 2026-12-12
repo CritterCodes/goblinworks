@@ -324,7 +324,7 @@ test('ask_session is the chief\'s tool only; tell_bolin every other session\'s; 
   const chief = bridgeSettings({ GOBLIN_VOICE_SESSION_NAME: 'bolin', GOBLIN_VOICE_HUB_URL: 'ws://100.64.0.1:8790/bridge', GOBLIN_CHIEF_TOKEN: CHIEF_TOKEN, GOBLIN_CHIEF_SESSION: 'bolin' })
   const other = bridgeSettings({ GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_VOICE_SESSION_NAME: 'demo', GOBLIN_CHIEF_SESSION: 'bolin' })
   const none = bridgeSettings({ GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_VOICE_SESSION_NAME: 'demo' })
-  assert.deepEqual(toolsFor(chief).map(t => t.name), ['reply', 'ask_session', 'sessions_now', 'propose_to_session'])
+  assert.deepEqual(toolsFor(chief).map(t => t.name), ['reply', 'ask_session', 'nudge_session', 'sessions_now', 'propose_to_session'])
   assert.deepEqual(toolsFor(other).map(t => t.name), ['reply', 'tell_bolin'])
   assert.deepEqual(toolsFor(none).map(t => t.name), ['reply'])
   assert.match(extraInstructions(chief), /ask_session/)

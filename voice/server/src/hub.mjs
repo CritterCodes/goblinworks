@@ -728,6 +728,28 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     return { id, queued }
   }
 
+  /**
+   * nudge_session (DECISIONS 66, option B of 65): the chief's small, safe request to session `session` — re-run a failed
+   * job, rebase, restart a stuck process, re-check something. Put in as "[Bolin requests] …", a session's line (kind
+   * 'nudge', from him): the session's instructions say what it may do for it and to answer him with tell_bolin; its turn
+   * is never read to the owner (as an ask). The owner is told each time, quietly: a note in Bolin's chat, and a
+   * {type:'nudge'} frame the app shows as a silent notification. Kept like a question while the session is away.
+   */
+  function nudge(from, session, request) {
+    if (!chief || from !== chief) throw new Error('Only the chief may send sessions requests.')
+    const name = chiefTarget(session)
+    const r = oneLine(request)
+    const line = `[${chiefTitle()} requests] ${r}`
+    const id = `n-${randomUUID().slice(0, 8)}`
+    const queued = bridges.get(name)?.readyState !== 1
+    deliver(name, { id, text: line, kind: 'nudge', from: chief })
+    toChat(name, { id, role: 'note', text: line })
+    toChat(chief, { id, role: 'note', text: `[requested of ${name}] ${r}` })
+    toPhones({ type: 'nudge', id, from: chief, session: name, request: r })
+    log(`${chief} requests of ${name}${queued ? ' (kept: it is away)' : ''}: ${r.slice(0, 80)}`)
+    return { id, queued }
+  }
+
   /** A session the chief may address (ask, propose, nudge): on the list and not himself; else an error naming those there are. */
   function chiefTarget(session) {
     const name = typeof session === 'string' ? session.trim() : ''
@@ -1082,6 +1104,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         try { send(ws, { type: 'proposed', call: j.call, id: propose(name, j.session, j.message, j.why).id }) }
         catch (e) { send(ws, { type: 'proposed', call: j.call, error: e.message }) }
       }
+      // nudge_session, the chief's bridge only: {type:'nudge', call, session, request} → {type:'nudged', call, queued | error}
+      if (j.type === 'nudge') {
+        try { send(ws, { type: 'nudged', call: j.call, queued: nudge(name, j.session, j.request).queued }) }
+        catch (e) { send(ws, { type: 'nudged', call: j.call, error: e.message }) }
+      }
       // sessions_now, the chief's bridge only: {type:'sessions?', call} → {type:'sessionsNow', call, sessions | error}
       if (j.type === 'sessions?') {
         try { send(ws, { type: 'sessionsNow', call: j.call, sessions: sessionsNow(name) }) }
@@ -1120,7 +1147,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, ask, propose, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,

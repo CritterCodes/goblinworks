@@ -409,6 +409,17 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   owner's OK: Bash", "Session not running", "Idle"), `lastAnswer` (its last answer's first line) and `lastAnswerAt`,
   and `waiting: {prompt, proposals}` (`src/hub.mjs` `sessionsNow`). Reading it changes nothing.
 
+- **`nudge_session`** (DECISIONS 66, option B of 65: small safe requests): his bridge only,
+  `nudge_session({ session, request })`. The session gets one line, `[Bolin requests] <request>`, marked `kind="nudge"
+  from="<chief>"` (a session's line, like an ask: its turn is never read to the owner). Its instructions (Claude's
+  proposal of what is small and safe, to be changed by use): do it only if it is small, safe and within its normal
+  rules — re-run or rebuild a failed or stuck job, rebase, restart a stuck process it owns, re-check something;
+  anything else (new work, deleting, merging, shipping, spending, changing plans) it does not do, and tells Bolin it
+  needs the owner (he may then `propose_to_session`). Either way it answers him with `tell_bolin`. **The owner is told
+  each time**, quietly: a note in Bolin's chat (`[requested of demo] …`) and phones get `{type:"nudge", id, from,
+  session, request}`, which the app shows as a silent notification "Bolin asked demo: …". Kept for a session that is
+  away (the outbox, an hour), as an ask.
+
 Restart needed: the hub (for the settings), and each session (for the tools).
 
 ## Tests
