@@ -256,6 +256,59 @@ test('sessions_now: each session (not him) with what the phones\' overview shows
   assert.deepEqual([q.running, q.state, q.now, q.lastAnswer], [false, 'idle', 'Session not running', null])
 })
 
+// ---- 3. small safe requests (option B of 65): nudge_session ----
+
+test('nudge_session is the chief\'s tool only; the instructions say what is small and safe, and to answer him', () => {
+  assert.ok(toolsFor(chiefSettings()).some(t => t.name === 'nudge_session'))
+  assert.ok(!toolsFor(otherSettings()).some(t => t.name === 'nudge_session'))
+  assert.match(extraInstructions(chiefSettings()), /nudge_session/)
+  const other = extraInstructions(otherSettings())
+  assert.match(other, /\[Bolin requests\]/)
+  assert.match(other, /small, safe/i)
+  assert.match(other, /re-run|rebuild/i)
+  assert.match(other, /merging|shipping|deleting/i)
+  assert.match(other, /needs the owner/i)
+})
+
+test('a nudge reaches the session marked as his, on one line; the owner is told quietly; both chats get a note', async () => {
+  const { base, chat } = await setup()
+  const p = await phone(base)
+  const b = await chiefBridge(base)
+  const demo = await bridge(base, 'demo')
+  b.send(JSON.stringify({ type: 'nudge', call: 5, session: 'demo', request: 're-run the\nfailed build\u0007' }))
+  const r = await b.next(f => f.type === 'nudged')
+  assert.equal(r.call, 5); assert.equal(r.queued, false); assert.equal(r.error, undefined)
+  const d = await demo.next(f => f.type === 'deliver')
+  assert.deepEqual([d.text, d.kind, d.from], ['[Bolin requests] re-run the failed build', 'nudge', 'bolin'])
+  const n = await p.next(f => f.type === 'nudge')
+  assert.deepEqual([n.from, n.session, n.request], ['bolin', 'demo', 're-run the failed build'])
+  assert.ok(!p.frames.some(f => f.type === 'announce' && /requests|asked/i.test(f.said)), 'never spoken')
+  await until(() => chat.items.some(i => i.session === 'bolin' && i.role === 'note' && /demo/.test(i.text) && /re-run the failed build/.test(i.text)), 'a note in his chat')
+  await until(() => chat.items.some(i => i.session === 'demo' && i.role === 'note' && i.text === d.text), 'a note in demo\'s chat')
+  // its turn is a session's line: never read to the owner
+  const row = { type: 'user', message: { content: '<channel source="session" kind="nudge" from="bolin" message_id="n-1">[Bolin requests] re-run the failed build</channel>' } }
+  assert.deepEqual(sessionLineOf(row.message.content), { kind: 'nudge', from: 'bolin' })
+  assert.equal(turnStart([row]), -1)
+})
+
+test('a nudge for a session that is away is kept; refused from another bridge, for himself, unknown, empty', async () => {
+  const { base } = await setup()
+  const b = await chiefBridge(base)
+  b.send(JSON.stringify({ type: 'nudge', call: 1, session: 'goblin', request: 'rebase on main' }))
+  assert.equal((await b.next(f => f.type === 'nudged')).queued, true)
+  const g = await bridge(base, 'goblin')
+  assert.equal((await g.next(f => f.type === 'deliver')).text, '[Bolin requests] rebase on main')
+  const demo = await bridge(base, 'demo')
+  demo.send(JSON.stringify({ type: 'nudge', call: 1, session: 'goblin', request: 'x' }))
+  assert.match((await demo.next(f => f.type === 'nudged')).error, /only the chief/i)
+  b.send(JSON.stringify({ type: 'nudge', call: 2, session: 'bolin', request: 'x' }))
+  assert.match((await b.next(f => f.type === 'nudged' && f.call === 2)).error, /no session called bolin/i)
+  b.send(JSON.stringify({ type: 'nudge', call: 3, session: 'nope', request: 'x' }))
+  assert.match((await b.next(f => f.type === 'nudged' && f.call === 3)).error, /no session called nope/i)
+  b.send(JSON.stringify({ type: 'nudge', call: 4, session: 'demo', request: ' ' }))
+  assert.match((await b.next(f => f.type === 'nudged' && f.call === 4)).error, /empty/)
+})
+
 test('sessions_now is refused from any bridge but the chief\'s', async () => {
   const { base } = await setup()
   const demo = await bridge(base, 'demo')
