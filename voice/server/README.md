@@ -170,6 +170,13 @@ later … Tool activity shows as one folded line per turn"*). What the code does
   older app's `before` (a time) still works. Changes go out as `{type:"chat", session, items}`. `search {q, session?}`
   answers `{type:"search", q, results}`: items holding all of q's words, newest first, 50 at most. If the list fails,
   `history` falls back to reading the transcript as before.
+- **No double answers** (2026-12-12; the owner: *"im still getting double messages from you"*): in a turn started by
+  a voice message and answered with `reply`, the text Claude writes after the reply, or in the reply's own message,
+  restated it. Those items are now kept with `hidden: true`: left out of `history` pages and `chat` pushes, still
+  found by `search`. Typed and terminal turns, and text written before the reply, show as before. The app's tools
+  line shows one ellipsized line per tool, so the words were not folded there. The session's instructions
+  (`src/bridge.mjs`) now say to end the turn after `reply` without restating. Doubles already stored stay as they are
+  (not fixed on read); new ones are not made.
 
 ## Nothing lost, nothing doubled (2026-12-11)
 

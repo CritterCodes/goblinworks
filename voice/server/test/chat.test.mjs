@@ -34,6 +34,8 @@ test('a turn: his words, each text block, the reply, and one folded tool line th
   const last = new Map(items.map(i => [i.id, i]))
   assert.deepEqual([...last.values()].map(i => [i.id, i.role]),
     [['p-1', 'you'], ['a1', 'claude'], ['tools-tu-1', 'tools'], ['tu-4', 'claude'], ['a6', 'claude']])
+  assert.equal(last.get('a6').hidden, true)   // the words after the reply restate it (2026-12-12)
+  assert.equal(last.get('a1').hidden, undefined)
   const line = last.get('tools-tu-1')
   assert.equal(line.text, 'ran 2 commands, edited 1 file')
   assert.deepEqual(line.tools.map(t => t.detail), ['Run the tests', 'x/src/a.mjs', 'npm test'])
@@ -162,6 +164,56 @@ test('search finds every word, in any session, newest first; tool lines by their
   assert.deepEqual((await chat.search('npm deploy')).map(h => h.key), ['tools-tu-1'])
   assert.deepEqual((await chat.search('api', { session: 'other' })).map(h => h.key), ['b1'])
   assert.deepEqual(await chat.search('  '), [])
+})
+
+// "im still getting double messages from you" (the owner, 2026-12-12): a voice turn answered with `reply` and then
+// restated in the transcript's final text showed twice. That text is kept (searchable) but left out of the list.
+const msg = (uuid, mid, block, n) => ({ type: 'assistant', uuid, timestamp: T(n), message: { id: mid, content: [block] } })
+const doubled = [
+  voice('p-1', 'can it build itself', 0),
+  said('a1', 'Looking.', 1),
+  tool('a2', 'tu-1', 'Bash', { command: 'ls' }, 2), result('r1', 2),
+  reply('a3', 'tu-2', 'Partly, and safely. Yes.', 3),
+  said('a4', 'Partly, yes, as long as the changes are reviewed.', 4),
+  // the restating words written before the reply, in the same message
+  voice('p-2', 'and autonomy', 5),
+  msg('b1', 'm-9', { type: 'text', text: 'In code, autonomy is mostly a loop.' }, 6),
+  msg('b2', 'm-9', { type: 'tool_use', id: 'tu-3', name: 'mcp__goblin-voice__reply', input: { speak: 'How you give an AI autonomy.' } }, 6),
+  // typed, with a speak-first reply: shown as today
+  user('u3', 'run the tests', 7),
+  reply('c1', 'tu-4', 'Tests started.', 8),
+  said('c2', 'All 40 pass.', 9),
+]
+const undoubled = [['you', 'can it build itself'], ['claude', 'Looking.'], ['tools', 'ran 1 command'],
+  ['claude', 'Partly, and safely. Yes.'], ['you', 'and autonomy'], ['claude', 'How you give an AI autonomy.'],
+  ['you', 'run the tests'], ['claude', 'Tests started.'], ['claude', 'All 40 pass.']]
+
+test('a voice turn answered with reply: its restating text is left out of the list, still searchable; typed turns as before (2026-12-12)', async () => {
+  const { chat, file, changes } = setup({ rows: doubled.slice(0, 4) })
+  assert.deepEqual(shown((await chat.page('demo')).items), undoubled.slice(0, 3))
+  // the rest comes one row per read (the reply and its restating words in different reads)
+  for (const r of doubled.slice(4)) { appendFileSync(file, jsonl([r])); await chat.follow('demo') }
+  assert.deepEqual(shown((await chat.page('demo')).items), undoubled)
+  assert.ok(!changes.flatMap(c => c[1]).includes('a4'), 'a hidden item is not sent to the phones')
+  assert.deepEqual((await chat.search('reviewed')).map(h => h.key), ['a4'])
+  assert.deepEqual((await chat.search('mostly a loop')).map(h => h.key), ['b1'])
+  // the hub's copy of the reply first (its own id), then the transcript's: one item, the restating words left out
+  const hub = setup({ rows: [voice('p-1', 'go', 0)] })
+  await hub.chat.add('demo', { id: 'r-1', role: 'claude', text: 'Done, all green.' })
+  appendFileSync(hub.file, jsonl([reply('a1', 'tu-1', 'Done, all green.', 1), said('a2', 'Everything passed and it is pushed.', 2)]))
+  assert.deepEqual(shown((await hub.chat.page('demo')).items), [['you', 'go'], ['claude', 'Done, all green.']])
+})
+
+test('the turn is remembered across a restart: on files and in the database (2026-12-12)', async () => {
+  const store = mkdtempSync(join(tmpdir(), 'chatfiles-'))
+  const db = fakeDb()
+  for (const adapterOf of [() => filesAdapter(store), () => mongoAdapter(db)]) {
+    const { chat, file, files } = setup({ adapter: adapterOf(), rows: doubled.slice(0, 5) })
+    await chat.follow('demo')
+    const again = new ChatLog({ adapter: adapterOf(), transcriptOf: s => files[s] })
+    appendFileSync(file, jsonl(doubled.slice(5)))
+    assert.deepEqual(shown((await again.page('demo')).items), undoubled)
+  }
 })
 
 test('on files: kept across a restart, the transcript not read in twice, old versions written away', async () => {

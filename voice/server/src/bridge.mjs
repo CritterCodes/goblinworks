@@ -35,6 +35,7 @@ what he meant, ask. Answer them with the \`reply\` tool (your transcript text is
 - text: the full answer, shown on his phone: the details, paths, links, code, lists (markdown is fine). Leave it out
   if speak says it all.
 - in_reply_to: the message_id you are answering.
+After \`reply\`, end the turn: don't restate the answer in your transcript text (it shows twice on his phone).
 
 Typed messages: answer normally, without \`reply\`. When the turn ends, the first one or two sentences of your final
 message are read aloud in his glasses (code, paths and links left out; "the rest is on your phone" if there is

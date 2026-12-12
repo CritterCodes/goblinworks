@@ -78,13 +78,18 @@ export function toolSummary(tools) {
  * Transcript rows → chat items, in order: {id, role: 'you'|'claude'|'tools'|'note', text, ts, …}. `turn` carries the
  * current turn's tool line between reads ({id, ts, tools} or null); a new turn starts a new line. An item can come
  * more than once (the tool line grows); the last one is the whole of it.
+ *
+ * A voice turn answered with `reply` (2026-12-12, the owner: "im still getting double messages from you"): the text
+ * Claude writes after the reply, or in the reply's own message, restates it and isn't spoken, so it comes out with
+ * `hidden: true` (kept and searchable, left out of the list). `turn.voice`, `turn.replied` and `turn.last` (the turn's
+ * latest text item) carry this between reads too. Typed turns, and text before the reply, show as before.
  */
 export function chatItemsFrom(rows, turn = { tools: null }, imageUrl = () => null) {
   const out = []
   for (const r of rows) {
     if (!r || r.isSidechain) continue
-    if (startsTurn(r)) turn.tools = null
     const owner = ownerText(r)
+    if (startsTurn(r)) Object.assign(turn, { tools: null, voice: owner?.via === 'voice', replied: false, last: null })
     if (owner) {
       const ts = r.timestamp || null
       if (owner.note) { if (r.uuid) out.push({ id: r.uuid, role: 'note', kind: owner.note, text: 'Continued from an earlier conversation', ts }) ; continue }
@@ -97,19 +102,30 @@ export function chatItemsFrom(rows, turn = { tools: null }, imageUrl = () => nul
     }
     if (r.type !== 'assistant') continue
     const ts = r.timestamp || null
+    const mid = r.message?.id || null
     const texts = []
     for (const b of contentOf(r)) {
       if (b.type === 'text' && String(b.text ?? '').trim()) texts.push(String(b.text).trim())
       else if (isReply(b)) {
         const t = String(b.input?.text || b.input?.speak || '').trim()
         if (t && b.id) out.push({ id: b.id, role: 'claude', text: t, ts })
+        if (turn.voice && !turn.replied) {
+          turn.replied = true
+          // words written just before, in the reply's own message (Claude Code writes each block as its own row)
+          const l = turn.last
+          if (l && mid && l.msg === mid) out.push({ id: l.id, role: 'claude', text: l.text, ts: l.ts, hidden: true })
+        }
       } else if (b.type === 'tool_use') {
         if (!turn.tools) turn.tools = { id: `tools-${b.id || r.uuid || ts}`, ts, tools: [] }
         if (turn.tools.tools.length < MAX_TOOLS) turn.tools.tools.push(toolOf(b))
         out.push({ id: turn.tools.id, role: 'tools', text: toolSummary(turn.tools.tools), ts: turn.tools.ts, tools: [...turn.tools.tools] })
       }
     }
-    if (texts.length && r.uuid) out.push({ id: r.uuid, role: 'claude', text: texts.join('\n\n'), ts })
+    if (texts.length && r.uuid) {
+      const text = texts.join('\n\n')
+      out.push({ id: r.uuid, role: 'claude', text, ts, ...(turn.voice && turn.replied ? { hidden: true } : {}) })
+      turn.last = { id: r.uuid, msg: mid, text, ts }
+    }
   }
   return out
 }
@@ -188,7 +204,8 @@ export class ChatLog {
    */
   merge(s, item, from) {
     let it = s.byId.get(item.id)
-    if (!it && item.role === 'claude') {
+    // (Hidden words restating a reply never take a hub copy's place: the reply's own row does.)
+    if (!it && item.role === 'claude' && !item.hidden) {
       // A hub copy whose id the transcript doesn't know (the Stop hook can name an earlier row; a bridge without
       // Claude Code's tool-use id makes its own), or the other way round: the same words, close by.
       const recent = s.items.slice(-RECENT)
@@ -219,7 +236,8 @@ export class ChatLog {
   /** Writes changed items (once each) and tells the phones. */
   async commit(session, s, changed) {
     const items = [...new Set(changed.filter(Boolean))]
-    if (items.length) this.onChange(session, items)
+    const shown = items.filter(i => !i.hidden)
+    if (shown.length) this.onChange(session, shown)
     // Kept until written: one that failed (a database blip) is written with the next change, before any offset moves.
     s.dirty ??= new Set()
     for (const it of items) s.dirty.add(it)
@@ -268,7 +286,7 @@ export class ChatLog {
       // what the list holds (a fork's copied rows are there already).
       if (!m.file) { m.offset = Math.max(0, size - this.backfillBytes); m.cut = m.offset > 0; m.guard = null }
       else { m.offset = 0; m.cut = false; m.guard = m.newest || null }
-      m.file = file; m.turn = null
+      m.file = file; m.turn = null; m.flow = null
     } else if (size < m.offset) { m.offset = 0; m.cut = false; m.guard = m.newest || null }   // replaced or cut
     const changed = []
     while (m.offset < size) {
@@ -284,12 +302,13 @@ export class ChatLog {
       const rows = []
       for (const l of lines) if (l.startsWith('{')) try { rows.push(JSON.parse(l)) } catch {}
       const fresh = m.guard ? rows.filter(r => !r.timestamp || r.timestamp > m.guard) : rows
-      const turn = { tools: m.turn || null }
+      const turn = { ...(m.flow || {}), tools: m.turn || null }
       for (const item of chatItemsFrom(fresh, turn, this.imageUrl)) {
         changed.push(this.merge(s, item, 'transcript'))
         if (item.ts && (!m.newest || item.ts > m.newest)) m.newest = item.ts
       }
-      m.turn = turn.tools
+      const { tools, ...flow } = turn
+      m.turn = tools; m.flow = flow
     }
     if (!changed.some(Boolean) && m.saved === m.offset && !s.dirty?.size) return []
     if (changed.some(Boolean)) s.used = this.clock()
@@ -309,7 +328,7 @@ export class ChatLog {
     return this.run(session, async s => {
       s.used = this.clock()
       await this.readNew(session, s)
-      let items = s.items
+      let items = s.items.filter(i => !i.hidden)   // words restating a reply (2026-12-12): found by search only
       if (beforeSeq != null) items = items.filter(i => i.seq < beforeSeq)
       else if (before) items = items.filter(i => i.ts && i.ts < before)
       const take = fromSeq != null ? Math.max(items.filter(i => i.seq >= fromSeq).length, 1) : limit
