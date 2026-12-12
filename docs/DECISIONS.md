@@ -449,3 +449,15 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     now"* (Bolin had asked him to paste an approved plan into a session himself). So: all four, and a way for Bolin to put
     a message for a session in front of the owner, which reaches that session as the owner's own word only when he taps
     Approve. B's limits (what counts as small and safe) are Claude's proposal, to be changed by use (as 56).
+67. **Bolin's workshop, read access to the owner's code, his own files, earning his keep** (2026-12-12). Bolin's
+    proposal, approved by the owner with one tap (the first use of 66's Approve): *"1. A workshop of its own. Bolin may
+    build its own projects on its own Orange Pi (8 GB), for fun and creativity, when there's spare Claude usage. They
+    don't have to be jewelry or [another project]; it picks what it finds interesting. It shows me what it builds about
+    twice a week. It must never touch BenchGoblin beyond today's read-only window, and ops always come first. 2. Read
+    access to my code. … a fine-grained token with Contents read-only and an expiry, set up on Bolin's machine, never
+    pasted in chat. It reads and clones only, never pushes. 3. Its own files. soul.md and a workshop folder now live in
+    ~/office. Make sure Bolin reads soul.md on start along with notes.md … 4. Earning its keep. If Bolin earns $40 in
+    honest ways, I'll buy it its own Claude subscription; more means API credits, a lot means new hardware. Any money
+    runs through my accounts."* So Bolin's rules now allow the workshop and his requests (65–66), his session may run
+    commands on his own machine (no ssh, sudo or push), and the owner sets the token himself with a script that reads
+    it without showing it.
