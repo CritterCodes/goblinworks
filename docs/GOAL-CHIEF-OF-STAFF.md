@@ -82,6 +82,8 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
      `[Bolin requests] …` (kind `nudge`, never spoken) and does it only if small and safe (re-run, rebuild, rebase,
      restart a stuck process it owns, re-check), else tells him it needs the owner; the owner gets a quiet notification
      and a note in Bolin's chat. What counts as small and safe is Claude's proposal, changed by use (DECISIONS 66).
+   - *Voice to Bolin:* "Bolin, …" / "hey Bolin …" / "tell Bolin …" at the start of what he says, in any session, goes
+     to Bolin as the owner's words (`voice/server/src/commands.mjs`); the app's Bolin tab gets a mic (app 0.24.0).
 2. **App: the new nav + Bolin page + Projects page** — the floating bar; Bolin's page (his conversation with the owner,
    what he watches and what fired); Projects (projects → sessions → what each is doing, tap to open).
    *Built 2026-12-12, app 0.23.0 (branch `work/2026-12-12-chief-app`, not yet reviewed or published):* the bar, Bolin's tab

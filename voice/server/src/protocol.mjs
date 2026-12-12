@@ -3,7 +3,9 @@ import { parseCrash } from './crashes.mjs'
 //
 // phone → server   {type:"hello", since:<seq>, log?}  what I last saw (in message log `log`); send me what I missed
 //                  {type:"say", id:<string>, text, typed?}  something the owner said (or typed: typed:true is
-//                                                       never read as a voice command, so "back" reaches Claude)
+//                                                       never read as a voice command, so "back" reaches Claude);
+//                                                       spoken "Bolin, …" / "hey Bolin …" / "tell Bolin …" at its
+//                                                       start goes to the chief (DECISIONS 66, src/commands.mjs)
 //                  {type:"interrupt", session?}         stop that session's turn (Escape; default: the active one)
 //                  {type:"call", on}                    a call (conversation mode) started / ended on this phone: in a
 //                                                       call his words reach the session with call="1", and each text

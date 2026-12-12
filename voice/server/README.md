@@ -14,7 +14,8 @@ phone ◄── {speak, text, session} ── hub ◄── reply tool, or the S
 **One session is active**: what you say goes there. Answers from every session reach the phone, tagged with their
 session. The hub answers some things itself, at no Claude usage: "switch to demo", "go there" (jump to the session
 that answered last, and hear its answer), "go back", "which sessions are there". The app does the same with buttons
-and the glasses' double and triple tap.
+and the glasses' double and triple tap. With a chief set (below), "Bolin, …", "hey Bolin …" or "tell Bolin …" at the
+start of what you say goes to him instead of the active session.
 
 Based on the channel-server idea of [VisionClaude](https://github.com/mrdulasolutions/visionclaude) (MIT), rewritten for
 Node and Android.
@@ -419,6 +420,14 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   each time**, quietly: a note in Bolin's chat (`[requested of demo] …`) and phones get `{type:"nudge", id, from,
   session, request}`, which the app shows as a silent notification "Bolin asked demo: …". Kept for a session that is
   away (the outbox, an hour), as an ask.
+
+- **Voice to Bolin** (DECISIONS 66): said in any session, "Bolin, …", "tell Bolin …" or "hey Bolin …" **at the start**
+  of an utterance goes to him as the owner's words (source phone, stored and shown in his chat), not to the active
+  session (`src/commands.mjs` `parseCommand(text, names, {chief})` → `{cmd:"chief", text}`, the words as said). After
+  "hey" or "tell" a near miss of his name counts (one letter off, same first letter: "Bolan"); his name alone at the
+  start counts unless it is plainly a sentence about him ("Bolin is …", "Bolin said …", "Bolin's …"; a comma after the
+  name always counts). A mention later in a sentence ("the build is fixed, tell Bolin") stays with the active
+  session; typed words are never commands. The app's Bolin tab has its own mic too (app 0.24.0).
 
 Restart needed: the hub (for the settings), and each session (for the tools).
 

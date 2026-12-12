@@ -525,9 +525,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   function sayOnce(text, id, images, typed, session, call, ws) {
     // Words for the chief are all for him: "go back" said on his page is never a command.
-    const toChief = !!chief && session === chief
-    const command = images.length || typed || toChief ? null : parseCommand(text, registry.names)
-    if (command) return runCommand(command, ws)
+    let toChief = !!chief && session === chief
+    const command = images.length || typed || toChief ? null : parseCommand(text, registry.names, { chief })
+    // "Bolin, …" said in any session (DECISIONS 66): his words go to the chief, as from his page
+    if (command?.cmd === 'chief') { session = chief; toChief = true }
+    else if (command) return runCommand(command, ws)
     // Words naming a session that is not there (a notification's reply after it was removed) go nowhere: never to the
     // active session (test drive round 4, 2026-12-11). The phone is told; `final`: sending them again will not help.
     if (session && !known(session)) {

@@ -1,4 +1,5 @@
-// Voice commands the hub answers itself (no Claude usage): switch, jump to the session that answered, go back, list.
+// Voice commands the hub answers itself (no Claude usage): switch, jump to the session that answered, go back, list;
+// and "Bolin, …", which sends the words to the chief (DECISIONS 66).
 // Only a short utterance that is clearly a command counts; "switch to the dev branch" is for Claude unless a
 // session is called that.
 
@@ -26,8 +27,37 @@ export function matchSession(spoken, names) {
   return close.length && (close.length === 1 || close[0][1] < close[1][1]) ? close[0][0] : null
 }
 
-export function parseCommand(text, names) {
+/** After his name, words that make a sentence about him, not to him ("Bolin is wrong", "Bolin said …"). */
+const ABOUT_HIM = new Set(['s', 'is', 'was', 'were', 'has', 'had', 'hasnt', 'isnt', 'wasnt', 'said', 'says', 'told', 'thinks',
+  'thought', 'seems', 'seemed', 'keeps', 'kept', 'wants', 'wanted', 'needs', 'needed', 'did', 'does', 'doesnt', 'didnt',
+  'and', 'or', 'flagged', 'found', 'got', 'reported', 'sent', 'asked', 'just', 'already', 'also'])
+
+/**
+ * Words for the chief (DECISIONS 66, "voice to Bolin"): "Bolin, …", "tell Bolin …" or "hey Bolin …" at the very start of
+ * what he said, in any session. After "tell" or "hey" a near miss of the name counts (one letter off, same first letter:
+ * "Bolan", "Bolen"); his name alone at the start counts unless it is plainly a sentence about him ("Bolin is …", "Bolin
+ * said …"; with a comma after the name it always counts). A mention later in a sentence never does. The words go to
+ * him as said.
+ */
+function forChief(text, chief) {
+  if (!chief) return null
+  const name = norm(chief.replace(/-/g, ' ')).split(' ')
+  const words = norm(text).split(' ').filter(Boolean)
+  const k = name.length
+  const exact = ws => ws.length >= k && ws.slice(0, k).join(' ') === name.join(' ')
+  const near = ws => exact(ws) || (k === 1 && name[0].length >= 4 && !!ws[0] && ws[0][0] === name[0][0] && distance(ws[0], name[0]) <= 1)
+  const said = { cmd: 'chief', text: String(text).trim() }
+  if ((words[0] === 'hey' || words[0] === 'tell') && near(words.slice(1))) return said
+  if (!exact(words)) return null
+  const comma = new RegExp(`^\\W*${chief.replace(/-/g, '[\\s-]')}\\s*[,:;.!?]`, 'i').test(String(text))
+  return comma || !ABOUT_HIM.has(words[k]) ? said : null
+}
+
+/** `chief`: the chief's name, when the hub has one: "Bolin, …" goes to him ({cmd: 'chief', text}). */
+export function parseCommand(text, names, { chief = null } = {}) {
   const t = norm(text)
+  const toChief = forChief(text, chief)
+  if (toChief) return toChief
   if (t.split(' ').length > 8) return null
   if (/^(go there|take me there|jump|jump there|go to it|switch there|switch to it)$/.test(t)) return { cmd: 'jump' }
   if (/^(go back|back|switch back|previous session|last session)$/.test(t)) return { cmd: 'back' }
