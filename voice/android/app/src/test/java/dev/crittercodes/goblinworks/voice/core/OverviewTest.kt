@@ -43,12 +43,30 @@ class OverviewTest {
         assertEquals("Last message 2 h ago", Overview.nowLine(s("a"), "  ", "2026-12-12T10:00:00Z", null, now))
     }
 
-    @Test fun `Bolin's answers are said in full whatever is active, other sessions' get the cue`() {
+    @Test fun `Bolin's answers are said in full, as the answer only when he waits on him, other sessions' get the cue`() {
         assertEquals(Overview.Voice.ANSWER, Overview.voiceFor("demo", active = "demo", chief = "bolin"))
-        assertEquals(Overview.Voice.ANSWER, Overview.voiceFor("bolin", active = "demo", chief = "bolin"))
         assertEquals(Overview.Voice.ANSWER, Overview.voiceFor(null, active = "demo", chief = "bolin"))   // a script's notice
+        // Bolin unprompted, or in a call (the turn is the active session's): his full words, as another session's line
+        assertEquals(Overview.Voice.ASIDE, Overview.voiceFor("bolin", active = "demo", chief = "bolin"))
+        assertEquals(Overview.Voice.ASIDE, Overview.voiceFor("bolin", active = "demo", chief = "bolin", repliesToHim = true, inCall = true))
+        // Bolin answering words typed to him, outside a call: the answer
+        assertEquals(Overview.Voice.ANSWER, Overview.voiceFor("bolin", active = "demo", chief = "bolin", repliesToHim = true))
         assertEquals(Overview.Voice.CUE, Overview.voiceFor("other", active = "demo", chief = "bolin"))
         assertEquals(Overview.Voice.CUE, Overview.voiceFor("bolin", active = "demo", chief = null))     // no chief: a session like any
+    }
+
+    @Test fun `in a call Bolin's line is held over a barge and leaves the active session's turn alone`() {
+        val m = TurnMachine().also { it.on(TurnMachine.Input.Connection(true)); it.on(TurnMachine.Input.Conversation(true)) }
+        m.on(TurnMachine.Input.Heard("check the build"))
+        assertEquals(1, m.awaiting)
+        // the active session is mid-turn: one block said
+        m.on(TurnMachine.Input.Incoming("Looking.", more = true))
+        // Bolin speaks up (as ASIDE: Cue.OTHER_SESSION): it waits behind the block and the turn is untouched
+        m.on(TurnMachine.Input.Incoming("The runner is down.", TurnMachine.Cue.OTHER_SESSION, seq = 9))
+        assertEquals(1, m.awaiting)
+        // he talks over Claude: the active session's block is dropped, Bolin's line is held, not lost
+        m.on(TurnMachine.Input.BargeIn)
+        assertEquals(1, m.heldCount)
     }
 
     @Test fun `a search result in Bolin's chat opens his tab, never the chat as a session`() {

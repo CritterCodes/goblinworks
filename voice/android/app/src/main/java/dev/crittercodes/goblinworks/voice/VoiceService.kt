@@ -338,10 +338,16 @@ class VoiceService : Service() {
      */
     fun sendText(text: String, session: String? = null): Boolean {
         val t = text.trim()
-        val sent = t.isNotEmpty() && send(Protocol.say("p-" + UUID.randomUUID().toString().take(8), t, typed = true, session = session))
+        val id = "p-" + UUID.randomUUID().toString().take(8)
+        val sent = t.isNotEmpty() && send(Protocol.say(id, t, typed = true, session = session))
         if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
+        // Words to Bolin: his reply to them is the answer he waits for (onMessage).
+        if (sent && session != null && session == chiefName()) { chiefAsked.add(id); while (chiefAsked.size > 20) chiefAsked.remove(chiefAsked.first()) }
         return sent
     }
+
+    /** The ids of his words to Bolin not answered yet (oldest first). */
+    private val chiefAsked = LinkedHashSet<String>()
 
     /**
      * Reply on an answer's notification (IDEAS 8, from NotificationReceiver): his words to that session, typed (never a
@@ -802,9 +808,15 @@ class VoiceService : Service() {
         if (!recent || !canHear()) return  // off the face, in the case, or long ago: it waits as a notification
         // Heard already as Claude wrote it (the hub's mark, or the same transcript id): shown, never said twice.
         if (m.said || !saidOnce.first(m.src)) return
-        // Bolin's answers are said in full like the active session's, whatever tab is open (core/Overview.voiceFor).
-        if (Overview.voiceFor(session, AppState.active.value, chiefName()) == Overview.Voice.CUE) { if (!m.live) say("$session has an answer.", Cue.OTHER_SESSION) }  // double tap to hear it
-        else say(spoken(m), Cue.ANSWER, m.seq, more = m.live)
+        // Bolin's answers are said in full whatever tab is open; as the answer only when it replies to his words to him
+        // outside a call, else as another session's line, which never touches the turn (core/Overview.voiceFor).
+        val repliesToHim = m.replyTo != null && m.replyTo in chiefAsked
+        if (repliesToHim && !m.live) chiefAsked.remove(m.replyTo)
+        when (Overview.voiceFor(session, AppState.active.value, chiefName(), repliesToHim, machine.conversation)) {
+            Overview.Voice.CUE -> if (!m.live) say("$session has an answer.", Cue.OTHER_SESSION)  // double tap to hear it
+            Overview.Voice.ASIDE -> say(spoken(m), Cue.OTHER_SESSION, m.seq)
+            Overview.Voice.ANSWER -> say(spoken(m), Cue.ANSWER, m.seq, more = m.live)
+        }
     }
 
     /** What is read aloud for an answer: its summary, or the whole answer made speakable (Settings → Read aloud). */

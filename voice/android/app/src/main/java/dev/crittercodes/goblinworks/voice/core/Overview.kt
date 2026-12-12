@@ -51,16 +51,24 @@ object Overview {
         }
     }
 
-    /** How an answer is said: in full ([ANSWER]), or as "<session> has an answer." ([CUE], double tap to hear it). */
-    enum class Voice { ANSWER, CUE }
+    /**
+     * How an answer is said: [ANSWER], in full as the answer he waits for (the turn machine's Cue.ANSWER: it ends his
+     * turn, a barge drops it); [ASIDE], in full but as another session's line (Cue.OTHER_SESSION: held over a barge,
+     * never touching the turn); [CUE], "<session> has an answer." (double tap to hear it).
+     */
+    enum class Voice { ANSWER, ASIDE, CUE }
 
     /**
-     * The active session's answers are said in full; so are Bolin's, whichever tab is open: he speaks only when it is
-     * worth the owner's attention (he is the filter, 2026-12-12), and no double tap reaches him (he is never active).
-     * Every other session's: the cue.
+     * The active session's answers are the answer. Bolin's are said in full whichever tab is open (he speaks only when it
+     * is worth the owner's attention, 2026-12-12; no double tap reaches him, he is never active), but as the answer only
+     * when he waits on Bolin: it replies to words he typed to him, outside a call (in a call the turn is the active
+     * session's, and Bolin's line must not end it). Every other session's: the cue.
      */
-    fun voiceFor(session: String?, active: String?, chief: String?): Voice =
-        if (session == null || session == active || (chief != null && session == chief)) Voice.ANSWER else Voice.CUE
+    fun voiceFor(session: String?, active: String?, chief: String?, repliesToHim: Boolean = false, inCall: Boolean = false): Voice = when {
+        chief != null && session == chief -> if (repliesToHim && !inCall) Voice.ANSWER else Voice.ASIDE
+        session == null || session == active -> Voice.ANSWER
+        else -> Voice.CUE
+    }
 
     /** Where a search result opens: Bolin's tab, the active session's chat, or another session's chat to read. */
     enum class Opens { CHIEF, ACTIVE, READ }

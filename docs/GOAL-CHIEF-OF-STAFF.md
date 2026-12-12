@@ -63,6 +63,8 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
    dot is an answer of his not seen yet; "what he watches and what fired" waits for the hub to send it. After review
    (2026-12-12, the building session's call, not the owner's): his answers are spoken in full whichever tab is open (he
    speaks only when it is worth the owner's attention), never the "has an answer" cue; the dot stays until his tab is seen.
+   They count as the answer the owner waits for only when they reply to words typed to him, outside a call; otherwise
+   they are said as another session's line (held over a barge, never ending the active session's turn).
 3. **Bolin's machine** — his session as a service (tmux, resume, restart), his `CLAUDE.md` (role: Chief of Staff; reads
    through the window; changes nothing until the owner sets limits; keeps notes), the watcher handing alerts to him.
 4. **Live check** — the owner talks to Bolin from the Bolin tab; a session tells him something; an alert reaches him and he
