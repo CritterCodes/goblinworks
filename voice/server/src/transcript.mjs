@@ -16,15 +16,16 @@ export function queuedPrompt(r) {
 }
 
 /**
- * A session's line, not the owner's (2026-12-12): the chief's question (ask_session) or a session's line to the chief
- * (tell_bolin), as the channel tag (kind="ask" from="bolin") or the typed line (kind=ask from=bolin) marks it.
+ * A session's line, not the owner's (2026-12-12): the chief's question (ask_session) or request (nudge_session), a
+ * session's line to the chief (tell_bolin), or the hub's word to him on a proposal (outcome); not an approved proposal,
+ * which is the owner's (DECISIONS 66), as the channel tag (kind="ask" from="bolin") or the typed line (kind=ask from=bolin) marks it.
  * {kind, from} or null.
  */
 export function sessionLineOf(text) {
   const t = String(text ?? '').trim()
   const m = t.match(/^<channel ([^>]*)>/)?.[1]
-  if (m) { const kind = m.match(/\bkind="(tell|ask)"/)?.[1]; return kind ? { kind, from: m.match(/\bfrom="([a-z0-9-]*)"/)?.[1] ?? null } : null }
-  const typed = t.match(/^\[goblin-voice message_id=[^\]\s]*(?: call=1)? kind=(tell|ask) from=([a-z0-9-]*)\]/)
+  if (m) { const kind = m.match(/\bkind="(tell|ask|nudge|outcome)"/)?.[1]; return kind ? { kind, from: m.match(/\bfrom="([a-z0-9-]*)"/)?.[1] ?? null } : null }
+  const typed = t.match(/^\[goblin-voice message_id=[^\]\s]*(?: call=1)? kind=(tell|ask|nudge|outcome) from=([a-z0-9-]*)\]/)
   return typed ? { kind: typed[1], from: typed[2] } : null
 }
 

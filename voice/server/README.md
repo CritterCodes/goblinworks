@@ -384,6 +384,24 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   the question when it is back (the outbox, an hour), as a tell. Asks from any other bridge are refused. Allowed without
   a prompt by default, like `tell_bolin` (`src/bridge-tools.mjs`, `src/hub.mjs` `ask`).
 
+- **`propose_to_session`** (DECISIONS 66, the owner: *"a path for me to give him explicit permission on a plan, hes
+  making me copy and paste right now"*): the chief, and only he, may put a message for a session **in front of the
+  owner** — `propose_to_session({ session, message, why })`. Nothing reaches the session yet. The hub keeps it (on disk,
+  `proposals.json`; at most 20 at once) and sends phones `{type:"proposals", list:[{id, kind:"proposal", from, session,
+  text, why, at, expiresAt}]}` (after `hello`, and on every change), and announces it once (`kind:"proposal"`, "Bolin
+  asks your OK for demo."); the app lists it with the permission prompts and posts a notification with Approve / Deny.
+  Answered with the phones' usual `{type:"answer", session, id, choice:"approve"|"deny"}`: **only a phone can answer**
+  (the chief's token opens no phone socket; an `answer` from any bridge is ignored).
+  - **Approve:** the session gets one line, `[The owner approved, via Bolin] <message>`, marked `kind="approved"
+    from="<chief>"` (on the channel `source="phone"`: the owner's word). Its instructions say it carries the owner's
+    authority — act on it as if he typed it, answer it with `reply` as his voice messages, and tell Bolin with
+    `tell_bolin` when done. Its turn is his: spoken as usual. In its chat it shows as his message with "via Bolin"
+    (`via:"bolin"`). The chief gets `[approved] <session>: <message>` (`kind="outcome"`: not the owner speaking).
+  - **Deny:** the chief gets `[declined] <session>: <message>`; the session nothing.
+  - **No answer in 24 hours:** it goes; the chief gets `[expired] <session>: <message>`.
+  The proposal shows in his chat as a note (`[proposed to demo] …`), and each outcome too (`src/hub.mjs` `propose`,
+  `answerProposal`; tests `test/chief-plans.test.mjs`).
+
 Restart needed: the hub (for the settings), and each session (for the tools).
 
 ## Tests

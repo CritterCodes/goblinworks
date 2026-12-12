@@ -3,11 +3,11 @@
 // Each item: { id, text, files?, at (when said), tries (sends to a bridge with receipts), sent (when last sent) }.
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { fromSession } from './delivery.mjs'
+import { marked } from './delivery.mjs'
 
 /** What a bridge is sent: the words, not the outbox's own bookkeeping. */
 export const payload = d => ({ id: d.id, text: d.text, ...(d.files ? { files: d.files } : {}), ...(d.call ? { call: true } : {}),
-  ...(fromSession(d.kind) ? { kind: d.kind, from: d.from } : {}) })   // a session's line (tell_bolin, ask_session)
+  ...(marked(d.kind) ? { kind: d.kind, from: d.from } : {}) })   // a session's line (tell_bolin, ask_session, …) or an approved proposal
 
 export class Outbox {
   constructor({ file = null } = {}) {

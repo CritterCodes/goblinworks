@@ -69,6 +69,12 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
    project]"*): `ask_session`, his bridge only; sessions answer with `tell_bolin` and change nothing for it; built
    2026-12-12 on `work/2026-12-12-chief-ask` (`voice/server/src/bridge-tools.mjs`, `src/hub.mjs` `ask`; a session's turn
    for a question is never read to the owner, `src/transcript.mjs`). Awaiting review.
+   **His upgrades** (DECISIONS 66, 2026-12-12: *"I want all of it. plus a path for me to give him explicit permission on
+   a plan"*), built on `work/2026-12-12-bolin-upgrades`, awaiting review:
+   - *The owner's OK on a plan:* `propose_to_session({session, message, why})`, his bridge only; waits on the phones with
+     the prompts (Approve / Deny, a notification), 24 h; Approve sends it to the session as the owner's word
+     (`[The owner approved, via Bolin] …`, kind `approved`), and he hears `[approved]` / `[declined]` / `[expired]`
+     (`voice/server/src/hub.mjs` `propose`, tests `voice/server/test/chief-plans.test.mjs`).
 2. **App: the new nav + Bolin page + Projects page** — the floating bar; Bolin's page (his conversation with the owner,
    what he watches and what fired); Projects (projects → sessions → what each is doing, tap to open).
    *Built 2026-12-12, app 0.23.0 (branch `work/2026-12-12-chief-app`, not yet reviewed or published):* the bar, Bolin's tab

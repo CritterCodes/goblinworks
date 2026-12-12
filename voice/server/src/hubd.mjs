@@ -143,6 +143,8 @@ hub = createHub({
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
   // prompts open in each session, kept on disk so a restart keeps their buttons and the words held behind them (round 4)
   savedPrompts: new SavedPrompts({ file: join(config.stateDir, 'prompts.json') }),
+  // the chief's proposals waiting for the owner's OK (DECISIONS 66), kept across a restart
+  savedProposals: new SavedPrompts({ file: join(config.stateDir, 'proposals.json') }),
   // say ids already handled, kept on disk: a phone re-sending one after a restart does not run it again (2026-12-11)
   seen: new SeenIds({ file: join(config.stateDir, 'said-ids.json') }),
   // Claude Code's own word on whether the session is mid-turn, for the "thinking" watchdog (item 3)

@@ -49,6 +49,13 @@ import { parseCrash } from './crashes.mjs'
 //                                                       voice command); his answers are messages with session: his name.
 //                                                       No chief: {type:"chief", name:null} after hello (forget him).
 //                                                       Search results leave his chat out
+//                  {type:"proposals", list:[{id, kind:"proposal", from, session, text, why, at, expiresAt}]}
+//                                                       the chief's proposals waiting for the owner's OK (DECISIONS 66),
+//                                                       after hello (an empty list too) and on every change; shown with
+//                                                       the prompts, answered with the same answer frame:
+//                                                       {type:"answer", session:<its session>, id, choice:"approve"|"deny"}.
+//                                                       A new one is also announced: {type:"announce", said:"Bolin asks
+//                                                       your OK for demo.", kind:"proposal", session, prompt:<the item>}
 //                  {type:"announce", said, kind?, session?, replaySeq?}   the hub's own short spoken answers
 //                  {type:"projects", list} {type:"conversations", dir, list}
 //                  {type:"history", session, items:[{role, text, ts, via?, kind?}], before?, more}
@@ -76,6 +83,11 @@ import { parseCrash } from './crashes.mjs'
 // tell_bolin: {type:"tell", call, text} → {type:"told", call, queued | error} (queued: the chief is away; kept for him);
 // it reaches him as {type:"deliver", id, text, kind:"tell", from} (not the owner: src/delivery.mjs marks it so). The
 // hub pings every bridge every 20 s and drops one that missed a pong; a remote bridge drops a hub silent for 65 s.
+// propose_to_session (the chief's bridge only; DECISIONS 66): {type:"propose", call, session, message, why} →
+// {type:"proposed", call, id | error}; nothing reaches the session until a phone answers "approve"; then it gets
+// {type:"deliver", id, text:"[The owner approved, via Bolin] …", kind:"approved", from:<chief>} (the owner's word: on the
+// channel source "phone"), and the chief a line {kind:"outcome", from:<session>}: "[approved] <session>: …"; on "deny"
+// "[declined] …"; unanswered after 24 h, "[expired] …". Kept on disk (proposals.json); at most 20 wait.
 // The chief's bridge may come from another machine (src/auth.mjs bridgeAccess); every other bridge, this machine only.
 
 import { forEar, REST_ON_PHONE } from './ear.mjs'

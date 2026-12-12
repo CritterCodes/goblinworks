@@ -87,6 +87,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     if (r.error) return { content: [{ type: 'text', text: `ask_session: ${r.error}` }], isError: true }
     return { content: [{ type: 'text', text: r.queued ? `kept: ${session} is not connected now; it gets the question when it is back (within the hour), and answers with a tell line. Do not ask again.` : `asked; ${session} answers with a tell line.` }] }
   }
+  if (req.params.name === 'propose_to_session' && settings.isChief) {
+    const { session = '', message = '', why = '' } = req.params.arguments ?? {}
+    const r = await link.propose(String(session), String(message), String(why))
+    if (r.error) return { content: [{ type: 'text', text: `propose_to_session: ${r.error}` }], isError: true }
+    return { content: [{ type: 'text', text: `waiting for the owner's OK on his phone (${r.id}); ${session} gets it only if he approves. You hear back with an [approved], [declined] or [expired] line. Do not propose it again.` }] }
+  }
   if (req.params.name !== 'reply') return { content: [{ type: 'text', text: `unknown tool ${req.params.name}` }], isError: true }
   // Claude Code gives each tool call its tool-use id; the history finds the same id in the transcript. One id per call,
   // kept when the link sends it again, so the hub stores it once.
