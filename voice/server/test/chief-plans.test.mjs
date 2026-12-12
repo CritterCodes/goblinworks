@@ -218,6 +218,31 @@ test('an approved line is the owner\'s: marked on the wire, its turn spoken, sho
   assert.deepEqual(sessionLineOf('<channel source="session" kind="outcome" from="demo" message_id="o-1">[approved] demo: x</channel>'), { kind: 'outcome', from: 'demo' })
 })
 
+// ---- 4. voice to Bolin: "Bolin, …" from any session goes to him ----
+
+test('"Bolin, …" said in a session goes to the chief as the owner\'s words, not to the active session', async () => {
+  const { base, chat, registry } = await setup()
+  registry.switchTo('demo')
+  const p = await phone(base)
+  const b = await chiefBridge(base)
+  const demo = await bridge(base, 'demo')
+  p.send(JSON.stringify({ type: 'say', id: 'v-1', text: 'Bolin, how are the builders doing', session: 'demo' }))
+  const d = await b.next(f => f.type === 'deliver')
+  assert.equal(d.text, 'Bolin, how are the builders doing')
+  assert.equal(d.kind, undefined, 'the owner\'s own words: no session mark')
+  await p.next(f => f.type === 'ack' && f.id === 'v-1')
+  const m = await p.next(f => f.type === 'message' && f.id === 'v-1')
+  assert.equal(m.session, 'bolin')
+  await until(() => chat.items.some(i => i.session === 'bolin' && i.role === 'you' && i.text === d.text), 'in his chat')
+  // a sentence that only mentions him later stays with the active session
+  p.send(JSON.stringify({ type: 'say', id: 'v-2', text: 'the build is fixed, tell Bolin' }))
+  assert.equal((await demo.next(f => f.type === 'deliver')).text, 'the build is fixed, tell Bolin')
+  // typed words are never commands
+  p.send(JSON.stringify({ type: 'say', id: 'v-3', text: 'Bolin, typed', typed: true }))
+  await demo.next(f => f.type === 'deliver' && f.text === 'Bolin, typed')
+  assert.equal(b.frames.filter(f => f.type === 'deliver').length, 1)
+})
+
 // ---- 2. Bolin sees what every session is doing: sessions_now ----
 
 test('sessions_now is the chief\'s tool only, and his instructions name it', () => {

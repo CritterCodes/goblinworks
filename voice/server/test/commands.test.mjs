@@ -38,3 +38,29 @@ test('conversation mode on and off by voice', () => {
   assert.deepEqual(parseCommand("that's all", names), { cmd: 'conversation', on: false })
   assert.equal(parseCommand("let's talk about the signup form", names), null)
 })
+
+// ---- "Bolin, …" by voice (DECISIONS 66): words for the chief, from any session ----
+
+const chief = { chief: 'bolin' }
+const toChief = text => ({ cmd: 'chief', text })
+
+test('"Bolin, …", "tell Bolin …" and "hey Bolin …" at the start go to the chief, as said, however long', () => {
+  for (const t of ['Bolin, how are the builders doing?', 'bolin check the runner', 'Tell Bolin the migration is done and the builders can go back on now please',
+    'hey Bolin what failed overnight', 'Hey, Bolin. Anything new?', 'tell bolin: pause the night shift', 'Bolin.'])
+    assert.deepEqual(parseCommand(t, names, chief), toChief(t), t)
+  // speech-to-text's near misses, after "hey" or "tell"
+  assert.deepEqual(parseCommand('hey Bolan what broke', names, chief), toChief('hey Bolan what broke'))
+  assert.deepEqual(parseCommand('tell Bolen the runner is back', names, chief), toChief('tell Bolen the runner is back'))
+})
+
+test('sentences that only mention Bolin are not captured', () => {
+  for (const t of ['can you tell Bolin the build is fixed', 'the build is fixed, tell Bolin', "Bolin's machine is offline again",
+    'Bolin is wrong about the runner', 'ask the session what Bolin said', 'hey can you look at what Bolin flagged',
+    'Bolin said the runner was down', 'go back', 'tell Colin about it', 'bowling tonight?'])
+    assert.notEqual(parseCommand(t, names, chief)?.cmd, 'chief', t)
+  // and with no chief on the hub, nothing is
+  assert.equal(parseCommand('Bolin, how are the builders?', names), null)
+  assert.equal(parseCommand('Bolin, how are the builders?', names, { chief: null }), null)
+  // the other commands still work beside it
+  assert.deepEqual(parseCommand('go back', names, chief), { cmd: 'back' })
+})
