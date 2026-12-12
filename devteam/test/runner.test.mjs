@@ -23,7 +23,7 @@ function world(o = {}) {
   const hub = {
     tidy: async (p, x) => { calls.push(['tidy', p, x.usagePaused]) },
     queue: async (p) => queues[p] ?? [],
-    list: async (p) => o.list ?? [],
+    list: async (p) => { if (o.listFails?.()) throw new Error('the hub did not answer'); return o.list ?? [] },
     claim: async (p, n) => { calls.push(['claim', p, n]); const s = (o.claims ?? {})[n] ?? 200; return s === 200 ? { status: 200, request: { ...(o.filedReq?.[n] ?? req(n)), state: 'working' }, sessionToken: `gws_tok_${n}` } : { status: s } },
     report: async (p, id, body) => { calls.push(['report', p, id, body]); if (o.reportFails?.()) throw new Error('hub down'); return { status: o.reportStatus?.() ?? 200 } },
     // the hub reads the row from main itself (api.mjs fileRow): the stand-in answers per row id
@@ -37,6 +37,7 @@ function world(o = {}) {
     // S1e review 2: the hub checks a ready row on its own fetched main before the session starts
     rowCheck: async (p, n) => { calls.push(['rowCheck', p, n]); const a = (o.rowChecks ?? {})[n]; if (a instanceof Error) throw a; return a ?? { status: 200, go: true, file: o.ready?.file ?? 'docs/READY.md' } },
   }
+  const procOf = (pid) => (o.procs ?? {})[pid] ?? (pid >= 1000 && pid < 1100 && !(o.dead ?? []).includes(pid) ? `t${pid}` : null)
   const sys = {
     freeBytes: () => o.free ?? 100 * G,
     folders: () => { calls.push(['folders']); return o.folders ?? [] },
@@ -46,17 +47,18 @@ function world(o = {}) {
     identity: () => o.identity ?? { name: 'Pat Example', email: 'pat@example.com' },
     worktreeFor: (x) => { if (o.wtFails) throw new Error('git said no'); calls.push(['worktree', x.n, x.branch]); return { dir: join(TOP, `wt${x.n}`) } },
     startSession: (x) => { if (o.startFails) throw new Error('no log folder'); const c = new EventEmitter(); c.pid = 1000 + children.length; c.args = x; children.push(c); return c },
-    procStart: (pid) => (o.procs ?? {})[pid] ?? (pid >= 1000 && pid < 1100 && !(o.dead ?? []).includes(pid) ? `t${pid}` : null),
-    logAt: () => o.logAt ?? 0,
+    procStart: (pid) => { if (o.procFails?.()) throw new Error('/proc/1011/stat cannot be read: EMFILE'); return procOf(pid) },
+    logAt: () => (o.logAt === undefined ? 0 : o.logAt),
     stop: (pid, start) => calls.push(['stop', pid, start]),
     readyList: async () => o.ready ?? { problem: 'none' },
-    sessionDeps: () => ({ tail: async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async () => ({}) }),
+    sessionDeps: (p, job) => ({ tail: async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async (x) => { calls.push(['openPull', x.base]); return { number: 9 } }, ...(o.deps?.(job) ?? {}) }),
   }
   const stateDir = o.stateDir ?? mkdtempSync(join(TOP, `s${k++}-`))
   if (o.mem) writeFileSync(join(stateDir, 'runner-state.json'), JSON.stringify(o.mem))
   const clock = { t: Date.parse(o.now ?? NOW) }
-  const runner = createRunner({ machine: 'bench', projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max })
-  return { runner, calls, children, stateDir, clock, o, reports: () => calls.filter((x) => x[0] === 'report') }
+  const logs = []
+  const runner = createRunner({ machine: 'bench', projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, log: (m) => logs.push(m) })
+  return { runner, calls, children, stateDir, clock, o, logs, reports: () => calls.filter((x) => x[0] === 'report') }
 }
 
 test('a pass claims the oldest filed request and starts its session, with only its own token and words', async () => {
@@ -107,9 +109,6 @@ test('usage out: the pause is kept across a restart, and nothing starts until it
   const again = world({ stateDir: w.stateDir, now: '2026-12-10T19:00:00Z' })
   assert.equal((await again.runner.pass()).did, 'usage')
   assert.deepEqual(again.calls.find((x) => x[0] === 'tidy'), ['tidy', 'demo', true]) // stops for usage are not refiled while it lasts
-  writeFileSync(join(w.stateDir, 'runner-state.json'), '{broken')
-  const fresh = createRunner({ machine: 'bench', projects: [], stateDir: w.stateDir, hubUrl: 'http://h', reportCommand: 'r', hub: {}, sys: {} })
-  assert.equal(fresh.mem.pausedUntil, 0) // unreadable: no pause for ever
 })
 
 test('disk short: finished worktrees cleared; still short, nothing starts; with room, the worktrees are not looked at', async () => {
@@ -332,4 +331,78 @@ test('S1e final check 2: the row check cleared the mark — the session is not t
   await w.runner.pass()
   assert.equal(w.children.length, 1)
   assert.doesNotMatch(w.children[0].args.prompt, /edited on main/)
+})
+
+// ── A2: unknown is not none ──
+
+test('A2: a broken runner-state.json is unknown — nothing starts, it is said and kept as it is for a person', async () => {
+  const stateDir = mkdtempSync(join(TOP, 'broken-'))
+  writeFileSync(join(stateDir, 'runner-state.json'), '{broken')
+  const w = world({ stateDir })
+  assert.equal((await w.runner.pass()).did, 'unknown')
+  assert.equal(w.children.length, 0); assert.equal(w.calls.filter((x) => x[0] === 'claim').length, 0)
+  assert.match(w.logs.join('\n'), /runner-state\.json.*not whole JSON.*nothing new starts/s)
+  assert.equal(readFileSync(join(stateDir, 'runner-state.json'), 'utf8'), '{broken') // never written over as if empty
+  await w.runner.pass()
+  assert.equal(w.logs.filter((l) => /runner-state\.json/.test(l)).length, 1) // said once, not every pass
+})
+
+test('A2: sessions that cannot be looked for (/proc unreadable) at a restart: nothing starts until they are', async () => {
+  const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } })]
+  let broken = true
+  const w = world({ list, mem: { sessions: { [req(1).id]: rec(1, 1011, '2026-12-10T17:00:00Z') } }, procFails: () => broken, queue: [req(2)] })
+  await assert.rejects(w.runner.adopt(), /EMFILE/)
+  assert.ok(w.runner.mem.sessions[req(1).id]) // not forgotten as gone
+  assert.equal(w.reports().length, 0) // nor handed back
+  assert.equal((await w.runner.pass()).did, 'unknown')
+  assert.equal(w.children.length, 0)
+  broken = false
+  assert.equal((await w.runner.pass()).did, 'busy') // adopted now: it counts
+  assert.equal(w.runner.live.size, 1)
+})
+
+test('A2: the hub not read at a restart: the recorded sessions are still watched, and nothing starts until it is read', async () => {
+  let down = true
+  const w = world({ listFails: () => down, mem: { sessions: { [req(1).id]: rec(1, 1011, '2026-12-10T17:00:00Z') } } })
+  await w.runner.adopt()
+  assert.notEqual((await w.runner.pass()).did, 'started')
+  assert.equal(w.children.length, 0)
+  down = false
+  w.o.list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } })]
+  assert.equal((await w.runner.pass()).did, 'busy')
+})
+
+test('A2: an adopted session whose process cannot be read is not taken for ended; one gone is', async () => {
+  const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } })]
+  let broken = false
+  const w = world({ list, mem: { sessions: { [req(1).id]: rec(1, 1011, '2026-12-10T17:00:00Z') } }, procFails: () => broken, watchEveryMs: 5 })
+  await w.runner.adopt()
+  broken = true; await tick()
+  assert.equal(w.reports().length, 0); assert.equal(w.runner.live.size, 1)
+  broken = false; w.o.dead = [1011]; await tick()
+  assert.equal(w.runner.live.size, 0)
+  assert.equal(w.reports().length, 1)
+})
+
+test('A2: a base not known (settings unread) is never guessed as main for the pull request the runner opens', async () => {
+  const id = req(7).id
+  const list = [req(7, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T14:00:00Z' }, updatedAt: '2026-12-10T15:00:00Z' })]
+  const w = world({ list, queue: [], settings: { problem: 'git could not read the project' }, deps: () => ({ pushedSha: async () => 'abc1234', pullCount: async () => 0, savedBody: async () => `Request: ${id}\n` }) })
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'openPull').length, 0)
+  assert.ok(w.runner.mem.finishing[id]) // kept, tried again when the base is known
+  w.o.settings = { settings: { ...SETTINGS.settings, base: 'staging' } }
+  await w.runner.pass()
+  assert.deepEqual(w.calls.filter((x) => x[0] === 'openPull'), [['openPull', 'staging']])
+})
+
+test('A2: a session whose log cannot be read is not called silent; past eight hours it still stops', async () => {
+  const w = world({ logAt: null })
+  await w.runner.pass()
+  w.clock.t += 3 * 3_600_000
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 0)
+  w.clock.t += 6 * 3_600_000
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'stop').length, 1)
 })

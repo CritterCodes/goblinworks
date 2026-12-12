@@ -135,3 +135,27 @@ test('S1e review 1: runner.json is read from main as committed — origin\'s whe
   git(bare, 'update-ref', '-d', 'refs/remotes/origin/main'); try { git(bare, 'update-ref', '-d', 'refs/remotes/origin/HEAD') } catch {}
   assert.match(runnerSettings(bare).problem, /remote \(origin\) whose main is not fetched/)
 })
+
+test('A2: a hooks file that cannot be read or is not JSON is unknown — no worktree, never a session unguarded', () => {
+  for (const [name, make] of [['folder', (f) => mkdirSync(f)], ['broken', (f) => writeFileSync(f, '{ "hooks": ')]]) {
+    const d = repo()
+    mkdirSync(join(d, '.claude')); make(join(d, '.claude', 'settings.local.json'))
+    const root = join(TOP, `wt-a2-${name}`)
+    assert.throws(() => worktreeFor({ repo: d, n: 1, branch: `work/a2-${name}`, base: 'main', root }), /settings\.local\.json.*no session starts there unguarded/s, name)
+    assert.equal(existsSync(join(root, 'request-1')), false, name)
+    assert.equal(git(d, 'branch', '--list', `work/a2-${name}`), '', name) // nothing made
+  }
+  const none = repo() // no hooks file at all: not under the harness — known, and not guarded
+  assert.equal(worktreeFor({ repo: none, n: 1, branch: 'work/a2-none', base: 'main', root: join(TOP, 'wt-a2-none') }).guarded, false)
+})
+
+test('A2: a settings file main has that git cannot read is a problem said, never "there is none"', () => {
+  const d = repo()
+  settingsIn(d, { permissionMode: 'plan' })
+  const blob = git(d, 'rev-parse', 'main:.goblinworks/runner.json')
+  rmSync(join(d, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true }) // the file's object lost
+  const got = runnerSettings(d)
+  assert.equal(got.settings, undefined)
+  assert.doesNotMatch(got.problem, /There is no \.goblinworks\/runner\.json/)
+  assert.match(got.problem, /could not be read/)
+})
