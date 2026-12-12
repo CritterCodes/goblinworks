@@ -320,6 +320,60 @@ command, a timeout) is an `error`, shown at `GET /watch` and logged once, never 
 `watch-state.json` in the state folder, so a restart does not alert again. `GET /watch` (with the token): each rule's
 state (`ok`, `pending`, `firing`, `error`), since when, its last check and output. Restart needed: the hub.
 
+## The chief (optional, 2026-12-12)
+
+The owner's Chief of Staff (Bolin, DECISIONS 64; `docs/GOAL-CHIEF-OF-STAFF.md`): one always-on Claude Code session
+that runs on **another machine** and joins this hub over Tailscale. Off unless set. On the hub's machine, all three or
+none (the hub refuses to start with only some):
+
+| Setting | What |
+| --- | --- |
+| `GOBLIN_CHIEF_SESSION` | His session's name, e.g. `bolin` (a session name: lowercase letters, digits, dashes). |
+| `GOBLIN_CHIEF_TOKEN` | His own token, at least 32 characters, never the phones' `GOBLIN_VOICE_TOKEN`: `npm run new-token -- --chief`. |
+| `GOBLIN_CHIEF_FROM` | The exact address(es) his bridge connects from (his machine's Tailscale address), comma-separated. No ranges or wildcards. IPv6 is lowercased and compressed (`FD7A:0:0::0001` → `fd7a::1`), as the hub sees a socket's. |
+
+On **his** machine, his session's bridge (`src/bridge.mjs`) needs `GOBLIN_VOICE_HUB_URL=ws://<the hub's Tailscale
+address>:8790/bridge`, the same `GOBLIN_CHIEF_TOKEN`, and `GOBLIN_CHIEF_SESSION` set to his own name (without it his
+bridge doesn't get the chief's instructions: that session lines and `[alert]` lines are not the owner); it signs in with that token and, the hub being remote,
+reconnects at a remote link's pace (1 s doubling to 30 s; `Backoff.REMOTE_HUB`). The hub must listen on its Tailscale
+address (`GOBLIN_VOICE_HOSTS`, the default).
+
+**A dead link is noticed both ways:** the hub pings every bridge every 20 s and drops one that missed a pong (a
+half-open socket: his machine off the tailnet), so he shows away and lines for him are kept; his link drops a hub it
+has heard nothing from (no words, no ping) for 65 s and connects again.
+
+**Who may open `/bridge`** (`src/auth.mjs` `bridgeAccess`, tests in `test/chief.test.mjs`):
+- From this machine (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`) with `GOBLIN_VOICE_TOKEN`: any session's bridge, as before.
+- From anywhere else, only when **all** hold: a chief is set; the address is in `GOBLIN_CHIEF_FROM` (exact, after
+  dropping `::ffff:`); the session it names (`x-goblin-session`) is exactly `GOBLIN_CHIEF_SESSION`; and it presents
+  `GOBLIN_CHIEF_TOKEN` (constant-time compare).
+- **Refused** (401): a remote bridge with the phones' token, naming another session, from an unlisted address, or with
+  no chief set; the chief's token on `/ws` (phones) or on a bridge from this machine. The chief's token opens nothing
+  but his own bridge; none of the HTTP routes take it.
+
+**What the hub does with him** (`src/hub.mjs`):
+- He is **never in the sessions list** (not the sidebar, not Projects). Phones get a `chief` frame instead —
+  `{type:"chief", name, connected, lastActivity}` (`lastActivity`: when he last answered, ms) — after `hello` and with
+  every sessions list, so on each change. Without a chief, `{type:"chief", name:null}` after `hello`, so an app
+  forgets one that was removed. His chat is left out of the phones' search results.
+- A local session under his name is never started by the hub (logged once), and new sessions never take his name.
+- The phone talks to him with the usual `say`, `session` set to his name; words for him are never voice commands. His
+  `reply` comes back as a message with `session` his name; his chat list fills like any session's (his words and
+  answers, and the lines sessions tell him, as notes). He is not a session to switch to.
+- The hub keeps **no turn state** for him (no "thinking", no "Queued for …"): his Stop hook runs on his machine and
+  never reaches the hub.
+- **`tell_bolin`**: with `GOBLIN_CHIEF_SESSION` set (bridges read the same `.env`), every other session's bridge offers
+  the tool `tell_bolin({ text })`; the hub puts the line into his session as `[from <session>] <text>` (one line:
+  newlines and control characters become spaces, so no session can fake another's line), **marked as a session's
+  line, not the owner's**: on the channel `source="session" kind="tell" from="<session>"` (the owner's words carry
+  `source="phone"`), typed `[goblin-voice message_id=… kind=tell from=<session>]`. His own bridge's instructions say so,
+  and that lines starting `[alert]` come from his watcher: context, answered with `reply` only when the owner needs to
+  know. While he is away a line is **kept** (the outbox, on disk, for up to an hour; one older is dropped quietly,
+  never announced to the phones) and delivered when his bridge is back; the tool says "kept". If the hub itself is unreachable the tool says so and nothing is kept. His own bridge
+  has no such tool. The tool is allowed without a prompt by default (`GOBLIN_VOICE_ALLOWED_TOOLS`).
+
+Restart needed: the hub (for the settings), and each session (for the tool).
+
 ## Tests
 
 `npm test` — the token check, config (never listens on every interface), protocol, store, delivery, and an end-to-end

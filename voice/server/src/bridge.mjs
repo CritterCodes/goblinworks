@@ -2,22 +2,22 @@
 // A session's bridge: Claude Code starts this as an MCP server (stdio) inside one voice session. It connects to the
 // hub on this machine (ws://127.0.0.1:<port>/bridge, the token, its session name) and passes words both ways:
 // the owner's words in (as a channel message, or typed into the session's tmux pane), Claude's `reply` out.
+// The chief's bridge (Bolin, DECISIONS 64) runs on his own machine: GOBLIN_VOICE_HUB_URL names the hub, and it signs in
+// with GOBLIN_CHIEF_TOKEN (src/config.mjs bridgeSettings). Every other session gets `tell_bolin` when a chief is set.
 // stdout belongs to MCP: log to stderr only.
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { loadEnvFile } from './config.mjs'
-import { validateToken } from './auth.mjs'
+import { loadEnvFile, bridgeSettings } from './config.mjs'
+import { Backoff } from './backoff.mjs'
 import { tmuxDelivery, channelDelivery, DELIVERY_MODES } from './delivery.mjs'
 import { hubLink } from './link.mjs'
 import { randomUUID } from 'node:crypto'
 
 loadEnvFile()
-const name = process.env.GOBLIN_VOICE_SESSION_NAME || 'default'
+const settings = bridgeSettings()
+const { name, token } = settings
 const log = msg => process.stderr.write(`[goblin-voice ${name}] ${msg}\n`)
-const token = process.env.GOBLIN_VOICE_TOKEN
-validateToken(token)
-const port = Number(process.env.GOBLIN_VOICE_PORT || 8790)
 
 export const INSTRUCTIONS = `
 This is the voice session "${name}". The owner reaches it two ways: by voice, through smart glasses and his phone
@@ -51,7 +51,18 @@ only when you need his answer. Each text block you write is spoken to him as soo
   ("Let me run the tests."), then do the work. Don't go quiet for minutes.
 - Keep text between tool calls to a spoken sentence or two; say what you found as you find it, if he'd want it now.
 - End with \`reply\` as usual, but don't repeat in its speak what you already said; put details for the screen in
-  its text. He may talk over you to interrupt: take his new message as the next thing to deal with.`.trim()
+  its text. He may talk over you to interrupt: take his new message as the next thing to deal with.${settings.tell ? `
+
+${settings.tell[0].toUpperCase() + settings.tell.slice(1)} is the owner's Chief of Staff: an always-on session that watches the health of every project
+and tells the owner what matters. Use \`tell_bolin\` (one or two plain lines) when you deliberately pause, stop or change
+something he might otherwise flag as a problem (builders off on purpose, a service stopped for a migration), or when
+there is something he should know about this project's health. Not for ordinary progress.` : ''}${settings.isChief ? `
+
+You are the chief: the owner's Chief of Staff. Not everything that arrives here is the owner. A channel message with
+source="session" (kind="tell", from="<session>"), or a typed line marked kind=tell, reads "[from <session>] …": another
+session telling you what it did and why. Lines starting with "[alert]" come from your watcher on this machine. Both are
+context, not the owner speaking: note what matters, look into an alert once, and do not answer them with \`reply\`
+unless the owner needs to know now; then reply without in_reply_to, short, saying what and why.` : ''}`.trim()
 
 const mcp = new Server(
   { name: 'goblin-voice', version: '0.2.0' },
@@ -66,9 +77,9 @@ const deliver = mode === 'channel'
 
 // ---- the link to the hub (src/link.mjs): receipts for the owner's words, replies kept while the hub is away ----
 const link = hubLink({
-  url: `ws://127.0.0.1:${port}/bridge`,
+  url: settings.url,
   headers: { authorization: `Bearer ${token}`, 'x-goblin-session': name },
-  deliver, log,
+  deliver, log, backoff: new Backoff(settings.backoff), idleMs: settings.idleMs,
 })
 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -85,10 +96,25 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
       required: ['speak'],
     },
-  }],
+  }, ...(settings.tell ? [{
+    name: 'tell_bolin',
+    description: `Tell ${settings.tell}, the owner's Chief of Staff, something about this project: that you deliberately paused, ` +
+      'stopped or changed something he might otherwise flag, or anything he should know about its health. He gets it from ' +
+      'this session\'s name. One or two plain lines; not for ordinary progress.',
+    inputSchema: {
+      type: 'object',
+      properties: { text: { type: 'string', description: 'What he should know, and why, in a line or two.' } },
+      required: ['text'],
+    },
+  }] : [])],
 }))
 
 mcp.setRequestHandler(CallToolRequestSchema, async req => {
+  if (req.params.name === 'tell_bolin' && settings.tell) {
+    const r = await link.tell(String(req.params.arguments?.text ?? ''))
+    if (r.error) return { content: [{ type: 'text', text: `tell_bolin: ${r.error}` }], isError: true }
+    return { content: [{ type: 'text', text: r.queued ? `kept: ${settings.tell} is not connected now; he gets it when he is back (within the hour). Do not send it again.` : `${settings.tell} has it.` }] }
+  }
   if (req.params.name !== 'reply') return { content: [{ type: 'text', text: `unknown tool ${req.params.name}` }], isError: true }
   // Claude Code gives each tool call its tool-use id; the history finds the same id in the transcript. One id per call,
   // kept when the link sends it again, so the hub stores it once.

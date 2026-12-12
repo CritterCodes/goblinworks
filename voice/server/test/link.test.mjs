@@ -109,3 +109,48 @@ test('the bridge reconnects to a local hub within a few seconds, however long it
   let last = 0; for (let i = 0; i < 20; i++) last = b.next()
   assert.ok(last >= 3000 && last <= 5000, `tops out at ${last} ms`)
 })
+
+test('a tell\'s marker (kind, from) reaches the delivery with the words', async () => {
+  const hub = await fakeHub()
+  const put = []
+  const l = link(hub.port, async m => { put.push(m); return true })
+  l.connect(); await hub.connected()
+  hub.conns[0].send(JSON.stringify({ type: 'deliver', id: 't1', text: '[from demo] x', kind: 'tell', from: 'demo' }))
+  await until(() => put.length, 'the delivery')
+  assert.equal(put[0].kind, 'tell'); assert.equal(put[0].from, 'demo')
+  l.stop(); await hub.close()
+})
+
+// Review of the chief hub (2026-12-12): a remote hub that went silent (a half-open socket) is noticed.
+test('with an idle limit, a hub that sends nothing (no ping) is dropped and connected to again', async () => {
+  const hub = await fakeHub()
+  const l = stopped(hubLink({ url: `ws://127.0.0.1:${hub.port}/bridge`, deliver: async () => true,
+    backoff: new Backoff({ initialMs: 20, maxMs: 40 }), idleMs: 80 }))
+  l.connect()
+  await hub.connected(2)
+  l.stop(); await hub.close()
+})
+
+test('a hub that pings is not dropped', async () => {
+  const hub = await fakeHub()
+  const timer = setInterval(() => { for (const c of hub.conns) try { c.ping() } catch {} }, 20)
+  const l = stopped(hubLink({ url: `ws://127.0.0.1:${hub.port}/bridge`, deliver: async () => true,
+    backoff: new Backoff({ initialMs: 20, maxMs: 40 }), idleMs: 80 }))
+  l.connect(); await hub.connected()
+  await pause(300)
+  clearInterval(timer)
+  assert.equal(hub.conns.length, 1)
+  l.stop(); await hub.close()
+})
+
+test('tell (tell_bolin): a line to the hub, answered with whether the chief has it or it is kept', async () => {
+  const hub = await fakeHub()
+  hub.wss.on('connection', ws => ws.on('message', d => { const j = JSON.parse(d); if (j.type === 'tell') ws.send(JSON.stringify({ type: 'told', call: j.call, queued: true })) }))
+  const l = link(hub.port)
+  assert.match((await l.tell('too soon')).error, /not reachable/)       // no hub yet: said, not kept
+  l.connect(); await hub.connected()
+  const r = await l.tell('paused the runner on purpose')
+  assert.equal(r.queued, true)
+  assert.deepEqual(hub.got.filter(j => j.type === 'tell').map(j => j.text), ['paused the runner on purpose'])
+  l.stop(); await hub.close()
+})

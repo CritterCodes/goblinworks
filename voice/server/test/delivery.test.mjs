@@ -48,3 +48,17 @@ test('in a call the message says so: call="1" on the channel, call=1 on a typed 
   await ch({ id: 'd', text: 'w' })
   assert.equal(sent.params.meta.call, undefined)
 })
+
+// Review of the chief hub (2026-12-12): a line from another session (tell_bolin) is not the owner speaking.
+test('a tell is marked as from a session, not the phone: on the channel and on a typed line', async () => {
+  let sent
+  const ch = channelDelivery({ mcp: { notification: async n => { sent = n } } })
+  await ch({ id: 't-1', text: '[from demo] paused the runner', kind: 'tell', from: 'demo' })
+  assert.equal(sent.params.meta.source, 'session')
+  assert.equal(sent.params.meta.kind, 'tell')
+  assert.equal(sent.params.meta.from, 'demo')
+  await ch({ id: 'p-1', text: 'hi' })
+  assert.equal(sent.params.meta.source, 'phone')
+  assert.equal(sent.params.meta.kind, undefined)
+  assert.equal(typedLine({ id: 't-1', text: '[from demo] x', kind: 'tell', from: 'demo' }), '[goblin-voice message_id=t-1 kind=tell from=demo] [from demo] x')
+})

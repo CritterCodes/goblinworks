@@ -35,6 +35,11 @@ const config = loadConfig()
 const store = new MessageStore({ file: join(config.stateDir, 'messages.json') })
 const registry = new Registry(join(config.stateDir, 'sessions.json'))
 migrateSingleSession()
+// The chief (Bolin, DECISIONS 64): his session runs on his own machine; only his bridge may connect from there.
+const chiefName = config.chief?.session ?? null
+if (chiefName) log(`chief: ${chiefName}, his bridge allowed from ${config.chief.from.length} address(es)`)
+/** Names a new session may not take: the sessions', and the chief's. */
+const taken = () => chiefName ? [...registry.names, chiefName] : registry.names
 
 /** v1 had one session, with its state at the top of the state folder: make it the session "goblinworks". */
 function migrateSingleSession() {
@@ -109,13 +114,13 @@ function conversationFile(name) {
 let hub = null
 const chat = new ChatLog({
   adapter: await chatAdapterFromEnv(process.env, join(config.stateDir, 'chat'), log),
-  transcriptOf: conversationFile, imageUrl, log, sessions: () => registry.names,
+  transcriptOf: conversationFile, imageUrl, log, sessions: () => chiefName ? [...registry.names, chiefName] : registry.names,
   onChange: (session, items) => hub?.publishChat(session, items),
 })
 
 /** A page of the session's chat list; if the list fails, the transcript read directly, as before. */
 async function history(name, { before = null, beforeSeq = null, fromSeq = null, limit = 60 } = {}) {
-  if (!registry.get(name)) return []
+  if (!registry.get(name) && name !== chiefName) return []
   try { return await chat.page(name, { before, beforeSeq, fromSeq, limit }) }
   catch (e) { log(`chat ${name}: ${e.message}; read from the transcript`); return historyPage(conversationFile(name), { before, limit, imageUrl }) }
 }
@@ -133,7 +138,7 @@ const projects = cachedProjects()
 // The app's crash reports (src/crashes.mjs): kept in the state folder, listed at GET /crashes.
 const crashes = new CrashStore({ dir: join(config.stateDir, 'crashes') })
 hub = createHub({
-  store, registry, log, rcUrl, chat, usage, crashes,
+  store, registry, log, rcUrl, chat, usage, crashes, chief: chiefName,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
   // prompts open in each session, kept on disk so a restart keeps their buttons and the words held behind them (round 4)
@@ -148,6 +153,7 @@ hub = createHub({
     async create({ name, dir, from }) {
       if (!validName(name)) throw new Error('A session name is 1–24 lowercase letters, digits or dashes')
       if (registry.get(name)) throw new Error(`There is already a session called ${name}`)
+      if (name === chiefName) throw new Error(`${name} is the chief's name; pick another`)
       // Its own working copy when the project is in git (DECISIONS 25), so sessions never edit the same files.
       const repo = process.env.GOBLIN_VOICE_WORKTREES !== 'false' && dir && existsSync(dir) ? gitRoot(dir) : null
       const worktree = repo ? await addWorktree(repo, name, join(config.stateDir, 'worktrees')) : null
@@ -181,12 +187,12 @@ hub = createHub({
     async newProject({ name, github }) {
       const p = await makeProject({ name, github, root: projectsRoot })
       log(`new project ${p.dir}${p.github ? ` (${p.github})` : ''}`)
-      return { ...p, session: sessionNameFor(name, registry.names) }
+      return { ...p, session: sessionNameFor(name, taken()) }
     },
     async importRepo({ url }) {
       const p = await importRepo({ url, root: projectsRoot })
       log(`imported ${p.github} into ${p.dir}`)
-      return { ...p, session: sessionNameFor(p.dir.split('/').pop(), registry.names) }
+      return { ...p, session: sessionNameFor(p.dir.split('/').pop(), taken()) }
     },
     projects: () => projects(),
     conversations: dir => listConversations(dir),
@@ -255,7 +261,7 @@ async function requestsApi() {
 const watch = startWatch({ env: process.env, stateDir: config.stateDir, notify: n => hub.notice(n), log })
 
 await startHttp({
-  hub, store, token: config.token, hosts: config.hosts, port: config.port, appDir: config.appDir, uploadsDir, log,
+  hub, store, token: config.token, chief: config.chief, hosts: config.hosts, port: config.port, appDir: config.appDir, uploadsDir, log,
   // the dev team's piece failing to start leaves the voice hub running without it, said in the log
   requestsApi: await requestsApi().catch(e => { log(`request API off: ${e.message}`); return null }),
   sessions: () => ({ active: registry.active, sessions: registry.sessions }), usage, crashes, watch,
@@ -265,12 +271,23 @@ usage.start()
 if (usage.enabled) log(`usage: from ${usage.cmd.join(' ')}`)
 // Keep every session running: start them now, and every minute start any that stopped ("start" is a no-op for a
 // running one).
-const keepRunning = async () => { for (const s of [...registry.sessions]) await launcher('start', s, { quiet: true }) }
+// A session here under the chief's name (made before he was set) is never started: his runs on his machine, and two
+// bridges for one name would replace each other. Said in the log once (review, 2026-12-12).
+let saidChiefClash = false
+const keepRunning = async () => {
+  for (const s of [...registry.sessions]) {
+    if (s.name === chiefName) {
+      if (!saidChiefClash) { saidChiefClash = true; log(`session ${s.name} has the chief's name: not started here (remove it, or rename the chief)`) }
+      continue
+    }
+    await launcher('start', s, { quiet: true })
+  }
+}
 await keepRunning()
 setInterval(keepRunning, 60_000)
 // Phones that stopped answering (off Tailscale, asleep) are dropped every 20 s (item 11); a "thinking" Claude Code
 // says is over is ended (item 3, the watchdog: idle for 15 s).
-setInterval(() => hub.pingPhones(), 20_000)
+setInterval(() => { hub.pingPhones(); hub.pingBridges() }, 20_000)
 setInterval(() => hub.checkStuck(), 5_000)
 // Every session's transcript, followed into its chat list every 2 s (a stat, and the new bytes only); the first look at
 // a session reads the end of its transcript in.

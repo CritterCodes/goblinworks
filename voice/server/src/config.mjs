@@ -4,7 +4,10 @@ import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { validateToken } from './auth.mjs'
+import { isIP } from 'node:net'
+import { validateToken, plainAddress } from './auth.mjs'
+import { validName } from './sessions.mjs'
+import { Backoff } from './backoff.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const DEFAULT_ENV_FILE = resolve(HERE, '../../../.env')
@@ -60,5 +63,57 @@ export function loadConfig(env = process.env, lookupTailscale = tailscaleIp) {
     stateDir: env.GOBLIN_VOICE_STATE_DIR || join(stateHome, 'goblinworks-voice'),
     // Where build-apk.sh puts the app and its app.json (the repo's out/ by default).
     appDir: env.GOBLIN_VOICE_APP_DIR || resolve(HERE, '../../../out'),
+    chief: loadChief(env),
+  }
+}
+
+const CHIEF_SETTINGS = ['GOBLIN_CHIEF_SESSION', 'GOBLIN_CHIEF_TOKEN', 'GOBLIN_CHIEF_FROM']
+/** A remote bridge's idle limit: three of the hub's 20-second pings missed. */
+export const REMOTE_IDLE_MS = 65_000
+
+/**
+ * The chief (Bolin, DECISIONS 64): one session whose bridge runs on another machine. null when none of its settings is
+ * set; otherwise all three must be: his session's name, his own token (not the phones'), and the exact addresses his
+ * bridge comes from (comma-separated; no ranges, no wildcards). Anything off is an error at start, never a guess.
+ */
+export function loadChief(env = process.env) {
+  const v = Object.fromEntries(CHIEF_SETTINGS.map(k => [k, String(env[k] ?? '').trim()]))
+  if (!CHIEF_SETTINGS.some(k => v[k])) return null
+  const missing = CHIEF_SETTINGS.filter(k => !v[k])
+  if (missing.length) throw new Error(`${CHIEF_SETTINGS.join(', ')} go together: ${missing.join(', ')} not set`)
+  if (!validName(v.GOBLIN_CHIEF_SESSION)) throw new Error('GOBLIN_CHIEF_SESSION is a session name: 1–24 lowercase letters, digits or dashes')
+  validateToken(v.GOBLIN_CHIEF_TOKEN, 'GOBLIN_CHIEF_TOKEN')
+  if (v.GOBLIN_CHIEF_TOKEN === env.GOBLIN_VOICE_TOKEN) throw new Error('GOBLIN_CHIEF_TOKEN must be its own token, not GOBLIN_VOICE_TOKEN: run `npm run new-token`')
+  const from = [...new Set(v.GOBLIN_CHIEF_FROM.split(',').map(s => plainAddress(s.trim())).filter(Boolean))]
+  for (const a of from) {
+    if (!isIP(a) || /^0\.0\.0\.0$|^::$/.test(a)) throw new Error(`GOBLIN_CHIEF_FROM: "${a}" is not one exact address (no ranges or wildcards)`)
+  }
+  if (!from.length) throw new Error('GOBLIN_CHIEF_FROM lists no address')
+  return { session: v.GOBLIN_CHIEF_SESSION, token: v.GOBLIN_CHIEF_TOKEN, from }
+}
+
+/**
+ * A session bridge's settings (src/bridge.mjs). The hub on this machine by default; GOBLIN_VOICE_HUB_URL names another
+ * (the chief's bridge, on his machine: ws://<the hub's Tailscale address>:8790/bridge), and then the bridge signs in with
+ * GOBLIN_CHIEF_TOKEN when it is set, and reconnects at a remote link's pace. `tell`: the chief's name, when this session
+ * may tell him things (tell_bolin): a chief is set and this is not him.
+ */
+export function bridgeSettings(env = process.env) {
+  const name = env.GOBLIN_VOICE_SESSION_NAME || 'default'
+  const hubUrl = String(env.GOBLIN_VOICE_HUB_URL ?? '').trim()
+  if (hubUrl && !/^wss?:\/\/[^\s/]+\/\S*$/.test(hubUrl)) throw new Error('GOBLIN_VOICE_HUB_URL must be a ws:// or wss:// address, e.g. ws://<hub address>:8790/bridge')
+  const chiefToken = hubUrl && env.GOBLIN_CHIEF_TOKEN
+  const token = chiefToken || env.GOBLIN_VOICE_TOKEN
+  validateToken(token, chiefToken ? 'GOBLIN_CHIEF_TOKEN' : 'GOBLIN_VOICE_TOKEN')
+  const chief = String(env.GOBLIN_CHIEF_SESSION ?? '').trim()
+  return {
+    name, token,
+    url: hubUrl || `ws://127.0.0.1:${Number(env.GOBLIN_VOICE_PORT || 8790)}/bridge`,
+    backoff: hubUrl ? Backoff.REMOTE_HUB : Backoff.LOCAL_HUB,
+    // a remote hub silent this long (it pings every bridge every 20 s) is a dead link: connect again (src/link.mjs)
+    idleMs: hubUrl ? REMOTE_IDLE_MS : null,
+    tell: chief && chief !== name ? chief : null,
+    // this bridge is the chief's own: his instructions say what the lines from sessions and his watcher are
+    isChief: !!chief && chief === name,
   }
 }

@@ -1,13 +1,14 @@
 // The middle: phones on one side, several Claude Code sessions (each through its bridge) on the other.
 // One session is active: what the owner says goes there. Answers from any session reach the phone, tagged with the
 // session; the hub remembers which other session answered last, so "go there" (or a double tap) jumps to it.
-import { parseClientFrame, normalizeReply, firstSentences } from './protocol.mjs'
+import { parseClientFrame, normalizeReply, firstSentences, MAX_TEXT } from './protocol.mjs'
 import { parseCommand } from './commands.mjs'
 import { withAttachments } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
 import { Outbox, SeenIds, SavedPrompts, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
 import { REPLACED } from './link.mjs'
+import { validName } from './sessions.mjs'
 import { wire } from './chat.mjs'
 import { samePrompt, wirePrompt, spokenPrompt, paneShows, parsePane, keysFor, dialogText } from './approvals.mjs'
 
@@ -41,11 +42,14 @@ export const FOLLOW_MS = 400
  * `liveStatus(name)`: Claude Code's own status for the session ('idle', 'busy', 'waiting' …, or null), for the watchdog.
  * `transcriptOf(name)`: the session's transcript file (null: unknown), followed in a call so Claude is heard as it writes.
  * `savedPrompts`: the open prompts on disk (src/outbox.mjs), so a restart keeps their buttons and the words held behind them.
+ * `chief`: the chief's session name (Bolin, DECISIONS 64), or null. His bridge runs on another machine (src/auth.mjs
+ * bridgeAccess); he is not in the registry or the sessions list: phones get him in a `chief` frame, talk to him with say
+ * addressed to his name, and every other session can tell him things (`tell`, the bridges' tell_bolin).
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts(), crashes = null }) {
+  savedPrompts = new SavedPrompts(), crashes = null, chief = null }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -65,6 +69,10 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   // session name → { muted, waitFor }: he talked over Claude in this turn (kept apart from the follow, which a phone
   // reconnecting ends and starts again; review of round 2, 2026-12-11). A turn starting or ending clears it.
   const hushed = new Map()
+  let chiefHeard = null       // when the chief last answered (a reply), for the phones' chief frame
+
+  /** A session words may go to and a bridge may name: one in the registry, or the chief. */
+  const known = name => !!registry.get(name) || (!!chief && name === chief)
 
   const send = (ws, obj) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)) }
   const toPhones = obj => { for (const ws of phones) send(ws, obj) }
@@ -87,14 +95,18 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       active: registry.active,
       previous: registry.previous,
       lastAnswered,
-      list: registry.sessions.map(s => ({
+      // the chief has his own place in the app (his frame), never the sidebar or Projects (DECISIONS 64)
+      list: registry.sessions.filter(s => s.name !== chief).map(s => ({
         name: s.name, dir: s.dir, state: stateOf(s.name), connected: bridges.has(s.name), rcUrl: rcUrl(s),
         activity: activities.get(s.name) ?? null,
         prompt: wirePrompt(frontOf(s.name)) ?? null,
       })),
     }
   }
-  const publishSessions = () => toPhones(sessionsFrame())
+  /** The chief: his name, whether his bridge is up, when he last answered (ms; null: not since the hub started). */
+  const chiefFrame = () => ({ type: 'chief', name: chief, connected: bridges.get(chief)?.readyState === 1, lastActivity: chiefHeard })
+  // Sent with every sessions list (and so on each change: his bridge up or down, his answer).
+  const publishSessions = () => { toPhones(sessionsFrame()); if (chief) toPhones(chiefFrame()) }
 
   // What each session is doing, from its hooks (src/activity.mjs), for Bolin; cleared when a turn ends.
   const activities = new Map()
@@ -432,6 +444,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    */
   function tendOutbox() {
     for (const name of outbox.names()) {
+      // a session's line to the chief, too old: dropped quietly (the owner never sent it; review, 2026-12-12)
+      const oldTells = outbox.removeWhere(name, d => d.kind === 'tell' && now() - d.at > KEEP_MS)
+      if (oldTells) log(`${name}: dropped ${oldTells} old line(s) from sessions`)
       const old = outbox.removeWhere(name, d => now() - d.at > KEEP_MS)
       if (old) { announce(`Dropped ${old} old message${old > 1 ? 's' : ''} for ${name}.`, { kind: 'dropped', session: name }); log(`${name}: dropped ${old} old message(s)`) }
       const ws = bridges.get(name)
@@ -487,11 +502,13 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   function sayOnce(text, id, images, typed, session, call, ws) {
-    const command = images.length || typed ? null : parseCommand(text, registry.names)
+    // Words for the chief are all for him: "go back" said on his page is never a command.
+    const toChief = !!chief && session === chief
+    const command = images.length || typed || toChief ? null : parseCommand(text, registry.names)
     if (command) return runCommand(command, ws)
     // Words naming a session that is not there (a notification's reply after it was removed) go nowhere: never to the
     // active session (test drive round 4, 2026-12-11). The phone is told; `final`: sending them again will not help.
-    if (session && !registry.get(session)) {
+    if (session && !known(session)) {
       const said = `There's no session called ${session}.`
       if (!typed) announce(said, { kind: 'noSession', session }, ws)
       throw Object.assign(new Error(said), { final: true })
@@ -511,7 +528,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (!connected) announce(now() - (madeAt.get(name) ?? -Infinity) < NEW_SESSION_GRACE_MS ? `${name} is starting; it gets this in a moment.`
       : now() - startedAt < startGraceMs ? `Reconnecting to ${name}; it gets this in a moment.`
       : `${name} isn't running; it gets this when it's back.`, { kind: 'queued', session: name }, ws)
-    else {
+    // The chief: his Stop hook is on his machine, so the hub never sees his turns end; it keeps no state for him (no
+    // "thinking", no "Queued for"): his answer says he is done.
+    else if (!toChief) {
       // Held behind a prompt (round 3): his words wait for its buttons.
       if (frontOf(name)) announce(`${name} needs your OK first; it gets this after.`, { kind: 'queued', session: name }, ws)
       // In a call he talked over Claude to say this: "Queued for demo." would only get in the way.
@@ -569,7 +588,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   // A `reply` can come mid-turn: only the turn's end (the Stop hook's notice) or the watchdog ends "thinking" (item 3).
   function recordAnswer(name, m, { endsTurn = false, live = false } = {}) {
     if (live) toPhonesLive(asWire(m)); else toPhones(asWire(m))
-    if (name && name !== registry.active) { lastAnswered = name; publishSessions() }
+    if (chief && name === chief) { chiefHeard = now(); publishSessions() }
+    else if (name && name !== registry.active) { lastAnswered = name; publishSessions() }
     if (endsTurn) endTurn(name)
   }
 
@@ -637,10 +657,46 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     return m
   }
 
+  /**
+   * tell_bolin (DECISIONS 64): a line from session `from` to the chief, put in as a channel message from its name
+   * ("[from demo] …"), so he knows the why of what he sees. Kept like the owner's words (the outbox, on disk, an hour)
+   * while he is away, and delivered when his bridge is back: `queued` says so. In his chat list as a note.
+   */
+  function tell(from, text) {
+    if (!chief) throw new Error('There is no chief on this hub (GOBLIN_CHIEF_SESSION is not set).')
+    if (from === chief) throw new Error('The chief does not tell himself.')
+    if (!registry.get(from) || !validName(from)) throw new Error(`unknown session ${from}`)
+    // one line: a newline or control character can't start a faked "[from other]" line (review, 2026-12-12)
+    const t = typeof text === 'string' ? text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : ''
+    if (!t) throw new Error('empty text')
+    if (t.length > MAX_TEXT) throw new Error(`too long (at most ${MAX_TEXT} characters)`)
+    const line = `[from ${from}] ${t}`
+    const id = `t-${randomUUID().slice(0, 8)}`
+    const queued = bridges.get(chief)?.readyState !== 1
+    // marked: a session's line, not the owner's words (the chief's bridge says so to Claude, src/delivery.mjs)
+    deliver(chief, { id, text: line, kind: 'tell', from })
+    toChat(chief, { id, role: 'note', text: line })
+    log(`${from} → ${chief}${queued ? ' (kept: he is away)' : ''}: ${t.slice(0, 80)}`)
+    return { id, queued }
+  }
+
   /** Every 20 s (hubd): a phone that did not answer the last ping is dropped (item 11). */
   function pingPhones() {
     for (const ws of phones) {
       if (ws.alive === false) { phones.delete(ws); ws.terminate(); continue }
+      ws.alive = false
+      try { ws.ping() } catch {}
+    }
+  }
+
+  /**
+   * Every 20 s (hubd, with pingPhones): a bridge that did not answer the last ping is dropped, so a half-open socket (the
+   * chief's machine gone off the tailnet) shows as away and his lines are kept, not claimed delivered (review, 2026-12-12).
+   * Its close runs as usual (bridge down). The link on his side notices a silent hub too (src/link.mjs idleMs).
+   */
+  function pingBridges() {
+    for (const ws of new Set(bridges.values())) {
+      if (ws.alive === false) { log('a bridge stopped answering; dropped'); ws.terminate(); continue }
       ws.alive = false
       try { ws.ping() } catch {}
     }
@@ -688,6 +744,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, { type: 'log', id: store.logId })
             for (const m of store.since(f.log && f.log !== store.logId ? 0 : f.since)) send(ws, asWire(m))
             send(ws, sessionsFrame())
+            // no chief: said, so an app forgets one that was removed
+            send(ws, chief ? chiefFrame() : { type: 'chief', name: null })
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
             // Claude usage (src/usage.mjs), when the hub has a source and a reading
             if (usage?.enabled && usage.frame) send(ws, usage.frame)
@@ -767,8 +825,9 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             break
           }
           case 'search':
+            // the chief's chat is left out: he has his own page, never a session to open (review, 2026-12-12)
             send(ws, { type: 'search', q: f.q, ...(f.session ? { session: f.session } : {}),
-              results: (await control.search?.(f.q, { session: f.session ?? null })) ?? [] })
+              results: ((await control.search?.(f.q, { session: f.session ?? null })) ?? []).filter(r => !chief || r?.session !== chief) })
             break
         }
       } catch (e) {
@@ -779,7 +838,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   /** `withReceipts`: the bridge confirms each delivery; until it does, the words stay in the outbox (item 2). */
   function attachBridge(ws, name, { withReceipts = false, started = 0 } = {}) {
-    if (!registry.get(name)) { send(ws, { type: 'error', error: `unknown session ${name}` }); return ws.close() }
+    if (!known(name)) { send(ws, { type: 'error', error: `unknown session ${name}` }); return ws.close() }
+    const isChief = !!chief && name === chief
     // One bridge per session: the newer process's (its start time; unknown counts as new) is kept, whatever order they
     // connect in; the other is told it was replaced, so it does not reconnect and take it back (test drive, review).
     const held = bridges.get(name)
@@ -789,6 +849,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     }
     held?.close(REPLACED, 'replaced')
     bridges.set(name, ws)
+    ws.alive = true
+    ws.on('pong', () => { ws.alive = true })
     madeAt.delete(name)
     bridgeStarted.set(ws, started)
     if (withReceipts) receipts.add(ws)
@@ -806,7 +868,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       try { j = JSON.parse(String(raw)) } catch { return }
       // `again`: the bridge had already put it in (before a reconnect): no new turn starts (review 1)
       if (j.type === 'delivered' && typeof j.id === 'string') {
-        if (outbox.done(name, j.id) && !j.again) setState(name, 'thinking')
+        if (outbox.done(name, j.id) && !j.again && !isChief) setState(name, 'thinking')
         pump(name)                               // the next waiting words, in order
       }
       if (j.type === 'reply') {
@@ -818,13 +880,19 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           send(ws, { type: 'replied', call: j.call, replyId, error: e.message })
         }
       }
+      // tell_bolin, from this session's bridge: {type:'tell', call, text} → {type:'told', call, queued | error}
+      if (j.type === 'tell') {
+        try { send(ws, { type: 'told', call: j.call, queued: tell(name, j.text).queued }) }
+        catch (e) { send(ws, { type: 'told', call: j.call, error: e.message }) }
+      }
     })
     // Back mid-turn (a hub restart, the bridge reconnecting): Claude Code says busy, so the phone shows it (item 1).
-    if (busyButIdle(name)) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking', { found: true }) }
+    if (!isChief && busyButIdle(name)) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking', { found: true }) }
     publishSessions()
     // Words kept for it (a hub restart, the bridge away) and no prompt on record: the pane is looked at first, so a
     // dialog open in it holds them, never takes them as keys (round 4, 2026-12-11; DECISIONS 56).
-    if (control.pane && outbox.has(name) && !frontOf(name)) {
+    // (the chief's pane is on his machine: nothing to look at here)
+    if (!isChief && control.pane && outbox.has(name) && !frontOf(name)) {
       looking.set(name, (looking.get(name) ?? 0) + 1)
       lookAtPane(name).catch(() => {}).finally(() => {
         const n = looking.get(name) - 1
@@ -850,7 +918,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, pingPhones, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,
@@ -858,5 +926,6 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     get clients() { return phones.size },
     get lastAnswered() { return lastAnswered },
     get inCall() { return inCall.size > 0 },
+    get chief() { return chief },
   }
 }

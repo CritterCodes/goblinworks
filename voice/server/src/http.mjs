@@ -3,7 +3,7 @@ import { ACTIVITIES } from './activity.mjs'
 import { sanitizePrompt } from './approvals.mjs'
 import http from 'node:http'
 import { WebSocketServer } from 'ws'
-import { checkBearer } from './auth.mjs'
+import { checkBearer, bridgeAccess } from './auth.mjs'
 import { releaseRoutes } from './app-release.mjs'
 import { saveImages } from './uploads.mjs'
 import { createReadStream, existsSync } from 'node:fs'
@@ -91,7 +91,8 @@ export function createHttpHandler({ hub, store, token, appDir = null, sessions =
   }
 }
 
-export async function startHttp({ hub, store, token, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null, log = () => {} }) {
+/** `chief`: the chief's settings (src/config.mjs loadChief), or null: his bridge alone may connect from off this machine. */
+export async function startHttp({ hub, store, token, chief = null, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null, log = () => {} }) {
   const handler = createHttpHandler({ hub, store, token, appDir, sessions, uploadsDir, requestsApi, usage, crashes, watch })
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
   const servers = []
@@ -99,14 +100,16 @@ export async function startHttp({ hub, store, token, hosts, port, appDir = null,
     const server = http.createServer(handler)
     server.on('upgrade', (req, socket, head) => {
       const url = new URL(req.url, 'http://x')
-      const ok = checkBearer(req.headers.authorization, token)
-      // /ws: phones. /bridge: a session's bridge, from this machine only, naming its session.
-      const bridge = url.pathname === '/bridge' && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
-      if (!ok || !(url.pathname === '/ws' || bridge)) {
+      const name = String(req.headers['x-goblin-session'] || '')
+      // /ws: phones, with the token. /bridge: a session's bridge naming its session: from this machine with the token,
+      // or the chief's from his listed address with his own token (src/auth.mjs bridgeAccess, DECISIONS 64).
+      const bridge = url.pathname === '/bridge'
+        && bridgeAccess({ address: req.socket.remoteAddress, authorization: req.headers.authorization, name }, { token, chief })
+      const phone = url.pathname === '/ws' && checkBearer(req.headers.authorization, token)
+      if (!phone && !bridge) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
         return socket.destroy()
       }
-      const name = String(req.headers['x-goblin-session'] || '')
       // x-goblin-receipts: a bridge that confirms each delivery (older bridges, still running in a session, do not)
       const withReceipts = req.headers['x-goblin-receipts'] === '1'
       // x-goblin-started: when the bridge's process started, so the newer of two bridges for one session is kept
