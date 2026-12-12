@@ -402,6 +402,13 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   The proposal shows in his chat as a note (`[proposed to demo] …`), and each outcome too (`src/hub.mjs` `propose`,
   `answerProposal`; tests `test/chief-plans.test.mjs`).
 
+- **`sessions_now`** (DECISIONS 66: Bolin sees what every session is doing): his bridge only, no arguments. For each
+  session but him, what the phones' Projects tab shows, from what the hub already sends them: `name`, `dir`, `running`
+  (its bridge is up), `active`, `state` (`thinking`, `idle`, or `waiting` when a prompt waits for the owner),
+  `activity` (its hooks' word: `testing`, `coding` …), `now` (the overview's line: "Running tests…", "Waiting for the
+  owner's OK: Bash", "Session not running", "Idle"), `lastAnswer` (its last answer's first line) and `lastAnswerAt`,
+  and `waiting: {prompt, proposals}` (`src/hub.mjs` `sessionsNow`). Reading it changes nothing.
+
 Restart needed: the hub (for the settings), and each session (for the tools).
 
 ## Tests

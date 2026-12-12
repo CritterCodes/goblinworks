@@ -43,6 +43,13 @@ export const PROPOSAL_TTL_MS = 24 * 60 * 60_000
 /** At most this many wait at once: one more is refused (his phone's list stays readable). */
 export const MAX_PROPOSALS = 20
 
+/** What a session's hooks say it is doing (src/activity.mjs), in words: the app's core/ChatText.kt `doing`. */
+const DOING = { coding: 'Editing code', testing: 'Running tests', reading: 'Reading files', searching: 'Searching the code',
+  terminal: 'Running a command', git_commit: 'Committing', git_merge: 'Merging', agent_spawn: 'Sending out a helper',
+  needs_approval: 'Waiting for the owner\'s OK', needs_input: 'Waiting for the owner' }
+/** An answer's first line, without markdown's marks at its start (the app's core/Overview.kt `firstLine`). */
+const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().replace(/^[#>*\- ]+/, '')).find(Boolean)?.slice(0, 200) ?? ''
+
 /**
  * `outbox`: words waiting for a session's bridge to confirm them (src/outbox.mjs, on disk in the hub).
  * `liveStatus(name)`: Claude Code's own status for the session ('idle', 'busy', 'waiting' …, or null), for the watchdog.
@@ -809,6 +816,32 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     log(`proposal ${id} for ${name}: approved`)
   }
 
+  /**
+   * sessions_now (DECISIONS 66: "Bolin sees what every session is doing"): for each session but him, what the phones'
+   * Projects tab shows (the sessions list, its last answer; the app's core/Overview.kt nowLine), from what the hub
+   * already sends phones. `state`: "waiting" (a prompt open for the owner), "thinking" or "idle".
+   */
+  function sessionsNow(from) {
+    if (!chief || from !== chief) throw new Error('Only the chief may look at every session.')
+    return registry.sessions.filter(s => s.name !== chief).map(s => {
+      const name = s.name
+      const prompt = wirePrompt(frontOf(name)) ?? null
+      const running = bridges.get(name)?.readyState === 1
+      const state = prompt ? 'waiting' : stateOf(name)
+      const activity = activities.get(name) ?? null
+      const last = store.messages.findLast(m => m.session === name && m.from === 'claude')
+      const line = prompt ? (prompt.kind === 'approval' ? `Waiting for the owner's OK${prompt.tool ? `: ${prompt.tool}` : ''}` : 'Asking the owner a question')
+        : !running ? 'Session not running'
+        : state === 'thinking' ? `${DOING[activity] ?? (activity === 'compacting' ? 'Compacting its memory' : 'Working')}…`
+        : 'Idle'
+      return {
+        name, dir: s.dir, running, active: registry.active === name, state, activity, now: line,
+        lastAnswer: last ? firstLine(last.text) || null : null, lastAnswerAt: last?.ts ?? null,
+        waiting: { prompt, proposals: [...proposals.values()].filter(p => p.session === name).map(p => ({ id: p.id, text: p.text })) },
+      }
+    })
+  }
+
   /** Every few seconds (checkStuck): a proposal older than PROPOSAL_TTL_MS expires; the chief is told. */
   function tendProposals() {
     for (const p of [...proposals.values()]) {
@@ -1049,6 +1082,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         try { send(ws, { type: 'proposed', call: j.call, id: propose(name, j.session, j.message, j.why).id }) }
         catch (e) { send(ws, { type: 'proposed', call: j.call, error: e.message }) }
       }
+      // sessions_now, the chief's bridge only: {type:'sessions?', call} → {type:'sessionsNow', call, sessions | error}
+      if (j.type === 'sessions?') {
+        try { send(ws, { type: 'sessionsNow', call: j.call, sessions: sessionsNow(name) }) }
+        catch (e) { send(ws, { type: 'sessionsNow', call: j.call, error: e.message }) }
+      }
     })
     // Back mid-turn (a hub restart, the bridge reconnecting): Claude Code says busy, so the phone shows it (item 1).
     if (!isChief && busyButIdle(name)) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking', { found: true }) }
@@ -1082,7 +1120,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, ask, propose, answerProposal, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, propose, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,

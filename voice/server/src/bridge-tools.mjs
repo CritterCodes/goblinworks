@@ -50,6 +50,14 @@ export function toolsFor(settings) {
     },
   })
   if (settings.isChief) tools.push({
+    name: 'sessions_now',
+    description: 'What every one of the owner\'s sessions is doing now, as his phone\'s Projects tab shows it: for each, its ' +
+      'name and project folder, whether it is running, its state (thinking, idle, or waiting on the owner), what it is doing ' +
+      '(its current step), the first line of its last answer and when, and what waits for the owner there (a permission ' +
+      'prompt or question, your proposals). Reading it changes nothing.',
+    inputSchema: { type: 'object', properties: {} },
+  })
+  if (settings.isChief) tools.push({
     name: 'propose_to_session',
     description: 'Put a message for one of the owner\'s sessions in front of the owner for his OK (a plan he agreed with you, ' +
       'a next step that needs him). It waits on his phone with Approve / Deny; only if he taps Approve does the session get it, ' +
@@ -94,7 +102,8 @@ source="session" (kind="tell", from="<session>"), or a typed line marked kind=te
 session telling you what it did and why, or answering a question you asked. Lines starting with "[alert]" come from your
 watcher on this machine. Both are context, not the owner speaking: note what matters, look into an alert once, and do
 not answer them with \`reply\` unless the owner needs to know now; then reply without in_reply_to, short, saying what
-and why. To get caught up, ask a session with \`ask_session\` ({session, question}); it answers with a tell line.
+and why. To see what every session is doing right now, call \`sessions_now\` (what the owner's Projects tab shows);
+to get caught up on one, ask it with \`ask_session\` ({session, question}); it answers with a tell line.
 Asking is all you may do to a session by yourself: you never tell it to change, start, stop or build anything.
 
 When something needs the owner's OK (a plan he agreed with you, a next step for a session), never ask him to copy and

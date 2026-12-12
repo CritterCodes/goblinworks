@@ -115,6 +115,9 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
   /** propose_to_session (the chief's bridge only): the hub's answer {id} (waiting for the owner's OK) or {error}. */
   const propose = (session, message, why) => request({ type: 'propose', session, message, why })
 
+  /** sessions_now (the chief's bridge only): the hub's answer {sessions:[…]} or {error}. */
+  const sessionsNow = () => request({ type: 'sessions?' })
+
   /** One frame to the hub, answered by its `call` (told, asked); not kept here when the hub is away. */
   function request(frame) {
     if (!open()) return Promise.resolve({ error: 'The voice hub is not reachable now; nothing was sent. Try again later.' })
@@ -128,5 +131,5 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
 
   function stop() { stopped = true; clearTimeout(timer); clearTimeout(idle); ws?.terminate() }
 
-  return { connect, reply, tell, ask, propose, request, stop, get connected() { return open() } }
+  return { connect, reply, tell, ask, propose, sessionsNow, stop, get connected() { return open() } }
 }

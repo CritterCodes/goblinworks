@@ -88,6 +88,9 @@ import { parseCrash } from './crashes.mjs'
 // {type:"deliver", id, text:"[The owner approved, via Bolin] …", kind:"approved", from:<chief>} (the owner's word: on the
 // channel source "phone"), and the chief a line {kind:"outcome", from:<session>}: "[approved] <session>: …"; on "deny"
 // "[declined] …"; unanswered after 24 h, "[expired] …". Kept on disk (proposals.json); at most 20 wait.
+// sessions_now (the chief's bridge only; DECISIONS 66): {type:"sessions?", call} → {type:"sessionsNow", call, sessions:
+// [{name, dir, running, active, state:"thinking"|"idle"|"waiting", activity, now, lastAnswer, lastAnswerAt,
+// waiting:{prompt, proposals:[{id, text}]}}] | error}: what the phones' Projects tab shows, never the chief himself.
 // The chief's bridge may come from another machine (src/auth.mjs bridgeAccess); every other bridge, this machine only.
 
 import { forEar, REST_ON_PHONE } from './ear.mjs'

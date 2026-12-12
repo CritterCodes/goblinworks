@@ -75,6 +75,8 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
      the prompts (Approve / Deny, a notification), 24 h; Approve sends it to the session as the owner's word
      (`[The owner approved, via Bolin] …`, kind `approved`), and he hears `[approved]` / `[declined]` / `[expired]`
      (`voice/server/src/hub.mjs` `propose`, tests `voice/server/test/chief-plans.test.mjs`).
+   - *He sees what every session is doing:* `sessions_now()`, his bridge only: each session's running?, state, current
+     step, last answer's first line, and what waits for the owner there, as the Projects tab shows it (`sessionsNow`).
 2. **App: the new nav + Bolin page + Projects page** — the floating bar; Bolin's page (his conversation with the owner,
    what he watches and what fired); Projects (projects → sessions → what each is doing, tap to open).
    *Built 2026-12-12, app 0.23.0 (branch `work/2026-12-12-chief-app`, not yet reviewed or published):* the bar, Bolin's tab
