@@ -3,7 +3,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { treeOf, stopTree, snapshot, startOf } from '../src/procTree.mjs'
+import { treeOf, stopTree, snapshot, startOf, statOf } from '../src/procTree.mjs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -39,4 +42,17 @@ test('a stale record signals nothing', async () => {
   assert.equal(done.stopped, 0)
   assert.ok(startOf(other.pid)) // untouched
   process.kill(-other.pid, 'SIGKILL')
+})
+
+test('A2: a process that cannot be read is unknown (a throw) — only one that is not there is gone', () => {
+  const proc = mkdtempSync(join(tmpdir(), 'gw-proc-'))
+  try {
+    mkdirSync(join(proc, '77', 'stat'), { recursive: true }) // there, but not readable as a file
+    assert.throws(() => statOf(77, { proc }), /77.*cannot be read/)
+    assert.throws(() => startOf(77, { proc }), /cannot be read/)
+    assert.equal(statOf(78, { proc }), null) // not there: gone
+    assert.equal(startOf(78, { proc }), null)
+    assert.throws(() => snapshot({ proc: join(proc, 'none') }), /cannot be listed/)
+    assert.ok(snapshot().length > 0) // the real one
+  } finally { rmSync(proc, { recursive: true, force: true }) }
 })
