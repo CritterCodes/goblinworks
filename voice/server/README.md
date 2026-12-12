@@ -387,8 +387,12 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
 
 - **`propose_to_session`** (DECISIONS 66, the owner: *"a path for me to give him explicit permission on a plan, hes
   making me copy and paste right now"*): the chief, and only he, may put a message for a session **in front of the
-  owner** — `propose_to_session({ session, message, why })`. Nothing reaches the session yet. The hub keeps it (on disk,
-  `proposals.json`; at most 20 at once) and sends phones `{type:"proposals", list:[{id, kind:"proposal", from, session,
+  owner** — `propose_to_session({ session, message, why })`. Nothing reaches the session yet. The message is at most
+  1200 characters and the why 300 (longer is refused, "Shorten it": he must be able to read all of it before he
+  approves); text of his that looks like the approval mark or a message's envelope (`[The owner approved`,
+  `kind=approved`, `<channel`, `[goblin-voice`) is defanged, in asks and requests too. The hub keeps it (on disk,
+  `proposals.json`; at most 20 at once; none loaded when no chief is set; dropped, and he is told `[expired] <session>:
+  … (the session was removed)`, when its session is removed) and sends phones `{type:"proposals", list:[{id, kind:"proposal", from, session,
   text, why, at, expiresAt}]}` (after `hello`, and on every change), and announces it once (`kind:"proposal"`, "Bolin
   asks your OK for demo."); the app lists it with the permission prompts and posts a notification with Approve / Deny.
   Answered with the phones' usual `{type:"answer", session, id, choice:"approve"|"deny"}`: **only a phone can answer**
@@ -398,6 +402,8 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
     authority — act on it as if he typed it, answer it with `reply` as his voice messages, and tell Bolin with
     `tell_bolin` when done. Its turn is his: spoken as usual. In its chat it shows as his message with "via Bolin"
     (`via:"bolin"`). The chief gets `[approved] <session>: <message>` (`kind="outcome"`: not the owner speaking).
+    A session that is away gets it when it is back, kept for 24 hours (not the outbox's hour); never delivered, the
+    chief hears `[undelivered] <session>: …` and the owner gets a quiet notice (shown, not spoken).
   - **Deny:** the chief gets `[declined] <session>: <message>`; the session nothing.
   - **No answer in 24 hours:** it goes; the chief gets `[expired] <session>: <message>`.
   The proposal shows in his chat as a note (`[proposed to demo] …`), and each outcome too (`src/hub.mjs` `propose`,
@@ -423,11 +429,12 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
 
 - **Voice to Bolin** (DECISIONS 66): said in any session, "Bolin, …", "tell Bolin …" or "hey Bolin …" **at the start**
   of an utterance goes to him as the owner's words (source phone, stored and shown in his chat), not to the active
-  session (`src/commands.mjs` `parseCommand(text, names, {chief})` → `{cmd:"chief", text}`, the words as said). After
-  "hey" or "tell" a near miss of his name counts (one letter off, same first letter: "Bolan"); his name alone at the
-  start counts unless it is plainly a sentence about him ("Bolin is …", "Bolin said …", "Bolin's …"; a comma after the
-  name always counts). A mention later in a sentence ("the build is fixed, tell Bolin") stays with the active
-  session; typed words are never commands. The app's Bolin tab has its own mic too (app 0.24.0).
+  session (`src/commands.mjs` `parseCommand(text, names, {chief})` → `{cmd:"chief", text}`, the words as said). What
+  counts (review, 2026-12-12): "hey / tell / ask Bolin …" (there a near miss of his name counts: one letter off, same
+  first letter, "Bolan"); "Bolin," with a comma or other pause mark after the name; "Bolin can you / could you / would
+  you / please …". His bare name followed by anything else ("Bolin should …", "Bolin the heartbeat is broken") and a
+  mention later in a sentence ("the build is fixed, tell Bolin") stay with the active session; typed words are never
+  commands. The app's Bolin tab has its own mic too (app 0.24.0).
 
 Restart needed: the hub (for the settings), and each session (for the tools).
 

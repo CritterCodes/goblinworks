@@ -92,7 +92,8 @@ import { parseCrash } from './crashes.mjs'
 // {type:"proposed", call, id | error}; nothing reaches the session until a phone answers "approve"; then it gets
 // {type:"deliver", id, text:"[The owner approved, via Bolin] …", kind:"approved", from:<chief>} (the owner's word: on the
 // channel source "phone"), and the chief a line {kind:"outcome", from:<session>}: "[approved] <session>: …"; on "deny"
-// "[declined] …"; unanswered after 24 h, "[expired] …". Kept on disk (proposals.json); at most 20 wait.
+// "[declined] …"; unanswered after 24 h, "[expired] …". Kept on disk (proposals.json); at most 20 wait; the message at
+// most 1200 characters, the why 300. Approved for a session that is away: kept 24 h, then "[undelivered] …".
 // nudge_session (the chief's bridge only; DECISIONS 66): {type:"nudge", call, session, request} → {type:"nudged", call,
 // queued | error}; it reaches the session as {type:"deliver", id, text:"[Bolin requests] …", kind:"nudge", from:<chief>}
 // (a session's line: its turn is never spoken), answered by tell_bolin; phones get {type:"nudge"} (above).

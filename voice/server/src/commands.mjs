@@ -27,17 +27,17 @@ export function matchSession(spoken, names) {
   return close.length && (close.length === 1 || close[0][1] < close[1][1]) ? close[0][0] : null
 }
 
-/** After his name, words that make a sentence about him, not to him ("Bolin is wrong", "Bolin said …"). */
-const ABOUT_HIM = new Set(['s', 'is', 'was', 'were', 'has', 'had', 'hasnt', 'isnt', 'wasnt', 'said', 'says', 'told', 'thinks',
-  'thought', 'seems', 'seemed', 'keeps', 'kept', 'wants', 'wanted', 'needs', 'needed', 'did', 'does', 'doesnt', 'didnt',
-  'and', 'or', 'flagged', 'found', 'got', 'reported', 'sent', 'asked', 'just', 'already', 'also'])
+/** Before his name: the words that address him ("hey Bolin", "tell Bolin", "ask Bolin"). */
+const TO_HIM = new Set(['hey', 'tell', 'ask'])
+/** After his bare name, the starts that ask him directly ("Bolin can you …", "Bolin please …"). */
+const ASKING = [['can', 'you'], ['could', 'you'], ['would', 'you'], ['please']]
 
 /**
- * Words for the chief (DECISIONS 66, "voice to Bolin"): "Bolin, …", "tell Bolin …" or "hey Bolin …" at the very start of
- * what he said, in any session. After "tell" or "hey" a near miss of the name counts (one letter off, same first letter:
- * "Bolan", "Bolen"); his name alone at the start counts unless it is plainly a sentence about him ("Bolin is …", "Bolin
- * said …"; with a comma after the name it always counts). A mention later in a sentence never does. The words go to
- * him as said.
+ * Words for the chief (DECISIONS 66, "voice to Bolin"), at the very start of what he said, in any session: "hey / tell /
+ * ask Bolin …" (a near miss of the name counts there: one letter off, same first letter, "Bolan"); "Bolin," with a comma
+ * or other pause mark after the name; or "Bolin can you / could you / would you / please …". His bare name followed by
+ * anything else is ordinary talk about him ("Bolin should …", "Bolin the heartbeat is broken"; review, 2026-12-12) and
+ * stays with the active session, as does a mention later in a sentence. The words go to him as said.
  */
 function forChief(text, chief) {
   if (!chief) return null
@@ -47,10 +47,11 @@ function forChief(text, chief) {
   const exact = ws => ws.length >= k && ws.slice(0, k).join(' ') === name.join(' ')
   const near = ws => exact(ws) || (k === 1 && name[0].length >= 4 && !!ws[0] && ws[0][0] === name[0][0] && distance(ws[0], name[0]) <= 1)
   const said = { cmd: 'chief', text: String(text).trim() }
-  if ((words[0] === 'hey' || words[0] === 'tell') && near(words.slice(1))) return said
+  if (TO_HIM.has(words[0]) && near(words.slice(1))) return said
   if (!exact(words)) return null
   const comma = new RegExp(`^\\W*${chief.replace(/-/g, '[\\s-]')}\\s*[,:;.!?]`, 'i').test(String(text))
-  return comma || !ABOUT_HIM.has(words[k]) ? said : null
+  const asking = ASKING.some(a => a.every((w, i) => words[k + i] === w))
+  return comma || asking ? said : null
 }
 
 /** `chief`: the chief's name, when the hub has one: "Bolin, …" goes to him ({cmd: 'chief', text}). */

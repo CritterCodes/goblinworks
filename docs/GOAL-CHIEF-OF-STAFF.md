@@ -74,7 +74,7 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
    a plan"*), built on `work/2026-12-12-bolin-upgrades`, awaiting review:
    - *The owner's OK on a plan:* `propose_to_session({session, message, why})`, his bridge only; waits on the phones with
      the prompts (Approve / Deny, a notification), 24 h; Approve sends it to the session as the owner's word
-     (`[The owner approved, via Bolin] …`, kind `approved`), and he hears `[approved]` / `[declined]` / `[expired]`
+     (`[The owner approved, via Bolin] …`, kind `approved`; at most 1200 characters), and he hears `[approved]` / `[declined]` / `[expired]`
      (`voice/server/src/hub.mjs` `propose`, tests `voice/server/test/chief-plans.test.mjs`).
    - *He sees what every session is doing:* `sessions_now()`, his bridge only: each session's running?, state, current
      step, last answer's first line, and what waits for the owner there, as the Projects tab shows it (`sessionsNow`).

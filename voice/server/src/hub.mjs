@@ -42,6 +42,9 @@ export const FOLLOW_MS = 400
 export const PROPOSAL_TTL_MS = 24 * 60 * 60_000
 /** At most this many wait at once: one more is refused (his phone's list stays readable). */
 export const MAX_PROPOSALS = 20
+/** A proposal's message and its why, at most (review, 2026-12-12: he must read all of it on his phone before Approve). */
+export const MAX_PROPOSAL = 1200
+export const MAX_WHY = 300
 
 /** What a session's hooks say it is doing (src/activity.mjs), in words: the app's core/ChatText.kt `doing`. */
 const DOING = { coding: 'Editing code', testing: 'Running tests', reading: 'Reading files', searching: 'Searching the code',
@@ -469,12 +472,18 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       // a session's line to the chief, too old: dropped quietly (the owner never sent it; review, 2026-12-12)
       const oldTells = outbox.removeWhere(name, d => fromSession(d.kind) && now() - d.at > KEEP_MS)
       if (oldTells) log(`${name}: dropped ${oldTells} old line(s) from sessions`)
-      const old = outbox.removeWhere(name, d => now() - d.at > KEEP_MS)
+      // the owner's approved message (DECISIONS 66): kept for the proposal's whole window, not the hour (review, 2026-12-12)
+      const lapsed = d => d.kind === 'approved' && now() > (d.keepUntil ?? d.at + PROPOSAL_TTL_MS)
+      for (const d of outbox.of(name).filter(lapsed)) undelivered(name, d, 'never delivered')
+      outbox.removeWhere(name, lapsed)
+      const old = outbox.removeWhere(name, d => d.kind !== 'approved' && now() - d.at > KEEP_MS)
       if (old) { announce(`Dropped ${old} old message${old > 1 ? 's' : ''} for ${name}.`, { kind: 'dropped', session: name }); log(`${name}: dropped ${old} old message(s)`) }
       const ws = bridges.get(name)
       // held behind a prompt: not sent, so not counted as failing to go in
       if (ws?.readyState !== 1 || !receipts.has(ws) || holding(name)) continue
-      const failed = outbox.removeWhere(name, d => d.tries >= MAX_TRIES && now() - d.sent >= RESEND_MS)
+      const failing = d => d.tries >= MAX_TRIES && now() - d.sent >= RESEND_MS
+      for (const d of outbox.of(name).filter(d => d.kind === 'approved' && failing(d))) undelivered(name, d, 'never confirmed')
+      const failed = outbox.removeWhere(name, failing)
       if (failed) {
         announce(`Couldn't deliver to ${name}.`, { kind: 'undelivered', session: name }); log(`${name}: ${failed} message(s) never confirmed`)
         // Its "thinking" was for words that never got in: with nothing else behind it (no words waiting, Claude Code
@@ -492,8 +501,24 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /** Claude Code says busy while the hub shows idle, and the hub did not just end a turn: show thinking (item 1). */
   const busyButIdle = name => stateOf(name) === 'idle' && statusOf(name) === 'busy' && now() - (idleAt.get(name) ?? -Infinity) >= IDLE_GRACE_MS
 
-  /** A session removed: nothing waits for it any more (review 1). */
+  /**
+   * The owner's approved message for `name` (DECISIONS 66) never got in: the chief hears "[undelivered] <session>: …"
+   * and the owner gets a quiet notice (shown, not spoken; review, 2026-12-12).
+   */
+  function undelivered(name, d, why) {
+    const text = String(d.text ?? '').replace(/^\[The owner approved, via [^\]]*\]\s*/, '')
+    toChiefLine(`[undelivered] ${name}: ${text}`, name)
+    try { notice({ text: `Your approved message for ${name} was ${why}: ${text}`, speak: `Your approved message for ${name} was not delivered.`, silent: true }) }
+    catch (e) { log(`undelivered notice: ${e.message}`) }
+    log(`${name}: an approved message was ${why}`)
+  }
+
+  /** A session removed: nothing waits for it any more (review 1); the chief's proposals for it go, and he is told. */
   function forgetSession(name) {
+    for (const p of [...proposals.values()].filter(p => p.session === name)) {
+      dropProposal(p.id)
+      toChiefLine(`[expired] ${name}: ${p.text} (the session was removed)`, name)
+    }
     stopFollow(name); spokenBy.delete(name); hushed.delete(name); sessionTurn.delete(name)
     outbox.clear(name); states.delete(name); activities.delete(name); idleSeen.delete(name)
     if (prompts.delete(name)) savePrompts()
@@ -710,6 +735,18 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   /**
+   * The chief's own words (ask, nudge, propose), on one line, with anything that looks like the owner's approval mark or a
+   * message's envelope defanged: only the hub writes "[The owner approved …" (review, 2026-12-12).
+   */
+  function chiefLine(text) {
+    return oneLine(text)
+      .replace(/\[(\s*the owner approved)/gi, '($1')
+      .replace(/kind\s*=\s*"?approved"?/gi, 'kind approved')
+      .replace(/<(\s*\/?\s*channel)/gi, '‹$1')
+      .replace(/\[(\s*goblin-voice)/gi, '($1')
+  }
+
+  /**
    * ask_session (the owner, 2026-12-12, option A: "i need him to get caught up"): the chief asks session `session` a
    * question, nothing more. It is put in as "[Bolin asks] …", marked a session's line (kind 'ask', from him): the session's
    * instructions say to answer with tell_bolin and change nothing for it, and its turn is never read to the owner
@@ -719,7 +756,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function ask(from, session, question) {
     if (!chief || from !== chief) throw new Error('Only the chief may ask sessions questions.')
     const name = chiefTarget(session)
-    const q = oneLine(question)
+    const q = chiefLine(question)
     const line = `[${chief[0].toUpperCase()}${chief.slice(1)} asks] ${q}`
     const id = `k-${randomUUID().slice(0, 8)}`
     const queued = bridges.get(name)?.readyState !== 1
@@ -740,7 +777,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function nudge(from, session, request) {
     if (!chief || from !== chief) throw new Error('Only the chief may send sessions requests.')
     const name = chiefTarget(session)
-    const r = oneLine(request)
+    const r = chiefLine(request)
     const line = `[${chiefTitle()} requests] ${r}`
     const id = `n-${randomUUID().slice(0, 8)}`
     const queued = bridges.get(name)?.readyState !== 1
@@ -772,11 +809,13 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function saveProposals() {
     try { savedProposals.save(Object.fromEntries(proposals)) } catch (e) { log(`proposals: ${e.message}`) }
   }
-  for (const p of Object.values(savedProposals.load())) {
+  // No chief on this hub (any more): none are loaded, and the file is emptied (review, 2026-12-12).
+  for (const p of chief ? Object.values(savedProposals.load()) : []) {
     if (p && typeof p.id === 'string' && /^p-[\w-]{1,36}$/.test(p.id) && typeof p.session === 'string' && typeof p.text === 'string' && Number.isFinite(p.at))
       proposals.set(p.id, { id: p.id, from: String(p.from || chief || ''), session: p.session, text: p.text, why: typeof p.why === 'string' ? p.why : null, at: p.at })
   }
   if (proposals.size) log(`proposals kept from before the restart: ${proposals.size}`)
+  if (!chief) saveProposals()
   const publishProposals = () => toPhones(proposalsFrame())
 
   /** A line from the hub to the chief about his proposal ("[approved] demo: …"): not the owner speaking (kind 'outcome'). */
@@ -795,9 +834,12 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function propose(from, session, message, why) {
     if (!chief || from !== chief) throw new Error('Only the chief may propose to sessions.')
     const name = chiefTarget(session)
-    const text = oneLine(message)
+    const text = chiefLine(message)
+    // he must be able to read all of it before he taps Approve (review, 2026-12-12)
+    if (text.length > MAX_PROPOSAL) throw new Error(`The message is ${text.length} characters; the owner reads it on his phone, at most ${MAX_PROPOSAL}. Shorten it.`)
     let w = null
-    try { w = oneLine(why) } catch (e) { if (!/empty/.test(e.message)) throw e }
+    try { w = chiefLine(why) } catch (e) { if (!/empty/.test(e.message)) throw e }
+    if (w && w.length > MAX_WHY) throw new Error(`The why is ${w.length} characters; at most ${MAX_WHY}. Shorten it.`)
     if (proposals.size >= MAX_PROPOSALS) throw new Error(`${MAX_PROPOSALS} proposals already wait for the owner; wait for his answers.`)
     const p = { id: `p-${randomUUID().slice(0, 8)}`, from: chief, session: name, text, why: w, at: now() }
     proposals.set(p.id, p)
@@ -821,7 +863,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    * owner's word and works on it as his turn (spoken as usual); the chief gets "[approved] …". Deny: "[declined] …".
    */
   function answerProposal(session, id, choice) {
-    const p = proposals.get(id)
+    const p = chief ? proposals.get(id) : null
     if (!p || p.session !== session) { publishProposals(); throw new Error('That proposal is no longer waiting.') }
     if (choice !== 'approve' && choice !== 'deny') throw new Error('A proposal is answered with Approve or Deny.')
     dropProposal(id)
@@ -831,7 +873,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       throw new Error(`There's no session called ${p.session} any more; nothing was sent.`)
     }
     const name = p.session
-    deliver(name, { id: p.id, text: `[The owner approved, via ${chiefTitle()}] ${p.text}`, kind: 'approved', from: p.from })
+    // kept for a session that is away for the proposal's 24 h, not the outbox's hour (review, 2026-12-12)
+    deliver(name, { id: p.id, text: `[The owner approved, via ${chiefTitle()}] ${p.text}`, kind: 'approved', from: p.from, keepUntil: now() + PROPOSAL_TTL_MS })
     // in its chat as his own message, marked "via Bolin"
     toChat(name, { id: p.id, role: 'you', text: p.text, via: 'bolin' })
     // his turn, as his words would start one (held behind a prompt, like them)

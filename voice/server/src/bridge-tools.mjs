@@ -83,8 +83,8 @@ export function toolsFor(settings) {
       type: 'object',
       properties: {
         session: { type: 'string', description: 'The session\'s name, as it shows in the owner\'s session list.' },
-        message: { type: 'string', description: 'What the session gets if he approves, written as the owner\'s instruction to it.' },
-        why: { type: 'string', description: 'One line for the owner: why you propose it now.' },
+        message: { type: 'string', description: 'What the session gets if he approves, written as the owner\'s instruction to it. At most 1200 characters: he reads all of it on his phone.' },
+        why: { type: 'string', description: 'One line for the owner: why you propose it now (at most 300 characters).' },
       },
       required: ['session', 'message', 'why'],
     },
