@@ -14,14 +14,14 @@ import { pause, until, sync, closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
 
-async function setup() {
+async function setup({ chief = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'call-'))
   const file = join(dir, 'demo.jsonl')
   writeFileSync(file, JSON.stringify({ type: 'assistant', uuid: 'before', message: { content: [{ type: 'text', text: 'An old answer.' }] } }) + '\n')
   const store = new MessageStore()
   const registry = new Registry(join(dir, 'sessions.json'))
   registry.add({ name: 'demo', dir })
-  const hub = createHub({ store, registry, transcriptOf: name => name === 'demo' ? file : null, followEveryMs: 20 })
+  const hub = createHub({ store, registry, transcriptOf: name => name === 'demo' ? file : null, followEveryMs: 20, chief })
   const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 }))
   return { store, hub, srv, base: `127.0.0.1:${srv.port}`, file }
 }
@@ -286,4 +286,44 @@ test('words the hub could not take are not acked: an error naming their id, so t
   await p.next(f => f.type === 'ack' && f.id === 'p-9')
   assert.equal(s.store.messages.filter(m => m.id === 'p-9').length, 1)
   await s.srv.close()
+})
+
+// ask_session in a call (review, 2026-12-12): the chief's question starts a turn the owner did not ask for; what the
+// session writes for it is never spoken to him. His own next words start a turn that is spoken again.
+test('in a call, a turn started by the chief\'s question is not spoken; the owner\'s next turn is', async () => {
+  const { srv, base, file, hub } = await setup({ chief: 'bolin' })
+  const b = await bridge(base)
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'call', on: true }))
+  await sync(p)
+  hub.ask('bolin', 'demo', 'why are the builders off?')
+  await b.next(f => f.type === 'deliver' && f.kind === 'ask')
+  await until(() => hub.stateOf('demo') === 'thinking', 'the ask turn on')
+  appendFileSync(file, row('k1', text('Engine work; telling Bolin.')))
+  await pause(120)
+  assert.deepEqual(claudeSaid(p), [], 'nothing of the ask turn spoken')
+  hub.setState('demo', 'idle')                       // the ask turn ends (the Stop hook)
+  p.send(JSON.stringify({ type: 'say', id: 'p-9', text: 'how is the build' }))
+  await b.next(f => f.type === 'deliver' && f.id === 'p-9')
+  await until(() => hub.stateOf('demo') === 'thinking', 'his turn on')
+  appendFileSync(file, row('o1', text('The build is green.')))
+  assert.equal((await p.next(f => f.type === 'message' && f.from === 'claude')).src, 'o1')
+  await srv.close()
+})
+
+test('in a call, the chief\'s question arriving mid-way through the owner\'s turn does not silence it', async () => {
+  const { srv, base, file, hub } = await setup({ chief: 'bolin' })
+  const b = await bridge(base)
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'call', on: true }))
+  await sync(p)
+  p.send(JSON.stringify({ type: 'say', id: 'p-1', text: 'check the build' }))
+  await b.next(f => f.type === 'deliver' && f.id === 'p-1')
+  await until(() => hub.stateOf('demo') === 'thinking', 'his turn on')
+  hub.ask('bolin', 'demo', 'status?')
+  await b.next(f => f.type === 'deliver' && f.kind === 'ask')
+  await pause(30)
+  appendFileSync(file, row('a1', text('The build passes.')))
+  assert.equal((await p.next(f => f.type === 'message' && f.from === 'claude')).src, 'a1')
+  await srv.close()
 })
