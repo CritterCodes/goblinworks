@@ -235,3 +235,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     served by the hub, taps on a building opening the matching card, today's world kept as the fallback; or first a
     private link to see it alone. The owner: *"I'm fine with just integrating it."* Coming into this repository, its
     names and fixtures are made general (no other project's names or data), under MIT.
+84. **Pictures for Bolin** (2026-12-13). The owner: *"I need … a way to send him pictures"*. Built (app 0.29.3): his
+    tab's composer gets the same + as Chat; the hub keeps them in his upload folder and his token may fetch those only
+    (`GET /upload/<his session>/<file>`); his bridge fetches them to his own machine and Claude gets those paths, a
+    failed one said in the words (voice/server/README.md, *Pictures for him*). Not built: pictures from a session or
+    Bolin back to the owner (no session's `reply` carries files today).

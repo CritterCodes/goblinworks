@@ -1383,7 +1383,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   return {
     attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
-    get active() { return registry.active }, notice,
+    get active() { return registry.active }, notice, known,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,
     get state() { return stateOf(registry.active) },

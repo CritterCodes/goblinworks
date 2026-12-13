@@ -363,9 +363,12 @@ class VoiceService : Service() {
         val sent = t.isNotEmpty() && send(Protocol.say(id, t, typed = true, session = session))
         if (sent) AppState.lastSendMs.longValue = System.currentTimeMillis()
         // Words to Bolin: his reply to them is the answer he waits for (onMessage).
-        if (sent && session != null && session == chiefName()) { chiefAsked.add(id); while (chiefAsked.size > 20) chiefAsked.remove(chiefAsked.first()) }
+        if (sent && session != null && session == chiefName()) askedChief(id)
         return sent
     }
+
+    /** Words to Bolin sent another way (with pictures, Pictures.send): his reply to them is awaited the same. */
+    fun askedChief(id: String) { chiefAsked.add(id); while (chiefAsked.size > 20) chiefAsked.remove(chiefAsked.first()) }
 
     /** The ids of his words to Bolin not answered yet (oldest first). */
     private val chiefAsked = LinkedHashSet<String>()

@@ -1670,7 +1670,8 @@ class MainActivity : ComponentActivity() {
     /**
      * The owner's mockup (DECISIONS 26): a round + (pictures) on the left, a one-line pill with the mic inside, a round
      * lime send on the right. What is happening (listening, sending, in a call, speaking) shows in a line above it.
-     * [to]: Bolin's tab (DECISIONS 64): words typed go to him; no pictures or mic there (both go to the active session).
+     * [to]: Bolin's tab (DECISIONS 64): words, the mic and pictures go to him (pictures: the owner, 2026-12-13), his own
+     * picked list so Chat's and his never mix.
      */
     @Composable
     private fun Composer(to: String? = null) {
@@ -1679,7 +1680,7 @@ class MainActivity : ComponentActivity() {
         // page, all keep each box its own; kept across restarts (Drafts; the owner, 2026-12-13)
         val draftKey = to ?: AppState.active.value.orEmpty()
         var text by Drafts.Field(AppState.drafts, draftKey)
-        val picked = AppState.picked
+        val picked = if (to != null) AppState.pickedChief else AppState.picked
         var sending by remember { mutableStateOf(false) }
         val pick = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
             picked.addAll(uris.filter { it !in picked }.take(6 - picked.size))
@@ -1688,7 +1689,7 @@ class MainActivity : ComponentActivity() {
         val listening = AppState.listening.value
         val calling = AppState.conversation.value
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth()) {
-            if (to == null && picked.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 4.dp, bottom = 8.dp),
+            if (picked.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 4.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (u in picked.toList()) Box {
                     var thumb by remember(u) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -1733,10 +1734,10 @@ class MainActivity : ComponentActivity() {
                     }
                 })
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (to == null) Box(Modifier.size(48.dp).clip(CircleShape).border(1.dp, p.border, CircleShape)
+                Box(Modifier.size(48.dp).clip(CircleShape).border(1.dp, p.border, CircleShape)
                     .clickable(enabled = picked.size < 6 && !sending) { pick.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Add, "Add pictures", Modifier.size(22.dp), tint = p.foreground) }
-                if (to == null) Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(8.dp))
                 Row(Modifier.weight(1f).heightIn(min = 52.dp).background(p.card, RoundedCornerShape(26.dp)).border(1.dp, p.border, RoundedCornerShape(26.dp))
                     .padding(start = 18.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).padding(vertical = 12.dp)) {
@@ -1754,20 +1755,20 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.width(8.dp))
                 // While Claude works and nothing is typed, the send button stops the turn (■).
                 val stop = session?.working == true && text.isBlank() && picked.isEmpty() && !sending
-                val can = stop || (text.isNotBlank() || (to == null && picked.isNotEmpty())) && !sending
+                val can = stop || (text.isNotBlank() || picked.isNotEmpty()) && !sending
                 Box(Modifier.size(52.dp).clip(CircleShape).background(p.accent)
                     .clickable(enabled = can) {
                         // A quick second tap after Send was meant for Send: it never stops the turn just started.
                         if (stop) { if (ChatText.canStop(System.currentTimeMillis(), AppState.lastSendMs.longValue)) session?.let { service?.interrupt(it.name) } }
                         // The words stay in the box unless they went (offline: the toast says so).
-                        else if (picked.isEmpty() || to != null) { if (service?.sendText(text, to) == true) text = "" else if (service == null) AppState.error.value = "Not connected to the server" }
+                        else if (picked.isEmpty()) { if (service?.sendText(text, to) == true) text = "" else if (service == null) AppState.error.value = "Not connected to the server" }
                         else {
                             val words = text; val uris = picked.toList()
                             sending = true
                             scope.launch {
-                                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pictures.send(this@MainActivity, words, uris) } }
+                                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pictures.send(this@MainActivity, words, uris, to) } }
                                 sending = false
-                                r.onSuccess { Drafts.sent(AppState.drafts, draftKey); picked.clear(); AppState.lastSendMs.longValue = System.currentTimeMillis() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
+                                r.onSuccess { id -> if (to != null) service?.askedChief(id); Drafts.sent(AppState.drafts, draftKey); picked.clear(); AppState.lastSendMs.longValue = System.currentTimeMillis() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
                             }
                         }
                     }, contentAlignment = Alignment.Center) {

@@ -55,13 +55,26 @@ export function bridgeAccess({ address, authorization, name }, { token, chief = 
 export const CHIEF_HTTP_ROUTES = ['POST /state']
 
 /**
+ * A picture's file name in a session's upload folder (src/uploads.mjs names them <stamp>-<n>.<ext>): letters, digits, -,
+ * _ and dots, never starting with a dot (so never "." or ".."), at most 80. Anything else is no picture of ours.
+ */
+export const UPLOAD_FILE = /^[\w-][\w.-]{0,79}$/
+
+/** The one other thing his token opens: GET /upload/<his session>/<file>, a picture delivered to him (2026-12-13). */
+export function chiefUploadPath(method, path, session) {
+  if (method !== 'GET' || !session || typeof path !== 'string') return false
+  const prefix = `/upload/${session}/`
+  return path.startsWith(prefix) && UPLOAD_FILE.test(path.slice(prefix.length))
+}
+
+/**
  * The chief's hooks run on his machine (DECISIONS 74: his live line): true when this HTTP request may go on as theirs —
- * a chief is set, it comes from one of his listed addresses (never this machine), on a route in CHIEF_HTTP_ROUTES, with
- * his own token. The body must then name his own session (src/http.mjs); anything else stays 401.
+ * a chief is set, it comes from one of his listed addresses (never this machine), on a route in CHIEF_HTTP_ROUTES or a
+ * picture of his own (chiefUploadPath), with his own token. The body must then name his own session (src/http.mjs); anything else stays 401.
  */
 export function chiefHttpAccess({ address, authorization, method, path }, chief) {
   if (!chief?.session || !chief.token || !chief.from?.length) return false
   if (LOOPBACK.includes(address) || !chief.from.includes(plainAddress(address))) return false
-  if (!CHIEF_HTTP_ROUTES.includes(`${method} ${path}`)) return false
+  if (!CHIEF_HTTP_ROUTES.includes(`${method} ${path}`) && !chiefUploadPath(method, path, chief.session)) return false
   return checkBearer(authorization, chief.token)
 }

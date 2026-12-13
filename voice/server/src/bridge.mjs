@@ -14,6 +14,7 @@ import { Backoff } from './backoff.mjs'
 import { tmuxDelivery, channelDelivery, DELIVERY_MODES } from './delivery.mjs'
 import { hubLink } from './link.mjs'
 import { toolsFor, extraInstructions } from './bridge-tools.mjs'
+import { fetchAttachments } from './chief-uploads.mjs'
 import { randomUUID } from 'node:crypto'
 
 loadEnvFile()
@@ -62,9 +63,14 @@ const mcp = new Server(
 
 const mode = process.env.GOBLIN_VOICE_DELIVERY || 'channel'
 if (!DELIVERY_MODES.includes(mode)) throw new Error(`GOBLIN_VOICE_DELIVERY must be one of ${DELIVERY_MODES.join(', ')}`)
-const deliver = mode === 'channel'
+const handOver = mode === 'channel'
   ? channelDelivery({ mcp, log })
   : tmuxDelivery({ tmuxBin: process.env.GOBLIN_VOICE_TMUX || 'tmux', target: process.env.GOBLIN_VOICE_TMUX_SESSION || `gv-${name}`, log })
+// On another machine than the hub (the chief's): pictures are fetched here first, and Claude gets the local copies'
+// paths (src/chief-uploads.mjs); one that failed is said in the words.
+const deliver = settings.uploadsDir
+  ? async msg => handOver(await fetchAttachments(msg, { base: settings.httpBase, token, session: name, dir: settings.uploadsDir, log }))
+  : handOver
 
 // ---- the link to the hub (src/link.mjs): receipts for the owner's words, replies kept while the hub is away ----
 const link = hubLink({

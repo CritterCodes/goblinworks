@@ -141,5 +141,9 @@ export function bridgeSettings(env = process.env) {
     tell: chief && chief !== name ? chief : null,
     // this bridge is the chief's own: his instructions say what the lines from sessions and his watcher are
     isChief: !!chief && chief === name,
+    // a hub on another machine: pictures delivered here are fetched from it (httpBase + /upload/…) into uploadsDir, a
+    // private folder on this machine (src/chief-uploads.mjs, 2026-12-13); on the hub's machine its paths are used as they are
+    httpBase: hubUrl ? hubUrl.replace(/^ws(s?):\/\/([^/]+)\/.*$/, 'http$1://$2') : null,
+    uploadsDir: hubUrl ? join(env.GOBLIN_VOICE_STATE_DIR || join(env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'goblinworks-voice'), 'uploads') : null,
   }
 }
