@@ -16,14 +16,70 @@ import java.util.Locale
 /**
  * Claude's voice: a short chime (the glasses' speakers take a moment to wake, and would clip the first word),
  * then Android's text-to-speech as media audio. Other audio ducks while it speaks. Nothing stays open after.
+ * In a call with the call link held (`overCall`), the chime and the words go over that link as call audio instead.
  */
-class Speaker(context: Context, private val onDone: () -> Unit, private val onSpokeMs: (Long) -> Unit) {
+class Speaker(
+    context: Context,
+    private val onDone: () -> Unit,
+    private val onSpokeMs: (Long) -> Unit,
+    /** The call link is held: speak over it (call audio), not as media. */
+    private val overCall: () -> Boolean = { false },
+    /** Another app took the audio for good (a call, a video): stop the voice. */
+    private val onFocusLost: () -> Unit = {},
+) {
+    companion object {
+        /** Paused by a short focus loss this long: treated as lost for good. */
+        private const val PAUSE_MAX_MS = 30_000L
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
     private val chime = ToneGenerator(AudioManager.STREAM_MUSIC, 60)
-    private val attrs = AudioAttributes.Builder()
+    private val callChime = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 60)
+    private val mediaAttrs = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).build()
+    private val callAttrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    // A lasting loss stops the voice (as a tap does). A short one (a navigation prompt, a notification sound that
+    // doesn't duck) pauses it at its sentence, and it goes on from there when the focus comes back (round 2,
+    // 2026-12-11); a pause that lasts PAUSE_MAX_MS is treated as lasting.
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> if (current != null) main.post { pausedAt = -1; main.removeCallbacks(pauseTooLong); onFocusLost() }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> main.post { pause() }
+            AudioManager.AUDIOFOCUS_GAIN -> main.post { resume() }
+        }
+    }
+    /** Paused by a short focus loss: the sentence to go on from (-1: not paused). */
+    private var pausedAt = -1
+    /** The sentences of what is being read, and the one being read now. */
+    private var parts: List<String> = emptyList()
+    private var partNow = 0
+    private val pauseTooLong = Runnable { if (pausedAt >= 0 && current != null) { pausedAt = -1; onFocusLost() } }
+
+    private fun pause() {
+        if (current == null || pausedAt >= 0 || parts.isEmpty()) return
+        pausedAt = partNow
+        tts.stop()                       // `current` stays: the machine is still "speaking"; done() ignores the stop
+        main.postDelayed(pauseTooLong, PAUSE_MAX_MS)
+    }
+
+    private fun resume() {
+        if (current == null) { pausedAt = -1; return }
+        if (pausedAt < 0) return
+        val from = pausedAt
+        pausedAt = -1
+        main.removeCallbacks(pauseTooLong)
+        // A new id for the rest: a late callback from the stopped run can't end it.
+        val id = "u${++n}"
+        current = id
+        for (i in from..parts.lastIndex) tts.speak(parts[i], if (i == from) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "$id-$i")
+    }
+    private fun focusFor(attrs: AudioAttributes) = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        .setAudioAttributes(attrs).setOnAudioFocusChangeListener(focusListener, main).build()
+    private val mediaFocus = focusFor(mediaAttrs)
+    private val callFocus = focusFor(callAttrs)
+    private var focus = mediaFocus
     private var ready = false
     /** The utterance being read: "u<n>", its sentences queued as "u<n>-<i>". */
     private var current: String? = null
@@ -39,7 +95,7 @@ class Speaker(context: Context, private val onDone: () -> Unit, private val onSp
 
     private fun setup() {
         tts.language = Locale.getDefault()
-        tts.setAudioAttributes(attrs)
+        tts.setAudioAttributes(mediaAttrs)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String) = main.post { started(id) }.let {}
             override fun onDone(id: String) = main.post { done(id, last = false) }.let {}
@@ -49,26 +105,56 @@ class Speaker(context: Context, private val onDone: () -> Unit, private val onSp
         })
     }
 
-    /** The chime says whose words follow: the active session (one tone), another session (two short), the hub (a click). */
-    fun speak(text: String, cue: Cue = Cue.ANSWER, sentence: ((Int) -> Unit)? = null) {
+    /** Settings → Voice (2026-12-11): his chosen voice and speed, read at each answer so a change applies at the next. */
+    private val prefs = Settings(context)
+    private var voiceSet: String? = null
+
+    private fun applyVoice() {
+        tts.setSpeechRate(prefs.speechRate)
+        val want = prefs.ttsVoice
+        if (want == voiceSet) return
+        val v = if (want.isEmpty()) null else runCatching { tts.voices?.firstOrNull { it.name == want } }.getOrNull()
+        if (v != null && tts.setVoice(v) == TextToSpeech.SUCCESS) { voiceSet = want; return }
+        // the default, or not there now (uninstalled, not listed yet): the phone's own voice; tried again next answer
+        tts.language = Locale.getDefault()
+        if (want.isEmpty()) voiceSet = want
+    }
+
+    /**
+     * The chime says whose words follow: the active session (one tone), another session (two short), the hub (a click).
+     * `plain` (round 2, core/Liveness.kt ChimeRule): no chime and no wait — a block continuing the same turn, or
+     * anything over the held call link, which is awake already.
+     */
+    fun speak(text: String, cue: Cue = Cue.ANSWER, sentence: ((Int) -> Unit)? = null, plain: Boolean = false) {
         val id = "u${++n}"
         current = id
+        pausedAt = -1; main.removeCallbacks(pauseTooLong)
+        parts = emptyList(); partNow = 0   // a focus loss in the chime's wait has nothing to pause yet
         onSentence = sentence
         startedAt = SystemClock.elapsedRealtime()
+        val call = overCall()
+        focus = if (call) callFocus else mediaFocus
+        if (ready) tts.setAudioAttributes(if (call) callAttrs else mediaAttrs)
         audio.requestAudioFocus(focus)
-        when (cue) {
-            Cue.ANSWER -> chime.startTone(ToneGenerator.TONE_PROP_ACK, 150)
-            Cue.OTHER_SESSION -> chime.startTone(ToneGenerator.TONE_PROP_BEEP2, 200)
-            Cue.HUB -> chime.startTone(ToneGenerator.TONE_PROP_PROMPT, 100)
+        if (!plain) {
+            val tone = if (call) callChime else chime
+            when (cue) {
+                Cue.ANSWER -> tone.startTone(ToneGenerator.TONE_PROP_ACK, 150)
+                Cue.OTHER_SESSION -> tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 200)
+                Cue.HUB -> tone.startTone(ToneGenerator.TONE_PROP_PROMPT, 100)
+            }
         }
-        main.postDelayed({
-            if (current != id) return@postDelayed
-            if (!ready) { finished(id); return@postDelayed }
+        val go = Runnable {
+            if (current != id) return@Runnable
+            if (!ready) { finished(id); return@Runnable }
+            applyVoice()
             // Sentence by sentence, so a pause knows where it stopped (core/Playback.kt splits the same way).
-            val parts = dev.crittercodes.goblinworks.voice.core.Playback.split(text)
+            parts = dev.crittercodes.goblinworks.voice.core.Playback.split(text)
+            partNow = 0
             lastPart = parts.lastIndex
             parts.forEachIndexed { i, part -> tts.speak(part, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "$id-$i") }
-        }, 350)
+        }
+        if (plain) go.run() else main.postDelayed(go, 350)
     }
 
     /** A low two-tone "that didn't work", for when he can't see the screen. */
@@ -78,17 +164,19 @@ class Speaker(context: Context, private val onDone: () -> Unit, private val onSp
     fun stop() {
         if (current == null) return
         current = null
+        pausedAt = -1; main.removeCallbacks(pauseTooLong)
         tts.stop()
         release(true)
     }
 
     private fun started(part: String) {
         val (id, i) = part.substringBeforeLast('-') to (part.substringAfterLast('-').toIntOrNull() ?: return)
-        if (id == current) onSentence?.invoke(i)
+        if (id == current) { partNow = i; onSentence?.invoke(i) }
     }
 
     private fun done(part: String, last: Boolean) {
         val id = part.substringBeforeLast('-')
+        if (pausedAt >= 0 && id == current) return   // the pause's own stop, on an engine that reports it as done
         if (last || part.substringAfterLast('-').toIntOrNull() == lastPart) finished(id)
     }
 
@@ -106,5 +194,5 @@ class Speaker(context: Context, private val onDone: () -> Unit, private val onSp
 
     val isSpeaking: Boolean get() = current != null
 
-    fun shutdown() { stop(); tts.shutdown(); chime.release() }
+    fun shutdown() { stop(); tts.shutdown(); chime.release(); callChime.release() }
 }

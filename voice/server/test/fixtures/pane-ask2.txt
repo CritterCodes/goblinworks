@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.337
+▝▜██████▀  Haiku 5.5
+ ▝▝   ▝▝   /home/user/demo
+
+
+❯ Run this exact shell command with the Bash tool: date +%s
+
+  Ran 1 shell command
+
+● The current Unix timestamp is 1797014626.
+
+✻ Cogitated for 2s · done 12:43 PM
+
+❯ Use the AskUserQuestion tool to ask me which colour I like, with the options red, green and blue. Then tell me my answer.
+
+● Answered Claude's questions:
+  ⎿  · Which colour do you like? → Blue
+
+● You picked blue.
+
+✻ Cooked for 3s · done 12:44 PM
+
+❯ Use the AskUserQuestion tool once with two questions: which colour I like (red, green, blue) and which fruits I like (apple, pear; multiSelect true).
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Colour  ☐ Fruits  ✔ Submit  →
+
+Which colour do you like?
+
+❯ 1. Red
+     Choose red.
+  2. Green
+     Choose green.
+  3. Blue
+     Choose blue.
+  4. Type something.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel

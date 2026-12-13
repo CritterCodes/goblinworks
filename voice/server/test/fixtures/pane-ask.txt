@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.337
+▝▜██████▀  Haiku 5.5
+ ▝▝   ▝▝   /home/user/demo
+
+
+❯ Run this exact shell command with the Bash tool: ls -la /home/user/demo | head -3
+
+  Listed 1 directory
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ Use the Write tool to create notes.txt in this folder containing the word hello.
+
+● Write(notes.txt)
+  ⎿  Wrote 1 line to notes.txt
+      1 hello
+
+● I created /home/user/demo/notes.txt with the word "hello" in it. I took "this folder" to mean the primary working directory.
+
+  I didn't run the ls command you asked for earlier, since that call was interrupted.
+
+✻ Cogitated for 2s · done 12:42 PM
+
+❯ Use the AskUserQuestion tool to ask me which colour I like, with the options red, green and blue. Then tell me my answer.
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Colour
+
+Which colour do you like?
+
+❯ 1. Red
+     Red
+  2. Green
+     Green
+  3. Blue
+     Blue
+  4. Type something.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

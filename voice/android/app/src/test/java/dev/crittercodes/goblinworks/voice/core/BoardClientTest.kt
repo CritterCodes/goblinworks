@@ -67,6 +67,12 @@ class BoardClientTest {
         assertEquals(BoardClient.Kind.REFUSED, p.kind); assertTrue(p.message.startsWith("It is already written"))
     }
 
+    @Test fun `404 on a board - the project keeps no register, a calm state, not a failure`() {
+        hub.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"The project keeps no questions register on main: docs/OPEN-QUESTIONS.md is not there (the docs kit's `docs init` makes one)."}"""))
+        val p = failed(client().board("demo"))
+        assertEquals(BoardClient.Kind.NO_REGISTER, p.kind); assertTrue(p.message, p.message.contains("docs init"))
+    }
+
     @Test fun `the hub down - unreachable, never thrown`() {
         val port = hub.port; hub.shutdown()
         val p = failed(BoardClient(ServerSettings("ws://127.0.0.1:$port/ws", key)).board("demo"))

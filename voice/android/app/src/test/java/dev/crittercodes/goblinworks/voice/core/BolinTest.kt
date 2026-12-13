@@ -45,7 +45,13 @@ class BolinTest {
     @Test fun `moves the model doesn't have yet fall back to ones it does`() {
         val have = setOf("idle", "thinking", "talking", "happy", "asleep", "wink", "wave")
         assertEquals("idle", Bolin.playable("listening", have))
-        assertEquals("thinking", Bolin.playable("disconnected", have))
         assertEquals("wave", Bolin.playable("wave", have))
+    }
+
+    @Test fun `offline he dozes, never looks busy`() {
+        val have = setOf("idle", "thinking", "talking", "happy", "asleep", "wink", "wave")
+        val off = pose(calm.copy(hubConnected = false, working = true))
+        assertEquals("face_asleep", off.face)
+        assertEquals("asleep", Bolin.playable(off.body, have))
     }
 }

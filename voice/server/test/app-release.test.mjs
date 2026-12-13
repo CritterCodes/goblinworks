@@ -8,6 +8,7 @@ import { MessageStore } from '../src/store.mjs'
 import { createHub } from '../src/hub.mjs'
 import { Registry } from '../src/sessions.mjs'
 import { startHttp } from '../src/http.mjs'
+import { closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
 
@@ -18,7 +19,7 @@ test('the app update: latest needs the token, the APK downloads and matches its 
   writeFileSync(join(dir, 'goblinworks-voice-0.3.0-debug.apk'), apk)
   writeFileSync(join(dir, 'app.json'), JSON.stringify({ versionCode: 42, versionName: '0.3.0', sha256, file: 'goblinworks-voice-0.3.0-debug.apk' }))
   const store = new MessageStore()
-  const srv = await startHttp({ hub: createHub({ store, registry: new Registry(join(dir, 's.json')) }), store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, appDir: dir })
+  const srv = closeAfter(await startHttp({ hub: createHub({ store, registry: new Registry(join(dir, 's.json')) }), store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, appDir: dir }))
   const base = `http://127.0.0.1:${srv.port}`
   const auth = { authorization: `Bearer ${TOKEN}` }
   assert.equal((await fetch(`${base}/app/latest`)).status, 401)
@@ -34,7 +35,7 @@ test('no release, or a broken app.json: 404, never a crash', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'app-'))
   writeFileSync(join(dir, 'app.json'), '{"versionCode":"x"}')
   const store = new MessageStore()
-  const srv = await startHttp({ hub: createHub({ store, registry: new Registry(join(dir, 's.json')) }), store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, appDir: dir })
+  const srv = closeAfter(await startHttp({ hub: createHub({ store, registry: new Registry(join(dir, 's.json')) }), store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, appDir: dir }))
   assert.equal((await fetch(`http://127.0.0.1:${srv.port}/app/latest`, { headers: { authorization: `Bearer ${TOKEN}` } })).status, 404)
   await srv.close()
 })

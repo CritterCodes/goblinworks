@@ -7,8 +7,53 @@ const blocks = row => {
   return typeof c === 'string' ? [{ type: 'text', text: c }] : Array.isArray(c) ? c : []
 }
 
+/** A message the owner sent while a turn was running: Claude Code writes it as a queued_command attachment. */
+export function queuedPrompt(r) {
+  const a = r?.type === 'attachment' ? r.attachment : null
+  if (a?.type !== 'queued_command' || (a.commandMode ?? 'prompt') !== 'prompt') return null
+  if (!['channel', 'human', undefined].includes(a.origin?.kind)) return null
+  return a.prompt ?? null
+}
+
+/**
+ * A session's line, not the owner's (2026-12-12): the chief's question (ask_session) or request (nudge_session), a
+ * session's line to the chief (tell_bolin), or the hub's word to him on a proposal (outcome); not an approved proposal,
+ * which is the owner's (DECISIONS 66), as the channel tag (kind="ask" from="bolin") or the typed line (kind=ask from=bolin) marks it.
+ * {kind, from} or null.
+ */
+export function sessionLineOf(text) {
+  const t = String(text ?? '').trim()
+  const m = t.match(/^<channel ([^>]*)>/)?.[1]
+  if (m) { const kind = m.match(/\bkind="(tell|ask|nudge|outcome)"/)?.[1]; return kind ? { kind, from: m.match(/\bfrom="([a-z0-9-]*)"/)?.[1] ?? null } : null }
+  const typed = t.match(/^\[goblin-voice message_id=[^\]\s]*(?: call=1)? kind=(tell|ask|nudge|outcome) from=([a-z0-9-]*)\]/)
+  return typed ? { kind: typed[1], from: typed[2] } : null
+}
+
+const rowText = r => {
+  const c = queuedPrompt(r) ?? r?.message?.content
+  return typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b.type === 'text').map(b => b.text).join('\n\n') : ''
+}
+
+/**
+ * Where the turn that just ended began (-1: none, or not the owner's). A session's line (the chief's question, a tell)
+ * that came while a turn ran (a queued row) joins that turn, so the row before it decides (review, 2026-12-12: an ask
+ * mid-way through his turn took his answer away); one that started a turn of its own makes it not the owner's: nothing
+ * is read in his glasses.
+ */
+export function turnStart(rows) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (!decidesTurn(rows[i])) continue
+    return sessionLineOf(rowText(rows[i])) ? -1 : i
+  }
+  return -1
+}
+
+/** A row that says whose the turn is: one that starts a turn, unless it is a session's line queued mid-turn. */
+export const decidesTurn = r => startsTurn(r) && !(sessionLineOf(rowText(r)) && queuedPrompt(r) != null)
+
 export function startsTurn(row) {
-  if (queuedVoice(row) || queuedTyped(row)) return true   // a message that came while Claude worked: answered from here on
+  // A message he sent while the turn was running (queued) starts the next turn, as the transcript shows it.
+  if (queuedPrompt(row) != null) return true
   if (row?.type !== 'user') return false
   if (row.isMeta && row.origin?.kind !== 'channel') return false
   const b = blocks(row)
@@ -20,36 +65,24 @@ export function startsTurn(row) {
  * hook can run before the transcript file shows the final message, so prefer it for the text.
  */
 export function turnToSpeak(rows, lastText = '') {
-  let start = -1
-  for (let i = rows.length - 1; i >= 0; i--) if (startsTurn(rows[i])) { start = i; break }
+  const start = turnStart(rows)
   if (start < 0) return null
   const turn = rows.slice(start + 1)
   if (repliedLast(turn)) return null
-  if (lastText && lastText.trim()) return { text: lastText.trim() }
+  // The id of the turn's last Claude row: the phone finds the same id in the history item this answer is part of.
+  const id = turn.findLast(r => r.type === 'assistant' && r.uuid)?.uuid
+  const withId = text => ({ text, ...(id ? { id } : {}) })
+  if (lastText && lastText.trim()) return withId(lastText.trim())
   for (let i = turn.length - 1; i >= 0; i--) {
     if (turn[i].type !== 'assistant') continue
     const text = blocks(turn[i]).filter(b => b.type === 'text').map(b => b.text.trim()).filter(Boolean).join('\n\n')
-    if (text) return { text }
+    if (text) return withId(text)
     if (blocks(turn[i]).some(b => b.type === 'tool_use')) return null
   }
   return null
 }
 
-const isReply = b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
-/** The words of a voice message queued while Claude was working (an attachment row, not a user row), or null. */
-export function queuedVoice(row) {
-  const a = row?.type === 'attachment' ? row.attachment : null
-  return a?.type === 'queued_command' && typeof a.prompt === 'string' && a.prompt.startsWith('<channel ') ? a.prompt : null
-}
-
-/** A message typed while Claude was working (a queued command from a person): its blocks, or null. */
-export function queuedTyped(row) {
-  const a = row?.type === 'attachment' ? row.attachment : null
-  if (a?.type !== 'queued_command' || queuedVoice(row)) return null
-  const kind = typeof a.origin === 'object' ? a.origin?.kind : null
-  if (kind && kind !== 'human') return null
-  return typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : Array.isArray(a.prompt) ? a.prompt : null
-}
+const isReply = b => b.type === 'tool_use' && /goblin-voice__(reply|brief)$/.test(b.name || '')
 
 /**
  * Whether a turn was answered with the voice reply. Then the final text is the same answer written for the terminal:

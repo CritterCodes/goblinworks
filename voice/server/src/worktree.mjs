@@ -1,11 +1,16 @@
 // One git worktree per voice session (owner 2026-12-09, DECISIONS 25): sessions in the same project never edit the
 // same files. Each gets <root>/<name> on branch voice/<name>, started from what the project has checked out; the
 // session brings its work back itself (rebase, then a fast-forward of the project's branch).
-import { execFileSync } from 'node:child_process'
+import { execFileSync, execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync } from 'node:fs'
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+/** execFile as a promise; a failure carries the command's stderr, as execFileSync's does. */
+const run = (bin, args, opts = {}) => new Promise((resolve, reject) => execFile(bin, args, { encoding: 'utf8', ...opts }, (err, out, stderr) => {
+  if (err) { err.stderr = stderr; reject(err) } else resolve(out)
+}))
+const gitAsync = async (cwd, ...args) => (await run('git', args, { cwd })).trim()
 
 /** The top of the git repository `dir` is in, or null when it is not in one. */
 export function gitRoot(dir) {
@@ -20,17 +25,19 @@ import { harnessOf } from '../../../harness/src/installed.mjs'
  * (job 1f): the same harness is installed into the worktree, or — when that fails — the worktree is taken away again
  * and this throws, so no session starts there unguarded.
  */
-export function addWorktree(repo, name, root) {
-  const base = git(repo, 'branch', '--show-current') || 'HEAD'
+export async function addWorktree(repo, name, root) {
+  // async (item 4, 2026-12-11): git and the harness installer (up to 30 s) ran on the hub's event loop, so phones and
+  // bridges stalled while a session was made.
+  const base = await gitAsync(repo, 'branch', '--show-current') || 'HEAD'
   const branch = `voice/${name}`
   const dir = join(root, name)
   const harness = harnessOf(repo)
   mkdirSync(root, { recursive: true })
-  git(repo, 'worktree', 'add', '-q', '-b', branch, dir, base)
+  await gitAsync(repo, 'worktree', 'add', '-q', '-b', branch, dir, base)
   if (harness) {
-    try { execFileSync(harness.node, [harness.installer, dir], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }) } catch (e) {
-      try { git(repo, 'worktree', 'remove', '--force', dir) } catch { /* left for a person */ }
-      try { git(repo, 'branch', '-D', branch) } catch { /* left for a person */ }
+    try { await run(harness.node, [harness.installer, dir], { timeout: 30_000 }) } catch (e) {
+      try { await gitAsync(repo, 'worktree', 'remove', '--force', dir) } catch { /* left for a person */ }
+      try { await gitAsync(repo, 'branch', '-D', branch) } catch { /* left for a person */ }
       throw new Error(`The project is under the Goblinworks harness, but it could not be installed in the session's worktree (${String(e.stderr || e.message).trim().split('\n')[0]}); no session starts there unguarded.`)
     }
   }
