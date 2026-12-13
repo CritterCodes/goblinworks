@@ -571,3 +571,12 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     trust the other project's builders already run with, since the runner only opens pull requests the owner merges.
     The owner: *"start now"*. It builds from a clone of its own, not the checkout the voice hub runs from (Claude's
     choice, said to the owner). Sealing stays a later job.
+80. **The phone gets its own key; then Ship: merge from the app, with a clear "safe to merge"** (2026-12-13, by voice).
+    The owner: *"I need a way to be able to merge these from the app instead of opening GitHub. That's where our
+    releases thing went in from Kuzu"*. Claude proposed a Ship section in Ops (each project's open pull requests, their
+    checks and review state, Merge / Not yet / Close), merging being the release for a project without a deploy step
+    (the merge queue into staging and a release train come later, with the runner's later stages), and, first, a key of
+    the phone's own: today every local session holds the key the phone uses, so a session could press Merge or Approve;
+    Merge, Approve and Ship work only with the phone's key. The owner: *"yes you can build it, it should also say when
+    its safe to merge because you seem to be having me wait occasionally"*: each pull request shows plainly whether it
+    is safe to merge now, and if not, what it is waiting on (checks, a review, a hold Claude or a reviewer put on it).
