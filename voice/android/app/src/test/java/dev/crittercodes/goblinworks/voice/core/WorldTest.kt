@@ -134,11 +134,7 @@ class WorldTest {
 
     // ---------------------------------------------------------------- the Desk
 
-    @Test fun `the Desk opens on Needs you when something needs him, else where he left it`() {
-        assertEquals(Desk.NEEDS, Desk.sectionOnOpen("requests", 2))
-        assertEquals("requests", Desk.sectionOnOpen("requests", 0))
-        assertEquals(Desk.NEEDS, Desk.sectionOnOpen(Desk.NEEDS, 0))
-    }
+    // 0.28.2 (the owner, 2026-12-13): it opens on Dashboard, whatever needs him (OpsFeedbackTest)
 
     // ---------------------------------------------------------------- 0.28.1 review fixes
 
