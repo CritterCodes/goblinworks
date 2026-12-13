@@ -95,6 +95,11 @@ test('A2: a folder du cannot measure has no size (null), never 0', () => {
   assert.equal(bytesOf(TOP, runOf({ du: { code: 0, out: '4096\t.', err: '' } })), 4096)
 })
 
+test('A7 review: a pull request gh opened without saying its number throws, never "#NaN"', async () => {
+  const d = sessionDeps({ repo: TOP, project: 'demo', job: { n: 1, branch: 'b' }, log: null, stateDir: TOP, run: () => ({ code: 0, out: 'created', err: '' }) })
+  await assert.rejects(d.openPull({ branch: 'b', base: 'main', title: 't', body: 'x' }), /did not say which pull request/)
+})
+
 test('A7: the pull requests that name requests, read from GitHub — every one for the sweep, the request\'s own at its end; never a guess', async () => {
   const asked = []
   const answer = (list) => async (cwd, cmd, args) => { asked.push(args); return { code: 0, out: JSON.stringify(list), err: '' } }

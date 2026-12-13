@@ -110,3 +110,18 @@ for (const [kind, openKind] of storageKinds(mkdtempSync(join(tmpdir(), 'as7-')))
     }
   })
 }
+
+test('A7 review: usage ran out after the session opened its pull request — ready on it (the pause kept), never rebuilt into a second one', async () => {
+  const usage = "work\nYou've hit your 5-hour limit · resets 3pm (America/Chicago)"
+  const d = deps({ tail: usage, sha: 'abc1234', pulls: 1, newest: { number: 12, state: 'OPEN' } })
+  const r = await afterSession(JOB, 1, d)
+  assert.equal(r.did, 'ready'); assert.equal(r.pull, 12)
+  assert.equal(d.paused.length, 1) // every session still waits for usage
+  assert.equal(d.sent.length, 1); assert.equal(d.sent[0].body.state, 'ready')
+  // pushed with a saved body naming it: opened, as any other end
+  const o = deps({ tail: usage, sha: 'abc1234', pulls: 0, body: `Builds it.\n\nRequest: ${JOB.id}\n` })
+  assert.equal((await afterSession(JOB, 1, o)).did, 'opened'); assert.equal(o.paused.length, 1)
+  // pushed, no pull request and no body: the usage stop as before (tried again when usage is back)
+  const u = deps({ tail: usage, sha: 'abc1234', pulls: 0 })
+  assert.equal((await afterSession(JOB, 1, u)).did, 'usage'); assert.deepEqual(u.sent[0].body.stop, { for: 'runner', why: 'usage' })
+})

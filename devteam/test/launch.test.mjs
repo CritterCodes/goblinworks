@@ -1,7 +1,7 @@
 // Job 2f: starting a build session — the project's settings (DECISIONS 41), its worktree, the session.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -230,6 +230,28 @@ test('A6: the setup command runs in the worktree with its time limit; a failure 
   assert.equal(bad.ok, false); assert.equal(bad.code, 4); assert.equal(bad.words, 'exit 4') // its lines stay in its log, never in the hub's text
   const slow = await runSetup({ cwd, command: 'sleep 30 & sleep 30; wait', minutes: 1, env: { PATH: process.env.PATH }, log, limitMs: 300 })
   assert.equal(slow.ok, false); assert.equal(slow.timedOut, true); assert.match(slow.words, /did not finish in/)
+})
+
+test('A7 review: a leftover worktree some process still works in is never cleared under it', async () => {
+  const d = repo(), root = join(TOP, 'wt-busy')
+  const w = worktreeFor({ repo: d, n: 1, branch: 'work/b1', base: 'main', root })
+  const p = spawn('sleep', ['30'], { cwd: w.dir, stdio: 'ignore' })
+  try {
+    await new Promise((r) => setTimeout(r, 100))
+    assert.throws(() => worktreeFor({ repo: d, n: 1, branch: 'work/b2', base: 'main', root }), /a process still works in it \(pid \d+\)/)
+    assert.equal(existsSync(w.dir), true)
+  } finally { p.kill('SIGKILL') }
+  await new Promise((r) => setTimeout(r, 100))
+  assert.equal(worktreeFor({ repo: d, n: 1, branch: 'work/b2', base: 'main', root }).dir, w.dir) // none now: cleared and made again
+})
+
+test('A7 review: settings that could not be read are a failed read (tried later), never the user\'s to fix', () => {
+  const d = repo()
+  git(d, 'remote', 'add', 'origin', join(TOP, 'nowhere.git')) // a remote whose main is not fetched yet
+  const got = runnerSettings(d)
+  assert.match(got.problem, /not fetched/); assert.equal(got.unread, true)
+  const plain = repo()
+  assert.equal(runnerSettings(plain).unread, undefined) // no runner.json on main: the user's
 })
 
 test('review: a listed env file git does not ignore stops the job — it could be committed and pushed', () => {

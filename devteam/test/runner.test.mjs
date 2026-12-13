@@ -24,7 +24,7 @@ function world(o = {}) {
     tidy: async (p, x) => { calls.push(['tidy', p, x.usagePaused]) },
     queue: async (p) => queues[p] ?? [],
     list: async (p) => { if (o.listFails?.()) throw new Error('the hub did not answer'); return o.list ?? [] },
-    claim: async (p, n) => { calls.push(['claim', p, n]); if (o.claimGate) await o.claimGate; const s = (o.claims ?? {})[n] ?? 200; return s === 200 ? { status: 200, request: { ...(o.filedReq?.[n] ?? req(n)), state: 'working' }, sessionToken: `gws_tok_${n}` } : { status: s } },
+    claim: async (p, n) => { calls.push(['claim', p, n]); if (o.claimGate) await o.claimGate; const s = (o.claims ?? {})[n] ?? 200; return s === 200 ? { status: 200, request: { ...(o.filedReq?.[n] ?? req(n)), state: 'working', ...(o.claimAt ? { claim: { machine: 'bench', k: 1, at: o.claimAt } } : {}) }, sessionToken: `gws_tok_${n}` } : { status: s } },
     report: async (p, id, body) => { calls.push(['report', p, id, body]); if (o.reportFails?.()) throw new Error('hub down'); return { status: o.reportStatus?.() ?? 200 } },
     // the hub reads the row from main itself (api.mjs fileRow): the stand-in answers per row id
     fileRow: async (p, id) => {
@@ -57,6 +57,8 @@ function world(o = {}) {
     folders: () => { calls.push(['folders']); return o.folders ?? [] },
     removeFolder: (p, f) => calls.push(['remove', f.name]),
     trees: () => o.trees ?? [],
+    // A7 review: the processes working in each worktree, read from /proc (machine.mjs liveSessions) — records aside
+    busy: () => { if (o.busyFails) throw new Error('/proc cannot be listed'); return o.busy ?? [] },
     runnerSettings: () => o.settings ?? SETTINGS,
     identity: () => o.identity ?? { name: 'Pat Example', email: 'pat@example.com' },
     worktreeFor: (x) => { if (o.wtFails) throw new Error('git said no'); calls.push(['worktree', x.n, x.branch]); return { dir: join(TOP, `wt${x.n}`) } },
@@ -854,4 +856,75 @@ test('A7: a session that said it was done with no pull request is closed at its 
   await h.runner.pass()
   h.children[0].emit('close', 0); await tick()
   assert.equal(h.calls.filter((x) => x[0] === 'closeFinished' && x[2].only).length, 0)
+})
+
+// ── A7: review of 2f–2i as combined (2026-12-12) ──
+
+test('A7 review: with no record of it (state file removed), a request whose worktree a process still works in is neither handed back nor taken up', { timeout: 5000 }, async () => {
+  const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' }, updatedAt: '2026-12-10T17:00:00Z' })]
+  const w = world({ list, queue: [], busy: [{ project: 'demo', n: 1, pid: 1050, ageMin: 60 }], trees: [{ project: 'demo', n: 1 }] })
+  assert.deepEqual(await w.runner.adopt(), { adopted: [], stopped: [], ended: [] })
+  assert.equal(w.reports().length, 0)
+  assert.match(w.logs.join('\n'), /request 1 in demo: no session of it is recorded, but a process works in its worktree \(pid 1050\)/)
+  w.clock.t += 3 * 3_600_000 // silent past the orphan limit, the process still there
+  w.o.busy = [{ project: 'demo', n: 1, pid: 1050, ageMin: 240 }]
+  await w.runner.pass()
+  assert.equal(w.reports().length, 0)
+  w.o.busy = [{ project: 'demo', n: 1, pid: 1050, ageMin: 9 * 60 }] // past eight hours: no session is that long; taken up
+  await w.runner.pass()
+  assert.equal(w.reports().length, 1)
+  // /proc not read: unknown — nothing handed back, the adoption tried again
+  const u = world({ list, queue: [], busyFails: true, trees: [{ project: 'demo', n: 1 }] })
+  assert.deepEqual((await u.runner.adopt()).ended, [])
+  assert.equal(u.reports().length, 0)
+})
+
+test('A7 review: the branch is the claim\'s day, so every later look (orphan, restart) finds the one the session pushed', { timeout: 5000 }, async () => {
+  const w = world({ claimAt: '2026-12-09T23:59:50Z' }) // the runner's clock already past midnight
+  await w.runner.pass()
+  assert.deepEqual(w.calls.find((x) => x[0] === 'worktree'), ['worktree', 1, 'work/2026-12-09-request-1'])
+})
+
+test('A7 review: a setup the runner stopped (it was being stopped) hands its request back at once, saying so', { timeout: 5000 }, async () => {
+  const w = world({ settings: A6, setupResult: { ok: false, code: null, stopped: true, words: 'the runner stopped while it ran' } })
+  assert.equal((await w.runner.pass()).did, 'setup')
+  const r = w.reports()[0][3]
+  assert.match(r.words, /The runner was stopped while the project's setup command ran/); assert.deepEqual(r.stop, { for: 'runner', why: 'ended' })
+})
+
+test('A7 review: while a failed session\'s end is noted before its fallback, it still counts — nothing else claimed, never lost', { timeout: 5000 }, async () => {
+  let release
+  const w = world({ settings: MODELS, stream: { ...STREAM, output: false, words: 'API Error: 404 model not found' }, noteGate: new Promise((r) => { release = r }) })
+  await w.runner.pass()
+  w.children[0].emit('close', 1); await tick()
+  assert.equal(w.runner.live.size, 1)
+  assert.ok(w.runner.mem.sessions[req(1).id])
+  assert.deepEqual(await w.runner.pass(), { did: 'busy' })
+  release(); await tick()
+  assert.equal(w.children.length, 2) // its fallback
+})
+
+test('A7 review: a settings read that failed stops the request for later, never for its user', { timeout: 5000 }, async () => {
+  const w = world({ settings: { problem: '.goblinworks/runner.json on origin/main could not be read (fatal: bad object)', unread: true } })
+  await w.runner.pass()
+  assert.deepEqual(w.reports()[0][3].stop, { for: 'runner', why: 'later' })
+})
+
+test('A7 review: an end is settled once at a time — a pass during its note does not tell it again', { timeout: 5000 }, async () => {
+  let release
+  const w = world({ stream: STREAM, noteGate: new Promise((r) => { release = r }) })
+  await w.runner.pass()
+  w.children[0].emit('close', 0); await tick()
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'note' && x[3].endedAt).length, 1)
+  release(); await tick()
+  assert.equal(w.reports().length, 1)
+})
+
+test('A7 review: a process that cannot be read while orphans are looked for is unknown — the pass goes on, nothing handed back', { timeout: 5000 }, async () => {
+  const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T12:00:00Z' }, updatedAt: '2026-12-10T12:00:00Z' })]
+  const w = world({ list, queue: [], mem: { sessions: { [req(1).id]: rec(1, 1011, '2026-12-10T12:00:00Z') } }, procFails: () => true })
+  assert.equal((await w.runner.pass()).did, 'idle')
+  assert.equal(w.reports().length, 0)
+  assert.match(w.logs.join('\n'), /request 1 in demo: whether its session still runs is not known/)
 })
