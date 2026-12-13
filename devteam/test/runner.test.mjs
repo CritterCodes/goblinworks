@@ -61,7 +61,7 @@ function world(o = {}) {
     busy: () => { if (o.busyFails) throw new Error('/proc cannot be listed'); return o.busy ?? [] },
     runnerSettings: () => o.settings ?? SETTINGS,
     identity: () => o.identity ?? { name: 'Pat Example', email: 'pat@example.com' },
-    worktreeFor: (x) => { if (o.wtFails) throw new Error('git said no'); calls.push(['worktree', x.n, x.branch]); return { dir: join(TOP, `wt${x.n}`) } },
+    worktreeFor: (x) => { if (o.wtBusy) throw Object.assign(new Error('a process still works in it (pid 77)'), { busy: true }); if (o.wtFails) throw new Error('git said no'); calls.push(['worktree', x.n, x.branch]); return { dir: join(TOP, `wt${x.n}`) } },
     startSession: (x) => { if (o.startFails) throw new Error('no log folder'); const c = new EventEmitter(); c.pid = 1000 + children.length; c.args = x; children.push(c); return c },
     procStart: (pid) => { if (o.procFails?.()) throw new Error('/proc/1011/stat cannot be read: EMFILE'); return procOf(pid) },
     logAt: () => (o.logAt === undefined ? 0 : o.logAt),
@@ -73,7 +73,7 @@ function world(o = {}) {
     // A6: the env files the project lists, its setup command, the GitHub sign-in that works
     copyEnvFiles: (x) => { calls.push(['envFiles', x.files, x.dir]); if (o.envFails) throw new Error(o.envFails) },
     runSetup: async (x) => { calls.push(['setup', x.command, x.minutes, x.env, x.cwd]); return o.setupResult ?? { ok: true, code: 0 } },
-    pullsNaming: async (p, only) => { calls.push(['pulls', p, only?.id ?? null]); if (o.pullsFail?.()) throw new Error('gh pr list: HTTP 502'); return o.pulls ?? { ids: ['req_000000000009'], ns: [9] } },
+    pullsNaming: async (p, only) => { calls.push(['pulls', p, only?.id ?? null]); const f = o.pullsFail?.(); if (f) throw Object.assign(new Error(typeof f === 'string' ? f : 'gh pr list: HTTP 502'), f === 'many' ? { tooMany: true } : {}); return o.pulls ?? { ids: ['req_000000000009'], ns: [9] } },
     githubToken: () => { calls.push(['github']); return o.gh ?? { token: 'ghp_good', from: 'GH_TOKEN', login: 'bot' } },
     sessionDeps: (p, job, log) => (calls.push(['deps', job.n, log]), { tail:async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async (x) => { calls.push(['openPull', x.base]); return { number: 9 } }, ...(o.deps?.(job) ?? {}) }),
   }
@@ -829,32 +829,48 @@ test('A7: at start, each project\'s ready requests no pull request names are swe
   assert.equal(w.calls.filter((x) => x[0] === 'closeFinished' && !x[2].only).length, 1) // once a start
 })
 
-test('A7: a sweep whose pull requests were not read, or the hub did not take, is tried again next pass, said once', async () => {
+test('A7: a sweep whose pull requests were not read, or the hub did not take, is tried again an hour on (not each pass), said once', async () => {
   let down = true
   const w = world({ pullsFail: () => down, queue: [] })
   await w.runner.pass(); await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'pulls').length, 1) // not again at once
   assert.equal(w.calls.filter((x) => x[0] === 'closeFinished').length, 0) // nothing closed on a guess
   assert.equal(w.logs.filter((l) => /finished with no pull request.*HTTP 502/.test(l)).length, 1)
   down = false
   let st = 500
   w.o.closeStatus = () => st
+  w.clock.t += 3_600_000
   await w.runner.pass()
   assert.equal(w.calls.filter((x) => x[0] === 'closeFinished').length, 1)
   st = 200
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'closeFinished').length, 1)
+  w.clock.t += 3_600_000
   await w.runner.pass(); await w.runner.pass()
   assert.equal(w.calls.filter((x) => x[0] === 'closeFinished').length, 2)
 })
 
-test('A7: a session that said it was done with no pull request is closed at its end; one handed back is not looked at', async () => {
-  const w = world({ reportStatus: () => 409 }) // it reported itself: the runner's hand-back is refused
+test('A7 re-review: a project with more pull requests than can be read whole is not swept, said once — never retried each hour', async () => {
+  const w = world({ pullsFail: () => 'many', queue: [] })
+  await w.runner.pass()
+  w.clock.t += 2 * 3_600_000
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'pulls').length, 1)
+  assert.equal(w.logs.filter((l) => /too many pull requests to read whole/.test(l)).length, 1)
+})
+
+test('A7: a session that said it was done with no pull request is closed at the next pass (GitHub\'s search catches up); one handed back is not looked at', async () => {
+  const w = world({ reportStatus: () => 409, queue: [req(1)] }) // it reported itself: the runner's hand-back is refused
   await w.runner.pass()
   w.children[0].emit('close', 0); await tick()
+  assert.equal(w.calls.filter((x) => x[0] === 'closeFinished' && x[2].only).length, 0) // not at once: a pull request just opened may not be searchable yet
+  await w.runner.pass()
   const at = w.calls.filter((x) => x[0] === 'closeFinished' && x[2].only)
   assert.deepEqual(at.map((x) => x[2]), [{ pulled: { ids: ['req_000000000009'], ns: [9] }, only: req(1).id }])
   assert.ok(w.calls.some((x) => x[0] === 'pulls' && x[2] === req(1).id))
   const h = world()
   await h.runner.pass()
-  h.children[0].emit('close', 0); await tick()
+  h.children[0].emit('close', 0); await tick(); await h.runner.pass()
   assert.equal(h.calls.filter((x) => x[0] === 'closeFinished' && x[2].only).length, 0)
 })
 
@@ -883,13 +899,15 @@ test('A7 review: the branch is the claim\'s day, so every later look (orphan, re
   const w = world({ claimAt: '2026-12-09T23:59:50Z' }) // the runner's clock already past midnight
   await w.runner.pass()
   assert.deepEqual(w.calls.find((x) => x[0] === 'worktree'), ['worktree', 1, 'work/2026-12-09-request-1'])
+  assert.match(w.children[0].args.prompt, /work\/2026-12-09-request-1/) // the session is told the same branch
+  assert.doesNotMatch(w.children[0].args.prompt, /work\/2026-12-10-request-1/)
 })
 
 test('A7 review: a setup the runner stopped (it was being stopped) hands its request back at once, saying so', { timeout: 5000 }, async () => {
   const w = world({ settings: A6, setupResult: { ok: false, code: null, stopped: true, words: 'the runner stopped while it ran' } })
   assert.equal((await w.runner.pass()).did, 'setup')
   const r = w.reports()[0][3]
-  assert.match(r.words, /The runner was stopped while the project's setup command ran/); assert.deepEqual(r.stop, { for: 'runner', why: 'ended' })
+  assert.match(r.words, /The runner was stopped while the project's setup command ran/); assert.deepEqual(r.stop, { for: 'runner', why: 'later' }) // never counted against it
 })
 
 test('A7 review: while a failed session\'s end is noted before its fallback, it still counts — nothing else claimed, never lost', { timeout: 5000 }, async () => {
@@ -927,4 +945,21 @@ test('A7 review: a process that cannot be read while orphans are looked for is u
   assert.equal((await w.runner.pass()).did, 'idle')
   assert.equal(w.reports().length, 0)
   assert.match(w.logs.join('\n'), /request 1 in demo: whether its session still runs is not known/)
+})
+
+// ── A7 re-review (2026-12-12) ──
+
+test('A7 re-review: a worktree some process still works in is tried again later, never stopped for good', { timeout: 5000 }, async () => {
+  const w = world({ wtBusy: true })
+  await w.runner.pass()
+  assert.deepEqual(w.reports()[0][3].stop, { for: 'runner', why: 'later' })
+})
+
+test('A7 re-review: an identity git could not read is tried again later, never the user\'s to fix', { timeout: 5000 }, async () => {
+  const w = world({ identity: { problem: 'git could not read user.email (fatal: bad config line 3)', unread: true } })
+  await w.runner.pass()
+  assert.deepEqual(w.reports()[0][3].stop, { for: 'runner', why: 'later' })
+  const u = world({ identity: { problem: 'There is no git identity for its commits' } })
+  await u.runner.pass()
+  assert.deepEqual(u.reports()[0][3].stop, { for: 'owner', why: 'other' })
 })

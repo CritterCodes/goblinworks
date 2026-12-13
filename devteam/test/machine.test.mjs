@@ -126,3 +126,12 @@ test('review: the disk clean-up\'s slow reads do not block the runner — du and
   assert.ok(Number.isSafeInteger(await bytesOfAsync(TOP)))
   assert.equal(await bytesOfAsync(join(TOP, 'not-there')), null)
 })
+
+test('A7 re-review: the worktrees\' root is resolved, as /proc gives resolved paths', () => {
+  const proc = join(TOP, 'proc-r'), real = join(TOP, 'real-state', 'worktrees'), link = join(TOP, 'linked-state')
+  mkdirSync(join(real, 'demo', 'request-6'), { recursive: true }); mkdirSync(join(proc, '4343'), { recursive: true })
+  symlinkSync(join(TOP, 'real-state'), link)
+  symlinkSync(join(real, 'demo', 'request-6'), join(proc, '4343', 'cwd'))
+  writeFileSync(join(proc, '4343', 'stat'), `4343 (claude) S 1 4343 4343 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0`)
+  assert.deepEqual(liveSessions(join(link, 'worktrees'), { proc, bootMs: 0, now: 0 }).map((s) => [s.project, s.n]), [['demo', 6]])
+})

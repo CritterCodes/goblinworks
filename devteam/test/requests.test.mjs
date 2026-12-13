@@ -297,3 +297,9 @@ test('A7: the requests pull requests name — by the body\'s Request line, and b
   assert.deepEqual(requestsPulled(prs), { ids: ['req_0123456789ab'], ns: [7, 8] })
   assert.deepEqual(requestsPulled([]), { ids: [], ns: [] })
 })
+
+test('A7 re-review: a request whose words name "PR #N" is not closed as finished with no pull request', () => {
+  const now = new Date('2026-12-10T18:00:00Z')
+  const r = { id: 'req_0123456789ab', n: 3, state: 'ready', updatedAt: '2026-12-10T10:00:00Z', updates: [{ state: 'ready', words: 'Done — see PR #41.' }] }
+  assert.equal(closesWithoutPull(r, { ids: [], ns: [] }, now), null)
+})

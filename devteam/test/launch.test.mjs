@@ -5,7 +5,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn, endMarker, copyEnvFiles, runSetup, insideRunner, hasOrigin, unsavedInAsync, stopSetups } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn, endMarker, copyEnvFiles, runSetup, insideRunner, hasOrigin, unsavedInAsync, stopSetups, allowSetups, processIn, repositoryOf } from '../src/launch.mjs'
 
 const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-launch-')))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -332,4 +332,39 @@ test('A4: an end marker with the exit code — read after the runner was down, o
   await new Promise((r) => c2.on('close', r))
   assert.deepEqual(endMarker(m2), { code: 143 })
   assert.throws(() => startSession({ cwd, prompt: 'p', settings: { permissionMode: 'plan', model: null }, env: {}, log, bin, marker: { file: 'relative.end', nonce: 'x' } }), /marker/)
+})
+
+// ── A7 re-review (2026-12-12) ──
+
+test('A7 re-review: the repository is never a guess — settings not read throw (gh would read the checkout\'s own remote)', () => {
+  assert.equal(repositoryOf({ settings: { repository: 'owner/project' } }), 'owner/project')
+  assert.equal(repositoryOf({ settings: { permissionMode: 'plan' } }), null) // none named: the checkout's remote is the project's
+  assert.throws(() => repositoryOf({ problem: 'git could not read /p' }), /the project's settings were not read \(git could not read \/p\)/)
+})
+
+test('A7 re-review: a process in a leftover worktree counts only under eight hours old', async () => {
+  const d = join(TOP, 'aged'); mkdirSync(d)
+  const p = spawn('sleep', ['30'], { cwd: d, stdio: 'ignore' })
+  try {
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(processIn(d), p.pid)
+    assert.equal(processIn(d, { now: Date.now() + 9 * 3_600_000 }), null) // a leftover dev server never blocks for good
+  } finally { p.kill('SIGKILL') }
+})
+
+test('A7 re-review: once the runner is stopping, a setup that would start after is not started', async () => {
+  const cwd = repo(), log = join(TOP, 'setup-late.log')
+  stopSetups({ refuseNew: true })
+  try {
+    const got = await runSetup({ cwd, command: 'echo ran > ran.txt', minutes: 1, env: { PATH: process.env.PATH }, log })
+    assert.equal(got.ok, false); assert.equal(got.stopped, true)
+    assert.equal(existsSync(join(cwd, 'ran.txt')), false)
+  } finally { allowSetups() }
+})
+
+test('A7 re-review: a git identity git could not read is unknown (tried later), never "none set"', () => {
+  const d = repo()
+  writeFileSync(join(d, '.git', 'config'), '[core\nbroken')
+  const got = gitIdentity(d, { identity: null })
+  assert.equal(got.unread, true); assert.match(got.problem, /could not read/)
 })
