@@ -58,6 +58,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -1593,13 +1595,28 @@ class MainActivity : ComponentActivity() {
             for (b in blocks) when (b) {
                 is dev.crittercodes.goblinworks.voice.core.ChatText.Block.Prose ->
                     Text(markdown(b.text, p), style = MaterialTheme.typography.bodyLarge, color = p.foreground)
-                is dev.crittercodes.goblinworks.voice.core.ChatText.Block.Code ->
+                is dev.crittercodes.goblinworks.voice.core.ChatText.Block.Code -> {
+                    // A copy button on every code block (the owner, 2026-12-13: "code blocks need a copy button").
+                    val ctx = LocalContext.current
+                    var copied by remember(b.code) { mutableStateOf(false) }
+                    LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1500); copied = false } }
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.secondary)
-                        .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                        .horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        Text(b.code, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
-                            color = p.foreground, softWrap = false)
+                        .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))) {
+                        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            .padding(start = 12.dp, end = 44.dp, top = 10.dp, bottom = 10.dp)) {
+                            Text(b.code, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
+                                color = p.foreground, softWrap = false)
+                        }
+                        IconButton(onClick = {
+                            val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("code", b.code)); copied = true
+                        }, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(32.dp).background(p.secondary, CircleShape)) {
+                            Icon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                if (copied) "Copied" else "Copy code", Modifier.size(16.dp),
+                                tint = if (copied) p.accentInk else p.mutedForeground)
+                        }
                     }
+                }
             }
         }
     }
