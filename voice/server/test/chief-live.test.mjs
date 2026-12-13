@@ -7,14 +7,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import WebSocket from 'ws'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { MessageStore } from '../src/store.mjs'
 import { Registry } from '../src/sessions.mjs'
-import { createHub } from '../src/hub.mjs'
+import { createHub, CHIEF_QUIET_MS } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
 import { chiefHttpAccess, CHIEF_HTTP_ROUTES } from '../src/auth.mjs'
 import { hookTarget } from '../src/config.mjs'
@@ -171,6 +171,28 @@ test('his bridge going away ends a turn the hub shows him in', async () => {
   await until(() => lastChief(p).state === 'idle' && !lastChief(p).connected, 'idle and away')
 })
 
+test('his "thinking" ends when his hooks have said nothing for CHIEF_QUIET_MS (a Stop post that never arrived)', async () => {
+  let t = 1_000_000
+  const { port, base, hub } = await setup({ now: () => t })
+  const p = await phoneSocket(base)
+  const b = new WebSocket(`ws://${base}/bridge`, { headers: { authorization: `Bearer ${CHIEF_TOKEN}`, 'x-goblin-session': 'bolin' }, localAddress: '127.0.0.2' })
+  await new Promise((r, j) => { b.on('open', r); b.on('error', j) })
+  await request(port, { body: { session: 'bolin', state: 'thinking' } })
+  await until(() => lastChief(p).state === 'thinking', 'thinking')
+  // a step posted (even the same one again) keeps him thinking
+  t += CHIEF_QUIET_MS - 1000
+  await request(port, { body: { session: 'bolin', activity: 'testing', at: t } })
+  t += CHIEF_QUIET_MS - 1000
+  await request(port, { body: { session: 'bolin', activity: 'testing', at: t } })
+  hub.checkStuck()
+  assert.equal(hub.stateOf('bolin'), 'thinking')
+  t += CHIEF_QUIET_MS + 1
+  hub.checkStuck()
+  await until(() => lastChief(p).state === 'idle', 'idle after the quiet')
+  assert.equal(lastChief(p).activity, null)
+  b.close()
+})
+
 // ---- where the hooks post (src/config.mjs hookTarget) ----
 
 test('hooks: the hub on this machine by default; with GOBLIN_VOICE_HUB_URL, that hub with the chief\'s token', () => {
@@ -182,8 +204,8 @@ test('hooks: the hub on this machine by default; with GOBLIN_VOICE_HUB_URL, that
     { base: 'https://hub.example', token: CHIEF_TOKEN, remote: true })
   assert.deepEqual(hookTarget({ GOBLIN_VOICE_HUB_URL: 'ws://[fd7a::1]:8790/bridge', GOBLIN_CHIEF_TOKEN: CHIEF_TOKEN }),
     { base: 'http://[fd7a::1]:8790', token: CHIEF_TOKEN, remote: true })
-  // a remote hub without the chief's token: the session's own (as the bridge does)
-  assert.equal(hookTarget({ GOBLIN_VOICE_HUB_URL: 'ws://100.64.0.1:8790/bridge', GOBLIN_VOICE_TOKEN: TOKEN }).token, TOKEN)
+  // a remote hub without the chief's token: refused, never the phones' token sent off this machine
+  assert.equal(hookTarget({ GOBLIN_VOICE_HUB_URL: 'ws://100.64.0.1:8790/bridge', GOBLIN_VOICE_TOKEN: TOKEN }), null)
   assert.equal(hookTarget({ GOBLIN_VOICE_HUB_URL: 'nonsense', GOBLIN_VOICE_TOKEN: TOKEN }), null)
 })
 
@@ -230,4 +252,28 @@ test('the chief\'s hooks post to the remote hub with his token: turn start, each
   assert.equal(fake.hits[1].body.activity, 'testing')
   assert.equal(fake.hits[1].body.prompt, undefined)
   assert.deepEqual(fake.hits[2].body, { session: 'bolin', state: 'idle' })
+})
+
+test('his Stop hook tries again when the hub fails (twice more)', async () => {
+  let n = 0
+  const hits = []
+  const srv = http.createServer((req, res) => { hits.push(req.url); req.resume(); req.on('end', () => { res.statusCode = ++n < 3 ? 503 : 200; res.end('{}') }) })
+  await new Promise(r => srv.listen(0, '127.0.0.1', r))
+  closeAfter({ close: () => new Promise(r => { srv.closeAllConnections?.(); srv.close(r) }) })
+  const dir = mkdtempSync(join(tmpdir(), 'chief-hooks-'))
+  await runHook('speak-turn.mjs', { PATH: process.env.PATH, HOME: dir, GOBLIN_VOICE_ENV: join(dir, 'no.env'), GOBLIN_VOICE_STATE_DIR: dir,
+    GOBLIN_VOICE_SESSION_NAME: 'bolin', GOBLIN_VOICE_HUB_URL: `ws://127.0.0.1:${srv.address().port}/bridge`, GOBLIN_CHIEF_TOKEN: CHIEF_TOKEN }, '{}')
+  assert.deepEqual(hits, ['/state', '/state', '/state'])
+})
+
+test('on his machine without GOBLIN_CHIEF_TOKEN the hooks post nothing (never the phones\' token) and say why in the log', async () => {
+  const fake = closeAfter(await fakeHub())
+  const dir = mkdtempSync(join(tmpdir(), 'chief-hooks-'))
+  const env = { PATH: process.env.PATH, HOME: dir, GOBLIN_VOICE_ENV: join(dir, 'no.env'), GOBLIN_VOICE_STATE_DIR: dir, GOBLIN_VOICE_SESSION_STATE: dir,
+    GOBLIN_VOICE_SESSION_NAME: 'bolin', GOBLIN_VOICE_HUB_URL: `ws://127.0.0.1:${fake.port}/bridge`, GOBLIN_VOICE_TOKEN: TOKEN }
+  await runHook('turn-start.mjs', env)
+  await runHook('speak-turn.mjs', env, '{}')
+  await fake.close()
+  assert.deepEqual(fake.hits, [])
+  assert.match(readFileSync(join(dir, 'hooks.log'), 'utf8'), /GOBLIN_CHIEF_TOKEN/)
 })

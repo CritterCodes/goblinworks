@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import WebSocket from 'ws'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, statSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MessageStore } from '../src/store.mjs'
@@ -66,13 +66,46 @@ test('kept on disk, 7 days, at most `max` entries', () => {
   assert.deepEqual(later.list(), [])
 })
 
-test('a broken file is a fresh day, not a crash', () => {
-  const file = join(tmp(), 'chief-day.json')
+test('a broken file is a fresh day, not a crash: the old one is kept aside and said once in the log', () => {
+  const dir = tmp()
+  const file = join(dir, 'chief-day.json')
   writeFileSync(file, '{nope')
-  const day = new ChiefDay({ file })
+  const logs = []
+  const day = new ChiefDay({ file, log: m => logs.push(m) })
   assert.deepEqual(day.list(), [])
   day.add({ kind: 'other', text: 'ok' })
-  assert.equal(JSON.parse(readFileSync(file, 'utf8')).entries.length, 1)
+  day.add({ kind: 'other', text: 'ok again' })
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).entries.length, 2)
+  const kept = readdirSync(dir).filter(f => /^chief-day\.json\.corrupt-/.test(f))
+  assert.equal(kept.length, 1, 'a copy of the broken file')
+  assert.equal(readFileSync(join(dir, kept[0]), 'utf8'), '{nope')
+  assert.equal(logs.length, 1); assert.match(logs[0], /corrupt/)
+})
+
+test('the file is the owner\'s only (0600)', () => {
+  const file = join(tmp(), 'chief-day.json')
+  new ChiefDay({ file }).add({ kind: 'other', text: 'x' })
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+})
+
+test('list: every entry from `since`, even when the file is out of order (a clock that moved)', () => {
+  const file = join(tmp(), 'chief-day.json')
+  const t = 1_000_000_000
+  writeFileSync(file, JSON.stringify({ entries: [
+    { id: 'a', at: t + 5000, kind: 'other', text: 'newer, first' },
+    { id: 'b', at: t + 100, kind: 'other', text: 'older' },
+    { id: 'c', at: t + 3000, kind: 'other', text: 'newer, last' },
+  ] }))
+  const day = new ChiefDay({ file, now: () => t + 10_000 })
+  assert.deepEqual(day.list({ since: t + 1000 }).map(e => e.id).sort(), ['a', 'c'])
+  assert.deepEqual(day.list().map(e => e.id), ['a', 'c', 'b'], 'newest first')
+})
+
+test('text: line and paragraph separators, bidi overrides and zero-width characters go', () => {
+  const day = new ChiefDay()
+  const e = day.add({ kind: 'other', text: 'a\u2028b\u2029c \u202Eevil\u202C \u2066x\u2069 z\u200By\u200C\u200D\uFEFFw\u2060' })
+  assert.ok(!/[\u2028\u2029\u202A-\u202E\u2066-\u2069\u200B-\u200D\u2060\uFEFF]/.test(e.text), JSON.stringify(e.text))
+  assert.match(e.text, /evil/)
 })
 
 // ---- note_day: his tool only ----
@@ -86,6 +119,8 @@ test('note_day is the chief\'s tool only; his instructions say to note what the 
   assert.ok(!toolsFor(other).some(t => t.name === 'note_day'))
   assert.match(extraInstructions(chief), /note_day/)
   assert.match(extraInstructions(chief), /chose not to raise/)
+  // the watcher on his machine types "[alert] …" into his session: the hub never sees it, so he notes each one
+  assert.match(extraInstructions(chief), /each \[alert\] line you handle/i)
 })
 
 test('the phones ask for his day: {type:"chiefDay", since?}', () => {
@@ -128,7 +163,7 @@ const bridge = async (base, name, { token = TOKEN, from = null } = {}) => {
 }
 const chiefBridge = base => bridge(base, 'bolin', { token: CHIEF_TOKEN, from: '127.0.0.2' })
 
-test('what passes through the hub is written down: tells, alerts, asks, requests, proposals, outcomes, his replies', async () => {
+test('what passes through the hub is written down: tells (an "[alert]" in one is still a session\'s line), asks, requests, proposals, outcomes, his replies', async () => {
   const { base, day } = await setup()
   const b = await chiefBridge(base)
   const demo = await bridge(base, 'demo')
@@ -148,11 +183,14 @@ test('what passes through the hub is written down: tells, alerts, asks, requests
   b.send(JSON.stringify({ type: 'reply', call: 4, replyId: 'tu-1', args: { speak: 'All quiet.', text: 'All quiet.\nThe builders are off on purpose.' } }))
   await b.next(f => f.type === 'replied')
   const kinds = day.list().map(e => e.kind).reverse()
-  assert.deepEqual(kinds, ['ask', 'tell', 'alert', 'nudge', 'proposal', 'outcome', 'reply'])
+  assert.deepEqual(kinds, ['ask', 'tell', 'tell', 'nudge', 'proposal', 'outcome', 'reply'])
   const by = k => day.list().find(e => e.kind === k)
   assert.equal(by('ask').session, 'demo'); assert.match(by('ask').text, /why are the builders off/)
-  assert.equal(by('tell').session, 'demo'); assert.match(by('tell').text, /engine work, on purpose/)
-  assert.match(by('alert').text, /runner stalled/)
+  const tells = day.list().filter(e => e.kind === 'tell')
+  assert.ok(tells.every(e => e.session === 'demo'))
+  assert.match(tells[1].text, /engine work, on purpose/)
+  assert.match(tells[0].text, /^\[alert\] runner stalled/)
+  assert.ok(!day.list().some(e => e.kind === 'alert'), 'never kind alert: it came from a session')
   assert.match(by('nudge').text, /re-run the failed job/)
   assert.equal(by('proposal').session, 'goblin'); assert.match(by('proposal').text, /merge the runner fix/)
   assert.match(by('outcome').text, /^\[declined\] goblin/)

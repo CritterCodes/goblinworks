@@ -73,6 +73,9 @@ class ChiefLiveTest {
         assertEquals("runner alert: paused on purpose", ChiefDay.firstLine(q))
         assertTrue(ChiefDay.hasMore(q))
         assertFalse(ChiefDay.hasMore(q.copy(text = "one line")))
+        // one long line (cut off on the row) opens too (review, 2026-12-13)
+        assertTrue(ChiefDay.hasMore(q.copy(text = "x".repeat(ChiefDay.LONG_LINE + 1))))
+        assertFalse(ChiefDay.hasMore(q.copy(text = "x".repeat(ChiefDay.LONG_LINE))))
         assertEquals("6:05 PM", ChiefDay.time(q, zone))
         assertEquals("demo: why?", ChiefDay.firstLine(q.copy(kind = "ask", text = "why?", session = "demo")))
         for (k in listOf("alert", "tell", "ask", "nudge", "proposal", "outcome", "reply", "looked", "quiet", "built", "other", "new-kind")) {
