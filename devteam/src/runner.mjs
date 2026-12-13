@@ -146,7 +146,7 @@ export function createRunner(o) {
       delete mem.finishing[id]; save()
       log(`request ${f.job.n} in ${f.project}: session ended${f.said ? ` (${f.said})` : ''} — ${r.did}`)
       // A7: it said where it got to — if that was done, with no pull request, it is closed now (not after the sweep's two hours)
-      if (r.did === 'left') await closeFinished(f.project, f.job)
+      if (r.did === 'left') closeSoon.set(f.job.id, { project: f.project, job: f.job }) // at the next pass: a pull request just opened may not be searchable yet
     } catch (e) {
       f.tries = (f.tries ?? 0) + 1
       if (f.tries >= FINISH_TRIES) { delete mem.finishing[id]; log(`request ${f.job.n} in ${f.project}: the hub was not told how its session ended (${e.message}); given up — the orphan check takes it up`) }
@@ -172,11 +172,14 @@ export function createRunner(o) {
       if (Array.isArray(r.closed) && r.closed.length) log(`${project}: closed ${r.closed.length} request(s) that finished with no pull request: ${r.closed.join(', ')}`)
       return true
     } catch (e) {
-      sayOnce(k, `${project}: ${only ? `request ${only.n}, if it finished with no pull request, is not closed yet` : 'the ready requests that finished with no pull request are not swept yet'} (${e.message})${only ? ' — the sweep at the next start looks again' : ' — tried again next pass'}`)
+      if (e.tooMany && !only) { sayOnce(k, `${project}: too many pull requests to read whole (${e.message}); ready requests that finished with no pull request are not swept — each is still closed at its session's end`); return 'skip' }
+      sayOnce(k, `${project}: ${only ? `request ${only.n}, if it finished with no pull request, is not closed yet` : 'the ready requests that finished with no pull request are not swept yet'} (${e.message})${only ? ' — the sweep at the next start looks again' : ' — tried again in an hour'}`)
       return false
     }
   }
   const swept = new Set() // A7: the projects swept since this runner started
+  const sweepAt = new Map() // A7 re-review: a project whose sweep failed → when it is tried again (an hour on, not each pass)
+  const closeSoon = new Map() // request id → { project, job }: a session's end that said done, looked at next pass
 
   /**
    * A7 review: whether a process works in request `n`'s worktree of `project` and started under eight hours ago (no
@@ -284,7 +287,7 @@ export function createRunner(o) {
       const got = sys.runnerSettings(p.dir)
       if (got.problem) { await block(got.unread ? `The runner could not read the project's settings (${got.problem}); it tries again in a few minutes.` : `The runner cannot build it: ${got.problem}`, got.unread ? { for: 'runner', why: 'later' } : { for: 'owner', why: 'other' }); return false }
       const who = sys.identity(p.dir, got.settings)
-      if (who.problem) { await block(`The runner cannot build it: ${who.problem}`, { for: 'owner', why: 'other' }); return false }
+      if (who.problem) { await block(who.unread ? `The runner could not read who commits for the project (${who.problem}); it tries again in a few minutes.` : `The runner cannot build it: ${who.problem}`, who.unread ? { for: 'runner', why: 'later' } : { for: 'owner', why: 'other' }); return false }
       let ready = null
       if (typeof r.openKey === 'string' && r.openKey.startsWith('ready:')) { // a ready-list row: the hub checks it on its own main first
         const id = r.openKey.slice(6)
@@ -316,7 +319,7 @@ export function createRunner(o) {
       let wt
       beat('worktree')
       try { wt = sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project), envFiles }) } catch (e) {
-        await block(`The runner could not make its worktree: ${e.message}`, { for: 'runner', why: 'other' }); return false
+        await block(`The runner could not make its worktree: ${e.message}`, e.busy ? { for: 'runner', why: 'later' } : { for: 'runner', why: 'other' }); return false // A7 re-review: a busy folder is tried again
       }
       // A6: exactly the env files the project lists (none by default); one missing is its user's to fix
       try { if (envFiles.length) sys.copyEnvFiles({ repo: p.dir, dir: wt.dir, files: envFiles }) } catch (e) {
@@ -334,10 +337,10 @@ export function createRunner(o) {
         if (!done.ok) {
           log(`request ${r.n} in ${project}: its setup command failed (${done.words}); no session — its output is in ${logFile}`)
           // its lines and the log's path stay on this machine (review); and the pass ends here: one setup a pass
-          await block(done.stopped ? `The runner was stopped while the project's setup command ran; no session was started, and the request goes back to be built.` : `The project's setup command (${s.setup.command}) failed (${done.words}). Its output is in its log on ${machine}. No session was started; the runner tries once more.`, { for: 'runner', why: 'ended' }); return 'setup'
+          await block(done.stopped ? `The runner was stopped while the project's setup command ran; no session was started, and the request goes back to be built.` : `The project's setup command (${s.setup.command}) failed (${done.words}). Its output is in its log on ${machine}. No session was started; the runner tries once more.`, done.stopped ? { for: 'runner', why: 'later' } : { for: 'runner', why: 'ended' }); return 'setup' // a stop is never counted against it
         }
       }
-      const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today, ready, identity, check: s.check ?? null })
+      const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today: Number.isFinite(claimedAt) ? new Date(claimedAt) : today, ready, identity, check: s.check ?? null })
       const env = sessionEnv(o.env ?? process.env, { ghToken, requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity, jobEnv, repository: s.repository })
       const chosen = modelFor(s, kind) // A5: the kind's model, else the project's default, else Claude Code's
       if (handingBack) { await notNow(); return false } // a claim that came back while the runner was handing back
@@ -488,7 +491,11 @@ export function createRunner(o) {
     }
     endHung(lists, t)
     await takeUpOrphans(lists)
-    for (const p of projects) if (!swept.has(p.name) && await closeFinished(p.name)) swept.add(p.name) // A7: once a start
+    for (const [id, c] of [...closeSoon]) { closeSoon.delete(id); await closeFinished(c.project, c.job) }
+    for (const p of projects) { // A7: once a start
+      if (swept.has(p.name) || t < (sweepAt.get(p.name) ?? 0)) continue
+      if (await closeFinished(p.name)) swept.add(p.name); else sweepAt.set(p.name, t + 3_600_000)
+    }
     if (draining) return { did: 'draining' }
     if (live.size >= max) return { did: 'busy' }
     if (usagePaused) return { did: 'usage', until: new Date(mem.pausedUntil) }

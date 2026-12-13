@@ -17,7 +17,7 @@ import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
-import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
+import { runnerSettings, repositoryOf, worktreeFor, startSession, gitIdentity, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
 import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
 import { readStream } from '../src/stream.mjs'
@@ -129,13 +129,14 @@ const sys = {
   stop: (pid, start) => stopTree(pid, start).then((r) => { if (!r.stopped) say(`process ${pid} was already gone (or is another process now): nothing stopped`) }, (e) => say(`stopping ${pid}: ${e.message}`)),
   readStream: (log) => readStream(logText(log)), // A4: its model and tokens
   endMarker,
-  sessionDeps: (project, job, log) => { const repo = projects.find((p) => p.name === project).dir; return sessionDeps({ repo, project, job, log, stateDir, repository: runnerSettings(repo).settings?.repository ?? null }) },
+  // A7 re-review: settings not read throw (repositoryOf) — gh never aimed at a guessed repository
+  sessionDeps: (project, job, log) => { const repo = projects.find((p) => p.name === project).dir; return sessionDeps({ repo, project, job, log, stateDir, repository: repositoryOf(runnerSettings(repo)) }) },
   // A6: the env files the project lists, its setup command, the GitHub sign-in that works (checked at each start)
   copyEnvFiles,
   runSetup: (o) => { mkdirSync(dirname(o.log), { recursive: true }); return runSetup(o) },
   githubToken: () => githubToken({ env }),
   // A7: the requests the project's pull requests name (all of them for the sweep at start; a job's own at its end)
-  pullsNaming: (project, only) => { const repo = projects.find((p) => p.name === project).dir; return pullsNaming({ repo, repository: runnerSettings(repo).settings?.repository ?? null, only }) },
+  pullsNaming: async (project, only) => { const repo = projects.find((p) => p.name === project).dir; return pullsNaming({ repo, repository: repositoryOf(runnerSettings(repo)), only }) },
 }
 
 // ── the loop ──
@@ -147,7 +148,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   if (stops === 1) {
     say('stopping gently: nothing more is claimed; the pass under way finishes, and running sessions are left for the next runner (stop again to hand them back)')
     // A7 review: a setup may run 40 minutes, past systemd's stop timeout: stopped now, its request handed back by the pass
-    const n = stopSetups(); if (n) say(`stopped ${n} setup command(s); their requests go back to be built`)
+    const n = stopSetups({ refuseNew: true }); if (n) say(`stopped ${n} setup command(s); their requests go back to be built`) // and none starts after
     runner.drain(); return
   }
   say('stopped again: stopping its sessions and handing their requests back')

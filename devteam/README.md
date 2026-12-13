@@ -177,8 +177,11 @@ DECISIONS 52, 2026-12-10, not the owner's ruling.)
    Once a start (A7), it sweeps each project's ready requests that no pull request names (by its body's `Request:`
    line, or the runner's branch for it) and that have stood ready two hours: the hub closes them as shipped, "it
    finished with nothing to release", with their last words (a job found already built, a check that found nothing).
-   A session that said it was done with no pull request is closed at its end. Nothing is closed when GitHub's list of
-   pull requests was not read whole; the sweep is tried again next pass.
+   A session that said it was done with no pull request is looked at again at the next pass (GitHub's search may not
+   have a just-opened pull request yet; words naming "PR #N" or "pull request #N" count too). Nothing is closed when
+   GitHub's list of pull requests was not read whole, or the project's settings (its repository) were not read; a
+   failed sweep is tried again an hour on, and a project with more pull requests than one list holds (5,000) is not
+   swept, said once.
 5. Starts nothing more if a session is running (one at a time unless `GOBLIN_RUNNER_MAX` says more), usage is paused,
    or the disk is short. Only when free disk is under 20 GB are the worktrees looked at, and the oldest finished ones
    removed. A worktree with uncommitted changes, unpushed commits or git-ignored files is never removed, except for files
@@ -192,8 +195,10 @@ removed or lost) whose worktree some process under eight hours old still works i
 an orphan — it may be the session itself — and a leftover worktree with a process in it is never cleared for a new
 session (A7 review, 2026-12-12). A request's branch is named for the day it was claimed, so every later look finds it.
 A session that ran out of usage after opening its pull request is made ready on it (the usage pause still kept), never
-built again into a second one. A project's settings that could not be read (git failed, origin not fetched yet) stop
-the request for later, not for its user.
+built again into a second one. A project's settings or git identity that could not be read (git failed, origin not
+fetched yet), a worktree a process still works in, or a setup cut short by the runner's stop, stop the request for
+later (tried again, never counted against it), not for its user. A process counts as working there only under eight
+hours old, so a leftover dev server never blocks a request for good.
 
 **Session logs, the model and tokens, the end marker.** Sessions run `claude -p … --output-format stream-json
 --verbose`, so a session's log (`<state>/logs/<project>/request-<n>-<time>.log`, named in the runner's own log when the

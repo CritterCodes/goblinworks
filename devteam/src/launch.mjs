@@ -50,6 +50,16 @@ export function fromMain(repo, path) {
 }
 
 /**
+ * A7 re-review: the repository gh is aimed at, from `runnerSettings(repo)`'s answer: its "repository", or null when it
+ * names none (the checkout's own remote is the project's). Settings not read throw — gh would then read the checkout's
+ * remote, maybe another repository, and a sweep on its list would close requests its pull requests never named.
+ */
+export function repositoryOf(got) {
+  if (got?.problem || !got?.settings) throw new Error(`the project's settings were not read (${got?.problem ?? 'no answer'}): which repository its pull requests are in is not known`)
+  return got.settings.repository ?? null
+}
+
+/**
  * The project's runner settings, from `.goblinworks/runner.json` on main (review 1, 2026-12-10: never the working folder,
  * which a session can edit): { settings } or { problem } (said plainly; the runner builds nothing for it).
  */
@@ -131,15 +141,25 @@ export function copyEnvFiles({ repo, dir, files }) {
  */
 const setups = new Map() // the setups under way: child → stop(), for stopSetups()
 
-/** Stops every setup under way (the runner exiting): each one's whole process group, at once. Returns how many. */
-export function stopSetups() {
+let refusing = false // A7 re-review: the runner is stopping — no setup starts after its first stop
+
+/**
+ * Stops every setup under way (the runner stopping or exiting): each one's whole process group, at once; with
+ * `refuseNew`, any that would start later is not started. Returns how many were stopped.
+ */
+export function stopSetups({ refuseNew = false } = {}) {
+  if (refuseNew) refusing = true
   const n = setups.size
   for (const stop of [...setups.values()]) stop()
   return n
 }
 
+/** Setups may start again (tests). */
+export function allowSetups() { refusing = false }
+
 export function runSetup({ cwd, command, minutes, env, log, runnerRoot = null, limitMs = null }) {
   try { refuseRunner(cwd, runnerRoot) } catch (e) { return Promise.reject(e) }
+  if (refusing) return Promise.resolve({ ok: false, code: null, stopped: true, words: 'the runner was stopping' })
   const limit = limitMs ?? minutes * 60_000
   return new Promise((resolve) => {
     const fd = openSync(log, 'a', 0o600)
@@ -180,8 +200,15 @@ const identityOk = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && N
  */
 export function gitIdentity(repo, settings, env = process.env) {
   if (settings?.identity) return { ...settings.identity, from: 'runner.json' }
-  const get = (k) => { try { return execFileSync('git', ['config', '--get', k], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim() } catch { return '' } }
-  const name = get('user.name'), email = get('user.email')
+  // A7 re-review: git saying the key is not set (exit 1, nothing written) is none; any other failure is not known
+  const get = (k) => {
+    const r = spawnSync('git', ['config', '--get', k], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 })
+    if (r.status === 0) return r.stdout.trim()
+    if (r.status === 1 && !String(r.stdout).trim()) return ''
+    throw new Error(`git could not read ${k} in ${repo} (${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0]})`)
+  }
+  let name, email
+  try { name = get('user.name'); email = get('user.email') } catch (e) { return { problem: e.message, unread: true } }
   if (NAME_OK(name) && EMAIL_OK(email)) return { name, email, from: 'git config' }
   return { problem: `There is no git identity for its commits (user.name and user.email): set "identity" in the project's .goblinworks/runner.json, or \`git -C ${repo} config user.email …\` (and user.name) on this machine.` }
 }
@@ -272,13 +299,17 @@ const gitOk = (cwd, ...a) => { try { git(cwd, ...a); return true } catch { retur
  * A7 review: a process whose working folder is `dir` or under it (/proc), or null — the first found. Processes that
  * cannot be read are passed over (another user's); /proc not listed throws (not known is not none).
  */
-export function processIn(dir, proc = '/proc') {
+export function processIn(dir, { proc = '/proc', maxMin = 8 * 60, now = Date.now() } = {}) {
   let real; try { real = realpathSync(dir) } catch { return null }
+  let boot = null; try { boot = Number(/^btime (\d+)$/m.exec(readFileSync(join(proc, 'stat'), 'utf8'))[1]) * 1000 } catch { /* its age not known: it counts */ }
   let pids
   try { pids = readdirSync(proc).filter((x) => /^\d+$/.test(x)) } catch (e) { throw new Error(`${proc} cannot be listed (${e.code ?? e.message}): whether a process works in ${dir} is not known`) }
   for (const pid of pids) {
     let cwd; try { cwd = readlinkSync(join(proc, pid, 'cwd')) } catch { continue }
-    if (cwd === real || cwd.startsWith(`${real}/`)) return Number(pid)
+    if (!(cwd === real || cwd.startsWith(`${real}/`))) continue
+    // A7 re-review: one older than any session (eight hours: a leftover dev server, a watcher) never blocks for good
+    if (boot) { try { const st = readFileSync(join(proc, pid, 'stat'), 'utf8'); const start = Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[19]); if ((now - (boot + (start / 100) * 1000)) / 60_000 > maxMin) continue } catch { /* gone, or not read: it counts */ } }
+    return Number(pid)
   }
   return null
 }
@@ -292,7 +323,7 @@ export function worktreeFor({ repo, n, branch, base, root, envFiles = [] }) {
   gitOk(repo, 'worktree', 'prune')
   if (existsSync(dir)) {
     const busy = processIn(dir)
-    if (busy) throw new Error(`${dir} is left from before and a process still works in it (pid ${busy}): it may be the request's earlier session; nothing was removed, and it is tried again once that has ended.`)
+    if (busy) throw Object.assign(new Error(`${dir} is left from before and a process still works in it (pid ${busy}): it may be the request's earlier session; nothing was removed, and it is tried again once that has ended.`), { busy: true })
     let dirty = 'it is not a worktree of this project'
     try { if (realpathSync(git(dir, 'rev-parse', '--show-toplevel')) === realpathSync(dir)) dirty = unsavedIn(dir, { remade: envFiles }) } catch { /* not a worktree */ }
     if (dirty) throw new Error(`${dir} is left from before and ${dirty}; a person looks at it (nothing was removed).`)

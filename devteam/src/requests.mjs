@@ -138,7 +138,7 @@ export function movesOnWithPull(r, pull) {
 
 /** How long a request said ready stands before the runner's sweep reads it as finished with no pull request. */
 export const NO_PULL_SETTLE_MS = 2 * 3_600_000
-const PULL_NAMED = /github\.com\/\S+\/pull\/\d+|\bpull request #\d+/i
+const PULL_NAMED = /github\.com\/\S+\/pull\/\d+|\b(?:pull request|PR) #\d+/i
 /**
  * A request that finished with no pull request closes itself (jobs found already built, routines that found nothing — else
  * "ready" for ever): ready, named by no pull request (`pulled`: request ids and numbers named by any pull request), its

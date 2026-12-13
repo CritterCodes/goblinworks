@@ -7,7 +7,7 @@
 // then say "nothing there" — or throws, saying what failed and what the command wrote to stderr, so the decision that
 // needed it is not taken this time and is tried again.
 import { execFile, spawnSync } from 'node:child_process'
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { prBodyFile } from './session.mjs'
 import { requestsPulled } from './requests.mjs'
@@ -46,6 +46,7 @@ export const bootMsOf = (proc = '/proc') => { try { return Number(/^btime (\d+)$
  * the processes cannot be listed at all; one that ends while it is read is gone.
  */
 export function liveSessions(root, { proc = '/proc', bootMs = bootMsOf(proc), now = Date.now() } = {}) {
+  try { root = realpathSync(root) } catch { /* not there yet: as given */ } // A7 re-review: /proc gives resolved paths
   const out = new Map()
   let pids = []
   try { pids = readdirSync(proc).filter((x) => /^\d+$/.test(x)) } catch (e) { throw new Error(`${proc} cannot be listed (${e.code ?? e.message}): which sessions run here is not known`) }
@@ -142,7 +143,7 @@ export async function pullsNaming({ repo, repository = null, only = null, limit 
     const r = await run(repo, 'gh', ['pr', 'list', '--state', 'all', '--limit', String(limit), ...a, '--json', 'body,headRefName,title', ...(repository ? ['--repo', repository] : [])], 120_000)
     const v = jsonOf(need(r, what), what)
     if (!Array.isArray(v)) throw new Error(`${what} answered something that is not a list`)
-    if (v.length >= limit) throw new Error(`${what} came back cut short at ${limit}: a pull request not read might name a request`)
+    if (v.length >= limit) throw Object.assign(new Error(`${what} came back cut short at ${limit}: a pull request not read might name a request`), { tooMany: true })
     prs.push(...v.map((p) => ({ body: p?.body ?? '', branch: p?.headRefName ?? '', title: p?.title ?? '' })))
   }
   return requestsPulled(prs)
