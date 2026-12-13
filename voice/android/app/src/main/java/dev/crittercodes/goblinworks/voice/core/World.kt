@@ -135,16 +135,20 @@ object Home {
     fun restore(saved: String?): Sheet? = Sheet.entries.firstOrNull { it.name == saved }
 }
 
-/** What he typed and didn't send, per session (and Bolin), kept while its sheet is closed. */
-object Drafts {
-    fun keep(drafts: Map<String, String>, key: String, text: String): Map<String, String> =
-        if (text.isEmpty()) drafts - key else drafts + (key to text)
-    fun of(drafts: Map<String, String>, key: String): String = drafts[key].orEmpty()
-}
-
-/** The Desk: "Needs you" first, then the current project's sections. */
+/**
+ * The Desk, labelled **Ops** (the owner, 2026-12-13: "let's do ops"): "Needs you" and the current project's sections.
+ * Named Desk in code; what he sees is [LABEL]. It opens on the Dashboard (the owner, 2026-12-13: "dashboard should be
+ * the default tab"); Needs you is a chip with its count, and the tab's badge counts it.
+ */
 object Desk {
+    /** The tab's and the sheet's label: one constant. */
+    const val LABEL = "Ops"
     const val NEEDS = "needs"
-    /** The section the Desk opens on: Needs you while something needs him, else the one he left it on. */
-    fun sectionOnOpen(last: String, needs: Int): String = if (needs > 0) NEEDS else last
+    const val DASHBOARD = "dashboard"
+    /** The section shown before he picks one. */
+    const val FIRST = DASHBOARD
+    /** The section it opens on from the bar: the Dashboard, whatever needs him and wherever it was left. */
+    fun sectionOnOpen(): String = DASHBOARD
+    /** Its chips, in order: Needs you, then the project's sections (no project switcher: that is the switcher's). */
+    fun chips(sections: List<String>): List<String> = listOf(NEEDS) + sections
 }

@@ -85,6 +85,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.Call
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.graphics.asImageBitmap
@@ -120,6 +121,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.QuestionAnswer
 import androidx.compose.material.icons.outlined.Refresh
@@ -228,7 +230,7 @@ class MainActivity : ComponentActivity() {
     private enum class Tab(val label: String, val icon: ImageVector, val sheet: Home.Sheet) {
         CHAT("Chat", Icons.Outlined.ChatBubbleOutline, Home.Sheet.CHAT),
         BOLIN("Bolin", Icons.Outlined.AutoAwesome, Home.Sheet.BOLIN),
-        DESK("Desk", Icons.Outlined.InboxTray, Home.Sheet.DESK);
+        DESK(Desk.LABEL, Icons.Outlined.InboxTray, Home.Sheet.DESK);
         companion object { fun of(s: Home.Sheet) = entries.first { it.sheet == s } }
     }
 
@@ -239,7 +241,7 @@ class MainActivity : ComponentActivity() {
     private class Section(val id: String, val label: String, val content: @Composable ColumnScope.(project: ProjectRef) -> Unit)
 
     private val projectSections: List<Section> = listOf(
-        Section("dashboard", "Dashboard") { ProjectDashboard(it) },
+        Section(Desk.DASHBOARD, "Dashboard") { ProjectDashboard(it) },
         Section("questions", "Questions") { ProjectQuestions(it) },
         Section("requests", "Requests") { ProjectRequests(it) },
         Section("sessions", "Sessions") { ProjectSessions(it) },
@@ -253,6 +255,8 @@ class MainActivity : ComponentActivity() {
         data class NewSession(val dir: String) : Page
         data object NewProject : Page
         data object Settings : Page
+        /** Claude usage (moved from the Dashboard into the switcher, beside Settings; the owner, 2026-12-13). */
+        data object Usage : Page
         /** One question on the board: its detail, its answers, and answering it. */
         data class Question(val project: String, val id: String) : Page
     }
@@ -276,6 +280,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         AppState.themeMode.value = settings.themeMode
+        // his unsent words come back after the app was closed (a new process: none in memory yet)
+        if (AppState.drafts.isEmpty()) AppState.drafts.putAll(settings.drafts)
+        // and are written as he types (half a second after he stops), so a closed or killed app keeps them
+        lifecycleScope.launch {
+            androidx.compose.runtime.snapshotFlow { AppState.drafts.toMap() }.collectLatest { d ->
+                kotlinx.coroutines.delay(500); settings.drafts = d
+            }
+        }
         // a question being answered comes back with its draft when Android makes the activity again
         val qp = savedInstanceState?.getString("questionProject"); val qi = savedInstanceState?.getString("questionId")
         if (qp != null && qi != null) page.value = Page.Question(qp, qi)
@@ -381,7 +393,7 @@ class MainActivity : ComponentActivity() {
         if (AppState.micDenied.value && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startIfReady()
     }
 
-    override fun onPause() { resumed.value = false; super.onPause() }
+    override fun onPause() { resumed.value = false; settings.drafts = AppState.drafts.toMap(); super.onPause() }
 
     /** The microphone was refused: ask again, or (Android won't ask twice) open this app's settings page. */
     private fun askMicAgain() {
@@ -412,7 +424,7 @@ class MainActivity : ComponentActivity() {
     private fun go(p: Page) {
         val cur = page.value
         // Settings, a new project or session: back returns to the sheet (or the world, or the question) they were opened over
-        if ((p is Page.Settings || p is Page.NewProject || p is Page.NewSession) && (cur is Page.Main || cur is Page.World || cur is Page.Question)) backTo = cur
+        if ((p is Page.Settings || p is Page.Usage || p is Page.NewProject || p is Page.NewSession) && (cur is Page.Main || cur is Page.World || cur is Page.Question)) backTo = cur
         page.value = p; switcherOpen.value = false
     }
     private fun goTab(t: Tab) = go(Page.Main(t))
@@ -426,10 +438,10 @@ class MainActivity : ComponentActivity() {
         else -> null
     }
 
-    /** A tab (or Bolin) tapped on the bar: its sheet; the open one's again: the world (Home.tap). The Desk opens on Needs you when something needs him. */
+    /** A tab (or Bolin) tapped on the bar: its sheet; the open one's again: the world (Home.tap). Ops (the Desk) opens on its Dashboard. */
     private fun toggle(t: Tab) {
         val next = Home.tap(openTab(page.value)?.sheet, t.sheet) ?: return closeSheet()
-        if (next == Home.Sheet.DESK) AppState.projectSection.value = Desk.sectionOnOpen(AppState.projectSection.value, Inbox.count(inboxItems()))
+        if (next == Home.Sheet.DESK) AppState.projectSection.value = Desk.sectionOnOpen()
         goTab(Tab.of(next))
     }
 
@@ -640,6 +652,7 @@ class MainActivity : ComponentActivity() {
                         is Page.NewSession -> NewSessionPage(shown.dir)
                         Page.NewProject -> ProjectsPage()
                         Page.Settings -> SettingsPage()
+                        Page.Usage -> UsagePage()
                         Page.World -> {}
                     }
                     }
@@ -972,20 +985,26 @@ class MainActivity : ComponentActivity() {
 
                 // The footer: settings and the toggles.
                 HorizontalDivider(color = p.border, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
-                SheetItem(Icons.Outlined.Settings, "Settings", selected = page.value == Page.Settings) { go(Page.Settings) }
                 var notify by remember { mutableStateOf(settings.notifyAnswers) }
-                SheetItem(if (notify) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, if (notify) "Notifications on" else "Notifications off") {
-                    notify = !notify; settings.notifyAnswers = notify
-                }
-                // Three ways round: follow the phone → light → dark → follow the phone.
-                val theme = AppState.themeMode.value
-                SheetItem(when (theme) { "light" -> Icons.Outlined.LightMode; "dark" -> Icons.Outlined.DarkMode; else -> Icons.Outlined.BrightnessAuto },
-                    when (theme) { "light" -> "Theme: light"; "dark" -> "Theme: dark"; else -> "Theme: follows the phone" }) {
-                    val mode = when (theme) { "light" -> "dark"; "dark" -> "system"; else -> "light" }
-                    settings.themeMode = mode; AppState.themeMode.value = mode
-                }
                 var confirm by remember { mutableStateOf(false) }
-                SheetItem(Icons.AutoMirrored.Outlined.Logout, "Disconnect") { confirm = true }
+                // the order is Switcher.FOOTER's (core/AppMap.kt): Usage beside Settings (the owner, 2026-12-13)
+                for (f in Switcher.FOOTER) when (f) {
+                    Switcher.Footer.SETTINGS -> SheetItem(Icons.Outlined.Settings, "Settings", selected = page.value == Page.Settings) { go(Page.Settings) }
+                    Switcher.Footer.USAGE -> SheetItem(Icons.Outlined.Speed, "Claude usage", selected = page.value == Page.Usage) { service?.loadUsage(); go(Page.Usage) }
+                    Switcher.Footer.NOTIFICATIONS -> SheetItem(if (notify) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, if (notify) "Notifications on" else "Notifications off") {
+                        notify = !notify; settings.notifyAnswers = notify
+                    }
+                    // Three ways round: follow the phone → light → dark → follow the phone.
+                    Switcher.Footer.THEME -> {
+                        val theme = AppState.themeMode.value
+                        SheetItem(when (theme) { "light" -> Icons.Outlined.LightMode; "dark" -> Icons.Outlined.DarkMode; else -> Icons.Outlined.BrightnessAuto },
+                            when (theme) { "light" -> "Theme: light"; "dark" -> "Theme: dark"; else -> "Theme: follows the phone" }) {
+                            val mode = when (theme) { "light" -> "dark"; "dark" -> "system"; else -> "light" }
+                            settings.themeMode = mode; AppState.themeMode.value = mode
+                        }
+                    }
+                    Switcher.Footer.DISCONNECT -> SheetItem(Icons.AutoMirrored.Outlined.Logout, "Disconnect") { confirm = true }
+                }
                 if (confirm) AlertDialog(
                     onDismissRequest = { confirm = false },
                     title = { Text("Disconnect from the server?") },
@@ -1597,10 +1616,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Composer(to: String? = null) {
         val p = LocalPalette.current
-        // the draft is kept per session (and Bolin) while its sheet is closed (Drafts, AppState.drafts)
+        // his words live in AppState.drafts itself, by session (and Bolin), never a copy: switching, closing, another
+        // page, all keep each box its own; kept across restarts (Drafts; the owner, 2026-12-13)
         val draftKey = to ?: AppState.active.value.orEmpty()
-        var text by remember(draftKey) { mutableStateOf(Drafts.of(AppState.drafts, draftKey)) }
-        androidx.compose.runtime.SideEffect { AppState.drafts = Drafts.keep(AppState.drafts, draftKey, text) }
+        var text by Drafts.Field(AppState.drafts, draftKey)
         val picked = AppState.picked
         var sending by remember { mutableStateOf(false) }
         val pick = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
@@ -1689,7 +1708,7 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pictures.send(this@MainActivity, words, uris) } }
                                 sending = false
-                                r.onSuccess { text = ""; AppState.drafts = Drafts.keep(AppState.drafts, draftKey, ""); picked.clear(); AppState.lastSendMs.longValue = System.currentTimeMillis() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
+                                r.onSuccess { Drafts.sent(AppState.drafts, draftKey); picked.clear(); AppState.lastSendMs.longValue = System.currentTimeMillis() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
                             }
                         }
                     }, contentAlignment = Alignment.Center) {
@@ -1791,7 +1810,7 @@ class MainActivity : ComponentActivity() {
         val all = inboxItems()
         val needs = AppState.projectSection.value == Desk.NEEDS
         val section = projectSections.firstOrNull { it.id == AppState.projectSection.value } ?: projectSections.first()
-        Header("Desk", if (needs) (if (all.isEmpty()) "Nothing needs you" else "${all.size} need${if (all.size == 1) "s" else ""} you")
+        Header(Desk.LABEL, if (needs) (if (all.isEmpty()) "Nothing needs you" else "${all.size} need${if (all.size == 1) "s" else ""} you")
             else listOfNotNull(pr?.name ?: "No project yet", section.label, pr?.let { it.dir?.let { d -> shortDir(d) } ?: "on the hub" }).joinToString(" · "),
             onTitle = if (needs) null else ({ switcherOpen.value = true })) {
             if (needs) RoundAction(Icons.Outlined.Refresh, "Read the hub again", if (AppState.inboxLoading.value) p.mutedForeground else p.foreground) { loadInbox() }
@@ -1807,16 +1826,12 @@ class MainActivity : ComponentActivity() {
         DeskChips(if (needs) Desk.NEEDS else section.id, all.size, pr)
     }
 
-    /** No project yet: Claude usage, and a way to start one. */
+    /** No project yet: a way to start one (Claude usage is in the switcher, beside Settings). */
     @Composable
-    private fun ColumnScope.NoProject() {
-        LaunchedEffect(Unit) { service?.loadUsage() }
-        val usage = AppState.usage.value?.takeIf { it.available }
-        if (usage == null) { EmptyPage("No project yet", "Start a voice session in a project and its sections show here.") { service?.loadProjects(); go(Page.NewProject) }; return }
-        PageBody { item { UsageCard(usage) }; item { KCard { CardEmpty("No project yet. Start a voice session in a project and its sections show here.") } } }
-    }
+    private fun ColumnScope.NoProject() =
+        EmptyPage("No project yet", "Start a voice session in a project and its sections show here.") { service?.loadProjects(); go(Page.NewProject) }
 
-    /** The Desk's chips, one row, scrolling sideways; the one shown lime: Needs you, the project (the switcher), its sections. */
+    /** The Desk's (Ops') chips, one row, scrolling sideways; the one shown lime: Needs you, then its sections. */
     @Composable
     private fun DeskChips(on: String, count: Int, pr: ProjectRef?) {
         val p = LocalPalette.current
@@ -1826,17 +1841,13 @@ class MainActivity : ComponentActivity() {
                     .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            chip(if (count > 0) "Needs you · $count" else "Needs you", on == Desk.NEEDS) { AppState.projectSection.value = Desk.NEEDS }
-            Box(Modifier.size(1.dp, 22.dp).background(p.border))
-            Row(Modifier.clip(CircleShape).border(1.dp, p.border, CircleShape).clickable { switcherOpen.value = true }
-                .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp), tint = p.mutedForeground)
-                Spacer(Modifier.width(6.dp))
-                Text(ProjectHome.tabLabel(pr), style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp))
-                Icon(Icons.Outlined.UnfoldMore, "Switch project", Modifier.padding(start = 2.dp).size(16.dp), tint = p.mutedForeground)
+            // Needs you, then the sections (Desk.chips): project switching is the switcher's (the owner, 2026-12-13)
+            for (id in Desk.chips(projectSections.map { it.id })) {
+                if (id == Desk.NEEDS) {
+                    chip(if (count > 0) "Needs you · $count" else "Needs you", on == Desk.NEEDS) { AppState.projectSection.value = Desk.NEEDS }
+                    Box(Modifier.size(1.dp, 22.dp).background(p.border))
+                } else projectSections.firstOrNull { it.id == id }?.let { sec -> chip(sec.label, sec.id == on) { AppState.projectSection.value = sec.id } }
             }
-            for (s in projectSections) chip(s.label, s.id == on) { AppState.projectSection.value = s.id }
         }
     }
 
@@ -1864,9 +1875,6 @@ class MainActivity : ComponentActivity() {
             NotYet("No folder for ${pr.name} here", "The hub keeps ${pr.name}, but this phone's server has no folder of that name. Its Questions and Requests are here.")
             return
         }
-        // Claude usage (2026-12-11) shows whatever the project: asked afresh when the page opens (the hub: once a minute).
-        LaunchedEffect(Unit) { service?.loadUsage() }
-        val usage = AppState.usage.value?.takeIf { it.available }
         val sessions = AppState.sessions.filter { it.dir == dir }
         val names = sessions.map { it.name }.toSet()
         val info = AppState.projectInfo[dir]
@@ -1874,7 +1882,6 @@ class MainActivity : ComponentActivity() {
         val tick = AppState.tick.intValue
         val recent = remember(tick, dir) { AppState.bySeq.values.filter { it.fromClaude && it.session in names }.sortedByDescending { it.seq }.take(6) }
         PageBody(barPad = false) {
-            if (usage != null) item { UsageCard(usage) }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1921,6 +1928,25 @@ class MainActivity : ComponentActivity() {
     }
 
     // ================================================================ Claude usage (2026-12-11)
+
+    /**
+     * Claude usage, its own page from the switcher beside Settings (the owner, 2026-12-13: "usage can move into the
+     * switcher like settings"); was the Dashboard's first card. Asked afresh when it opens (the hub: once a minute).
+     */
+    @Composable
+    private fun ColumnScope.UsagePage() {
+        BackHandler(enabled = LocalSheetLive.current) { go(backTo) }
+        Header("Claude usage", "Your accounts, through the hub", onBack = { go(backTo) })
+        LaunchedEffect(Unit) { service?.loadUsage() }
+        val u = AppState.usage.value
+        when {
+            u == null -> EmptyPage("No reading yet", if (AppState.connected.value) "Asking the hub…" else "Not connected to the hub · tap to retry") {
+                service?.reconnectNow() ?: startIfReady(); service?.loadUsage()
+            }
+            !u.available -> EmptyPage("No usage here", "The hub has no usage source: it reads Claude Swap on its machine (or GOBLIN_USAGE_CMD).") { service?.loadUsage() }
+            else -> PageBody { item { UsageCard(u) } }
+        }
+    }
 
     /** The owner's Claude accounts (from Claude Swap, through the hub): 5-hour, weekly and today, with resets and pace. */
     @Composable
@@ -2822,9 +2848,9 @@ class MainActivity : ComponentActivity() {
                 if (!AppState.boardLoading.value) loadBoard(only = project)
             }
         })
-        // the draft outlives the activity being made again (rememberSaveable, with the page kept in onSaveInstanceState)
-        var stance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("answer") }
-        var words by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
+        // his answer lives in AppState.drafts (by question): kept while he is elsewhere, and across restarts (the owner, 2026-12-13)
+        var stance by Drafts.Field(AppState.drafts, Drafts.questionStance(project, id), default = "answer")
+        var words by Drafts.Field(AppState.drafts, Drafts.questionWords(project, id))
         var problem by remember(project, id) { mutableStateOf<String?>(null) }
         var confirm by remember(project, id) { mutableStateOf(false) }
         var takeBack by remember(project, id) { mutableStateOf<Board.Answer?>(null) }

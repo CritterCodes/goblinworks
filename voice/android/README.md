@@ -4,51 +4,55 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-## The map: where things are (0.28.0, DECISIONS 78)
+## The map: where things are (0.28.2, DECISIONS 78)
 
 **The world is home.** The app's background is the **world**: the workshop, drawn from live data — each project a
 room (Bolin's room first, with him in it), each voice session a goblin in its project's room, coloured by its state:
 **lime, glowing** while it works; **amber** while it waits on you (a permission prompt or a question, Bolin's proposal
 for it, or an answer you haven't heard); **grey** when idle (dimmed when not connected). The session you talk to has a
 white ring; the current project's room a lime edge. **Tap a goblin** and that session is selected and Chat opens; tap
-Bolin for his sheet; tap a room elsewhere for that project on the Desk. App start shows the world (or Chat, when opened
+Bolin for his sheet; tap a room elsewhere for that project on Ops. App start shows the world (or Chat, when opened
 from a session's notification; Bolin's sheet from his).
 
-The bar is **Chat · [Bolin] · Desk**, nothing more — the same floating bar as before (dark, lime glow, Bolin raised in
+The bar is **Chat · [Bolin] · Ops**, nothing more — the same floating bar as before (dark, lime glow, Bolin raised in
 its notch, icon + label), only with two tabs, balanced round him. Each opens an **overlay sheet** over the world:
 rounded, ending above the bar, a strip of the world left showing above it. A sheet closes to the world by a tap on
 the world outside it, a drag down on its handle, back, or **its tab tapped again**. **The rule for where a page goes**
-(77's, kept): it asks you something → the Desk's **Needs you**; it is about one project → a **Desk section**; it is
-global and rare → the **switcher**.
+(77's, kept): it asks you something → Ops' **Needs you**; it is about one project → an **Ops section**; it is
+global and rare → the **switcher**. (Ops was called the Desk until 0.28.2: the owner, 2026-12-13, *"let's do ops"*; in
+code it is still `Desk`, its label the one constant `Desk.LABEL`.)
 
 - **Chat**: the selected session's conversation — all of the old Chat page: composer, player, call, quiet, search, ⋯
   (Open in Claude, Remove session). Tap the session's name pill at the top for the switcher.
 - **Bolin** (the raised goblin): his Chat | Today | Briefs, as before.
-- **Desk** (an inbox tray; its badge is the count of what needs you): **Needs you** first — 77's Inbox, all of it:
+- **Ops** (an inbox tray; its badge is the count of what needs you): **Needs you** — 77's Inbox, all of it:
   one list, newest first, of everything that needs you across projects (sessions asking, answered on their cards;
   Bolin's proposals, Approve / Deny on their cards; answers you haven't heard; open questions on a board you haven't
   answered; the runner's requests ready to ship or stopped for you; Bolin's newest brief while unopened), each tagged
   with its project and filtered by the project chips at its top (with one chip or none, the filter goes); a tap goes to
-  the place. Then **the current project's sections**: **Dashboard** (usage, sessions, code, recent answers) ·
+  the place. Then **the current project's sections**: **Dashboard** (sessions, code, recent answers) ·
   **Questions** (the board) · **Requests** (the runner's) · **Sessions** · **Decisions** (not served by the hub yet: a
-  placeholder). The chips are a row at the bottom of the sheet, in thumb reach: Needs you (with its count), the current
-  project's name (tap: the switcher, to change project), then the sections. The Desk opens on Needs you when
-  something needs you, else where you left it. The projects, and which is current, are as in 77: the voice sessions'
+  placeholder). The chips are a row at the bottom of the sheet, in thumb reach: Needs you (with its count), then the
+  sections; no project pill (0.28.2, the owner: *"the switcher doesn't need to be in the desk"*: projects are changed in
+  the switcher, or by tapping a room). From the bar Ops opens on the **Dashboard** (0.28.2, the owner: *"dashboard
+  should be the default tab"*), whatever needs you; Needs you is one chip away, and the tab's badge still counts it. The
+  projects, and which is current, are as in 77: the voice sessions'
   and the hub's own, one each, matched by name; the active session's unless you picked another.
 - **Switcher**: **swipe up on the bar** — from the bar itself, not the notch round Bolin or the clear strip above it
   (or tap the chat's session pill). Projects with their sessions, most recent first, with status dots, then the hub's
-  projects no session works in; tap a project for it on the Desk, a session to talk to it; "+" for a new session in a
-  project; a new project; then Settings, notifications on/off, theme and Disconnect. Settings, a new project and a new
-  session open in the sheet; back returns to the sheet (or the world) they were opened over.
+  projects no session works in; tap a project for it on Ops, a session to talk to it; "+" for a new session in a
+  project; a new project; then Settings, **Claude usage** (0.28.2, the owner: *"usage can move into the switcher like
+  settings"*; it was the Dashboard's first card), notifications on/off, theme and Disconnect (`Switcher.FOOTER`).
+  Settings, Claude usage, a new project and a new session open in the sheet; back returns to the sheet (or the world) they were opened over.
 
-The Inbox and Project tabs (77) are gone: both live on the Desk.
+The Inbox and Project tabs (77) are gone: both live on Ops.
 
 **Where new pages go, in code** (`MainActivity.kt`): a new per-project page is **one entry** in `projectSections`
-(`Section(id, label) { project -> content }`); its chip appears on the Desk. Something that needs the owner is a new
-`Inbox.Kind` and a few lines in `Inbox.items` (`core/AppMap.kt`): it shows in Needs you and counts in the Desk's badge.
-Global and rare: a `SheetItem` in the switcher's footer. The rules are in `core/AppMap.kt` (Needs you's merge and
+(`Section(id, label) { project -> content }`); its chip appears on Ops. Something that needs the owner is a new
+`Inbox.Kind` and a few lines in `Inbox.items` (`core/AppMap.kt`): it shows in Needs you and counts in Ops' badge.
+Global and rare: an entry in `Switcher.Footer` and its row in the switcher. The rules are in `core/AppMap.kt` (Needs you's merge and
 order, the switcher's order, the current project; tested in `AppMapTest`) and `core/World.kt` (the world's rooms and
-goblins, the sheets opening and closing, back, app start, the Desk's first section; tested in `WorldTest`).
+goblins, the sheets opening and closing, back, app start, the first section of Ops; tested in `WorldTest`).
 
 **The World seam** (for Bolin's pixel compound). The world is one composable, `World(rooms, onPick)` in
 `WorldView.kt`. Everything it knows comes in as `List<Workshop.Room>` — a room is a project (or Bolin's, `chief`),
@@ -67,6 +71,16 @@ itself and never reads the keyboard. With the hub not connected every goblin is 
 composer's draft and the chat's search (open, with its words) are kept per session while the sheet is closed. Settings
 opened from a question goes back to it. The dim layer reaches the screen's edges; the sheet's tap-blocker is not
 announced by TalkBack; a closing sheet's inner backs are off; the drag offset resets once the sheet has gone.
+
+**0.28.2** (the owner's feedback on 0.28, 2026-12-13): the Desk is **Ops**; no project pill in its chips; it opens on
+the Dashboard; Claude usage is its own page in the switcher. **Drafts** (*"if I go to a chat, type, then switch to
+another chat, type and send, then go back to the other chat my message should still be there"*): every box reads and
+writes one map, `AppState.drafts` (`core/Drafts.kt`), by session (Bolin's under his name) and by question (its answer
+and stance), never a copy beside it, so switching sessions (switcher, world, notification), going to Ops or Bolin and
+back, all keep each box its own; a send clears only its own. A question's answer was lost on leaving its page before
+(it lived in the page's saved state); now it stays. The map is written to the phone's storage half a second after he
+stops typing and on leaving the app (at most 40 boxes, 8000 characters each), and read back when the app starts
+again. Tests: `OpsFeedbackTest`.
 
 ## How it works
 
@@ -272,7 +286,7 @@ JAVA_HOME=~/.local/goblinworks/jdk GOBLIN_VOICE_LIVE_ENV=$HOME/goblinworks/.env 
 
 ## The Claude usage card (0.22.4, 2026-12-11)
 
-The Dashboard's "Claude usage" card (Project › Dashboard since 0.27.0) (DECISIONS 59) asks the hub with the phone's time zone, so "Today" starts at the
+The "Claude usage" card (Project › Dashboard since 0.27.0; its own page in the switcher since 0.28.2) (DECISIONS 59) asks the hub with the phone's time zone, so "Today" starts at the
 phone's midnight (an older hub that cut the day elsewhere shows it as "Thu (hub's day)"). The account in use is outlined
 and badged "in use"; an account's trouble is said plainly (signed out, login running out, no fresh reading); an old
 reading is dimmed with its age in amber; a window past its reset says "reset since this reading"; under the account in

@@ -24,7 +24,7 @@ class OpsFeedbackTest {
         assertEquals(Desk.DASHBOARD, Desk.sectionOnOpen())
     }
 
-    @Test fun `its chips are Needs you and the sections: no project switcher among them`() {
+    @Test fun `its chips are Needs you and the sections, no project switcher among them`() {
         assertEquals(listOf(Desk.NEEDS, "dashboard", "questions", "requests"), Desk.chips(listOf("dashboard", "questions", "requests")))
     }
 
