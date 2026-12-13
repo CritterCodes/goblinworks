@@ -58,6 +58,7 @@ test('runner code is devteam\'s bin and src, its package files and the harness\'
   assert.equal(runnerCodeChanged(['devteam/package-lock.json']), true)
   assert.equal(runnerCodeChanged(['devteam/package.json']), true)
   assert.equal(runnerCodeChanged(['harness/src/state.mjs']), true)
+  assert.equal(runnerCodeChanged(['voice/server/src/usage.mjs']), true) // DECISIONS 88: the usage reader it shares with the hub
   assert.equal(runnerCodeChanged(['docs/READY.md', 'devteam/README.md', 'devteam/test/runner.test.mjs', 'voice/server/src/x.mjs']), false)
   assert.equal(runnerCodeChanged([]), false)
 })

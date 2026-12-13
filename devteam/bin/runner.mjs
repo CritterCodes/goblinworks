@@ -7,6 +7,7 @@
 //   GOBLIN_RUNNER_MACHINE   this machine's name, as in its token (default: the host name)
 //   GOBLIN_RUNNER_STATE     its folder (DECISIONS 43; default ~/.local/state/goblinworks-runner)
 //   GOBLIN_RUNNER_MAX       sessions at once (default 1)
+//   GOBLIN_SUBSCRIPTIONS    Claude accounts × monthly price, e.g. 3x40: each job's usage in dollars (DECISIONS 88); unset: points only
 // One runner per machine (A3, src/runnerLock.mjs): it takes the machine's runner turn first; a second runner waits.
 // A pass every minute. A loop that has not come round in 45 minutes has hung: the runner exits and systemd starts it
 // again. Stopped once (SIGTERM or SIGINT), it drains: nothing more is claimed, the pass under way finishes, and it exits
@@ -23,7 +24,9 @@ import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
 import { runnerSettings, repositoryOf, worktreeFor, startSession, gitIdentity, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
-import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, need, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
+import { parseSubscriptions } from '../src/jobUsage.mjs'
+import { usageCommand } from '../../voice/server/src/usage.mjs'
 import { readStream } from '../src/stream.mjs'
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
@@ -53,6 +56,9 @@ const machine = env.GOBLIN_RUNNER_MACHINE || hostname().split('.')[0]
 const stateDir = stateDirOf(env)
 const max = Number.parseInt(env.GOBLIN_RUNNER_MAX ?? '1', 10)
 if (!Number.isSafeInteger(max) || max < 1 || max > 8) quit('GOBLIN_RUNNER_MAX: 1 to 8.')
+try { parseSubscriptions(env.GOBLIN_SUBSCRIPTIONS) } catch (e) { quit(e.message) } // DECISIONS 88: refused, never guessed
+// DECISIONS 88: Claude Swap's listing, as the hub's dashboard reads it (GOBLIN_USAGE_CMD, else claude-swap or cswap); none: no usage noted
+const USAGE_CMD = usageCommand(env)
 mkdirSync(stateDir, { recursive: true, mode: 0o700 })
 const REPORT = join(dirname(fileURLToPath(import.meta.url)), 'report.mjs')
 // A6: the runner's own checkout (this repository): no session or setup ever runs in it
@@ -113,7 +119,8 @@ async function folders(root) {
 }
 
 const sys = {
-  freeBytes: (root) => { mkdirSync(root, { recursive: true }); const s = statfsSync(root); return s.bavail * s.bsize },
+  ...(USAGE_CMD ? { usageListing: async () => JSON.parse(need(await execAsync(homedir(), USAGE_CMD[0], USAGE_CMD.slice(1), 30_000), 'claude-swap list --json')) } : {}),
+  freeBytes:(root) => { mkdirSync(root, { recursive: true }); const s = statfsSync(root); return s.bavail * s.bsize },
   folders,
   // A7 review: without blocking the loop (git status over node_modules, and the removal, can take minutes)
   removeFolder: async (project, f) => {

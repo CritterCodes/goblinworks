@@ -13,8 +13,9 @@
 //   POST /requests/<ref>/refile       {words}                       owner, runner
 //   POST /requests/<ref>/move-on      {pull, commit}                runner
 //   POST /requests/<ref>/row-check    a ready row, on main again, before its session    runner (its holder)
-//   POST /requests/<ref>/session      {key, model, kind?, startedAt | endedAt, exitCode, tokens, costUsd, turns}: a build
-//                                     session noted on it (A4; merged by key, never a move)   runner (its holder)
+//   POST /requests/<ref>/session      {key, model, kind?, startedAt | endedAt, exitCode, tokens, costUsd, usage?, turns}: a
+//                                     build session noted on it (A4; merged by key, never a move; usage: what the
+//                                     subscription paid, DECISIONS 88, src/jobUsage.mjs)   runner (its holder)
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
 //   POST /runner/notice               {speak, text?}: told to the owner through the hub (A6; `notice`, the voice piece's)   runner

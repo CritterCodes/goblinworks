@@ -110,7 +110,8 @@ export function progressLine(raw) {
   if (e.type === 'result') {
     const t = tokensOf(e.usage)
     const how = e.is_error ? `error${e.result ? ` (${short(e.result, 120)})` : ''}` : e.subtype ?? 'ended'
-    const cost = Number.isFinite(e.total_cost_usd) ? `, $${e.total_cost_usd.toFixed(4)}` : ''
+    // DECISIONS 88: Claude Code's price is what the API would charge, not what the subscription paid
+    const cost = Number.isFinite(e.total_cost_usd) ? `, API-equivalent $${e.total_cost_usd.toFixed(4)}` : ''
     return `ended: ${how} after ${num(e.num_turns)} turns, ${t.input} in / ${t.output} out tokens (${t.cacheRead} cached)${cost}`
   }
   return null
