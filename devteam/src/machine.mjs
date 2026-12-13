@@ -77,9 +77,34 @@ export const latestLog = (stateDir, project, n) => { const d = join(stateDir, 'l
 /** The size of folder `dir` in bytes (du) — null when du could not say. */
 export const bytesOf = (dir, run = exec) => { const r = run(dir, 'du', ['-sb', '.'], 120_000); const b = r.code === 0 ? Number(r.out.split(/\s/)[0]) : NaN; return Number.isSafeInteger(b) && b >= 0 ? b : null }
 
-/** afterSession's reads and GitHub calls for `job` of `project`, whose checkout is `repo` (afterSession.mjs `deps`, less hub, pause and now). */
-export function sessionDeps({ repo, project, job, log, stateDir, run = exec }) {
-  const gh = (args, what) => need(run(repo, 'gh', args), what)
+/**
+ * A6: the GitHub sign-in a session gets, checked at each start: the first of GOBLIN_RUNNER_GH_TOKEN, GH_TOKEN,
+ * GITHUB_TOKEN, then what `gh auth token` keeps, that GitHub takes (`gh api user`). A stale one is passed over (the
+ * session gets only the one that works, as GH_TOKEN). { token, from, login } — or { problem } saying what each answered
+ * (never a token's value) when none works. `run(cmd, args, env)` → { code, out, err } (tests: a stand-in).
+ */
+export function githubToken({ env = process.env, run = (cmd, args, e) => { const r = spawnSync(cmd, args, { env: e, encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] }); return { code: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() || (r.error ? r.error.message : '') } } } = {}) {
+  const base = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_REPO|GH_HOST)$/.test(k)))
+  const said = []
+  const tries = ['GOBLIN_RUNNER_GH_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'].filter((k) => typeof env[k] === 'string' && env[k].trim()).map((k) => [k, () => env[k].trim()])
+  tries.push(['gh auth token', () => { const r = run('gh', ['auth', 'token'], base); if (r.code !== 0 || !r.out.trim()) throw new Error(firstLine(r.err) || 'gh keeps no token'); return r.out.trim() }])
+  const seen = new Set()
+  for (const [from, get] of tries) {
+    let token
+    try { token = get() } catch (e) { said.push(`${from}: ${e.message}`); continue }
+    if (seen.has(token)) continue
+    seen.add(token)
+    const r = run('gh', ['api', 'user', '--jq', '.login'], { ...base, GH_TOKEN: token })
+    if (r.code === 0) return { token, from, login: r.out.trim() || null }
+    said.push(`${from}: ${firstLine(r.err) || `exit ${r.code}`}`)
+  }
+  return { problem: `No GitHub sign-in works (${said.join('; ') || 'none is set: GOBLIN_RUNNER_GH_TOKEN, GH_TOKEN, GITHUB_TOKEN or gh auth login'}). Sessions start without one: they cannot push or open pull requests until one works.` }
+}
+const firstLine = (s) => String(s ?? '').trim().split('\n')[0].slice(0, 200)
+
+/** afterSession's reads and GitHub calls for `job` of `project`, whose checkout is `repo` (afterSession.mjs `deps`, less hub, pause and now). `repository`: owner/name from the project's settings (A6), named on every gh call. */
+export function sessionDeps({ repo, project, job, log, stateDir, run = exec, repository = null }) {
+  const gh = (args, what) => need(run(repo, 'gh', [...args, ...(repository ? ['--repo', repository] : [])]), what)
   const list = (more) => { const what = `gh pr list --head ${job.branch}`; const v = jsonOf(gh(['pr', 'list', '--head', job.branch, '--state', 'all', ...more], what), what); if (!Array.isArray(v)) throw new Error(`${what} answered something that is not a list`); return v }
   return {
     // the named log, else the newest for the request; none at all is nothing to read (an orphan's), a log not readable is unknown

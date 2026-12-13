@@ -26,6 +26,7 @@ import { branchOf, pickedUpOn } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
 import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
 import { afterSession } from './afterSession.mjs'
+import { insideRunner, jobEnvOf } from './launch.mjs'
 
 const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
 const STOP_AGAIN_MS = 5 * 60_000 // a hung session still running this long after its stop is stopped again (A3)
@@ -81,6 +82,12 @@ export function createRunner(o) {
   let adoption = 'not run'
   const pause = (until) => { mem.pausedUntil = Math.max(mem.pausedUntil, until.getTime()); save() }
   const sayOnce = (k, m) => { if (!said.has(k)) { said.add(k); log(m) } }
+  /** Said once in the log, and to the owner through the hub (its notice): what a person must fix on this machine. */
+  const tellOwner = (k, project, speak, text) => {
+    if (said.has(k)) return
+    said.add(k); log(text)
+    Promise.resolve().then(() => hub.notice?.(project, { speak, text })).then((r) => { if (r && r.status !== 200) log(`the owner was not told (the hub answered ${r.status}${r.error ? `: ${r.error}` : ''})`) }, (e) => log(`the owner was not told (${e.message})`))
+  }
 
   /**
    * A4: the session noted on its request at its end — the model that ran, its tokens and exit code, from its streamed log.
@@ -157,7 +164,7 @@ export function createRunner(o) {
    */
   async function runSession(project, job, ctx, m) {
     const marker = { file: `${m.log}.end`, nonce: randomBytes(8).toString('hex') } // A4: its end, written even when no runner listens
-    const child = sys.startSession({ cwd: ctx.cwd, prompt: ctx.prompt, settings: { ...ctx.settings, model: m.model }, env: ctx.env, log: m.log, marker })
+    const child = sys.startSession({ cwd: ctx.cwd, prompt: ctx.prompt, settings: { ...ctx.settings, model: m.model }, env: ctx.env, log: m.log, marker, runnerRoot: o.runnerRoot ?? null })
     let ended = false
     const end = async (code) => {
       if (ended) return
@@ -215,18 +222,42 @@ export function createRunner(o) {
         ready = { row: id, file: c.file }
         if (c.request) r = { ...r, editedOnMain: c.request.editedOnMain ?? null } // the mark as the check left it: an edit it found is told, one it cleared is not (S1e final check 2)
       }
+      const s = got.settings
+      // A6: never a session in the runner's own checkout (that is how hand-patches to the runner happen)
+      if (insideRunner(join(root, project), o.runnerRoot)) { await block(`The runner cannot build it: its worktrees (${join(root, project)}) would be in the runner's own checkout (${o.runnerRoot}). Set GOBLIN_RUNNER_STATE to a folder outside it.`, { for: 'owner', why: 'other' }); return false }
+      // A6: the GitHub sign-in, checked at each start; none working is said once (log and owner), and the session starts without
+      let gh = null
+      try { gh = await sys.githubToken() } catch (e) { gh = { problem: `The GitHub sign-in could not be checked (${e.message}).` } }
+      if (gh?.problem) tellOwner(`github:${gh.problem}`, project, `The runner on ${machine} has no GitHub sign-in that works.`, gh.problem)
+      const ghToken = gh?.token ?? null
       const today = now()
-      const job = { id: r.id, n: r.n, branch: branchOf(r.n, today), base: got.settings.base, words: r.words }
+      const job = { id: r.id, n: r.n, branch: branchOf(r.n, today), base: s.base, words: r.words }
+      const envFiles = s.envFiles ?? []
       let wt
-      try { wt = sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project) }) } catch (e) {
+      try { wt = sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project), envFiles }) } catch (e) {
         await block(`The runner could not make its worktree: ${e.message}`, { for: 'runner', why: 'other' }); return false
       }
+      // A6: exactly the env files the project lists (none by default); one missing is its user's to fix
+      try { if (envFiles.length) sys.copyEnvFiles({ repo: p.dir, dir: wt.dir, files: envFiles }) } catch (e) {
+        await block(`The runner cannot build it: ${e.message}.`, { for: 'owner', why: 'other' }); return false
+      }
       const logFile = join(stateDir, 'logs', project, `request-${r.n}-${today.toISOString().replace(/[:.]/g, '-')}.log`)
-      const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today, ready, identity: { name: who.name, email: who.email } })
-      const env = sessionEnv(o.env ?? process.env, { requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity: { name: who.name, email: who.email } })
       const kind = kindOf(r)
-      const chosen = modelFor(got.settings, kind) // A5: the kind's model, else the project's default, else Claude Code's
-      await runSession(project, job, { cwd: wt.dir, prompt, env, settings: got.settings, kind, who }, { model: chosen.model, from: chosen.from, log: logFile, at: today })
+      const jobEnv = jobEnvOf(s, kind)
+      const identity = { name: who.name, email: who.email }
+      // A6: the project's setup command, with its limit, before the session; a failed one stops the job
+      if (s.setup) {
+        const setupEnv = sessionEnv(o.env ?? process.env, { ghToken, identity, jobEnv, repository: s.repository }) // never the session's hub token
+        const done = await sys.runSetup({ cwd: wt.dir, command: s.setup.command, minutes: s.setup.minutes, env: setupEnv, log: logFile, runnerRoot: o.runnerRoot ?? null })
+        if (!done.ok) {
+          log(`request ${r.n} in ${project}: its setup command failed (${done.words}); no session`)
+          await block(`The project's setup command (${s.setup.command}) failed: ${done.words}. No session was started; the runner tries once more. Its output is in the runner's log ${logFile}.`, { for: 'runner', why: 'ended' }); return false
+        }
+      }
+      const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today, ready, identity, check: s.check ?? null })
+      const env = sessionEnv(o.env ?? process.env, { ghToken, requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity, jobEnv, repository: s.repository })
+      const chosen = modelFor(s, kind) // A5: the kind's model, else the project's default, else Claude Code's
+      await runSession(project, job, { cwd: wt.dir, prompt, env, settings: s, kind, who }, { model: chosen.model, from: chosen.from, log: logFile, at: today })
       return true
     } catch (e) {
       log(`request ${r.n} in ${project}: could not start its session: ${e.message}`)

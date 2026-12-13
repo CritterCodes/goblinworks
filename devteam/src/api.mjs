@@ -17,6 +17,7 @@
 //                                     session noted on it (A4; merged by key, never a move)   runner (its holder)
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
+//   POST /runner/notice               {speak, text?}: told to the owner through the hub (A6; `notice`, the voice piece's)   runner
 //
 // The projects (S1c, for the Goblinworks MCP; S1d, for the app's Questions page):
 //   GET  /projects                    the projects this token may act on, each with whether it keeps a questions board
@@ -85,7 +86,7 @@ function readBody(req, res) {
  * (it may throw the store's errors); `owner`: { token, name }; `secret`: the hub's secret for session tokens.
  * Returns `handle(req, res, url)`: true when it answered (the path is under /projects/), false to leave it to others.
  */
-export function createRequestsApi({ book, listProjects = () => [], storeFor, boardFor = () => null, owner, secret, now = () => Date.now(), log = () => {} }) {
+export function createRequestsApi({ book, listProjects = () => [], storeFor, boardFor = () => null, owner, secret, now = () => Date.now(), log = () => {}, notice = null }) {
   if (!owner?.token || !secret) throw new Error('The request API needs the owner token and the hub secret.')
   const ownerHash = sha(owner.token)
   const seen = new Map() // x-report-id → the answer given
@@ -371,6 +372,16 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     if (a === 'runner' && write && rest.length === 2) {
       only(who, ['runner'], 'The runner\'s tidying')
       if (b === 'tidy') return [200, { done: await store.tidy({ merged: body.merged ?? undefined, usagePaused: body.usagePaused === true }) }]
+      if (b === 'notice') { // A6: what a person must fix on a runner's machine, told to the owner through the hub's voice piece
+        if (!notice) no(501, 'This hub has no way to tell the owner (its voice piece is not here); the runner\'s own log has it.')
+        const speak = typeof body.speak === 'string' ? body.speak.trim() : ''
+        const text = typeof body.text === 'string' ? body.text.trim() : ''
+        if (!speak || speak.length > 300 || /[\x00-\x1f]/.test(speak)) no(400, 'speak: what the owner hears, one line of up to 300 characters.')
+        if (text.length > 4000) no(400, 'text: up to 4000 characters.')
+        notice({ speak, text: `The runner on ${who.machine}, ${project}: ${text || speak}`, from: 'runner' })
+        log(`runner on ${who.machine} told the owner: ${speak}`)
+        return [200, { told: true }]
+      }
       if (b === 'close-finished') {
         if (!body.pulled || typeof body.pulled !== 'object' || !Array.isArray(body.pulled.ids) || !Array.isArray(body.pulled.ns)) no(400, 'pulled: { ids: [...], ns: [...] }.')
         return [200, { closed: await store.closeFinished({ pulled: body.pulled, only: body.only ?? null }) }]

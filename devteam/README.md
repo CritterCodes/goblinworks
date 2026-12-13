@@ -125,9 +125,24 @@ cannot be reached, the runner says so once in its log (and once when it is back)
 | `base` | The branch builds start from and pull requests go into | `main` |
 | `identity` | Who build sessions commit as. Hosts that deploy on a push (Vercel, say) may refuse commits whose email is not a member's, so set the one your deploys accept | The project's own git config on that machine (`git -C <project> config user.email …`), then the machine's. With none at all the request is stopped and says so; no address is made up |
 | `readyList` | Also build the project's ready list (below), not only filed requests | `false`: nothing is built that nobody asked for |
+| `repository` | The GitHub repository, `owner/name`: sessions get it as `GH_REPO`, and the runner names it on its own `gh` calls | What `gh` reads from the project's origin remote |
+| `setup` | The command that readies a new worktree (`"npm ci"`), or `{ "command": "npm ci", "minutes": 20 }` (1 to 40). Run with `sh -c` in the worktree before the session, its output at the top of the session's log. One that fails or runs out of time stops the job: no session, the request handed back saying why (tried once more, then set aside) | No setup |
+| `envFiles` | The git-ignored files copied from the project's folder on the runner's machine into each worktree, at the same path (mode 600), e.g. `[".env.local"]`. Only these: a worktree never gets any other. One missing on the machine, or tracked by git, stops the job for its user | None |
+| `check` | The command a session checks its change with (one line); every session's prompt names it | None named |
+| `env` | Environment for sessions and setup: `{ "*": { "NODE_ENV": "test" }, "ready": { … } }`, everyone's then the job kind's. Names in capitals; never one the runner sets (`GOBLIN_*`, `GIT_*`, `GH_*`, `GITHUB_*`, `CLAUDE*`, `ANTHROPIC_*`, `PATH`, `HOME`, `USER`, `SHELL`, `EMAIL`). This file is on main for anyone who can read the repository: **no secrets here** — those go in an env file | None |
 
 The identity is put in the session's environment (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`). The runner's own author
 settings never reach a session.
+
+**What else a session gets, and nothing more.** Its GitHub sign-in is checked at each session's start: the first of
+`GOBLIN_RUNNER_GH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` (the runner's environment), then what `gh auth login` keeps, that
+GitHub takes (`gh api user`). Only that one reaches the session, as `GH_TOKEN`; a stale one is never passed. When none
+works, the runner says so once in its log and tells the owner through the hub (`POST /projects/<p>/runner/notice`, said
+on the phone), and sessions start without one (they cannot push until one works). Every prompt carries the general
+working rules: check the pull request's state before each push, decide on exit codes and never on grepped output, never
+`git stash`, never source an env file in a shell, remove any other worktree made for a branch once it is pushed. A
+project's own rules stay in its `CLAUDE.md`. No session or setup ever runs in the runner's own checkout: a state folder
+(`GOBLIN_RUNNER_STATE`) inside it stops every job for its user, saying so.
 
 The model is always named: the runner's log says which model a session starts on and where that came from
 (`runner.json models.ready`, `runner.json model`, `runner.json fallbackModel`, or Claude Code's default), and the request
@@ -156,7 +171,7 @@ DECISIONS 52, 2026-12-10, not the owner's ruling.)
 5. Starts nothing more if a session is running (one at a time unless `GOBLIN_RUNNER_MAX` says more), usage is paused,
    or the disk is short. Only when free disk is under 20 GB are the worktrees looked at, and the oldest finished ones
    removed. A worktree with uncommitted changes, unpushed commits or git-ignored files is never removed, except for files
-   that are made again (`node_modules`, build output, the harness's hooks file).
+   that are made again (`node_modules`, build output, the harness's hooks file, the env files the project lists).
 6. Claims the oldest filed request of its projects; else, for a project with `readyList`, the next ready-list row.
 
 A session it starts is recorded in its state file (pid and the process's start time). A restarted runner adopts those

@@ -207,6 +207,8 @@ async function requestsApi() {
       if (!answers.has(p)) answers.set(p, new AnswerStore({ storage, project: p }))
       return { read: (o) => readBoard(project.dir, { fresh: 2000, ...o }), answers: answers.get(p) } // o: { waitFetchMs } (a row check)
     },
+    // a runner's notice (POST /projects/<p>/runner/notice): what a person must fix on its machine, said to the owner's phone
+    notice: n => hub.notice(n),
     log,
   })
 }

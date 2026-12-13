@@ -15,6 +15,22 @@ import { branchOf } from './requests.mjs'
 /** The session's wait rule: every wait has a limit, and a finished session ends. */
 export const WAIT_RULE = 'Never wait on a file, a process or any condition without a time limit: an until-loop has a timeout (`timeout 30m bash -c \'until …; do sleep 10; done\'`), or use the Monitor tool; when the limit passes, look at why — a check that died never writes its last line — and go on or report it. When your work is done, end: a session that sits silent is ended by the runner.'
 
+/**
+ * A6: general working rules for every session, each for a failure the system this generalises had (rules that lived only
+ * in one maintainer's memory never reached its builders). A project's own rules stay in its CLAUDE.md.
+ */
+export const WORK_RULES = [
+  'Working rules, in every project:',
+  '- Before each push, check the state of your pull request (`gh pr view <branch> --json state,mergedAt`): one that was merged or closed meanwhile gets no more pushes — report it instead.',
+  '- Decide on a command\'s exit code, never on grepping its output: `cmd; code=$?` and act on the code. A check passes only on exit code 0.',
+  '- Never `git stash`: the stash is shared by every worktree of the repository, and another session may take yours. Commit work in progress to your branch instead.',
+  '- Never source an env file in a shell (`source .env`, `. .env.local`, `export $(cat .env)`): its secrets end up in command output and logs. Let the program that needs them load them.',
+  '- When a branch you pushed is done, remove any other worktree you made for it (`git worktree remove <path>`, never forced over uncommitted work): a branch left checked out cannot be checked out by the merge queue. This worktree is the runner\'s: it removes it.',
+].join('\n')
+
+/** Names a project's env may not set (A6): the runner's own, and those that would aim git, gh or the session elsewhere. */
+export const RESERVED_ENV = /^(?:GOBLIN_|GIT_|GH_|GITHUB_|CLAUDE|ANTHROPIC_)|^(?:PATH|HOME|USER|SHELL|EMAIL)$/
+
 /** Where a session saves its pull request's body: `<bodyDir>/<this>`, outside its worktree. */
 export const prBodyFile = (n) => `pr-body-request-${n}.md`
 
@@ -67,6 +83,7 @@ export function buildPrompt(r, o) {
     'Work it under the project\'s CLAUDE.md and every rule it points to: tests first for bugs and for anything touching money, stored records or sign-in; decisions only from the project\'s own record of them — a question that is not answered there is asked, never decided (report blocked with it). Anything large — more than a day, or a new area — needs a goal written down and the owner\'s yes: write it, report blocked with the question.',
     ...(check ? [`Check what your change touches with \`${check}\` before you say it is ready. A heavy check waits its turn on this machine: start it in the background and keep working.`] : []),
     WAIT_RULE,
+    WORK_RULES,
     'Other sessions may be working on this machine: never stop or kill a process you did not start.',
     `This is your own worktree on its own branch, ${branch}, made from origin/${base} by the runner: stay on it. When the change is committed and checked, push the branch (\`git push -u origin ${branch}\`) and open a pull request with \`gh pr create --base ${base} --body-file ${body}\`. Write that body first, to that file — outside your worktree, so the runner can open the pull request from it if you cannot: what the change does and why, how it was checked, anything the owner must look at before it merges, and the line "Request: ${r.id}". Never push to ${base} and never merge: the merge queue does.`,
     ...(ready ? [`This request is row ${ready.row} of the project's ready list (${ready.file}), filed by the runner from main.${edited ? ` Row ${ready.row} was edited on main since an earlier session of this request: this request builds the old words (above), not the row as main has it now. So in this same pull request, move that row to the state the list uses for in progress, not built — whatever you finish — and say so in the pull request (that it builds the row's earlier words, and the row on main has changed since). Change no other row.` : ` In this same pull request, move that row off ready, using the states the list itself uses (read the list and the rows around it, and follow any instructions the list gives): one that says it is built, with today's date (${today.toISOString().slice(0, 10)}) and a short note of what was built if the list keeps notes, when the job is done; one that says it is in progress if you stop before it is done. Change no other row.`} If the job needs an open question answered (one in the project's open-questions register), report blocked with the question — never answer it yourself.`] : []),
@@ -80,7 +97,7 @@ export function buildPrompt(r, o) {
  * The environment a build session starts with: the runner's own, less anything that would point git, gh or the hub
  * elsewhere; GH_TOKEN the runner's working GitHub sign-in when it has one (GITHUB_TOKEN beside it dropped, so nothing
  * else is read); the request and the hub's report line for the report command.
- * `o`: { ghToken, requestId, hubUrl, hubToken }.
+ * `o`: { ghToken, requestId, hubUrl, hubToken, identity, jobEnv (A6: the project's env for the job), repository (A6: owner/name) }.
  */
 export function sessionEnv(env, o = {}) {
   const out = {}
@@ -94,6 +111,9 @@ export function sessionEnv(env, o = {}) {
     if (o.ghToken && /^(GITHUB_TOKEN|GH_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN)$/.test(k)) continue
     out[k] = v
   }
+  // A6: the job's own env from the project's settings — never over the names the runner sets (refused when the settings are read, and here)
+  for (const [k, v] of Object.entries(o.jobEnv ?? {})) if (typeof v === 'string' && /^[A-Z_][A-Z0-9_]{0,63}$/.test(k) && !RESERVED_ENV.test(k)) out[k] = v
+  if (o.repository) out.GH_REPO = o.repository // A6: gh aims at the repository the project names
   if (o.ghToken) out.GH_TOKEN = o.ghToken
   if (o.requestId) out.GOBLIN_REQUEST_ID = o.requestId
   if (o.hubUrl) out.GOBLIN_HUB_URL = o.hubUrl

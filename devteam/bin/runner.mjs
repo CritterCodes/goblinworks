@@ -18,9 +18,9 @@ import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
-import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn, endMarker } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn, endMarker, copyEnvFiles, runSetup } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
-import { bootMsOf, liveSessions, logAt, bytesOf, sessionDeps, logText } from '../src/machine.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOf, sessionDeps, logText, githubToken } from '../src/machine.mjs'
 import { readStream } from '../src/stream.mjs'
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
@@ -47,6 +47,10 @@ const max = Number.parseInt(env.GOBLIN_RUNNER_MAX ?? '1', 10)
 if (!Number.isSafeInteger(max) || max < 1 || max > 8) quit('GOBLIN_RUNNER_MAX: 1 to 8.')
 mkdirSync(stateDir, { recursive: true, mode: 0o700 })
 const REPORT = join(dirname(fileURLToPath(import.meta.url)), 'report.mjs')
+// A6: the runner's own checkout (this repository): no session or setup ever runs in it
+const RUNNER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+/** The env files a project lists (A6): the runner copies them in, so a worktree holding them has nothing of its own to lose. */
+const envFilesOf = (dir) => runnerSettings(dir).settings?.envFiles ?? []
 
 // ── the hub, as this machine's runner ──
 async function call(method, path, body) {
@@ -67,6 +71,7 @@ const hub = {
   rowCheck: (p, n) => call('POST', `${P(p)}/requests/${n}/row-check`, {}),
   tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused })),
   noteSession: (p, id, body) => call('POST', `${P(p)}/requests/${id}/session`, body), // A4
+  notice: (p, body) => call('POST', `${P(p)}/runner/notice`, body), // A6: what a person must fix here, told to the owner
 }
 
 // ── this machine (src/machine.mjs) ──
@@ -86,7 +91,7 @@ function folders(root) {
     let names = []; try { names = readdirSync(join(root, p.name)).filter((x) => /^request-\d+$/.test(x)) } catch { continue }
     for (const name of names) {
       const dir = join(root, p.name, name)
-      const settled = unsavedIn(dir, { pushed: true }) === '' // git-ignored files count too (review 1), but not what is made again
+      const settled = unsavedIn(dir, { pushed: true, remade: envFilesOf(p.dir) }) === '' // git-ignored files count too (review 1), but not what is made again
       out.push({ name: `${p.name}/${name}`, project: p.name, dir, running: running.some((s) => s.project === p.name && `request-${s.n}` === name), settled, bytes: bytesOf(dir), at: statSync(dir).mtimeMs })
     }
   }
@@ -98,7 +103,7 @@ const sys = {
   folders,
   removeFolder: (project, f) => {
     const repo = projects.find((p) => p.name === project).dir
-    if (unsavedIn(f.dir, { pushed: true }) !== '' || live(join(stateDir, 'worktrees')).some((s) => s.project === project && `${project}/request-${s.n}` === f.name)) return // looked again: never unsaved work, never one in use
+    if (unsavedIn(f.dir, { pushed: true, remade: envFilesOf(repo) }) !== '' || live(join(stateDir, 'worktrees')).some((s) => s.project === project && `${project}/request-${s.n}` === f.name)) return // looked again: never unsaved work, never one in use
     execFileSync('git', ['worktree', 'remove', '--force', f.dir], { cwd: repo, timeout: 120_000, stdio: 'ignore' })
     say(`cleared ${f.name} for disk`)
   },
@@ -115,7 +120,11 @@ const sys = {
   stop: (pid, start) => stopTree(pid, start).then((r) => { if (!r.stopped) say(`process ${pid} was already gone (or is another process now): nothing stopped`) }, (e) => say(`stopping ${pid}: ${e.message}`)),
   readStream: (log) => readStream(logText(log)), // A4: its model and tokens
   endMarker,
-  sessionDeps: (project, job, log) => sessionDeps({ repo: projects.find((p) => p.name === project).dir, project, job, log, stateDir }),
+  sessionDeps: (project, job, log) => { const repo = projects.find((p) => p.name === project).dir; return sessionDeps({ repo, project, job, log, stateDir, repository: runnerSettings(repo).settings?.repository ?? null }) },
+  // A6: the env files the project lists, its setup command, the GitHub sign-in that works (checked at each start)
+  copyEnvFiles,
+  runSetup: (o) => { mkdirSync(dirname(o.log), { recursive: true }); return runSetup(o) },
+  githubToken: () => githubToken({ env }),
 }
 
 // ── the loop ──
@@ -129,7 +138,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
 })
 
 const giveTurn = await takeRunnerTurn({ say })
-runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, log: say })
+runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, runnerRoot: RUNNER_ROOT, log: say })
 setInterval(() => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); process.exit(70) } }, 60_000)
 
 say(`ready on ${machine}: ${projects.map((p) => p.name).join(', ')}; state in ${stateDir}`)

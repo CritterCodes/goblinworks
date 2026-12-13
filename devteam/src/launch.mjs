@@ -15,10 +15,11 @@
 // A session runs detached, in its own process group, writing straight to its log: it outlives a restart of the runner,
 // which adopts it again (runnerRules.mjs `sessionsOnRestart`) — nothing pipes into a runner that is gone.
 import { execFileSync, spawn } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { harnessOf } from '../../harness/src/installed.mjs'
 import { STREAM_ARGS } from './stream.mjs'
+import { RESERVED_ENV } from './session.mjs'
 import { MAIN_REFS } from '../../harness/src/config.mjs'
 
 export const PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan']
@@ -65,7 +66,92 @@ export function runnerSettings(repo) {
   if (v.base !== undefined && (typeof v.base !== 'string' || !BRANCH.test(v.base))) return { problem: `${file}: "base" is a branch name.` }
   if (v.identity !== undefined && v.identity !== null && !identityOk(v.identity)) return { problem: `${file}: "identity" is { "name": "…", "email": "…" } — who build sessions commit as (one line each, an email address).` }
   if (v.readyList !== undefined && typeof v.readyList !== 'boolean') return { problem: `${file}: "readyList" is true or false.` }
-  return { settings: { permissionMode: v.permissionMode, model: v.model ?? null, models: { ...(v.models ?? {}) }, fallbackModel: v.fallbackModel ?? null, base: v.base ?? 'main', identity: v.identity ? { name: v.identity.name.trim(), email: v.identity.email.trim() } : null, readyList: v.readyList === true } }
+  // A6: what sessions get is the project's to say, and nothing else
+  if (v.repository !== undefined && v.repository !== null && (typeof v.repository !== 'string' || !REPOSITORY.test(v.repository))) return { problem: `${file}: "repository" is the GitHub repository, owner/name.` }
+  const setup = typeof v.setup === 'string' ? { command: v.setup } : v.setup
+  if (setup !== undefined && setup !== null && (typeof setup !== 'object' || Array.isArray(setup) || !COMMAND_OK(setup.command) || (setup.minutes !== undefined && (!Number.isSafeInteger(setup.minutes) || setup.minutes < 1 || setup.minutes > SETUP_MAX_MIN)))) return { problem: `${file}: "setup" is the command that readies a new worktree (one line), or { "command": "…", "minutes": 1 to ${SETUP_MAX_MIN} } (default ${SETUP_MIN}).` }
+  if (v.envFiles !== undefined && (!Array.isArray(v.envFiles) || v.envFiles.length > 20 || !v.envFiles.every(envFileOk))) return { problem: `${file}: "envFiles" lists the git-ignored files copied from the project's folder into each worktree, each a path inside the project (e.g. ".env.local"), at most 20.` }
+  if (v.check !== undefined && v.check !== null && !COMMAND_OK(v.check)) return { problem: `${file}: "check" is the command a session checks its change with, one line.` }
+  if (v.env !== undefined && !envOk(v.env)) return { problem: `${file}: "env" is { "*": { "NAME": "value" }, "<job kind>": { … } } — names in capitals, values text; never a name the runner sets (${RUNNER_NAMES}). It is on main for anyone to read: no secrets (those go in envFiles).` }
+  return { settings: { permissionMode: v.permissionMode, model: v.model ?? null, models: { ...(v.models ?? {}) }, fallbackModel: v.fallbackModel ?? null, base: v.base ?? 'main', identity: v.identity ? { name: v.identity.name.trim(), email: v.identity.email.trim() } : null, readyList: v.readyList === true,
+    repository: v.repository ?? null, setup: setup ? { command: setup.command.trim(), minutes: setup.minutes ?? SETUP_MIN } : null, envFiles: [...(v.envFiles ?? [])], check: typeof v.check === 'string' ? v.check.trim() : null, env: structuredClone(v.env ?? {}) } }
+}
+
+const REPOSITORY = /^[A-Za-z0-9][\w.-]{0,99}\/[\w.-]{1,100}$/
+export const SETUP_MIN = 20, SETUP_MAX_MIN = 40 // a setup's limit: under the runner's 45-minute stall (runnerRules.mjs STALL_MIN)
+const COMMAND_OK = (s) => typeof s === 'string' && s.trim().length > 0 && s.length <= 1000 && !/[\x00-\x1f\x7f]/.test(s)
+const envFileOk = (f) => typeof f === 'string' && f.length > 0 && f.length <= 200 && !f.startsWith('/') && !/[\x00-\x1f\\]/.test(f) && f.split('/').every((p) => p !== '' && p !== '.' && p !== '..') && f.split('/')[0] !== '.git'
+/** Names a project's env may not set: the runner's own, and those that would aim git, gh or the session elsewhere. */
+// RESERVED_ENV (session.mjs): names a project's env may not set — the runner's own, and those that aim git, gh or the session elsewhere
+const RUNNER_NAMES = 'GOBLIN_*, GIT_*, GH_*, GITHUB_*, CLAUDE*, ANTHROPIC_*, PATH, HOME, USER, SHELL, EMAIL'
+const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/
+const envOk = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).every(([kind, vars]) => (kind === '*' || KIND.test(kind)) && !!vars && typeof vars === 'object' && !Array.isArray(vars)
+  && Object.entries(vars).every(([k, x]) => ENV_NAME.test(k) && !RESERVED_ENV.test(k) && typeof x === 'string' && x.length <= 2000 && !x.includes('\0')))
+
+/** The env a job of `kind` gets from the project's settings: everyone's ("*"), then its kind's over it. */
+export const jobEnvOf = (settings, kind) => ({ ...(settings?.env?.['*'] ?? {}), ...(Object.hasOwn(settings?.env ?? {}, kind) ? settings.env[kind] : {}) })
+
+/** Whether `dir` is the runner's own checkout `runnerRoot`, or inside it (a session there is refused: A6). */
+export function insideRunner(dir, runnerRoot) {
+  if (!runnerRoot) return false
+  const real = (p) => { try { return realpathSync(p) } catch { return resolve(p) } }
+  const d = real(dir), r = real(runnerRoot)
+  return d === r || d.startsWith(`${r}/`)
+}
+const refuseRunner = (cwd, runnerRoot) => { if (insideRunner(cwd, runnerRoot)) throw new Error(`${cwd} is in the runner's own checkout (${runnerRoot}): no session or setup runs there.`) }
+
+/**
+ * A6: the env files the project lists, copied from its folder (`repo`) into the worktree `dir` (mode 600), each at the
+ * same path — only these. One that is not in the project's folder, or that git tracks (it is in the worktree already,
+ * and a copy would change it), throws: the job stops and says which.
+ */
+export function copyEnvFiles({ repo, dir, files }) {
+  for (const f of files ?? []) {
+    if (!envFileOk(f)) throw new Error(`${f} is not a path inside the project.`)
+    const from = join(repo, f), to = join(dir, f)
+    let st
+    try { st = statSync(from) } catch (e) { throw new Error(e.code === 'ENOENT' ? `${f} is not in ${repo} on this machine (it is listed in envFiles)` : `${f} in ${repo} cannot be read (${e.code ?? e.message})`) }
+    if (!st.isFile()) throw new Error(`${f} in ${repo} is not a file.`)
+    if (gitOk(dir, 'ls-files', '--error-unmatch', '--', f)) throw new Error(`${f} is tracked by git: only files git ignores are copied (envFiles).`)
+    mkdirSync(dirname(to), { recursive: true })
+    copyFileSync(from, to)
+    chmodSync(to, 0o600)
+  }
+}
+
+/**
+ * A6: the project's setup command (`sh -c`), in the worktree `cwd`, with `env`, its output added to `log`, stopped (its
+ * whole process group) after `minutes` (`limitMs` in tests). Resolves { ok: true, code: 0 } or { ok: false, code,
+ * timedOut?, words } — words to tell the request. A setup in the runner's own checkout is refused.
+ */
+export function runSetup({ cwd, command, minutes, env, log, runnerRoot = null, limitMs = null }) {
+  try { refuseRunner(cwd, runnerRoot) } catch (e) { return Promise.reject(e) }
+  const limit = limitMs ?? minutes * 60_000
+  return new Promise((resolve) => {
+    const fd = openSync(log, 'a', 0o600)
+    let child
+    try {
+      writeSync(fd, `[goblinworks runner] setup: ${command}\n`)
+      child = spawn('/bin/sh', ['-c', command], { cwd, env, stdio: ['ignore', fd, fd], detached: true })
+    } catch (e) { closeSync(fd); resolve({ ok: false, code: null, words: `it did not start (${e.message})` }); return }
+    closeSync(fd)
+    let timedOut = false, killer = null
+    const timer = setTimeout(() => {
+      timedOut = true
+      try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
+      killer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } }, 10_000)
+    }, limit)
+    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, code: null, words: `it did not start (${e.message})` }) })
+    child.on('close', (code, signal) => {
+      clearTimeout(timer); clearTimeout(killer)
+      if (timedOut) { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } }
+      if (!timedOut && code === 0) { resolve({ ok: true, code: 0 }); return }
+      let last = ''
+      try { last = readFileSync(log, 'utf8').trimEnd().split('\n').slice(-3).join(' / ').slice(-300) } catch { /* the log not read: the code alone */ }
+      const words = timedOut ? `it did not finish in ${minutes} minute${minutes === 1 ? '' : 's'}` : `exit ${code ?? signal}${last ? `: ${last}` : ''}`
+      resolve({ ok: false, code: code ?? null, ...(timedOut ? { timedOut: true } : {}), words })
+    })
+  })
 }
 
 const NAME_OK = (s) => typeof s === 'string' && s.trim().length > 0 && s.length <= 100 && !/[\x00-\x1f\x7f<>]/.test(s)
@@ -93,12 +179,12 @@ const REMADE = /^(?:node_modules|\.venv|venv|__pycache__|\.pytest_cache|\.next|\
  * are not made again (review 1, 2026-12-10: ignored files had counted as nothing to lose), and with `pushed`, commits on
  * no remote. A folder git cannot read is said as such (it is never removed).
  */
-export function unsavedIn(dir, { pushed = false } = {}) {
+export function unsavedIn(dir, { pushed = false, remade = [] } = {}) {
   let st
   try { st = git(dir, 'status', '--porcelain', '--ignored=matching', '--untracked-files=all') } catch { return 'it is not a worktree git can read' }
   const lines = st.split('\n').filter(Boolean)
   if (lines.some((l) => !l.startsWith('!! '))) return 'it has uncommitted changes'
-  const ignored = lines.map((l) => l.slice(3).replace(/^"|"$/g, '')).filter((f) => !REMADE.test(f))
+  const ignored = lines.map((l) => l.slice(3).replace(/^"|"$/g, '')).filter((f) => !REMADE.test(f) && !remade.includes(f)) // A6: the env files the runner copies in are made again too
   if (ignored.length) return `it holds git-ignored files (${ignored.slice(0, 3).join(', ')}${ignored.length > 3 ? ', …' : ''})`
   if (pushed) {
     let n
@@ -118,7 +204,7 @@ const gitOk = (cwd, ...a) => { try { git(cwd, ...a); return true } catch { retur
  * lost; otherwise this throws and a person looks. A project under the harness gets it in the worktree too, or no worktree.
  * Returns { dir, branch, from, guarded }.
  */
-export function worktreeFor({ repo, n, branch, base, root }) {
+export function worktreeFor({ repo, n, branch, base, root, envFiles = [] }) {
   if (!Number.isSafeInteger(n) || n < 1) throw new Error('Which request: its number.')
   if (!BRANCH.test(branch) || !BRANCH.test(base)) throw new Error('A branch name.')
   const dir = join(root, `request-${n}`)
@@ -127,7 +213,7 @@ export function worktreeFor({ repo, n, branch, base, root }) {
   gitOk(repo, 'worktree', 'prune')
   if (existsSync(dir)) {
     let dirty = 'it is not a worktree of this project'
-    try { if (realpathSync(git(dir, 'rev-parse', '--show-toplevel')) === realpathSync(dir)) dirty = unsavedIn(dir) } catch { /* not a worktree */ }
+    try { if (realpathSync(git(dir, 'rev-parse', '--show-toplevel')) === realpathSync(dir)) dirty = unsavedIn(dir, { remade: envFiles }) } catch { /* not a worktree */ }
     if (dirty) throw new Error(`${dir} is left from before and ${dirty}; a person looks at it (nothing was removed).`)
     git(repo, 'worktree', 'remove', '--force', dir)
   }
@@ -166,7 +252,8 @@ const NONCE = /^[0-9a-f]{16}$/
  * environment (session.mjs `sessionEnv`). `marker`: { file (absolute), nonce (16 hex) } — where its end is written.
  * Returns the child (the wrapping shell, the leader of the session's process group); its 'close' says how it ended.
  */
-export function startSession({ cwd, prompt, settings, env, log, bin = 'claude', marker = null }) {
+export function startSession({ cwd, prompt, settings, env, log, bin = 'claude', marker = null, runnerRoot = null }) {
+  refuseRunner(cwd, runnerRoot) // A6: never a session in the runner's own checkout
   if (marker !== null && (typeof marker?.file !== 'string' || !isAbsolute(marker.file) || !NONCE.test(marker.nonce ?? ''))) throw new Error('The end marker: { file: an absolute path, nonce: 16 hex digits }.')
   const fd = openSync(log, 'a', 0o600)
   try {
