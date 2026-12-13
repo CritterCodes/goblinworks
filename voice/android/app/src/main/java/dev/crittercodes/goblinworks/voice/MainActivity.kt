@@ -186,6 +186,7 @@ import androidx.compose.ui.unit.sp
 import dev.crittercodes.goblinworks.voice.core.ChatText
 import dev.crittercodes.goblinworks.voice.core.Briefs
 import dev.crittercodes.goblinworks.voice.core.ChiefDay
+import dev.crittercodes.goblinworks.voice.core.ChiefMind
 import dev.crittercodes.goblinworks.voice.core.NavLayout
 import dev.crittercodes.goblinworks.voice.core.Overview
 import dev.crittercodes.goblinworks.voice.core.Inbox
@@ -2413,11 +2414,61 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Now (DECISIONS 95): a coloured dot and what he is doing in words ("Working: listing Winter on Etsy", "2 Codex jobs:
+     * …", "Idle 18 min"), the steps of the last 15 minutes (his own and his Today entries), and a warning once nothing
+     * has come for 10 minutes (ChiefMind).
+     */
+    @Composable
+    private fun BolinNow(now: Instant) {
+        val p = LocalPalette.current
+        val nowMs = now.toEpochMilli()
+        val m = AppState.chiefMind.value
+        val shape = RoundedCornerShape(14.dp)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).background(p.card)
+            .border(1.dp, p.border, shape).padding(horizontal = 14.dp, vertical = 10.dp)) {
+            if (m == null) {
+                Text("Now: no status from his machine yet", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground)
+                return@Column
+            }
+            val dot = ChiefMind.dot(m, nowMs)
+            val colour = when (dot) {
+                ChiefMind.Dot.WORKING -> p.green
+                ChiefMind.Dot.CODEX -> p.blue
+                ChiefMind.Dot.OUT -> p.red
+                ChiefMind.Dot.IDLE, ChiefMind.Dot.STALE -> p.mutedForeground
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val ring = Modifier.size(10.dp).clip(CircleShape)
+                Box(if (dot == ChiefMind.Dot.STALE) ring.border(1.5.dp, colour, CircleShape) else ring.background(colour))
+                Spacer(Modifier.width(10.dp))
+                Text(ChiefMind.headline(m, nowMs), style = MaterialTheme.typography.titleSmall, color = p.foreground,
+                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                m.inProgress?.takeIf { it > 0 }?.let {
+                    Text("$it in progress", style = MaterialTheme.typography.labelMedium, color = p.mutedForeground, modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+            ChiefMind.staleLine(m, nowMs)?.let {
+                Text(it, style = MaterialTheme.typography.labelMedium, color = p.amber, modifier = Modifier.padding(top = 4.dp))
+            }
+            val clock = java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US).withZone(java.time.ZoneId.systemDefault())
+            for (st in ChiefMind.steps(m, AppState.chiefDay.toList(), nowMs)) {
+                Row(Modifier.padding(top = 4.dp)) {
+                    Text(clock.format(Instant.ofEpochMilli(st.at)), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground,
+                        modifier = Modifier.width(64.dp))
+                    Text(st.text, style = MaterialTheme.typography.bodySmall, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+
     /** His day, today's, newest first: time, an icon for its kind, one line; tapped open for the rest (ChiefDay). */
     @Composable
     private fun ColumnScope.BolinDay(now: Instant) {
         val p = LocalPalette.current
         val list = ChiefDay.today(AppState.chiefDay.toList(), now)
+        // what he is doing this minute (DECISIONS 95), above his day
+        BolinNow(now)
         // his newest brief not yet opened, pinned at the top until opened (DECISIONS 76)
         Briefs.pinned(AppState.briefs.toList())?.let { b ->
             Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.card)

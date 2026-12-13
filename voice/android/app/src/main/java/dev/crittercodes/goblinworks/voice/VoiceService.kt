@@ -782,6 +782,8 @@ class VoiceService : Service() {
                 val next = if (f.added) ChiefDay.merge(AppState.chiefDay.toList(), f.entries) else ChiefDay.merge(emptyList(), f.entries)
                 AppState.chiefDay.clear(); AppState.chiefDay.addAll(next)
             }
+            // Bolin's Mind (DECISIONS 95): the latest status replaces the one before; null: none, or no chief.
+            is Protocol.Frame.ChiefMind -> AppState.chiefMind.value = f.mind
             // Bolin's briefs (DECISIONS 76): an answer replaces the list (the hub keeps which are opened); a new one is added.
             is Protocol.Frame.Briefs -> {
                 val next = if (f.added) Briefs.merge(AppState.briefs.toList(), f.list) else Briefs.merge(emptyList(), f.list)
