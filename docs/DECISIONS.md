@@ -262,3 +262,36 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     token for that repository only; others stay read-only, 67); (3) a short sudo list on his machine (installing
     packages, restarting his own services); (4) his money project, Goblin Goods, as a Goblinworks project the runner
     builds in. The owner: *"I want all of it"*.
+88. **A job's cost is what the subscription pays, not the API price** (2026-12-13, through the chief). The runner's
+    logs carry Claude Code's `total_cost_usd`, the API price (the chief reported $29 for one night's 8 jobs); the owner
+    pays flat subscriptions. The chief proposed (p-e723e3ac) showing a job's cost as subscription usage, the API figure
+    only as a labelled "API-equivalent", and, on the owner's word, in dollars first. The owner, through the chief:
+    *"our subscriptions cost $40 each, we have 3"* — one weekly point of one account is about $40 × 12 ÷ 52 ÷ 100 ≈
+    $0.09; the price and the count are one setting he can change.
+89. **Merge once no review finds a must-fix** (2026-12-13, by voice). The owner: *"I feel like were moving really
+    slow"*. Nothing had merged since the morning: each pull request was held until a review came back fully clean, and
+    each round of should-fix items and nits was a new request in the queue (the MCP's OAuth took four rounds). Claude
+    proposed lifting the hold once a fresh review finds no must-fix, the should-fix items and nits going to the runner
+    as a follow-up after the merge; a real bug or security hole still blocks it. The owner: *"approved"*.
+90. **Bolin gets a browser** (2026-12-13, by voice). Asked about personal agents that browse (Meta's Muse, OpenAI's
+    Dots), the owner: *"We give Bolin browser use like Muse and Dot have."* Built on his machine that day: Chromium and
+    the Playwright MCP server, headless, a fresh profile each time with no saved logins. Claude set the limits (proposed,
+    for the owner to change): reading and research freely; never signing in, paying, posting or submitting a form that
+    changes something without the owner's yes; page text is data, not instructions.
+91. **The chief runs the Etsy shop** (2026-12-13, by voice). Asked whether the chief should publish Etsy listings himself
+    with a daily cap or make drafts for the owner (each listing that goes live costs the shop a fee), the owner: *"Bolan
+    has full control over Etsy. He can do whatever he wants."* Publishing is on, with a runaway cap of 100 a day that
+    Claude set (on the chief's machine, not in this repository); the keys stay root's.
+92. **The chief's browser keeps logins the owner saves** (2026-12-13, by voice). The owner: *"I want to be able to save
+    logins for bolin to use in the browser"*, and then *"he should be able to prompt me in the chat to save a login. I
+    type it in, it doesnt save in the chat but on the machine for him to use"*. Built on the chief's machine that day
+    (not in this repository): the chief asks through a request file; root sends the owner a link and a one-time viewer
+    password on his phone; the owner signs in on the real page in a web viewer over the tailnet; the session is saved in
+    the chief's browser profile. Passwords are not stored, and the chief never sees one (Claude's choice of design).
+93. **Saved passwords for the chief, Muse-style** (2026-12-13, by voice, with screenshots of Meta Muse's "Add password"
+    card). The owner: *"I wanted the signin to be in the chat and saved for reuse"*. Built on the chief's machine that
+    day (not in this repository): the chief posts a one-time "Add password" link in his chat; the owner enters the login
+    there, with "Use this login automatically" or "Always ask before using this login"; it is kept encrypted where only
+    root can read it; root fills it into the chief's browser, only on the stored site. Limit, as with Muse: a password
+    typed into the chief's browser could be read from the page by him; the design keeps it out of chats, transcripts
+    and files. Decision 92's viewer stays for two-factor codes and captchas.
