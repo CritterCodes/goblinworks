@@ -58,6 +58,9 @@ function decideIn(input, { runDetached = null } = {}) {
       ? `${e.message}. The guard cannot read its rules, so it refuses until git answers.`
       : `${e.message}. A person fixes the settings on main; until then every command is refused.`)
   }
+  // A session fixing another's pull request (goblinworks review 2 of #18): its runner sets GOBLIN_GUARD_NO_FORCE=1 in the
+  // session's environment, which its hooks inherit and its shell's commands cannot change; every forced push is refused
+  if (process.env.GOBLIN_GUARD_NO_FORCE === '1') cfg = { ...cfg, noForce: true }
   const root = repo?.root ?? null
   // Running the confirmation, and writing the pin list, are a person's (DECISIONS 39), like the trust list (DECISIONS 38).
   // A speed bump for careless sessions, not a lock: a session set on it can get round any check on a command's text.
