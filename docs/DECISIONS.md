@@ -223,3 +223,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     approvals required (the owner merges his own pull requests, from Ship). It does not stop a merge made with the
     owner's GitHub sign-in (the guard and, later, sealing do). The owner: *"is it free?"* (free on a public repository)
     *"sure tuen it on"*. Set by Claude with `gh api` the same day.
+82. **One event history on the hub** (2026-12-13, by voice). From Bolin's question (he needs timestamps for his briefs
+    and the village replay; the owner had told him *"if you need timestamps, just ask"*), Claude proposed an
+    append-only, timestamped, typed event log on the hub: sessions start/end; requests filed, claimed, ready, shipped;
+    pull requests opened, held, merged; the runner up, down, updated; costs; memory alerts. Read-only
+    `GET /events?since=` and Bolin's `window run events`; the goblin village (78) reads the same feed live and can
+    replay a day. The owner: *"yes"*, as the runner's next job after R8.
