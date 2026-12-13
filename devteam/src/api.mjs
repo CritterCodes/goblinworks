@@ -122,7 +122,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
   const proven = new Map()
   const prove = (id, hashes) => {
     const was = proven.get(id) ?? []
-    proven.delete(id); proven.set(id, [...hashes, ...was].slice(0, PROVEN_HASHES))
+    proven.delete(id); proven.set(id, [...hashes, ...was].filter((h, i, all) => all.findIndex((x) => x.equals(h)) === i).slice(0, PROVEN_HASHES))
     if (proven.size > PROVEN_MAX) proven.delete(proven.keys().next().value)
   }
   const provenToken = (id, token) => { const h = sha(token); return (proven.get(id) ?? []).some((x) => timingSafeEqual(x, h)) }
