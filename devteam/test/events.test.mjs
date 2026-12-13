@@ -1,0 +1,121 @@
+// DECISIONS 82 (2026-12-13): one event history on the hub — append-only, timestamped, typed, bounded, in the hub's
+// storage (every storage kind: test/kinds.mjs). Never a token, secret, prompt or transcript in an event; text capped.
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { EventLog, cleanData, eventSettingsFromEnv, EVENT_TYPES } from '../src/events.mjs'
+import { StorageError } from '../src/storage/index.mjs'
+import { storageKinds } from './kinds.mjs'
+
+const DIR = mkdtempSync(join(tmpdir(), 'gw-events-'))
+after(() => rmSync(DIR, { recursive: true, force: true }))
+
+const clock = (start = Date.parse('2026-12-13T10:00:00.000Z')) => { let t = start; const now = () => new Date(t); now.add = (ms) => { t += ms }; return now }
+
+for (const [kind, openKind] of storageKinds(DIR)) {
+  test(`${kind}: events are kept with a rising id, the time and their type; read back in order`, async (t) => {
+    const storage = await openKind(); t.after(() => storage.close({ drop: true }))
+    const now = clock()
+    const log = new EventLog({ storage, now })
+    const a = await log.record('request.filed', { project: 'demo', data: { n: 1, by: 'Sam' } })
+    now.add(1000)
+    const b = await log.record('runner.up', { data: { machine: 'bench', commit: 'abc1234' } })
+    assert.deepEqual(a, { id: 1, at: '2026-12-13T10:00:00.000Z', type: 'request.filed', project: 'demo', data: { n: 1, by: 'Sam' } })
+    assert.deepEqual(b, { id: 2, at: '2026-12-13T10:00:01.000Z', type: 'runner.up', data: { machine: 'bench', commit: 'abc1234' } })
+    const all = await log.read({})
+    assert.deepEqual(all.events.map((e) => e.id), [1, 2])
+    assert.equal(all.last, 2)
+  })
+
+  test(`${kind}: twenty recorded at once get twenty different ids, kept in the order given`, async (t) => {
+    const storage = await openKind(); t.after(() => storage.close({ drop: true }))
+    const log = new EventLog({ storage })
+    const got = await Promise.all(Array.from({ length: 20 }, (_, i) => log.record('notice', { data: { speak: `n${i}` } })))
+    assert.deepEqual(got.map((e) => e.id), Array.from({ length: 20 }, (_, i) => i + 1))
+    assert.deepEqual((await log.read({ limit: 100 })).events.map((e) => e.data.speak), Array.from({ length: 20 }, (_, i) => `n${i}`))
+  })
+
+  test(`${kind}: read since an id or a time, by type and project, limited; the newest when no since`, async (t) => {
+    const storage = await openKind(); t.after(() => storage.close({ drop: true }))
+    const now = clock()
+    const log = new EventLog({ storage, now })
+    const rows = [['request.filed', 'demo'], ['request.claimed', 'demo'], ['runner.up', null], ['request.filed', 'other'], ['pr.merged', 'demo'], ['some.newThing', 'demo']]
+    for (const [type, project] of rows) { await log.record(type, { project, data: {} }); now.add(60_000) }
+    const ids = (r) => r.events.map((e) => e.id)
+    assert.deepEqual(ids(await log.read({ since: '2' })), [3, 4, 5, 6])
+    assert.deepEqual(ids(await log.read({ since: '2026-12-13T10:02:00Z' })), [3, 4, 5, 6]) // at or after a time
+    assert.deepEqual(ids(await log.read({ type: 'request.filed' })), [1, 4])
+    assert.deepEqual(ids(await log.read({ type: 'request.filed,pr.merged' })), [1, 4, 5])
+    assert.deepEqual(ids(await log.read({ project: 'demo' })), [1, 2, 5, 6])
+    assert.deepEqual(ids(await log.read({ projects: ['other'] })), [4]) // a reader kept to its projects sees no machine-wide event
+    const first = await log.read({ since: '0', limit: 2 })
+    assert.deepEqual(ids(first), [1, 2]); assert.equal(first.more, true); assert.equal(first.last, 2)
+    const newest = await log.read({ limit: 2 })
+    assert.deepEqual(ids(newest), [5, 6]) // no since: the latest, oldest first
+    const caughtUp = await log.read({ since: '6' })
+    assert.deepEqual(caughtUp, { events: [], last: 6, more: false }) // a follower keeps its place
+    assert.equal((await log.read({ since: '6' })).events.length, 0)
+    for (const bad of [{ since: 'yesterday' }, { since: '-1' }, { limit: '0' }, { limit: 'x' }, { type: 'Bad Type' }, { project: '../x' }]) await assert.rejects(log.read(bad), (e) => e.code === 'invalid', JSON.stringify(bad))
+    assert.equal((await log.read({ limit: '5000' })).events.length, 6) // capped, not refused
+  })
+
+  test(`${kind}: bounded — the oldest past the size cap, and anything older than the days kept, are let go`, async (t) => {
+    const storage = await openKind(); t.after(() => storage.close({ drop: true }))
+    const now = clock()
+    const log = new EventLog({ storage, now, maxEvents: 10, maxDays: 90, pruneEvery: 5 })
+    for (let i = 0; i < 25; i++) await log.record('notice', { data: { i } })
+    const kept = (await log.read({ since: '0', limit: 1000 })).events.map((e) => e.id)
+    assert.ok(kept.length <= 15 && kept.length >= 10, `kept ${kept.length}`)
+    assert.equal(kept.at(-1), 25); assert.ok(kept[0] > 10)
+    now.add(91 * 24 * 3600_000)
+    for (let i = 0; i < 5; i++) await log.record('notice', { data: { late: i } })
+    const left = (await log.read({ since: '0', limit: 1000 })).events
+    assert.deepEqual(left.map((e) => e.data.late), [0, 1, 2, 3, 4]) // the 91-day-old ones gone
+  })
+
+  test(`${kind}: a storage that is down: record says it in the log and gives null, never throws`, async (t) => {
+    const said = []
+    const log = new EventLog({ storage: () => Promise.reject(new StorageError('down', 'The database cannot be reached.')), log: (m) => said.push(m) })
+    assert.equal(await log.record('runner.up', { data: { machine: 'bench' } }), null)
+    assert.match(said.join('\n'), /not kept/)
+    await assert.rejects(log.read({}), (e) => e.code === 'down')
+  })
+}
+
+test('types: the starting set; an unknown well-formed type passes through; a malformed one is refused', async () => {
+  for (const t of ['session.start', 'session.end', 'request.filed', 'request.claimed', 'request.ready', 'request.shipped', 'request.stopped', 'request.handedBack',
+    'pr.opened', 'pr.held', 'pr.unheld', 'pr.merged', 'pr.closed', 'runner.up', 'runner.down', 'runner.updated', 'runner.rolledBack', 'runner.watchdog', 'notice', 'memory.alert']) assert.ok(EVENT_TYPES.includes(t), t)
+  const storage = await (await import('../src/storage/index.mjs')).openStorage({ kind: 'memory' })
+  const said = []
+  const log = new EventLog({ storage, log: (m) => said.push(m) })
+  assert.equal((await log.record('village.lightsOn', { data: { x: 1 } })).type, 'village.lightsOn')
+  for (const bad of ['', 'Has Space', 'x'.repeat(80), '.dot', 'a..b', 42]) assert.equal(await log.record(bad, {}), null, String(bad))
+  assert.equal((await log.read({})).events.length, 1)
+})
+
+test('never a token, secret, prompt or transcript; text capped; plain JSON only', () => {
+  const out = cleanData({
+    n: 3, machine: 'bench', costUsd: 1.25, tokens: { input: 10, output: 20 },
+    token: 'gw_0123456789ab_' + 'a'.repeat(32), sessionToken: 'gws_abc', apiKey: 'k', password: 'p', clientSecret: 's', prompt: 'build it', transcript: 'all of it', authorization: 'Bearer x', cookie: 'c',
+    words: `ran with Bearer abcdefghijklmnop and gw_0123456789ab_${'b'.repeat(32)} and gws_${'c'.repeat(40)} and sk-ant-${'d'.repeat(30)} and ghp_${'e'.repeat(36)} and mongodb://user:pass@host/db and token=xyz123`,
+    long: 'x'.repeat(5000), deep: { a: { b: { c: { d: { e: 1 } } } } }, list: Array.from({ length: 200 }, (_, i) => i), fn: () => 1, nan: NaN, when: new Date(0),
+  })
+  assert.equal(out.n, 3); assert.equal(out.machine, 'bench'); assert.equal(out.costUsd, 1.25); assert.deepEqual(out.tokens, { input: 10, output: 20 })
+  for (const k of ['token', 'sessionToken', 'apiKey', 'password', 'clientSecret', 'prompt', 'transcript', 'authorization', 'cookie', 'fn', 'nan', 'when']) assert.equal(k in out, false, k)
+  const s = JSON.stringify(out)
+  for (const leak of ['abcdefghijklmnop', 'b'.repeat(32), 'c'.repeat(40), 'd'.repeat(30), 'e'.repeat(36), 'user:pass', 'xyz123']) assert.equal(s.includes(leak), false, leak)
+  assert.ok(out.long.length <= 500)
+  assert.ok(out.list.length <= 50)
+  assert.ok(s.length <= 4096)
+  assert.deepEqual(cleanData('not an object'), {})
+  assert.deepEqual(cleanData(null), {})
+})
+
+test('settings: GOBLIN_EVENTS_DAYS and GOBLIN_EVENTS_MAX, else 90 days and 20000; a bad one throws', () => {
+  assert.deepEqual(eventSettingsFromEnv({}), { maxDays: 90, maxEvents: 20000 })
+  assert.deepEqual(eventSettingsFromEnv({ GOBLIN_EVENTS_DAYS: '30', GOBLIN_EVENTS_MAX: '5000' }), { maxDays: 30, maxEvents: 5000 })
+  assert.throws(() => eventSettingsFromEnv({ GOBLIN_EVENTS_DAYS: '0' }))
+  assert.throws(() => eventSettingsFromEnv({ GOBLIN_EVENTS_MAX: 'lots' }))
+})

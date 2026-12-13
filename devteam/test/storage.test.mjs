@@ -70,6 +70,22 @@ for (const [kind, settings] of KINDS) {
     assert.equal(await c.get('a'), null)
   })
 
+  test(`${kind} (DECISIONS 82): find by a range — gt, gte, lt, lte on numbers and on ISO times; a bad range refused`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    const c = s.collection('events')
+    for (let n = 1; n <= 6; n++) await c.insert({ id: `ev_${n}`, n, at: `2026-12-1${n}T00:00:00.000Z`, type: n % 2 ? 'odd' : 'even' })
+    const ids = async (q) => (await c.find({ sort: [['n', 1]], ...q })).map((d) => d.n)
+    assert.deepEqual(await ids({ where: { n: { gt: 4 } } }), [5, 6])
+    assert.deepEqual(await ids({ where: { n: { gte: 4 } } }), [4, 5, 6])
+    assert.deepEqual(await ids({ where: { n: { lt: 3 } } }), [1, 2])
+    assert.deepEqual(await ids({ where: { n: { gt: 1, lte: 3 } } }), [2, 3])
+    assert.deepEqual(await ids({ where: { at: { gte: '2026-12-15T00:00:00.000Z' } } }), [5, 6])
+    assert.deepEqual(await ids({ where: { n: { gt: 1 }, type: 'odd' }, limit: 1 }), [3])
+    assert.deepEqual(await ids({ where: { n: { gt: '2' } } }), []) // a string never ranges over numbers
+    assert.deepEqual(await ids({ where: { missing: { lt: 5 } } }), []) // a missing field is in no range
+    for (const bad of [{ gt: 1, in: [1] }, { gt: null }, { gt: [1] }, { above: 1 }, {}]) await assert.rejects(c.find({ where: { n: bad } }), (e) => e.code === 'invalid', JSON.stringify(bad))
+  })
+
   test(`${kind}: counters count up once each, even when asked at once`, async (t) => {
     const s = await open(); t.after(() => s.close({ drop: true }))
     const got = await Promise.all(Array.from({ length: 20 }, () => s.next('requests:demo')))
