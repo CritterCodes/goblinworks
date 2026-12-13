@@ -1610,7 +1610,7 @@ class MainActivity : ComponentActivity() {
                         IconButton(onClick = {
                             val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
                             cm?.setPrimaryClip(android.content.ClipData.newPlainText("code", b.code)); copied = true
-                        }, modifier = Modifier.align(Alignment.TopEnd).size(40.dp)) {
+                        }, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(32.dp).background(p.secondary, CircleShape)) {
                             Icon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
                                 if (copied) "Copied" else "Copy code", Modifier.size(16.dp),
                                 tint = if (copied) p.accentInk else p.mutedForeground)
