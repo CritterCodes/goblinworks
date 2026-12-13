@@ -5,6 +5,8 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -179,6 +181,39 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     assert.equal((await h.call('POST', '/projects/demo/requests', h.tokens.chief, { words: 'D' })).status, 201)
   })
 
+  test(`${kind}: PR 22 review 1: a proposer with more than 50 requests still sees its oldest proposal still waiting (the state is in the query)`, async (t) => {
+    const h = await hub(); t.after(h.close)
+    const first = (await h.call('POST', '/projects/demo/requests', h.tokens.chief, { words: 'The oldest, still waiting' })).body.request
+    const s = h.storeFor('demo')
+    for (let i = 0; i < 51; i++) { const r = await s.file({ words: `Later ${i}`, byName: 'Bolin', via: first.via, proposed: true }); await s.decline(r.n, { by: 'The owner' }) }
+    const props = await h.call('GET', '/projects/demo/requests?state=proposed', h.tokens.chief)
+    assert.equal(props.status, 200)
+    assert.deepEqual(props.body.requests.map((r) => r.n), [first.n])
+    assert.equal(props.body.count, 1)
+    assert.deepEqual((await s.filedVia(first.via, { states: ['proposed'] })).map((r) => r.n), [first.n])
+    await assert.rejects(s.filedVia(first.via, { states: ['nonsense'] }), { code: 'invalid' })
+  })
+
+  test(`${kind}: PR 22 review 1: an approved or declined proposal is stored in a form a hub older than proposals reads (no update in the state it does not know)`, async (t) => {
+    const storage = await openKind(); t.after(() => storage.close({ drop: true }))
+    const s = new RequestStore({ storage, project: 'demo' })
+    const OLD_STATES = ['filed', 'working', 'blocked', 'ready', 'shipping', 'shipped', 'withdrawn'] // main before DECISIONS 87
+    const a = await s.file({ words: 'A', byName: 'Bolin', via: 'token:abc', proposed: true })
+    const b = await s.file({ words: 'B', byName: 'Bolin', via: 'token:abc', proposed: true })
+    const c = await s.file({ words: 'C', byName: 'Bolin', via: 'token:abc', proposed: true })
+    await s.approve(a.n, { by: 'The owner' })
+    await s.decline(b.n, { by: 'The owner', words: 'No' })
+    await s.withdraw(c.n, { by: 'Bolin', onlyFrom: ['proposed'] })
+    for (const n of [a.n, b.n, c.n]) {
+      const r = await s.get(n)
+      assert.ok(OLD_STATES.includes(r.state), `${n}: ${r.state}`)
+      for (const u of r.updates) assert.ok(OLD_STATES.includes(u.state), `${n}: an update in ${u.state}`)
+      assert.match(r.updates[0].words, /^Proposed by Bolin/) // the history still says it was a proposal
+      assert.equal(r.proposedBy, 'Bolin')
+    }
+    assert.equal((await s.get(a.n)).approvedBy, 'The owner')
+  })
+
   test(`${kind}: the store: a proposal is approved or declined only from proposed, inside its compare-and-set`, async (t) => {
     const storage = await openKind(); t.after(() => storage.close({ drop: true }))
     const s = new RequestStore({ storage, project: 'demo' })
@@ -195,3 +230,17 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     assert.equal((await s.claim(p.n, { machine: 'bench' })).state, 'working')
   })
 }
+
+test('PR 22 review 1: hub.mjs token issue --projects that names no project fails, and issues nothing (never every project)', async () => {
+  const state = mkdtempSync(join(DIR, 'cli-'))
+  const env = { PATH: process.env.PATH, HOME: state, GOBLIN_VOICE_ENV: join(state, 'no.env'), GOBLIN_VOICE_STATE_DIR: state }
+  const hubBin = fileURLToPath(new URL('../bin/hub.mjs', import.meta.url))
+  const run = (args) => new Promise((res) => { const k = spawn(process.execPath, [hubBin, ...args], { env }); let o = '', e = ''; k.stdout.on('data', (d) => { o += d }); k.stderr.on('data', (d) => { e += d }); k.on('close', (code) => res({ code, o, e })) })
+  for (const names of [',', ' ', ' , ']) {
+    const out = await run(['token', 'issue', 'chief', '--proposer', '--projects', names])
+    assert.notEqual(out.code, 0, `--projects ${JSON.stringify(names)}`)
+    assert.match(out.e, /--projects/)
+  }
+  const list = await run(['token', 'list'])
+  assert.equal(list.code, 0); assert.match(list.o, /No tokens issued/)
+})
