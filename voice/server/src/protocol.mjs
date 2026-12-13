@@ -75,6 +75,11 @@ import { parseCrash } from './crashes.mjs'
 //                                                       from him (as his reply, spoken), carrying brief:<id>, and a
 //                                                       "brief" entry in his day
 //                  {type:"briefOpened", id}             one was opened on a phone: show it opened (every phone)
+//                  {type:"chiefMind", mind}             the chief's status for the Mind view (DECISIONS 95, src/chief-mind.mjs),
+//                                                       after hello and on each PUT /chief/mind: null (none yet, or no
+//                                                       chief) or {state, since, step, codexJobs:[{started, what}],
+//                                                       idleMinutes, inProgress, at, receivedAt, recent:[{at, step}],
+//                                                       stale}; times in ms. Plain text only, never HTML
 //                  {type:"proposals", list:[{id, kind:"proposal", from, session, text, why, at, expiresAt}]}
 //                                                       the chief's proposals waiting for the owner's OK (DECISIONS 66),
 //                                                       after hello (an empty list too) and on every change; shown with

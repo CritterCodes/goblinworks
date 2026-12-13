@@ -7,6 +7,7 @@ import { checkBearer, bridgeAccess, chiefHttpAccess, UPLOAD_FILE } from './auth.
 import { PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { releaseRoutes } from './app-release.mjs'
 import { saveImages, MAX_BYTES, IMAGE_TYPES } from './uploads.mjs'
+import { MIND_MAX_BYTES } from './chief-mind.mjs'
 import { createReadStream, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -100,6 +101,25 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
       if (url.pathname === '/usage' && req.method === 'GET') return json(res, 200, usage ? await usage.ask() : { type: 'usage', available: false })
       // the project watcher (src/watch.mjs): each rule's state, last check and output; enabled:false with no config
       if (url.pathname === '/watch' && req.method === 'GET') return json(res, 200, watch ? watch.status() : { enabled: false, rules: [] })
+      // The chief's status for the Mind view (DECISIONS 95, src/chief-mind.mjs): his machine PUTs (his token, from his
+      // address: src/auth.mjs CHIEF_HTTP_ROUTES); the owner's token reads it. No chief on this hub: nothing to write.
+      if (url.pathname === '/chief/mind') {
+        const kept = hub.mind ?? null
+        if (req.method === 'PUT') {
+          if (!asChief) return json(res, 403, { error: 'only the chief writes his status' })
+          if (!kept) return json(res, 404, { error: 'this hub keeps no status for the chief' })
+          // too large by its own length: said (413) before reading, the connection then closed; one that lies is cut off
+          if (Number(req.headers['content-length'] ?? 0) > MIND_MAX_BYTES) {
+            res.setHeader('connection', 'close')
+            return json(res, 413, { error: `too large (at most ${MIND_MAX_BYTES} bytes)` })
+          }
+          let body
+          try { body = await readJson(req, MIND_MAX_BYTES) } catch (e) { return json(res, 400, { error: e.message }) }
+          try { const m = hub.putMind(body); return json(res, 200, { ok: true, state: m.state, receivedAt: m.receivedAt }) }
+          catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+        }
+        if (req.method === 'GET') return json(res, 200, { mind: kept ? kept.get() : null })
+      }
       if (url.pathname === '/notify' && req.method === 'POST') {
         const b = await readJson(req)
         return json(res, 200, { ok: true, message: hub.notice(b) })

@@ -62,7 +62,7 @@ test('refused (400): not an object, an unknown state, numbers that are not numbe
 
 test('his words cleaned: tags gone, control and bidi characters spaces, zero-width gone, lengths capped, at most so many jobs', () => {
   const m = cleanMind({ state: 'codex', step: 'a<script>alert(1)</script>b‮\u0007c​d\n e', codexJobs: Array.from({ length: 30 }, (_, i) => ({ started: T0, what: `job <b>${i}</b>` })) }, T0)
-  assert.equal(m.step, 'a alert(1) b c d e')
+  assert.equal(m.step, 'a alert(1) b cd e')
   assert.equal(m.codexJobs.length, MIND_JOBS_MAX)
   assert.equal(m.codexJobs[3].what, 'job 3')
   assert.equal([...cleanMind({ state: 'working', step: 'x'.repeat(5000) }, T0).step].length, MIND_STEP_MAX)
@@ -190,7 +190,7 @@ test('only the chief writes it, only the owner reads it; a bad status is said (4
   assert.equal((await request(port, {})).status, 401, 'his token does not read it')
   assert.equal((await request(port, { method: 'PUT', body: { state: 'asleep' } })).status, 400)
   assert.equal((await request(port, { method: 'PUT', raw: '{nope' })).status, 400)
-  assert.equal((await request(port, { method: 'PUT', raw: JSON.stringify({ state: 'idle', step: 'x'.repeat(20_000) }) })).status, 400, 'a body past its size')
+  assert.equal((await request(port, { method: 'PUT', raw: JSON.stringify({ state: 'idle', step: 'x'.repeat(20_000) }) })).status, 413, 'a body past its size')
   const read = await request(port, { token: TOKEN, from: '127.0.0.1' })
   assert.deepEqual(read.body, { mind: null })
 })

@@ -295,3 +295,12 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     root can read it; root fills it into the chief's browser, only on the stored site. Limit, as with Muse: a password
     typed into the chief's browser could be read from the page by him; the design keeps it out of chats, transcripts
     and files. Decision 92's viewer stays for two-factor codes and captchas.
+95. **A "Mind" view of the chief** (2026-12-13, by voice). The owner: *"its still hard to see in bolins mind, I still
+    feel like hes idle a lot but there's no way to know"*; asked whether he wanted a live view of what the chief is
+    doing this minute, *"i want it"*. Built (app 0.32.0): a timer on the chief's machine PUTs a small status to the hub
+    (`PUT /chief/mind`, his token from his address: state working | codex | idle | out of usage | codex-chat, since,
+    the current step in plain words, his Codex jobs, minutes idle, jobs in progress); the hub keeps it with the steps
+    of the last 15 minutes and sends it to the phones; his tab shows a *Now* card above Today, a coloured dot and the
+    state in words, those steps, and "stale" after 10 minutes without a status (voice/server/README.md, *His Mind*).
+    The timer on his machine is built there after this merges. Claude's choices, not the owner's: the route's name,
+    the card's words and colours, the 15 and 10 minutes as given in the request.
