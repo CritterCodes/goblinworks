@@ -22,7 +22,7 @@ const OWNER = 'o'.repeat(20) + 'wner-token-for-tests-0123456789'
 const REPORT = fileURLToPath(new URL('../bin/report.mjs', import.meta.url))
 
 for (const [kind, openKind] of storageKinds(DIR)) {
-async function hub({ projects = ['demo', 'other'], storeFor = null, now, mains = {}, notice, withEvents = true } = {}) {
+async function hub({ projects = ['demo', 'other'], storeFor = null, now, mains = {}, notice, withEvents = true, events: givenEvents = null } = {}) {
   const dir = mkdtempSync(join(DIR, 'h-'))
   const storage = await openKind()
   const state = { down: false } // the token book's storage, cut off on demand
@@ -37,7 +37,7 @@ async function hub({ projects = ['demo', 'other'], storeFor = null, now, mains =
   // a project's main as the board reads it (readBoard's view): `mains[p]` — { readyText, questions }, changeable mid-test;
   // staleText, when set, is what a plain read (no fresh fetch asked for) still sees
   const boardFor = (p) => (mains[p] ? { read: async (o) => { if (mains[p].sawRead) mains[p].sawRead.push(o ?? null); const at = { questions: mains[p].questions ?? [], readyText: (!o?.waitFetchMs && mains[p].staleText) || (mains[p].readyText ?? null) }; const gate = mains[p].gate; if (mains[p].once) delete mains[p].gate; if (gate) await gate; if (mains[p].fails) throw new RequestError('broken', mains[p].fails); return { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', settings: { ready: 'docs/READY.md' }, questions: at.questions, closed: [], recorded: new Set(), problems: [], readyText: at.readyText, readyProblem: mains[p].readyProblem ?? null } }, answers: null } : null)
-  const events = withEvents ? new EventLog({ storage }) : null // DECISIONS 82: the hub's event history, on the same storage
+  const events = givenEvents ?? (withEvents ? new EventLog({ storage }) : null) // DECISIONS 82: the hub's event history, on the same storage
   const handle = createRequestsApi({ book, storeFor: open, boardFor, events, listProjects: () => projects.map((name) => ({ name, dir: name === 'demo' ? '/somewhere/demo' : null })), owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}), ...(notice ? { notice } : {}) })
   const server = createServer(async (req, res) => { if (!(await handle(req, res, new URL(req.url, 'http://x')))) { res.writeHead(418); res.end() } })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -138,6 +138,51 @@ test(`${kind} (DECISIONS 82): the hub records what it sees — filed, claimed, s
   const narrow = (await h.book.issue({ name: 'narrow window', role: 'reader', projects: ['other'] })).token
   assert.deepEqual((await h.call('GET', '/events', narrow)).body.events, []) // only its own project's events
   assert.equal((await h.call('GET', '/events?project=demo', narrow)).status, 403)
+})
+
+// event history review 1 (2026-12-13): recording never holds up an answer; a runner tells only its own, in their shapes
+test(`${kind} (event review 1): an event storage that never answers holds up no claim, filing, report or ship`, async (t) => {
+  const said = []
+  const stuck = new EventLog({ storage: () => new Promise(() => {}), log: (m) => said.push(m) })
+  const h = await hub({ events: stuck, notice: () => {} }); t.after(h.close)
+  const runner = (await h.book.issue({ name: 'bench runner', role: 'runner', machine: 'bench' })).token
+  const quick = async (p) => { const t0 = Date.now(); const r = await Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('held up')), 2000))]); assert.ok(Date.now() - t0 < 1000); return r }
+  assert.equal((await quick(h.call('POST', '/projects/demo/requests', OWNER, { words: 'Add a dark mode' }))).status, 201)
+  const c = await quick(h.call('POST', '/projects/demo/requests/1/claim', runner, {}))
+  assert.equal(c.status, 200)
+  assert.equal((await quick(h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'ready', words: 'Done', commit: 'abc1234' }))).status, 200)
+  assert.equal((await quick(h.call('POST', '/projects/demo/requests/1/ship', OWNER, {}))).status, 200)
+  assert.equal((await quick(h.call('POST', '/projects/demo/runner/notice', runner, { speak: 'hello' }))).status, 200)
+  const e = await quick(h.call('POST', '/projects/demo/runner/event', runner, { type: 'runner.up', data: { commit: 'abc1234' } }))
+  assert.equal(e.status, 202) // taken, not yet kept
+})
+
+test(`${kind} (event review 1): a runner tells only runner.*, pr.* and memory.alert, each in its shape; everything else refused`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const runner = (await h.book.issue({ name: 'bench runner', role: 'runner', machine: 'bench' })).token
+  const send = (type, data) => h.call('POST', '/projects/demo/runner/event', runner, { type, data })
+  const good = [
+    ['runner.up', { commit: 'abc1234', projects: ['demo', 'other'] }], ['runner.up', { commit: null, projects: [] }],
+    ['runner.down', { commit: 'abc1234', why: 'stopped', sessionsLeft: 0 }], ['runner.updated', { commit: 'def5678', from: 'abc1234' }],
+    ['runner.watchdog', { commit: 'abc1234', why: 'its loop had not come round' }], ['runner.rolledBack', { commit: 'abc1234', from: 'def5678' }],
+    ['pr.opened', { number: 12 }], ['pr.held', { number: 12, by: 'the merge queue', reason: 'checks failed' }], ['pr.unheld', { number: 12 }],
+    ['pr.merged', { number: 12, by: 'the merge queue' }], ['pr.closed', { number: 12, reason: 'replaced' }],
+    ['memory.alert', { what: 'swap nearly full', usedMb: 7900, totalMb: 8192 }],
+  ]
+  for (const [type, data] of good) assert.equal((await send(type, data)).status, 201, `${type} ${JSON.stringify(data)}`)
+  const bad = [
+    ['request', {}], ['session', {}], ['notice', {}], ['notice.x', {}], ['request.filed', {}], ['session.end', {}], ['village.lightsOn', {}], ['runner.exploded', {}], ['pr.reopened', { number: 1 }],
+    ['runner.up', { commit: 'not a sha' }], ['runner.up', { projects: ['../x'] }], ['runner.up', { prompt: 'build it' }], ['runner.down', { sessionsLeft: -1 }],
+    ['runner.updated', { from: 42 }], ['runner.down', { why: { nested: true } }], ['runner.down', { why: 'x'.repeat(600) }],
+    ['pr.merged', {}], ['pr.merged', { number: 0 }], ['pr.merged', { number: '12' }], ['pr.merged', { number: 12, words: 'anything at all' }], ['pr.held', { number: 12, by: ['x'] }],
+    ['memory.alert', { deep: { a: 1 } }], ['memory.alert', { list: [1, 2] }], ['memory.alert', Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, i]))],
+  ]
+  for (const [type, data] of bad) assert.equal((await send(type, data)).status, 400, `${type} ${JSON.stringify(data)}`)
+  const proto = await h.call('POST', '/projects/demo/runner/event', runner, '{"type":"pr.merged","data":{"number":3,"__proto__":{"x":1}}}')
+  assert.equal(proto.status, 400)
+  assert.match(proto.body.error, /__proto__/)
+  const kept = (await h.call('GET', '/events?limit=1000', OWNER)).body.events
+  assert.equal(kept.length, good.length)
 })
 
 test(`${kind} (DECISIONS 82): a hub with no event history answers its routes as before, and /events says so`, async (t) => {

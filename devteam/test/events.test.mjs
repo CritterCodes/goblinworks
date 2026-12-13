@@ -66,11 +66,13 @@ for (const [kind, openKind] of storageKinds(DIR)) {
     const now = clock()
     const log = new EventLog({ storage, now, maxEvents: 10, maxDays: 90, pruneEvery: 5 })
     for (let i = 0; i < 25; i++) await log.record('notice', { data: { i } })
+    await log.settled() // a prune runs beside the appends (review 1)
     const kept = (await log.read({ since: '0', limit: 1000 })).events.map((e) => e.id)
     assert.ok(kept.length <= 15 && kept.length >= 10, `kept ${kept.length}`)
     assert.equal(kept.at(-1), 25); assert.ok(kept[0] > 10)
     now.add(91 * 24 * 3600_000)
     for (let i = 0; i < 5; i++) await log.record('notice', { data: { late: i } })
+    await log.settled()
     const left = (await log.read({ since: '0', limit: 1000 })).events
     assert.deepEqual(left.map((e) => e.data.late), [0, 1, 2, 3, 4]) // the 91-day-old ones gone
   })
@@ -118,4 +120,91 @@ test('settings: GOBLIN_EVENTS_DAYS and GOBLIN_EVENTS_MAX, else 90 days and 20000
   assert.deepEqual(eventSettingsFromEnv({ GOBLIN_EVENTS_DAYS: '30', GOBLIN_EVENTS_MAX: '5000' }), { maxDays: 30, maxEvents: 5000 })
   assert.throws(() => eventSettingsFromEnv({ GOBLIN_EVENTS_DAYS: '0' }))
   assert.throws(() => eventSettingsFromEnv({ GOBLIN_EVENTS_MAX: 'lots' }))
+})
+
+// ── event history review 1 (2026-12-13) ──
+const DAYS = 24 * 3600_000
+const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`not within ${ms} ms`)), ms))])
+
+test('review 1: on the files storage events go to their own JSON-lines file; a prune of 20 000 never holds the event loop more than ~50 ms', async (t) => {
+  const dir = join(DIR, 'timing')
+  const { openStorage } = await import('../src/storage/index.mjs')
+  const { mkdirSync, writeFileSync, existsSync } = await import('node:fs')
+  mkdirSync(dir, { recursive: true })
+  const at = Date.parse('2026-12-13T10:00:00.000Z')
+  const lines = Array.from({ length: 20_000 }, (_, i) => JSON.stringify({ id: `ev_${i + 1}`, n: i + 1, at: new Date(at + i * 1000).toISOString(), type: 'notice', project: 'demo', data: { machine: 'bench', speak: `event ${i + 1} with some words to make it the size of a real one` }, v: 1 }))
+  writeFileSync(join(dir, 'events.jsonl'), lines.join('\n') + '\n')
+  writeFileSync(join(dir, 'counters.json'), JSON.stringify({ docs: [{ id: 'events', n: 20_000, v: 20_000 }] }))
+  const storage = await openStorage({ kind: 'files', dir }); t.after(() => storage.close({ drop: true }))
+  const log = new EventLog({ storage, now: () => new Date(at + 20_001 * 1000), maxEvents: 100, pruneEvery: 50 })
+  assert.equal((await log.read({ limit: 1 })).last, 20_000) // loaded once, before the clock starts
+  let worst = 0, last = performance.now(), running = true
+  const tick = () => { const now = performance.now(); worst = Math.max(worst, now - last); last = now; if (running) setImmediate(tick) }
+  setImmediate(tick)
+  const kept = await log.record('notice', { data: { speak: 'during the prune' } }) // 20 001: not a prune's turn
+  assert.equal(kept.id, 20_001)
+  await log.prune()
+  running = false
+  assert.ok(worst < 50, `the event loop was held ${worst.toFixed(1)} ms`)
+  const left = await log.read({ since: '0', limit: 1000 })
+  assert.equal(left.events.length, 100); assert.equal(left.events[0].id, 19_902)
+  assert.equal(existsSync(join(dir, 'events.json')), false) // never the whole-file JSON
+})
+
+test('review 1: a prune runs beside the appends, never inside one — a stuck prune holds up no event', async () => {
+  const { openStorage } = await import('../src/storage/index.mjs')
+  const inner = await openStorage({ kind: 'memory' })
+  let pruneAsked = 0
+  const storage = { ...inner, next: inner.next, collection: (name, o) => { const c = inner.collection(name, o); return { ...c, removeMany: () => { pruneAsked++; return new Promise(() => {}) } } } }
+  const log = new EventLog({ storage, maxEvents: 2, pruneEvery: 3 })
+  for (let i = 0; i < 10; i++) assert.ok(await within(log.record('notice', { data: { i } }), 1000), `event ${i}`)
+  assert.ok(pruneAsked >= 1) // it was asked for, and is still going
+})
+
+test('review 1: the age prune counts from the newest event, so a clock that jumps ahead lets nothing go', async () => {
+  const storage = await (await import('../src/storage/index.mjs')).openStorage({ kind: 'memory' })
+  const now = clock()
+  const log = new EventLog({ storage, now, maxEvents: 1000, maxDays: 90 })
+  for (let i = 0; i < 10; i++) { await log.record('notice', { data: { i } }); now.add(DAYS) }
+  now.add(365 * DAYS) // the clock jumps a year
+  await log.prune()
+  assert.equal((await log.read({ since: '0' })).events.length, 10)
+  // ninety days after the newest event, the older ones go by age
+  now.add(-365 * DAYS + 85 * DAYS)
+  await log.record('notice', { data: { i: 'later' } })
+  await log.prune()
+  assert.deepEqual((await log.read({ since: '0' })).events.map((e) => e.data.i), [5, 6, 7, 8, 9, 'later'])
+})
+
+test('review 1: since as a time is a real ISO time with its zone — 2026-02-30, 25 o\'clock and zone-less times refused', async () => {
+  const storage = await (await import('../src/storage/index.mjs')).openStorage({ kind: 'memory' })
+  const log = new EventLog({ storage, now: clock() })
+  await log.record('notice', { data: {} })
+  for (const ok of ['2026-12-13T10:00:00Z', '2026-12-13T10:00Z', '2026-12-13T09:59:59.5Z', '2026-12-13T12:00:00+02:00', '2026-12-13T05:00:00-05:00']) assert.equal((await log.read({ since: ok })).events.length, 1, ok)
+  for (const bad of ['2026-02-30T10:00:00Z', '2026-12-13T25:00:00Z', '2026-12-13T10:60:00Z', '2026-12-13T10:00:00', '2026-12-13', '2026-12-13T10:00:00+25:00', '2026-13-01T00:00:00Z']) await assert.rejects(log.read({ since: bad }), (e) => e.code === 'invalid', bad)
+})
+
+test('review 1: cleanData drops pw, pwd, auth, credentials; hides AWS keys and JWTs; says a __proto__ key', async () => {
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+  const said = []
+  const out = cleanData(JSON.parse(`{"n":1,"pw":"a","pwd":"b","auth":"c","Authorization":"d","credentials":"e","credentialId":"f","author":"Sam","__proto__":{"polluted":true},"words":"key AKIAIOSFODNN7EXAMPLE and ${jwt} and pwd=hunter2 auth: s3cret"}`), { said: (m) => said.push(m) })
+  for (const k of ['pw', 'pwd', 'auth', 'Authorization', 'credentials', 'credentialId']) assert.equal(k in out, false, k)
+  assert.equal(out.author, 'Sam'); assert.equal(out.n, 1)
+  assert.equal(Object.getPrototypeOf(out), Object.prototype); assert.equal(out.polluted, undefined); assert.equal({}.polluted, undefined)
+  for (const leak of ['AKIAIOSFODNN7EXAMPLE', jwt.split('.')[1], 'hunter2', 's3cret']) assert.equal(out.words.includes(leak), false, leak)
+  assert.match(said.join('\n'), /__proto__/)
+  // and the hub's log says it when an event carries one
+  const storage = await (await import('../src/storage/index.mjs')).openStorage({ kind: 'memory' })
+  const logged = []
+  const log = new EventLog({ storage, log: (m) => logged.push(m) })
+  await log.record('pr.merged', { project: 'demo', data: JSON.parse('{"number":3,"__proto__":{"x":1}}') })
+  assert.match(logged.join('\n'), /__proto__/)
+})
+
+test('review 1: a storage that never answers: the events waiting are capped, and the rest said and let go', async () => {
+  const said = []
+  const log = new EventLog({ storage: () => new Promise(() => {}), log: (m) => said.push(m), maxWaiting: 10 })
+  for (let i = 0; i < 10; i++) log.record('notice', { data: { i } })
+  assert.equal(await within(log.record('notice', { data: { i: 11 } }), 500), null)
+  assert.match(said.join('\n'), /waiting/)
 })

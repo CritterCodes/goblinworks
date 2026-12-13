@@ -86,6 +86,26 @@ for (const [kind, settings] of KINDS) {
     for (const bad of [{ gt: 1, in: [1] }, { gt: null }, { gt: [1] }, { above: 1 }, {}]) await assert.rejects(c.find({ where: { n: bad } }), (e) => e.code === 'invalid', JSON.stringify(bad))
   })
 
+  test(`${kind} (event review 1): removeMany takes every match in one go, answers how many; an empty where is refused`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    for (const opts of [{}, { appendOnly: true }]) {
+      const c = s.collection(opts.appendOnly ? 'log_things' : 'things', opts)
+      for (let n = 1; n <= 30; n++) await c.insert({ id: `x_${n}`, n, kind: n % 3 ? 'keep' : 'old' })
+      assert.equal(await c.removeMany({ n: { lte: 10 } }), 10)
+      assert.equal(await c.removeMany({ kind: 'old' }), 7) // 12, 15 … 30
+      assert.equal(await c.removeMany({ n: { gt: 1000 } }), 0)
+      assert.deepEqual((await c.find({ sort: [['n', 1]] })).map((d) => d.n), [11, 13, 14, 16, 17, 19, 20, 22, 23, 25, 26, 28, 29])
+      await assert.rejects(c.removeMany({}), (e) => e.code === 'invalid')
+      await assert.rejects(c.removeMany({ n: { above: 1 } }), (e) => e.code === 'invalid')
+      // an append-only collection keeps the rest of the contract
+      const u = await c.update('x_11', 1, { id: 'x_11', n: 11, kind: 'changed' })
+      assert.equal(u.v, 2); assert.equal(await c.update('x_11', 1, { id: 'x_11', n: 11 }), null)
+      assert.equal(await c.remove('x_13', 1), true)
+      await assert.rejects(c.insert({ id: 'x_14', n: 0 }), (e) => e.code === 'duplicate')
+      assert.equal((await c.get('x_11')).kind, 'changed')
+    }
+  })
+
   test(`${kind}: counters count up once each, even when asked at once`, async (t) => {
     const s = await open(); t.after(() => s.close({ drop: true }))
     const got = await Promise.all(Array.from({ length: 20 }, () => s.next('requests:demo')))
@@ -165,6 +185,35 @@ test('review 4: a storage that cannot even open says so as a StorageError', asyn
   const file = join(TOP, `plainfile${n++}`); writeFileSync(file, 'x')
   await assert.rejects(openStorage({ kind: 'files', dir: join(file, 'store') }), (e) => e instanceof StorageError && e.code === 'broken')
   await assert.rejects(openStorage({ kind: 'mongo', uri: 'not-a-mongo-address' }), (e) => e instanceof StorageError && e.code === 'down')
+})
+
+test('files (event review 1): an append-only collection is a JSON-lines file, added to one line at a time, never rewritten for an insert', async () => {
+  const dir = join(TOP, `log${n++}`)
+  const s = await openStorage({ kind: 'files', dir })
+  const c = s.collection('events', { appendOnly: true })
+  for (let i = 1; i <= 3; i++) await c.insert({ id: `ev_${i}`, n: i })
+  const file = join(dir, 'events.jsonl')
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  const ino = statSync(file).ino
+  await c.insert({ id: 'ev_4', n: 4 })
+  assert.equal(statSync(file).ino, ino) // appended to, not written over
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l).n), [1, 2, 3, 4])
+  assert.equal(await c.removeMany({ n: { lte: 2 } }), 2)
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l).n), [3, 4])
+  await s.close()
+  // a last line cut short (killed mid-write: never answered) is let go, and the next one starts on its own line
+  writeFileSync(file, readFileSync(file, 'utf8') + '{"id":"ev_5","n')
+  const s2 = await openStorage({ kind: 'files', dir })
+  const c2 = s2.collection('events', { appendOnly: true })
+  assert.deepEqual((await c2.find({ sort: [['n', 1]] })).map((d) => d.n), [3, 4])
+  await c2.insert({ id: 'ev_6', n: 6 })
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l).n), [3, 4, 6])
+  await s2.close()
+  // a broken line in the middle is broken, never read past
+  writeFileSync(file, '{"id":"ev_3","n":3,"v":1}\n{"broken\n{"id":"ev_4","n":4,"v":1}\n')
+  const s3 = await openStorage({ kind: 'files', dir })
+  await assert.rejects(s3.collection('events', { appendOnly: true }).find({}), (e) => e.code === 'broken')
+  await s3.close({ drop: true })
 })
 
 // The files adapter's lock (fileLock.mjs): its takeover tests, from the request store's file before S1f.
