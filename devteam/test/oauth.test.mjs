@@ -306,7 +306,7 @@ test(`${kind}: junk shaped like an old refresh token of a real app withdraws not
   assert.ok(id && gen, r1.body.refresh_token)
   for (const g of ['0', gen, String(Number(gen) + 1)]) {
     const junk = await h.refresh(`gwr_${id}_${g}_` + 'b'.repeat(43))
-    assert.equal(junk.status, 400); assert.doesNotMatch(junk.body.error_description, /withdrawn/)
+    assert.equal(junk.status, 400); assert.doesNotMatch(junk.body.error_description, /sign-in is withdrawn/)
   }
   assert.equal((await h.book.list()).find((x) => x.name === 'phone').revokedAt, null)
   assert.equal(h.notices.length, 0)

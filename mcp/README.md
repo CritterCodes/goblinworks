@@ -189,19 +189,25 @@ describes it. Built in R8 (2026-12-12; the design was Claude's proposal on R3, b
    and each step is a compare-and-set there, so a code works once whichever hub is asked. An authorization code is
    spent by any try, right or wrong; presented again, it may have been stolen, and the app's entry is withdrawn (RFC
    6749 §4.1.2: Claude's choice to do so). The same for a refresh token rotated out and presented again (RFC 9700
-   §4.14.2; the hashes of the ones rotated out are kept for it — the last, with when, and the 8 before, review 3): the
+   §4.14.2), however many rotations back (review 4: each refresh token, `gwr_<id>_<generation>_<secret>`, carries its
+   generation, one more each rotation, and a mark only the hub makes — an HMAC under a key kept on the app's entry —
+   so any genuine one older than current is known without keeping its hash; junk shaped like one withdraws nothing; a
+   person who can read the hub's storage could make an old one, and so withdraw the sign-in, no more): the
    entry is withdrawn, said in the hub's log and told to the owner (the hub's notice) — but within a grace window after
    that rotation (60 seconds, `GOBLIN_OAUTH_REFRESH_GRACE_SECONDS`, 0 to 3600; review 2's suggestion) the token just
    rotated out is taken twice more (review 3: a refusal made the app's client drop its sign-in and start over), each
    use giving a sibling pair that stays good as current, said in the hub's log ("racing", so a copied token racing the
    app stays visible); a third is refused (`invalid_grant`), the sign-in kept — the cap stops a copied token minting
    without limit (2 from the review's "1 or 2"). Two refreshes at once with one token, or an app retrying a refresh
-   whose answer was lost, are not a copy. The access token is checked at this MCP like any hub token. The hub's sign-in steps have a budget of 120 a
+   whose answer was lost, are not a copy — but more than three at once (the first and `RACE_EXTRA_USES`, 2, more) still
+   refuse the rest, and an app's client that drops its sign-in on that refusal is signed out. A refresh from a sibling
+   pair is told to the owner (review 4; the sign-in stands): a copied token raced in and then refreshed looks like that,
+   and so do two refreshes at once where the app kept the second pair; the notice says how to withdraw it. The access token is checked at this MCP like any hub token. The hub's sign-in steps have a budget of 120 a
    minute per calling address — all of it this MCP's. A refresh whose token matched counts against that app's own 30 a
    minute instead; one that did not (junk, even shaped like a real app's token: ids can be read) counts against the
    address, so junk sent to `/token` cannot starve real refreshes. The address's budget applies before the hub reads
-   its storage, except for a refresh token this hub process gave that app itself (the hashes of its newest few and
-   the one before, in its memory: junk carrying a known app's id is held by the address like any junk; after a
+   its storage, except for a refresh token this hub process gave that app itself (the hashes of its newest few —
+   review 4: not the one just rotated out — in its memory: junk carrying a known app's id is held by the address like any junk; after a
    restart, an app's first refresh waits while the address is full). Each budget's place is held before the storage
    is asked and given back when not to be charged, so calls at once cannot pass it (reviews 1 to 3; the numbers are
    Claude's choice).
@@ -275,7 +281,8 @@ refused); the sign-in page (the redirect's host said first, the app's name escap
 foreign redirect (never followed), no or a plain PKCE challenge (said on a page, never redirected), a form from another
 site or `Origin: null`, a wrong sign-in code, one made for another host, a wrong verifier, a reused or expired sign-in
 or authorization code (a reused one withdrawing the app), a refresh token rotated out and used again (withdrawing the
-app, logged and told, even two or more rotations old; within the grace window taken twice more, each logged as racing, then refused — two refreshes at once both get a pair and leave it signed in), a refresh past the sign-in's lifetime, another app's code, a wrong client secret, a withdrawn
+app, logged and told, however many rotations old — even after a copied token raced in and was refreshed 20 times; junk
+shaped like an old one of a real app withdrawing nothing; within the grace window taken twice more, each logged as racing, then refused — two refreshes at once both get a pair and leave it signed in; a refresh from such a sibling told to the owner), a refresh past the sign-in's lifetime, another app's code, a wrong client secret, a withdrawn
 token (at the MCP within seconds, its refresh at once); junk at `/token` not starving a known app's refresh, even junk shaped like
 its token, and no storage read for junk once the address is full, even junk carrying a known app's id; junk sent all at once held to the budget; revocation (RFC 7009), junk leaving the sign-in cache; the whole flow signing in to the MCP and refreshing; the owner's app role (board, answers with `via` from
 the entry, filing; never "ship it") and a teammate's (a filer's); `hub.mjs token issue --app [--host]`.

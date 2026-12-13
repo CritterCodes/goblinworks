@@ -76,7 +76,8 @@ const REFRESHES = { per: 60_000, max: 30 }
 // the apps seen to sign in or refresh here (R8 review 2): their refreshes pass while the address's budget is full —
 // R8 review 3: only with a token this process gave them
 const PROVEN_MAX = 5000
-// and for each, the hashes of its newest refresh tokens kept (R8 review 3): the newest, its siblings, the one before
+// and for each, the hashes of its newest refresh tokens kept (R8 review 3): the newest and its siblings (R8 review 4: not
+// the one before)
 const PROVEN_HASHES = 4
 
 class ApiError extends Error { constructor(status, message) { super(message); this.status = status } }
@@ -117,11 +118,13 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
   const ownerHash = sha(owner.token)
   const seen = new Map() // x-report-id → the answer given
   const counts = new Map() // caller → times of its writes / files
-  // an app's entry id → the hashes of the refresh tokens this process last gave it (R8 review 3: the newest, a sibling
-  // or two, and the one before), in this process's memory
+  // an app's entry id → the hashes of the refresh tokens this process last gave it (R8 review 3: the newest and a
+  // sibling or two; review 4: not the one before), in this process's memory
   const proven = new Map()
-  const prove = (id, hashes) => {
-    const was = proven.get(id) ?? []
+  // `replace`: the token presented was one of these (a rotation retires them all); else they are added (a racing
+  // use's sibling stands beside the current pair)
+  const prove = (id, hashes, { replace = false } = {}) => {
+    const was = replace ? [] : (proven.get(id) ?? [])
     proven.delete(id); proven.set(id, [...hashes, ...was].filter((h, i, all) => all.findIndex((x) => x.equals(h)) === i).slice(0, PROVEN_HASHES))
     if (proven.size > PROVEN_MAX) proven.delete(proven.keys().next().value)
   }
@@ -514,8 +517,10 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       if (!giveAddress) no(429, 'Too many sign-in steps in a minute; wait a little.')
       const charged = () => { giveAddress(); if (!ours) tooMany(own, REFRESHES) } // matched: the app's, not the address's
       try {
-        const out = await book.refresh({ token: body.refresh_token, client: body.client })
-        charged(); prove(r[1], [sha(out.refresh_token), sha(body.refresh_token)])
+        const { raced, ...out } = await book.refresh({ token: body.refresh_token, client: body.client })
+        // R8 review 4: only the token given now is proven — the one just rotated out no longer passes a full budget
+        charged(); prove(r[1], [sha(out.refresh_token)], { replace: ours })
+        if (raced) tellRaced(raced)
         return [200, out]
       } catch (e) {
         if (e instanceof OAuthError) {
@@ -550,6 +555,13 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       if (!(e instanceof OAuthError)) throw e
       return oauthRefused(e)
     }
+  }
+
+  // R8 review 4: a rotation from a sibling pair a racing use gave — a copied token taken over looks like this; the
+  // sign-in stands (two refreshes at once where the app kept the second pair look the same), the owner is told
+  function tellRaced(w) {
+    log(`an app refreshed from a sibling pair: ${w.name} (${w.app ?? 'an app'}, ${w.id})`)
+    try { notice?.({ speak: `The app sign-in ${w.name} refreshed with a second token, given when an old one came back. If that app did not just refresh twice at once, someone may hold a copy.`, text: `${w.name} (${w.app ?? 'an app'}, token ${w.id}): a refresh token just rotated out came back within the grace window and got a second pair, and that pair has now been refreshed. Two refreshes at once by the app look the same. If in doubt, withdraw it (bin/hub.mjs token withdraw ${w.name}) and make a new sign-in code.`, from: 'hub' }) } catch (x) { log(`telling the owner failed: ${x.message}`) }
   }
 
   // a refusal in OAuth's words; one that withdrew an app's sign-in is logged and told to the owner
