@@ -569,7 +569,7 @@ test('DECISIONS 88: usage is read at a job\'s start and end and noted on its end
   w.clock.t += HOUR
   w.children[0].emit('close', 0); await tick()
   const end = w.calls.filter((x) => x[0] === 'note')[1][3]
-  assert.deepEqual(end.usage, { account: 'work', fiveHourPts: 12, weekPts: 10, dollars: 0.92 })
+  assert.deepEqual(end.usage, { account: 'Account 1', fiveHourPts: 12, weekPts: 10, dollars: 0.92 })
   assert.equal(end.costUsd, 0.5)
   assert.match(w.logs.join('\n'), /session ended \(exit code 0, claude-opus-5-5, 10 in \/ 20 out tokens, 10 weekly points \(\$0\.92\), 12 5-hour points, API-equivalent \$0\.50\)/)
   assert.deepEqual(w.runner.mem.usage, { readings: [], spans: {} }) // nothing kept once no session runs
@@ -578,13 +578,36 @@ test('DECISIONS 88: usage is read at a job\'s start and end and noted on its end
 test('DECISIONS 88: no setting, only points; a failed read is said; no Claude Swap, no usage at all', async () => {
   const a = world({ stream: STREAM, usage: [swap(10, 20), swap(12, 23)] })
   await a.runner.pass(); a.clock.t += HOUR; a.children[0].emit('close', 0); await tick()
-  assert.deepEqual(a.calls.filter((x) => x[0] === 'note')[1][3].usage, { account: 'work', fiveHourPts: 2, weekPts: 3, dollars: null })
+  assert.deepEqual(a.calls.filter((x) => x[0] === 'note')[1][3].usage, { account: 'Account 1', fiveHourPts: 2, weekPts: 3, dollars: null })
   const b = world({ stream: STREAM, usage: [new Error('cswap: not signed in'), swap(12, 23)] })
   await b.runner.pass(); b.clock.t += HOUR; b.children[0].emit('close', 0); await tick()
   assert.equal(b.calls.filter((x) => x[0] === 'note')[1][3].usage.note, 'unknown: usage was not read at the job\'s start')
   const c = world({ stream: STREAM })
   await c.runner.pass(); c.children[0].emit('close', 0); await tick()
   assert.equal('usage' in c.calls.filter((x) => x[0] === 'note')[1][3], false)
+})
+
+test('review 1 of #23: the account noted and kept is "Account <n>"; a failed read is logged in fixed words, never claude-swap\'s text', async () => {
+  const w = world({ stream: STREAM, usage: [new Error('cswap: pat@example.com is not signed in {"email":"pat@example.com"'), swap(12, 23)] })
+  await w.runner.pass()
+  assert.ok(!JSON.stringify(w.runner.mem.usage).includes('@'))
+  w.clock.t += HOUR; w.children[0].emit('close', 0); await tick()
+  const logs = w.logs.join('\n')
+  assert.ok(!logs.includes('@') && !logs.includes('pat'), logs)
+  assert.match(logs, /the Claude account's usage was not read \(it could not be read\)/)
+  const kept = readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')
+  assert.ok(!kept.includes('@') && !kept.includes('work'))
+  const x = world({ stream: STREAM, usage: [swap(10, 20), swap(10, 20)] })
+  await x.runner.pass()
+  assert.deepEqual(x.runner.mem.usage.readings.map((r) => [r.key, r.label]), [['Account 1', 'Account 1']])
+})
+
+test('review 1 of #23: readings kept by the version before (keyed by email) are dropped when the state is read', async () => {
+  const at = Date.parse(NOW) - HOUR
+  const win = { fiveHour: { pct: 1, resetsAt: null }, week: { pct: 2, resetsAt: null } }
+  const mem = { usage: { readings: [{ at, key: 'pat@example.com|', label: 'pat', ...win }, { at: at + 1, key: 'Account 2', label: 'Account 2', ...win }, { at: at + 2, failed: true }], spans: {} } }
+  const w = world({ mem })
+  assert.deepEqual(w.runner.mem.usage.readings.map((r) => r.key ?? 'failed'), ['Account 2', 'failed'])
 })
 
 test('DECISIONS 88: a session that never started leaves no span to share a later job\'s usage', async () => {
@@ -605,8 +628,8 @@ test('DECISIONS 88: two sessions at once share the rise over their overlap evenl
   assert.equal(Object.keys(w.runner.mem.usage.spans).length, 2) // 1's span kept: 2 still runs beside it
   w.clock.t += HOUR; w.children[1].emit('close', 0); await tick() // 2 ends at 21:00
   const ends = Object.fromEntries(w.calls.filter((x) => x[0] === 'note' && x[3].endedAt).map((x) => [x[2], x[3].usage]))
-  assert.deepEqual(ends[req(1).id], { account: 'work', fiveHourPts: 7, weekPts: 5, dollars: null })
-  assert.deepEqual(ends[req(2).id], { account: 'work', fiveHourPts: 5, weekPts: 4, dollars: null })
+  assert.deepEqual(ends[req(1).id], { account: 'Account 1', fiveHourPts: 7, weekPts: 5, dollars: null })
+  assert.deepEqual(ends[req(2).id], { account: 'Account 1', fiveHourPts: 5, weekPts: 4, dollars: null })
 })
 
 test('A4: no model named by the project: Claude Code\'s own, named from its stream once it starts', async () => {

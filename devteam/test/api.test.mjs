@@ -737,15 +737,17 @@ test(`${kind}: DECISIONS 88: a session's end carries its subscription usage besi
   const runner = (await h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' })).token
   await h.call('POST', '/projects/demo/requests', OWNER, { words: 'first' })
   await h.call('POST', '/projects/demo/requests/1/claim', runner)
-  const usage = { account: 'work', fiveHourPts: 12, weekPts: 10, dollars: 0.92 }
+  const usage = { account: 'Account 1', fiveHourPts: 12, weekPts: 10, dollars: 0.92 }
   const end = { key: '0123456789abcdef', endedAt: '2026-12-12T11:00:00.000Z', exitCode: 0, costUsd: 1.25, usage }
   assert.equal((await h.call('POST', '/projects/demo/requests/1/session', runner, end)).status, 200)
-  const said = { account: 'work → home', fiveHourPts: null, weekPts: null, dollars: null, note: 'unknown: the account switched during the job' }
+  const said = { account: 'Account 1 → Account 2', fiveHourPts: null, weekPts: null, dollars: null, note: 'unknown: the account switched during the job' }
   assert.equal((await h.call('POST', '/projects/demo/requests/1/session', runner, { key: 'fedcba9876543210', usage: said })).status, 200)
   const s = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request.sessions
   assert.deepEqual(s.map((x) => x.usage), [usage, said])
   assert.equal(s[0].costUsd, 1.25) // kept: the API-equivalent
-  for (const bad of [{ ...usage, weekPts: -1 }, { ...usage, dollars: 'lots' }, { ...usage, extra: 1 }, { ...usage, account: 'a\nb' }, { ...usage, note: 'x'.repeat(301) }, { ...usage, fiveHourPts: '1' }, 'usage', null, { fiveHourPts: 1 }])
+  for (const bad of [{ ...usage, weekPts: -1 }, { ...usage, dollars: 'lots' }, { ...usage, extra: 1 }, { ...usage, account: 'a\nb' }, { ...usage, note: 'x'.repeat(301) }, { ...usage, fiveHourPts: '1' }, 'usage', null, { fiveHourPts: 1 },
+    // review 1 of #23: an account is "Account <n>", never an email or its local part (filers and proposers read it)
+    { ...usage, account: 'pat@example.com' }, { ...usage, account: 'pat.lee' }, { ...usage, account: 'work' }, { ...usage, account: 'Account 1 → pat@example.com' }, { ...usage, account: 'Account x' }])
     assert.equal((await h.call('POST', '/projects/demo/requests/1/session', runner, { key: '0123456789abcdef', usage: bad })).status, 400, JSON.stringify(bad))
 })
 

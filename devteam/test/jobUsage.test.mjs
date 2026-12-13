@@ -1,13 +1,13 @@
 // DECISIONS 88: a job's cost as what the subscription pays — the setting, the arithmetic, overlap splitting, resets.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseSubscriptions, dollarsPerWeekPoint, readingOf, jobUsage, pruneUsage, usageWords } from '../src/jobUsage.mjs'
+import { parseSubscriptions, dollarsPerWeekPoint, readingOf, jobUsage, pruneUsage, usageWords, readListing, usageFailure, USAGE_READ_MS } from '../src/jobUsage.mjs'
 
 const T = (s) => Date.parse(`2026-12-13T${s}:00Z`)
 const W5 = '2026-12-13T15:00:00Z', W7 = '2026-12-18T09:00:00Z'
 /** A reading as readingOf makes them (made-up accounts only). */
-const R = (at, five, week, { key = 'pat@example.com|', label = 'work', r5 = W5, r7 = W7 } = {}) =>
-  ({ at: T(at), key, label, fiveHour: { pct: five, resetsAt: r5 }, week: { pct: week, resetsAt: r7 } })
+const R = (at, five, week, { key = 'Account 1', r5 = W5, r7 = W7, ...more } = {}) =>
+  ({ at: T(at), key, label: key, ...more, fiveHour: { pct: five, resetsAt: r5 }, week: { pct: week, resetsAt: r7 } })
 const SUB = parseSubscriptions('3x40')
 
 test('the setting: "3x40" and "1x200" read; unset or empty is no setting; bad values refused with a clear message', () => {
@@ -25,14 +25,14 @@ test('the arithmetic: a weekly point costs monthly × 12 ÷ 52 ÷ 100 (about $0.
   assert.equal(dollarsPerWeekPoint(40), 40 * 12 / 52 / 100)
   assert.equal(Math.round(dollarsPerWeekPoint(40) * 1000) / 1000, 0.092)
   const u = jobUsage('a', { readings: [R('10:00', 10, 20), R('11:00', 22, 30)], spans: { a: { from: T('10:00'), to: T('11:00') } }, subscriptions: SUB })
-  assert.deepEqual(u, { account: 'work', fiveHourPts: 12, weekPts: 10, dollars: 0.92 })
+  assert.deepEqual(u, { account: 'Account 1', fiveHourPts: 12, weekPts: 10, dollars: 0.92 })
   const big = jobUsage('a', { readings: [R('10:00', 10, 20), R('11:00', 22, 30)], spans: { a: { from: T('10:00'), to: T('11:00') } }, subscriptions: parseSubscriptions('1x200') })
   assert.equal(big.dollars, 4.62) // 10 × 200 × 12 / 52 / 100
 })
 
 test('no setting: no dollars, only usage points', () => {
   const u = jobUsage('a', { readings: [R('10:00', 10, 20), R('11:00', 22, 30)], spans: { a: { from: T('10:00'), to: T('11:00') } }, subscriptions: null })
-  assert.deepEqual(u, { account: 'work', fiveHourPts: 12, weekPts: 10, dollars: null })
+  assert.deepEqual(u, { account: 'Account 1', fiveHourPts: 12, weekPts: 10, dollars: null })
   assert.equal(usageWords(u), '10 weekly points, 12 5-hour points')
   assert.equal(usageWords({ ...u, dollars: 0.92 }), '10 weekly points ($0.92), 12 5-hour points')
 })
@@ -75,8 +75,8 @@ test('a reset mid-job is said, never a wrong number; the other window still coun
 
 test('an account switch during the job is said, never a wrong number', () => {
   const spans = { a: { from: T('10:00'), to: T('11:00') } }
-  const u = jobUsage('a', { readings: [R('10:00', 10, 20), R('11:00', 2, 3, { key: 'sam@example.net|', label: 'home' })], spans, subscriptions: SUB })
-  assert.deepEqual(u, { account: 'work → home', fiveHourPts: null, weekPts: null, dollars: null, note: 'unknown: the account switched during the job' })
+  const u = jobUsage('a', { readings: [R('10:00', 10, 20), R('11:00', 2, 3, { key: 'Account 2' })], spans, subscriptions: SUB })
+  assert.deepEqual(u, { account: 'Account 1 → Account 2', fiveHourPts: null, weekPts: null, dollars: null, note: 'unknown: the account switched during the job' })
 })
 
 test('usage not read at the start or the end is said', () => {
@@ -86,17 +86,60 @@ test('usage not read at the start or the end is said', () => {
   assert.equal(jobUsage('zz', { readings: [], spans, subscriptions: SUB }), null)
 })
 
-test('readingOf: the active account of `claude-swap list --json`, its label and both windows', () => {
+test('readingOf: the active account of `claude-swap list --json`, named "Account <number>" (label and key), never its email or alias', () => {
   const listing = { accounts: [
     { number: 1, email: 'pat@example.com', active: false, usage: { fiveHour: { pct: 1, resetsAt: W5 }, sevenDay: { pct: 2, resetsAt: W7 } } },
-    { number: 2, email: 'sam.lee@example.net', active: true, usage: { fiveHour: { pct: 42, resetsAt: W5 }, sevenDay: { pct: 30, resetsAt: W7 } } },
+    { number: 2, email: 'sam.lee@example.net', alias: 'sam', organizationUuid: 'org-1', active: true, usageFetchedAt: '2026-12-13T09:59:00Z', usage: { fiveHour: { pct: 42, resetsAt: W5 }, sevenDay: { pct: 30, resetsAt: W7 } } },
   ] }
-  assert.deepEqual(readingOf(listing, T('10:00')), { at: T('10:00'), key: 'sam.lee@example.net|', label: 'sam.lee', fiveHour: { pct: 42, resetsAt: W5 }, week: { pct: 30, resetsAt: W7 } })
+  const r = readingOf(listing, T('10:00'))
+  assert.deepEqual(r, { at: T('10:00'), key: 'Account 2', label: 'Account 2', fetchedAt: T('09:59'), fiveHour: { pct: 42, resetsAt: W5 }, week: { pct: 30, resetsAt: W7 } })
+  assert.ok(!JSON.stringify(r).includes('@') && !JSON.stringify(r).includes('sam'), 'nothing of the address or alias kept')
   assert.deepEqual(readingOf({ accounts: [] }, T('10:00')), { at: T('10:00'), failed: true })
   assert.deepEqual(readingOf(null, T('10:00')), { at: T('10:00'), failed: true })
-  // no fresh reading: the last good one
-  const stale = { accounts: [{ number: 3, alias: 'spare', active: true, usage: null, lastGoodUsage: { fiveHour: { pct: 5, resetsAt: W5 }, sevenDay: { pct: 6, resetsAt: W7 } } }] }
-  assert.equal(readingOf(stale, T('10:00')).week.pct, 6)
+  // no number to name it by: not read (never named by its email instead)
+  const unnamed = { accounts: [{ email: 'pat@example.com', active: true, usage: listing.accounts[1].usage }] }
+  assert.deepEqual(readingOf(unnamed, T('10:00')), { at: T('10:00'), failed: true })
+})
+
+test('review 1 of #23: no fresh reading, only claude-swap\'s last good one: marked stale, with when it was fetched', () => {
+  const stale = { accounts: [{ number: 3, active: true, usage: null, lastGoodFetchedAt: '2026-12-13T08:00:00Z', lastGoodUsage: { fiveHour: { pct: 5, resetsAt: W5 }, sevenDay: { pct: 6, resetsAt: W7 } } }] }
+  const r = readingOf(stale, T('10:00'))
+  assert.equal(r.stale, true); assert.equal(r.fetchedAt, T('08:00')); assert.equal(r.week.pct, 6)
+  const noTime = readingOf({ accounts: [{ ...stale.accounts[0], lastGoodFetchedAt: undefined }] }, T('10:00'))
+  assert.equal(noTime.stale, true); assert.equal(noTime.fetchedAt, null)
+})
+
+test('review 1 of #23: the same old reading at a job\'s start and end is unknown, never 0 points and $0', () => {
+  const spans = { a: { from: T('10:00'), to: T('11:00') } }
+  const old = { stale: true, fetchedAt: T('08:00') }
+  // the end's only reading is the last good one, fetched before the job started
+  const u = jobUsage('a', { readings: [R('10:00', 10, 20), R('11:00', 10, 20, old)], spans, subscriptions: SUB })
+  assert.deepEqual(u, { account: 'Account 1', fiveHourPts: null, weekPts: null, dollars: null, note: 'unknown: no fresh usage at the job\'s end (Claude Swap\'s last good reading is from before it started)' })
+  assert.equal(jobUsage('a', { readings: [R('10:00', 10, 20, old), R('11:00', 10, 20, old)], spans, subscriptions: SUB }).weekPts, null)
+  // a stale reading at the start may be from any time before it: unknown too
+  assert.equal(jobUsage('a', { readings: [R('10:00', 10, 20, old), R('11:00', 12, 22)], spans, subscriptions: SUB }).note, 'unknown: no fresh usage at the job\'s start (only Claude Swap\'s last good reading, of unknown age)')
+  // unknown fetch time at the end: unknown
+  assert.equal(jobUsage('a', { readings: [R('10:00', 10, 20), R('11:00', 12, 22, { stale: true, fetchedAt: null })], spans, subscriptions: SUB }).weekPts, null)
+  // the last good reading was fetched during the job: it counts (as any reading a few minutes old)
+  assert.equal(jobUsage('a', { readings: [R('10:00', 10, 20), R('11:00', 12, 22, { stale: true, fetchedAt: T('10:50') })], spans, subscriptions: SUB }).weekPts, 2)
+  // a stale reading between (another session's start) is passed over: the stretch is split by time instead
+  const s2 = { a: { from: T('10:00'), to: T('12:00') }, b: { from: T('11:00'), to: T('13:00') } }
+  const r2 = [R('10:00', 0, 0), R('11:00', 0, 0, old), R('12:00', 0, 8), R('13:00', 0, 10)]
+  assert.equal(jobUsage('a', { readings: r2, spans: s2, subscriptions: null }).weekPts, 6)
+})
+
+test('review 1 of #23: reading claude-swap: at most 5 s, and a failure is said in fixed words (nothing of its output, which can carry addresses)', async () => {
+  assert.ok(USAGE_READ_MS <= 5000)
+  const calls = []
+  const exec = (r) => async (cmd, args, timeout) => { calls.push([cmd, args, timeout]); return r }
+  assert.deepEqual(await readListing(exec({ code: 0, out: '{"accounts":[]}', err: '' }), ['cswap', 'list', '--json']), { accounts: [] })
+  assert.deepEqual(calls[0], ['cswap', ['list', '--json'], USAGE_READ_MS])
+  const why = async (r) => { try { await readListing(exec(r), ['cswap', 'list', '--json']) } catch (e) { return usageFailure(e) } return 'no throw' }
+  assert.equal(await why({ code: 2, out: '', err: 'pat@example.com: not signed in' }), 'claude-swap exited with status 2')
+  assert.equal(await why({ code: null, out: '', err: 'killed' }), 'claude-swap did not answer within 5 s')
+  assert.equal(await why({ code: 0, out: '{"email":"pat@example.com",', err: '' }), 'claude-swap\'s answer was not JSON')
+  // anything else thrown: fixed words, and never its message
+  assert.equal(usageFailure(new Error('pat@example.com')), 'it could not be read')
 })
 
 test('pruneUsage: keeps what a running session still needs, drops the rest', () => {
