@@ -988,6 +988,13 @@ test('A10: the project\'s "deny" reaches its session with the rest of its settin
   assert.deepEqual(w.children[0].args.settings.deny, ['Edit(~/.config/goblinworks/**)'])
 })
 
+test('DECISIONS 87: a proposed request in the queue is never claimed — only the owner\'s approval makes it filed', async () => {
+  const w = world({ queue: [req(1, { state: 'proposed', proposedBy: 'Bolin' })] })
+  assert.deepEqual(await w.runner.pass(), { did: 'idle' })
+  assert.equal(w.calls.filter((x) => x[0] === 'claim').length, 0)
+  assert.equal(w.children.length, 0)
+})
+
 // DECISIONS 85 (owner, 2026-12-13): review fixes go onto the same pull request
 const OPEN13 = (n) => ({ number: n, state: 'OPEN', headRefName: 'work/2026-12-13-request-7', isCrossRepository: false, baseRefName: 'main' })
 const FIX11 = req(11, { words: 'Review 3 fixes for PR #13: the refresh race' })
