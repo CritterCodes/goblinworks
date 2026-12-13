@@ -36,7 +36,12 @@ object Workshop {
         /** Sessions with an answer he hasn't heard. */
         val unheard: Set<String> = emptySet(),
         val proposals: List<Protocol.Proposal> = emptyList(),
+        /** The phone reaches the hub: when not, what the world shows is stale (every goblin dimmed and grey). */
+        val hubConnected: Boolean = true,
     )
+
+    fun animates(g: Goblin, sheetOpen: Boolean): Boolean = TODO()
+    fun needsHint(rooms: List<Room>): Boolean = TODO()
 
     /**
      * A session's state: waiting on you while it asks (a prompt) or Bolin's proposal for it waits; working while it works;
@@ -86,6 +91,12 @@ object Workshop {
 object Home {
     enum class Sheet { CHAT, BOLIN, DESK }
 
+    /** A pill over the world, above the bar: the hub not connected (tap: retry), a call on (tap: Chat; End). */
+    enum class Pill { OFFLINE, CALL }
+
+    fun lightBars(paired: Boolean, themeDark: Boolean): Boolean = TODO()
+    fun pills(connected: Boolean, calling: Boolean): List<Pill> = TODO()
+
     /** A tab tapped: its sheet; the open one's tab tapped again closes it to the world (null). */
     fun tap(open: Sheet?, tapped: Sheet): Sheet? = if (open == tapped) null else tapped
 
@@ -114,6 +125,12 @@ object Home {
 
     /** The open sheet, as kept across the activity being made again; anything else is the world. */
     fun restore(saved: String?): Sheet? = Sheet.entries.firstOrNull { it.name == saved }
+}
+
+/** What he typed and didn't send, per session (and Bolin), kept while its sheet is closed. */
+object Drafts {
+    fun keep(drafts: Map<String, String>, key: String, text: String): Map<String, String> = TODO()
+    fun of(drafts: Map<String, String>, key: String): String = TODO()
 }
 
 /** The Desk: "Needs you" first, then the current project's sections. */
