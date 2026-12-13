@@ -49,6 +49,8 @@ function world(o = {}) {
     // the owner told through the hub (a GitHub sign-in that does not work, a state file not read)
     notice: async (p, body) => { calls.push(['notice', p, body]); return { status: 200 } },
     // A7: requests that finished with no pull request, closed (api.mjs close-finished)
+    // review 2 of #18: a Ship hold after a fix push (the hub's POST …/ship/<n>/hold)
+    hold: async (p, n, reason) => { calls.push(['hold', p, n, reason]); return { status: o.holdStatus ?? 200 } },
     closeFinished: async (p, body) => { calls.push(['closeFinished', p, body]); const st = o.closeStatus?.() ?? 200; return st === 200 ? { status: 200, closed: o.closed ?? [] } : { status: st, error: 'no' } },
   }
   const procOf = (pid) => (o.procs ?? {})[pid] ?? (pid >= 1000 && pid < 1100 && !(o.dead ?? []).includes(pid) ? `t${pid}` : null)
@@ -355,7 +357,7 @@ test('S1e final check 2 (pR): a row edited back is named again, at most every 5 
 test('S1e final check 2: the row check cleared the mark — the session is not told of an edit', async () => {
   const filed = req(7, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', words: 'Ready-list job R3 (x on main at abc): y', startedAt: '2026-12-10T10:00:00.000Z', editedOnMain: 'ready:R3:ffffffffffff' })
   const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: true, file: 'docs/READY.md', request: { ...filed, state: 'working', editedOnMain: null } } } })
-  console.log('P2', await w.runner.pass(), w.calls.filter(x=>x[0]!=='folders').map(x=>JSON.stringify(x).slice(0,150)))
+  await w.runner.pass()
   assert.equal(w.children.length, 1)
   assert.doesNotMatch(w.children[0].args.prompt, /edited on main/)
 })
@@ -1001,7 +1003,9 @@ test('DECISIONS 85: a request fixing an open pull request is built on its head a
   // the request links to the pull request at once, and its job keeps where it began (for its end, across a restart)
   const note = w.reports().find((x) => x[3].state === 'working')[3]
   assert.match(note.words, /pull request #13/); assert.deepEqual(note.onlyFrom, ['working'])
-  assert.deepEqual(w.runner.live.get('req_000000000011').job.fixes, { pull: 13, branch: 'work/2026-12-13-request-7', from: 'aaa111' })
+  assert.deepEqual(w.runner.live.get('req_000000000011').job.fixes, { pull: 13, branch: 'work/2026-12-13-request-7', from: 'aaa111', dir: join(TOP, 'wt11') })
+  // review 2: the guard refuses a forced push in a fix session (its hooks read this from the session's environment)
+  assert.equal(c.env.GOBLIN_GUARD_NO_FORCE, '1')
   assert.deepEqual(JSON.parse(readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')).sessions.req_000000000011.job.fixes.pull, 13)
 })
 
@@ -1058,4 +1062,34 @@ test('review 1 nit: GitHub\'s words are cut short before they reach the request'
   await long.runner.pass()
   const note = long.reports().find((x) => x[3].state === 'working')[3]
   assert.ok(note.words.length < 400, String(note.words.length))
+})
+
+test('review 2: a fix whose session ended but whose end is not settled yet still holds its pull request — a second waits', async () => {
+  const FIX12 = req(12, { words: 'More fixes for PR #13' })
+  const queue = [FIX11, FIX12]
+  // its end cannot be settled (GitHub's comments not read): it stays in mem.finishing
+  const w = fixWorld({ queue, filedReq: { 11: FIX11, 12: FIX12 }, max: 2, deps: () => ({ pushedSha: async () => 'bbb222', localSha: async () => 'bbb222', madeCommits: async () => ['bbb222'], isAncestor: async (a, b) => a === b || a === 'aaa111', pullState: async (n) => ({ number: n, state: 'OPEN', headRefOid: 'bbb222' }), pullComments: async () => { throw new Error('gh pr view 13: HTTP 502') } }) })
+  assert.equal((await w.runner.pass()).n, 11)
+  queue.shift()
+  w.children[0].emit('close', 0)
+  await tick()
+  assert.ok(w.runner.mem.finishing.req_000000000011)
+  assert.equal(w.runner.live.size, 0)
+  await w.runner.pass()
+  assert.equal(w.children.length, 1)
+  const r = w.reports().find((x) => x[2] === 'req_000000000012')?.[3]
+  assert.equal(r?.state, 'blocked'); assert.deepEqual(r.stop, { for: 'runner', why: 'later' }); assert.match(r.words, /request 11/i)
+})
+
+test('review 2: a fix session that pushed its own commits — the runner puts a Ship hold on the pull request', async () => {
+  const w = fixWorld({ deps: () => ({ pushedSha: async () => 'bbb222', localSha: async () => 'bbb222', madeCommits: async () => ['bbb222'], isAncestor: async (a, b) => a === b || a === 'aaa111', pullState: async (n) => ({ number: n, state: 'OPEN', headRefOid: 'bbb222' }), pullComments: async () => ['Request: req_000000000011'], savedComment: async () => null, postComment: async () => true }) })
+  await w.runner.pass()
+  w.children[0].emit('close', 0)
+  await tick()
+  assert.deepEqual(w.calls.find((x) => x[0] === 'hold'), ['hold', 'demo', 13, 'new commits from request 11, waiting for review'])
+  assert.equal(w.reports().at(-1)[3].state, 'ready')
+  // a session that fixes no pull request: its guard is as before
+  const plain = world()
+  await plain.runner.pass()
+  assert.equal(plain.children[0].args.env.GOBLIN_GUARD_NO_FORCE, undefined)
 })

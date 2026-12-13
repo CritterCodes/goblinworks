@@ -1078,3 +1078,24 @@ test('R7 review 6: gh — contents writes to the default branch, gh aliases, Gra
     'gh mine', 'gh co 5', 'gh pr create --base main --title t --body b', 'gh alias list'])
     assert.equal(run(bash(d, cmd), env).code, 0, cmd)
 })
+
+// Review 2 of goblinworks #18: a session fixing another's pull request pushes onto that pull request's branch, where a
+// forced push would overwrite the work of whoever pushed there meanwhile. The runner starts that session with
+// GOBLIN_GUARD_NO_FORCE=1 in its environment, which its hooks inherit (and its shell's commands cannot change).
+test('review 2 of #18: a fix session\'s forced push is refused however it is written; a plain one goes', () => {
+  const w = withOrigin('work/2026-12-13-request-18')
+  const NO_FORCE = { GOBLIN_GUARD_NO_FORCE: '1' }
+  for (const cmd of ['git push --force origin HEAD:work/pr', 'git push -f origin HEAD:work/pr', 'git push -uf origin HEAD:work/pr', 'git push --forc origin HEAD:work/pr',
+    'git push origin +HEAD:work/pr', 'git push origin +HEAD:refs/heads/work/pr', 'git push --force-with-lease origin HEAD:work/pr',
+    'git push --force-with-lease=work/pr:abc origin HEAD:work/pr', 'git push --no-force --force origin HEAD:work/pr', 'git push origin --delete work/pr',
+    'git push origin :work/pr', 'git push -d origin work/pr', 'git push --force', 'git -c core.x=y push --force origin HEAD:work/pr',
+    'cd . && git push --force origin HEAD:work/pr', 'git send-pack --force origin HEAD:work/pr', 'git send-pack origin +HEAD:work/pr']) {
+    const r = run(bash(w, cmd), NO_FORCE)
+    assert.equal(r.code, 2, cmd); assert.match(r.err, /force|delete/i, cmd)
+  }
+  for (const cmd of ['git push origin HEAD:work/pr', 'git push --force --no-force origin HEAD:work/pr', 'git push --dry-run --force origin HEAD:work/pr', 'git status'])
+    assert.equal(run(bash(w, cmd), NO_FORCE).code, 0, cmd)
+  // without it (any other session), the guard is as it was
+  assert.equal(run(bash(w, 'git push --force origin HEAD:work/2026-12-13-request-18')).code, 0)
+  assert.equal(run(bash(w, 'git push --force origin HEAD:work/pr'), { GOBLIN_GUARD_NO_FORCE: '0' }).code, 0)
+})

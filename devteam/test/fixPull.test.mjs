@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pullFixed, fixPlan } from '../src/requests.mjs'
 import { buildPrompt, prCommentFile } from '../src/session.mjs'
-import { afterSession } from '../src/afterSession.mjs'
+import { afterSession, madeInReflog } from '../src/afterSession.mjs'
 import { sessionDeps, pullHead } from '../src/machine.mjs'
 import { worktreeFor } from '../src/launch.mjs'
 
@@ -43,6 +43,17 @@ test('review 1: every pull request named is counted; the fix word must be right 
   assert.deepEqual(pullFixed('Review fixes for PR #18; don\'t open a new one'), { pull: 18 })
   // request 12's own words: the quoted examples in them are passed over
   assert.deepEqual(pullFixed('Review 1 fixes for PR #18 (DECISIONS 85: review fixes go onto the same pull request). Branch from #18\'s head (work/2026-12-13-request-11) and open a PR that replaces #18 (#18 isn\'t merged, so the old way applies this once). Must-fix 2: "Fix PR #13 and PR #14" picks 13 and drops 14; "Fix the crash that PR #13 introduced", "This fixes a regression from PR #13" and "Do not branch from #13\'s head" all pick #13. Fix: count every PR #N / #N\'s in unquoted text (fixes for/on/to PR #N).'), { pull: 18 })
+})
+
+test('review 2 nits: a quotation leaves a word behind, not a space; the common wordings of a fix are read', () => {
+  assert.equal(pullFixed('Fix "the" PR #13 introduced'), null)
+  assert.equal(pullFixed("Fix 'the' PR #13 introduced"), null)
+  assert.equal(pullFixed('Fix `x` PR #13 introduced'), null)
+  assert.deepEqual(pullFixed('Fix the review comments on PR #13'), { pull: 13 })
+  assert.deepEqual(pullFixed('fixes for #13'), { pull: 13 })
+  assert.deepEqual(pullFixed('Review fixes on pull request #13, please'), { pull: 13 })
+  // still nothing: no fix word before it, or one negated
+  for (const w of ['Fix the crash that PR #13 introduced', 'This fixes a regression from PR #13', 'Fix the login bug (#12 in the tracker)', 'Don\'t fix the comments on PR #13']) assert.equal(pullFixed(w), null, w)
 })
 
 test('the plan: an open pull request on this repository\'s own branch gets the fixes; anything else falls back, saying why', () => {
@@ -105,15 +116,21 @@ test('the prompt of a fix that falls back: built as before, with why, said in it
 
 const JOB = { id: 'req_0a1b2c3d4e5f', n: 11, branch: 'work/2026-12-13-request-11', base: 'main', words: 'Review fixes for PR #13', fixes: { pull: 13, branch: 'work/2026-12-13-request-7', from: 'aaa111' } }
 function deps(o = {}) {
-  const sent = [], opened = []
+  const sent = [], opened = [], held = []
   return {
-    sent, opened,
-    hub: { report: async (id, body) => { sent.push({ id, body }); return { status: o.status ?? 200 } } },
+    sent, opened, held,
+    hub: {
+      report: async (id, body) => { sent.push({ id, body }); return { status: o.status ?? 200 } },
+      // review 2: a Ship hold on the pull request after a fix push (the hub's POST …/ship/<n>/hold)
+      hold: async (n, reason) => { held.push({ pull: n, reason }); if (o.holdFails) throw new Error('hub down'); return { status: o.holdStatus ?? 200 } },
+    },
     tail: async () => o.tail ?? 'Done.',
     pushedSha: async () => o.sha ?? null,
     // review 1: the session's own branch, and whether one commit is in another's history
     localSha: async () => (o.local === undefined ? o.sha ?? null : o.local),
     isAncestor: async (a, b) => (o.ancestor ? o.ancestor(a, b) : a === b || a === 'aaa111'),
+    // review 2: the commits the session itself made (its reflogs); by default the one its branch is at
+    madeCommits: async () => o.made ?? [o.local === undefined ? o.sha : o.local].filter(Boolean),
     pullComments: async (n) => o.comments ?? [`Fixed: x\n\nRequest: ${JOB.id}`],
     savedComment: async () => o.savedComment ?? null,
     postComment: async (n, body) => { opened.push({ comment: n, body }); return true },
@@ -166,7 +183,7 @@ test('review 1: origin\'s head moved by someone else is never the session\'s pus
   // no local branch to compare with: not known to be its own
   assert.equal((await afterSession(JOB, 0, deps({ sha: 'bbb222', local: null }))).did, 'handedBack')
   // its own push, with more committed after it: ready on what it pushed
-  const m = deps({ sha: 'bbb222', local: 'ddd444', ancestor: (a, c) => a === c || a === 'aaa111' || (a === 'bbb222' && c === 'ddd444') })
+  const m = deps({ sha: 'bbb222', local: 'ddd444', made: ['bbb222', 'ddd444'], ancestor: (a, c) => a === c || a === 'aaa111' || (a === 'bbb222' && c === 'ddd444') })
   const mo = await afterSession(JOB, 0, m)
   assert.equal(mo.did, 'ready'); assert.equal(m.sent[0].body.commit, 'bbb222')
 })
@@ -196,6 +213,87 @@ test('review 1: pushed but no comment on the pull request — the runner posts i
   // its own comment there: nothing posted
   const f = deps({ sha: 'bbb222' })
   await afterSession(JOB, 0, f); assert.equal(f.opened.length, 0)
+})
+
+test('review 2 must-fix: a session that made no commit of its own but fast-forwarded to the owner\'s newer push is never ready', async () => {
+  // the owner pushed ccc333 meanwhile; the session ran `git pull origin <head>` and committed nothing: from ⊂ sha ⊂ local holds
+  const d = deps({ sha: 'ccc333', local: 'ccc333', made: [] })
+  const out = await afterSession(JOB, 0, d)
+  assert.equal(out.did, 'handedBack'); assert.equal(d.sent.some((x) => x.body.state === 'ready'), false)
+  assert.equal(d.opened.length, 0); assert.equal(d.held.length, 0) // no comment, no hold for work it never did
+  // a commit of its own, but not among what was pushed (made after, never pushed): not its push either
+  const e = deps({ sha: 'ccc333', local: 'ddd444', made: ['ddd444'], ancestor: (a, c) => a === c || a === 'aaa111' || (a === 'ccc333' && c === 'ddd444') })
+  assert.equal((await afterSession(JOB, 0, e)).did, 'handedBack')
+  // where it began is not a commit it made
+  assert.equal((await afterSession(JOB, 0, deps({ sha: 'ccc333', local: 'ccc333', made: ['aaa111'] }))).did, 'handedBack')
+  // its own commit pushed, the owner's on top fetched after: ready (it did push its fixes)
+  const f = deps({ sha: 'ccc333', local: 'ccc333', made: ['bbb222'], ancestor: (a, c) => a === c || a === 'aaa111' || (a === 'bbb222' && c === 'ccc333') })
+  assert.equal((await afterSession(JOB, 0, f)).did, 'ready')
+})
+
+test('review 2 nit: a push from a detached HEAD is the session\'s own — ready, not handed back', async () => {
+  // its branch never moved (aaa111); it committed ddd444 on a detached HEAD and pushed that
+  const d = deps({ sha: 'ddd444', local: 'aaa111', made: ['ddd444'] })
+  const out = await afterSession(JOB, 0, d)
+  assert.equal(out.did, 'ready'); assert.equal(d.sent.at(-1).body.commit, 'ddd444')
+})
+
+test('review 2: pushed, then the pull request merged and GitHub deleted its branch — ready on the merged head, not re-run', async () => {
+  const merged = (head) => (n) => ({ number: n, state: 'MERGED', headRefOid: head })
+  const d = deps({ sha: null, local: 'bbb222', pullState: merged('bbb222') })
+  const out = await afterSession(JOB, 0, d)
+  assert.equal(out.did, 'ready'); assert.equal(d.sent.at(-1).body.commit, 'bbb222'); assert.equal(d.held.length, 0) // merged: nothing to hold
+  // merged at where it began, or at a head that is not its own: handed back as before
+  assert.equal((await afterSession(JOB, 0, deps({ sha: null, local: 'bbb222', pullState: merged('aaa111') }))).did, 'handedBack')
+  assert.equal((await afterSession(JOB, 0, deps({ sha: null, local: 'bbb222', made: ['bbb222'], pullState: merged('ccc333') }))).did, 'handedBack')
+  assert.equal((await afterSession(JOB, 0, deps({ sha: null, local: 'bbb222', pullState: merged(null) }))).did, 'handedBack')
+  // still open with no branch: nothing pushed that is known
+  assert.equal((await afterSession(JOB, 0, deps({ sha: null, local: 'bbb222', pullState: (n) => ({ number: n, state: 'OPEN', headRefOid: 'bbb222' }) }))).did, 'handedBack')
+})
+
+test('review 2: after a fix push the runner puts a Ship hold on the pull request; a hub without holds is skipped and said', async () => {
+  const d = deps({ sha: 'bbb222' })
+  assert.equal((await afterSession(JOB, 0, d)).did, 'ready')
+  assert.deepEqual(d.held, [{ pull: 13, reason: 'new commits from request 11, waiting for review' }])
+  assert.match(d.sent.at(-1).body.words, /hold/i)
+  // the session said ready itself (the hub answers 409): the hold is put all the same
+  const s = deps({ sha: 'bbb222', status: 409 })
+  assert.equal((await afterSession(JOB, 0, s)).did, 'left'); assert.equal(s.held.length, 1)
+  // the hub has no Ship holds yet (404): skipped quietly, and said in the request's note
+  const e = deps({ sha: 'bbb222', holdStatus: 404 })
+  const out = await afterSession(JOB, 0, e)
+  assert.equal(out.did, 'ready'); assert.equal(out.hold, 'none')
+  assert.match(e.sent.at(-1).body.words, /no Ship holds/)
+  // a hold the hub failed to put: not ready on a guess — thrown, the runner tries again next pass
+  await assert.rejects(afterSession(JOB, 0, deps({ sha: 'bbb222', holdFails: true })), /hub down/)
+  await assert.rejects(afterSession(JOB, 0, deps({ sha: 'bbb222', holdStatus: 500 })), /500/)
+  // nothing pushed of its own: no hold
+  const n = deps({ sha: 'ccc333', local: 'ccc333', made: [] })
+  await afterSession(JOB, 0, n); assert.equal(n.held.length, 0)
+})
+
+test('review 2: the commits a session made, read from its reflog — a fast-forward, a reset or a checkout made none', () => {
+  const H = (c) => c.repeat(40)
+  const log = [
+    `${H('a')}\tbranch: Created from origin/work/x`,
+    `${H('b')}\tpull -q origin work/x: Fast-forward`,
+    `${H('c')}\tcommit: mine`,
+    `${H('d')}\tcommit (amend): mine, again`,
+    `${H('e')}\tpull --rebase origin work/x (start): checkout ${H('b')}`,
+    `${H('f')}\tpull --rebase origin work/x (pick): mine`,
+    `${H('f')}\tpull --rebase origin work/x (finish): returning to refs/heads/work/y`,
+    `${H('1')}\tpull --rebase origin work/x (finish): refs/heads/work/y onto ${H('1')}`, // a rebase that only fast-forwarded
+    `${H('2')}\trebase (finish): refs/heads/work/y onto ${H('9')}`,
+    `${H('3')}\tmerge origin/work/x: Merge made by the 'ort' strategy.`,
+    `${H('4')}\tmerge origin/work/x: Fast-forward`,
+    `${H('5')}\treset: moving to origin/work/x`,
+    `${H('6')}\tcheckout: moving from work/y to ${H('6')}`,
+    `${H('7')}\tcherry-pick: a fix`,
+    `${H('8')}\tcommit: Fast-forward the cache`,
+    'not a line',
+  ].join('\n')
+  assert.deepEqual(madeInReflog(log).sort(), [H('c'), H('d'), H('f'), H('2'), H('3'), H('7'), H('8')].sort())
+  assert.deepEqual(madeInReflog(''), [])
 })
 
 test('a fix\'s end on usage: pushed — ready on its pull request; not pushed — stopped for usage', async () => {
@@ -248,6 +346,30 @@ test('review 1: the reads that tell the session\'s own push — its local branch
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
 process.env.GIT_CONFIG_GLOBAL = '/dev/null'; process.env.GIT_CONFIG_NOSYSTEM = '1'
 const git = (d, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: d, env: ENV, encoding: 'utf8' }).trim()
+
+test('review 2: madeCommits reads the session\'s branch and its worktree\'s HEAD — a detached commit counts, the owner\'s pulled one does not', () => {
+  const origin = join(TOP, 'origin-made'); mkdirSync(origin)
+  git(origin, 'init', '-q', '-b', 'trunk'); git(origin, 'commit', '-q', '--allow-empty', '-m', 'base')
+  git(origin, 'switch', '-q', '-c', 'work/pr'); git(origin, 'commit', '-q', '--allow-empty', '-m', 'the pull request'); git(origin, 'switch', '-q', 'trunk')
+  const repo = join(TOP, 'clone-made'); execFileSync('git', ['clone', '-q', origin, repo], { env: ENV })
+  const root = join(TOP, 'wt-made')
+  const w = worktreeFor({ repo, n: 21, branch: 'work/2026-12-13-request-21', base: 'trunk', root, onto: 'work/pr' })
+  git(origin, 'switch', '-q', 'work/pr'); git(origin, 'commit', '-q', '--allow-empty', '-m', 'the owner'); const owner = git(origin, 'rev-parse', 'HEAD'); git(origin, 'switch', '-q', 'trunk')
+  git(w.dir, 'pull', '-q', '--ff-only', 'origin', 'work/pr')
+  const job = { ...JOB, n: 21, branch: 'work/2026-12-13-request-21', fixes: { pull: 13, branch: 'work/pr', from: w.head, dir: w.dir } }
+  const d = () => sessionDeps({ repo, project: 'demo', job, log: null, stateDir: TOP })
+  return (async () => {
+    assert.deepEqual(await d().madeCommits(), []) // only a fast-forward to the owner's push
+    assert.equal(git(w.dir, 'rev-parse', 'HEAD'), owner)
+    git(w.dir, 'commit', '-q', '--allow-empty', '-m', 'mine'); const mine = git(w.dir, 'rev-parse', 'HEAD')
+    git(w.dir, 'checkout', '-q', '--detach'); git(w.dir, 'commit', '-q', '--allow-empty', '-m', 'detached'); const det = git(w.dir, 'rev-parse', 'HEAD')
+    assert.deepEqual((await d().madeCommits()).sort(), [mine, det].sort())
+    // its worktree gone: the branch's own reflog still tells
+    assert.deepEqual(await sessionDeps({ repo, project: 'demo', job: { ...job, fixes: { ...job.fixes, dir: join(TOP, 'gone') } }, log: null, stateDir: TOP }).madeCommits(), [mine])
+    // no such branch: none
+    assert.deepEqual(await sessionDeps({ repo, project: 'demo', job: { ...job, branch: 'work/none', fixes: { ...job.fixes, dir: null } }, log: null, stateDir: TOP }).madeCommits(), [])
+  })()
+})
 
 test('a fix\'s worktree: its own branch, made from the pull request\'s head on origin (fetched), where it began kept', () => {
   const origin = join(TOP, 'origin'); mkdirSync(origin)
