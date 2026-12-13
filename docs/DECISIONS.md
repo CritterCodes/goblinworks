@@ -272,7 +272,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     at $40), 5-hour points as usage only; recorded on the session next to `costUsd`, which stays, renamed
     "API-equivalent" wherever shown and shown second; readable through the API for the chief's briefs. Built
     2026-12-13 (devteam/README.md, *What a job cost the subscription*). Claude's choices, not the owner's: a bad
-    setting stops the runner at its start, saying why; the account is named by its alias or the part of its email
-    before the @; a reading that failed at a job's start or end is said as unknown; a stretch whose readings are
+    setting stops the runner at its start, saying why; the account is named `Account <number>` (Claude Swap's number),
+    never by its email, any part of it, or its alias (review 1 of #23, 2026-12-13; at first its alias or its email's
+    part before the @); Claude Swap's last good reading counts only at a job's end and only if fetched after the job
+    started, else the job's usage is unknown; a read takes at most 5 s and a failed one is logged in fixed words; a
+    reading that failed at a job's start or end is said as unknown; a stretch whose readings are
     missing is split by the time each session ran; the event history's `session.end` (82) is not built yet, so it
     carries nothing yet. The app's part is built separately.

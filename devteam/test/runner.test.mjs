@@ -592,7 +592,7 @@ test('review 1 of #23: the account noted and kept is "Account <n>"; a failed rea
   await w.runner.pass()
   assert.ok(!JSON.stringify(w.runner.mem.usage).includes('@'))
   w.clock.t += HOUR; w.children[0].emit('close', 0); await tick()
-  const logs = w.logs.join('\n')
+  const logs = w.logs.filter((l) => /usage|session ended/.test(l)).join('\n') // (the session's git identity is the test's own)
   assert.ok(!logs.includes('@') && !logs.includes('pat'), logs)
   assert.match(logs, /the Claude account's usage was not read \(it could not be read\)/)
   const kept = readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')

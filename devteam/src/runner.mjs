@@ -29,7 +29,7 @@ import { buildPrompt, sessionEnv } from './session.mjs'
 import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, ADOPT_MAX_MIN, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
 import { afterSession, outcomeWords } from './afterSession.mjs'
 import { insideRunner, jobEnvOf } from './launch.mjs'
-import { parseSubscriptions, readingOf, jobUsage, pruneUsage, usageWords } from './jobUsage.mjs'
+import { parseSubscriptions, readingOf, jobUsage, pruneUsage, usageWords, usageFailure, ACCOUNT_LABEL } from './jobUsage.mjs'
 
 const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
 const STOP_AGAIN_MS = 5 * 60_000 // a hung session still running this long after its stop is stopped again (A3)
@@ -45,7 +45,7 @@ const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !=
  * hub (as this machine's runner): queue(p), list(p), claim(p, n) → { status, request?, sessionToken? },
  *   report(p, id, body) → { status }, tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
  * env.GOBLIN_SUBSCRIPTIONS (DECISIONS 88): "<accounts>x<monthly dollars>"; a bad one throws here (bin/runner.mjs says it).
- * sys: usageListing() → Claude Swap's `list --json`, parsed (absent: no Claude Swap here, no usage noted), freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
+ * sys: usageListing() → Claude Swap's `list --json`, parsed (jobUsage.mjs readListing; absent: no Claude Swap here, no usage noted), freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
  *   trees(root) → [{ project, n }], runnerSettings(dir), identity(dir, settings) → { name, email } | { problem },
  *   worktreeFor(o), startSession(o) → child, procStart(pid) → its start (text) or null when gone, logAt(file) → ms,
  *   stop(pid, start) — the session and every process under it, each only while it is still the same process, readyList(dir) → { file, commit, rows } | { problem }, sessionDeps(project, job, log) → afterSession's
@@ -80,7 +80,9 @@ export function createRunner(o) {
     const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {})
     const starts = Array.isArray(v.starts) ? v.starts.filter(Number.isFinite) : []
     const u = obj(v.usage)
-    const usage = { readings: Array.isArray(u.readings) ? u.readings.filter((x) => x && Number.isFinite(x.at)) : [], spans: Object.fromEntries(Object.entries(obj(u.spans)).filter(([, x]) => x && Number.isFinite(x.from))) }
+    // review 1 of #23: a reading the version before kept (keyed by the account's email) is dropped, never carried on
+    const keptReading = (x) => x && Number.isFinite(x.at) && (x.failed === true || (ACCOUNT_LABEL.test(x.key) && x.label === x.key))
+    const usage = { readings: Array.isArray(u.readings) ? u.readings.filter(keptReading) : [], spans: Object.fromEntries(Object.entries(obj(u.spans)).filter(([, x]) => x && Number.isFinite(x.from))) }
     return { pausedUntil: Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0, sessions: obj(v.sessions), finishing: obj(v.finishing), starts, startsSaid: Number.isFinite(v.startsSaid) ? v.startsSaid : 0, usage }
   }
   const mem = (() => { const r = readState(memFile); if (r.state === 'broken') stateUnknown = r.why; return memOf(r) })()
@@ -225,7 +227,9 @@ export function createRunner(o) {
     let r
     try { r = readingOf(await sys.usageListing(), at) } catch (e) {
       r = { at, failed: true }
-      sayOnce(`usage:${e.message}`, `the Claude account's usage was not read (${String(e.message).split('\n')[0].slice(0, 200)}); a job it starts or ends says its usage is not known`)
+      // review 1 of #23: fixed words only — claude-swap's own text can carry the accounts' addresses
+      const why = usageFailure(e)
+      sayOnce(`usage:${why}`, `the Claude account's usage was not read (${why}); a job it starts or ends says its usage is not known`)
     }
     mem.usage.readings.push(r)
     return at

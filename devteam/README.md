@@ -340,10 +340,15 @@ points from its start to its end; where other sessions of this runner ran at the
 split evenly between them (each start and end is a reading; a reading that failed leaves a longer stretch, split by
 the time each ran). An account switch or a window reset during the job is said rather than a wrong number ("unknown:
 the account switched during the job", "5-hour: unknown: the window reset"), and so is a reading that failed at the
-start or the end. With `GOBLIN_SUBSCRIPTIONS` set (`<accounts>x<monthly dollars>`, e.g. `3x40`), weekly points are
+start or the end. When Claude Swap has no fresh reading, only its last good one, that one counts at a job's end only if
+it was fetched after the job started, and never at its start (else the same old reading at both ends would say 0
+points and $0): the job's usage is said as unknown. A read takes at most 5 seconds; one that fails is logged in fixed
+words (Claude Swap's exit status), never Claude Swap's own text, which can carry the accounts' addresses. The runner's
+state keeps readings by the same `Account <number>`. With `GOBLIN_SUBSCRIPTIONS` set (`<accounts>x<monthly dollars>`, e.g. `3x40`), weekly points are
 also dollars: points × monthly × 12 ÷ 52 ÷ 100 (about $0.09 a point at $40); 5-hour points are usage only. It is
 noted on the session's end as `usage: { account, fiveHourPts, weekPts, dollars, note? }` (`dollars` null without the
-setting; `account` is the account's alias or the part of its email before the @), beside `costUsd`, and is readable
+setting; `account` is `Account <number>`, Claude Swap's number for it — never its email, any part of it, or its alias,
+since filers and proposers read it; the hub refuses anything else), beside `costUsd`, and is readable
 with the rest of the request: `GET /projects/<p>/requests/<n>` → `request.sessions[].usage` (the chief reads it there
 for briefs). The runner's log says it first and the API-equivalent second: `session ended (exit code 0, <model>, …
 tokens, 10 weekly points ($0.92), 12 5-hour points, API-equivalent $1.25)`. What it cannot tell apart: sessions the

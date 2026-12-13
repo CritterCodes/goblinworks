@@ -12,7 +12,9 @@
 //
 // What it cannot see: sessions not started by this runner (the owner's own, the voice session) use the same account and
 // are counted in the job's rise; Claude Swap serves readings up to a few minutes old.
-import { labelOf } from '../../voice/server/src/usage.mjs'
+//
+// The account is named "Account <number>" (Claude Swap's number) — in the session note filers and proposers read, and in
+// the runner's state — never by its email, the part before the @, or its alias (review 1 of #23, 2026-12-13).
 
 const SETTING = /^\s*(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*$/i
 const MAX_MONTHLY = 100_000
@@ -34,19 +36,43 @@ export function parseSubscriptions(value) {
 /** What one weekly point costs: a hundredth of a week of one subscription. */
 export const dollarsPerWeekPoint = (monthlyUsd) => monthlyUsd * 12 / 52 / 100
 
+/** How long a read of Claude Swap's listing may take (review 1 of #23: up to 30 s, twice a job, held sessions up). */
+export const USAGE_READ_MS = 5_000
+
+const failure = (why) => Object.assign(new Error(why), { usageWhy: why })
+/**
+ * Claude Swap's listing, parsed: `exec(cmd, args, timeoutMs)` → { code, out } (machine.mjs execAsync). A failure throws
+ * in fixed words — its exit status, never its output, which can carry the accounts' addresses.
+ */
+export async function readListing(exec, cmd) {
+  const r = await exec(cmd[0], cmd.slice(1), USAGE_READ_MS)
+  if (r?.code !== 0) throw failure(Number.isSafeInteger(r?.code) ? `claude-swap exited with status ${r.code}` : `claude-swap did not answer within ${USAGE_READ_MS / 1000} s`)
+  try { return JSON.parse(r.out) } catch { throw failure('claude-swap\'s answer was not JSON') }
+}
+/** Why a read failed, in words safe for a log: readListing's own, else fixed words (never another error's message). */
+export const usageFailure = (e) => (typeof e?.usageWhy === 'string' ? e.usageWhy : 'it could not be read')
+
+/** The only account name noted or kept: "Account <n>"; "Account <n> → Account <m>" for a switch (store.mjs checks it). */
+export const ACCOUNT_LABEL = /^Account \d{1,6}$/
+
 const win = (w) => (w && typeof w === 'object' && Number.isFinite(w.pct) ? { pct: w.pct, resetsAt: typeof w.resetsAt === 'string' ? w.resetsAt : null } : null)
 
 /**
- * The active account's reading from Claude Swap's listing, at `at` (ms): { at, key, label, fiveHour, week }, each window
- * { pct, resetsAt }; { at, failed: true } when there is none to read. The label is the account's alias or the part of
- * its email before the @ (as the phones get), never the whole address.
+ * The active account's reading from Claude Swap's listing, at `at` (ms): { at, key, label, fetchedAt, stale?, fiveHour,
+ * week }, each window { pct, resetsAt }; { at, failed: true } when there is none to read. Key and label are both
+ * "Account <number>". With no fresh reading, Claude Swap's last good one is taken and marked `stale`, with when it was
+ * fetched (`fetchedAt`, ms, null when not said): jobUsage decides whether it can count.
  */
 export function readingOf(listing, at) {
   const a = (Array.isArray(listing?.accounts) ? listing.accounts : []).find((x) => x && typeof x === 'object' && x.active === true)
-  const usage = a && (a.usage && typeof a.usage === 'object' ? a.usage : a.lastGoodUsage && typeof a.lastGoodUsage === 'object' ? a.lastGoodUsage : null)
+  const fresh = !!a && !!a.usage && typeof a.usage === 'object'
+  const usage = fresh ? a.usage : a && a.lastGoodUsage && typeof a.lastGoodUsage === 'object' ? a.lastGoodUsage : null
   const fiveHour = win(usage?.fiveHour), week = win(usage?.sevenDay)
-  if (!a || !fiveHour || !week) return { at, failed: true }
-  return { at, key: `${a.email ?? a.number}|${a.organizationUuid ?? ''}`, label: labelOf(a), fiveHour, week }
+  const number = a && Number.isSafeInteger(a.number) && a.number >= 0 && a.number < 1e6 ? a.number : null
+  if (!a || number === null || !fiveHour || !week) return { at, failed: true }
+  const fetched = Date.parse(fresh ? a.usageFetchedAt : a.lastGoodFetchedAt)
+  const name = `Account ${number}`
+  return { at, key: name, label: name, fetchedAt: Number.isFinite(fetched) ? fetched : null, ...(fresh ? {} : { stale: true }), fiveHour, week }
 }
 
 const round2 = (x) => Math.round(x * 100) / 100
@@ -84,8 +110,13 @@ export function jobUsage(id, { readings, spans, subscriptions }) {
   const unknown = (note, account = first && !first.failed ? first.label : null) => ({ account, fiveHourPts: null, weekPts: null, dollars: null, note })
   if (!first || first.failed) return unknown('unknown: usage was not read at the job\'s start')
   if (!last || last.failed) return unknown('unknown: usage was not read at the job\'s end')
-  const along = readings.filter((r) => !r.failed && r.at >= span.from && r.at <= span.to).sort((x, y) => x.at - y.at)
-  if (along.some((r) => r.key !== first.key)) return unknown('unknown: the account switched during the job', `${first.label} → ${along.find((r) => r.key !== first.key).label}`)
+  // review 1 of #23: Claude Swap's last good reading, not a fresh one, may be older than the job: the same old reading at
+  // both ends would say 0 points and $0
+  if (first.stale) return unknown('unknown: no fresh usage at the job\'s start (only Claude Swap\'s last good reading, of unknown age)')
+  if (last.stale && !(last.fetchedAt > span.from)) return unknown('unknown: no fresh usage at the job\'s end (Claude Swap\'s last good reading is from before it started)')
+  const inside = readings.filter((r) => !r.failed && r.at >= span.from && r.at <= span.to).sort((x, y) => x.at - y.at)
+  const along = inside.filter((r) => !r.stale || r === last) // a stale one between: passed over, the stretch split by time
+  if (inside.some((r) => r.key !== first.key)) return unknown('unknown: the account switched during the job', `${first.label} → ${inside.find((r) => r.key !== first.key).label}`)
   const pts = { fiveHour: 0, week: 0 }, notes = []
   for (const [w, name] of [['fiveHour', '5-hour'], ['week', 'weekly']]) {
     for (let i = 0; i + 1 < along.length; i++) {

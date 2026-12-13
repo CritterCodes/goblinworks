@@ -24,8 +24,8 @@ import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
 import { runnerSettings, repositoryOf, worktreeFor, startSession, gitIdentity, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
-import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, need, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
-import { parseSubscriptions } from '../src/jobUsage.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
+import { parseSubscriptions, readListing } from '../src/jobUsage.mjs'
 import { usageCommand } from '../../voice/server/src/usage.mjs'
 import { readStream } from '../src/stream.mjs'
 import { readReady } from '../src/readyList.mjs'
@@ -119,8 +119,9 @@ async function folders(root) {
 }
 
 const sys = {
-  ...(USAGE_CMD ? { usageListing: async () => JSON.parse(need(await execAsync(homedir(), USAGE_CMD[0], USAGE_CMD.slice(1), 30_000), 'claude-swap list --json')) } : {}),
-  freeBytes:(root) => { mkdirSync(root, { recursive: true }); const s = statfsSync(root); return s.bavail * s.bsize },
+  // at most 5 s, its failures in fixed words (jobUsage.mjs readListing)
+  ...(USAGE_CMD ? { usageListing: () => readListing((cmd, args, ms) => execAsync(homedir(), cmd, args, ms), USAGE_CMD) } : {}),
+  freeBytes: (root) => { mkdirSync(root, { recursive: true }); const s = statfsSync(root); return s.bavail * s.bsize },
   folders,
   // A7 review: without blocking the loop (git status over node_modules, and the removal, can take minutes)
   removeFolder: async (project, f) => {

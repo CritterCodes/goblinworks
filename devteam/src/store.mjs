@@ -97,11 +97,13 @@ const count = (v) => Number.isSafeInteger(v) && v >= 0
 // DECISIONS 88: what the subscription paid for the session's job (devteam/src/jobUsage.mjs); null points: not known (its note says why)
 const USAGE_FIELDS = new Set(['account', 'fiveHourPts', 'weekPts', 'dollars', 'note'])
 const amountOrNull = (v) => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0)
+const ACCOUNT = /^Account \d{1,6}( → Account \d{1,6})?$/
 const line = (v, max) => typeof v === 'string' && v.length <= max && !/[\x00-\x1f]/.test(v)
 function usageProblem(u) {
   if (!u || typeof u !== 'object' || Array.isArray(u)) return 'usage: { account, fiveHourPts, weekPts, dollars, note? }'
   for (const k of Object.keys(u)) if (!USAGE_FIELDS.has(k)) return `usage: ${k} is not part of it`
-  if (u.account !== null && !line(u.account, 200)) return 'usage: account, its label (one short line), or null'
+  // review 1 of #23: filers and proposers read this: "Account <n>" (a switch: "Account <n> → Account <m>"), never an address or its part
+  if (u.account !== null && !(typeof u.account === 'string' && ACCOUNT.test(u.account))) return 'usage: account, "Account <number>" (a switch: "Account <n> → Account <m>"), or null'
   for (const k of ['fiveHourPts', 'weekPts', 'dollars']) if (!amountOrNull(u[k])) return `usage: ${k}, a number or null`
   if (u.note !== undefined && !line(u.note, 300)) return 'usage: note, one short line'
   return null
