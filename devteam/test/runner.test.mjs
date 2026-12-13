@@ -48,6 +48,8 @@ function world(o = {}) {
     },
     // the owner told through the hub (a GitHub sign-in that does not work, a state file not read)
     notice: async (p, body) => { calls.push(['notice', p, body]); return { status: 200 } },
+    // A7: requests that finished with no pull request, closed (api.mjs close-finished)
+    closeFinished: async (p, body) => { calls.push(['closeFinished', p, body]); const st = o.closeStatus?.() ?? 200; return st === 200 ? { status: 200, closed: o.closed ?? [] } : { status: st, error: 'no' } },
   }
   const procOf = (pid) => (o.procs ?? {})[pid] ?? (pid >= 1000 && pid < 1100 && !(o.dead ?? []).includes(pid) ? `t${pid}` : null)
   const sys = {
@@ -69,6 +71,7 @@ function world(o = {}) {
     // A6: the env files the project lists, its setup command, the GitHub sign-in that works
     copyEnvFiles: (x) => { calls.push(['envFiles', x.files, x.dir]); if (o.envFails) throw new Error(o.envFails) },
     runSetup: async (x) => { calls.push(['setup', x.command, x.minutes, x.env, x.cwd]); return o.setupResult ?? { ok: true, code: 0 } },
+    pullsNaming: async (p, only) => { calls.push(['pulls', p, only?.id ?? null]); if (o.pullsFail?.()) throw new Error('gh pr list: HTTP 502'); return o.pulls ?? { ids: ['req_000000000009'], ns: [9] } },
     githubToken: () => { calls.push(['github']); return o.gh ?? { token: 'ghp_good', from: 'GH_TOKEN', login: 'bot' } },
     sessionDeps: (p, job, log) => (calls.push(['deps', job.n, log]), { tail:async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async (x) => { calls.push(['openPull', x.base]); return { number: 9 } }, ...(o.deps?.(job) ?? {}) }),
   }
@@ -810,4 +813,45 @@ test('review: no fallback starts once the runner drains while the failed session
   assert.equal(w.children.length, 1) // drained: no fallback started
   assert.equal(w.reports().length, 1) // its end told as usual
   assert.deepEqual(w.runner.mem.sessions, {})
+})
+
+// ── A7: requests that finished with no pull request ──
+
+test('A7: at start, each project\'s ready requests no pull request names are swept once — never on a list not read', async () => {
+  const w = world({ closed: [4, 6] })
+  await w.runner.pass()
+  assert.deepEqual(w.calls.filter((x) => x[0] === 'closeFinished'), [['closeFinished', 'demo', { pulled: { ids: ['req_000000000009'], ns: [9] } }]])
+  assert.match(w.logs.join('\n'), /closed 2 request\(s\) that finished with no pull request: 4, 6/)
+  w.children[0].emit('close', 0); await tick()
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'closeFinished' && !x[2].only).length, 1) // once a start
+})
+
+test('A7: a sweep whose pull requests were not read, or the hub did not take, is tried again next pass, said once', async () => {
+  let down = true
+  const w = world({ pullsFail: () => down, queue: [] })
+  await w.runner.pass(); await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'closeFinished').length, 0) // nothing closed on a guess
+  assert.equal(w.logs.filter((l) => /finished with no pull request.*HTTP 502/.test(l)).length, 1)
+  down = false
+  let st = 500
+  w.o.closeStatus = () => st
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'closeFinished').length, 1)
+  st = 200
+  await w.runner.pass(); await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'closeFinished').length, 2)
+})
+
+test('A7: a session that said it was done with no pull request is closed at its end; one handed back is not looked at', async () => {
+  const w = world({ reportStatus: () => 409 }) // it reported itself: the runner's hand-back is refused
+  await w.runner.pass()
+  w.children[0].emit('close', 0); await tick()
+  const at = w.calls.filter((x) => x[0] === 'closeFinished' && x[2].only)
+  assert.deepEqual(at.map((x) => x[2]), [{ pulled: { ids: ['req_000000000009'], ns: [9] }, only: req(1).id }])
+  assert.ok(w.calls.some((x) => x[0] === 'pulls' && x[2] === req(1).id))
+  const h = world()
+  await h.runner.pass()
+  h.children[0].emit('close', 0); await tick()
+  assert.equal(h.calls.filter((x) => x[0] === 'closeFinished' && x[2].only).length, 0)
 })

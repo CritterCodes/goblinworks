@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { sessionDeps, liveSessions, tail, logAt, bytesOf, githubToken, latestLog, bytesOfAsync, execAsync } from '../src/machine.mjs'
+import { sessionDeps, liveSessions, tail, logAt, bytesOf, githubToken, latestLog, bytesOfAsync, execAsync, pullsNaming } from '../src/machine.mjs'
 
 const TOP = mkdtempSync(join(tmpdir(), 'gw-machine-'))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -93,6 +93,20 @@ test('review: a request\'s logs folder that cannot be listed is unknown; one not
 test('A2: a folder du cannot measure has no size (null), never 0', () => {
   assert.equal(bytesOf(TOP, runOf({ du: { code: 1, out: '', err: 'du: cannot read' } })), null)
   assert.equal(bytesOf(TOP, runOf({ du: { code: 0, out: '4096\t.', err: '' } })), 4096)
+})
+
+test('A7: the pull requests that name requests, read from GitHub — every one for the sweep, the request\'s own at its end; never a guess', async () => {
+  const asked = []
+  const answer = (list) => async (cwd, cmd, args) => { asked.push(args); return { code: 0, out: JSON.stringify(list), err: '' } }
+  const prs = [{ body: 'Request: req_0123456789ab', headRefName: 'x', title: 't' }, { body: '', headRefName: 'work/2026-12-10-request-7', title: 't' }]
+  assert.deepEqual(await pullsNaming({ repo: TOP, repository: 'owner/project', run: answer(prs) }), { ids: ['req_0123456789ab'], ns: [7] })
+  assert.deepEqual(asked[0], ['pr', 'list', '--state', 'all', '--limit', '5000', '--json', 'body,headRefName,title', '--repo', 'owner/project'])
+  asked.length = 0
+  await pullsNaming({ repo: TOP, only: { id: 'req_0123456789ab', branch: 'work/2026-12-10-request-7' }, run: answer([]) })
+  assert.deepEqual(asked.map((a) => a.slice(5, 7)), [['--search', 'req_0123456789ab'], ['--head', 'work/2026-12-10-request-7']])
+  await assert.rejects(pullsNaming({ repo: TOP, run: async () => ({ code: 1, out: '', err: 'HTTP 502' }) }), /gh pr list.*HTTP 502/)
+  await assert.rejects(pullsNaming({ repo: TOP, run: async () => ({ code: 0, out: 'nope', err: '' }) }), /not JSON/)
+  await assert.rejects(pullsNaming({ repo: TOP, limit: 2, run: answer(prs) }), /cut short/) // one not read might name a request
 })
 
 test('review: the disk clean-up\'s slow reads do not block the runner — du and git run without stopping its loop', async () => {

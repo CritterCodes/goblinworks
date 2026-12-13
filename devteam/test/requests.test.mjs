@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   STATES, STATE_WORD, reportProblem, stopGivenFrom, stopWhen, stopFor, stopsToTidy, stopBadge, movesOnWithPull,
   closesWithoutPull, NO_PULL_SETTLE_MS, branchOf, cutAtWord, requestTitle, statusText, requestText, pickedUpOn,
-  leftPullPlan, leftPullNote,
+  leftPullPlan, leftPullNote, requestsPulled,
 } from '../src/requests.mjs'
 
 const at = (h) => new Date(Date.UTC(2026, 10, 22, h))
@@ -284,4 +284,16 @@ test('S1e review 6: a request whose row was edited on main after its session ran
   assert.match(statusText([r]), /its row was edited on main since its session ran/)
   assert.match(requestText(r), /Its row was edited on main since its session ran: what is built is the old words\./)
   assert.doesNotMatch(statusText([req({ state: 'ready' })]), /edited on main/)
+})
+
+test('A7: the requests pull requests name — by the body\'s Request line, and by the runner\'s branch name', () => {
+  const prs = [
+    { body: 'Builds it.\n\nRequest: req_0123456789ab\n', branch: 'some-branch', title: 'x' },
+    { body: '', branch: 'work/2026-12-10-request-7', title: 'y' },
+    { body: '', branch: 'work/2026-12-10-request-8-rebuild', title: 'y' },
+    { body: 'mentions Request: req_ffffffffffff in a sentence', branch: 'feature/request-9', title: 'request 9' }, // neither counts
+    { body: null, branch: null, title: null },
+  ]
+  assert.deepEqual(requestsPulled(prs), { ids: ['req_0123456789ab'], ns: [7, 8] })
+  assert.deepEqual(requestsPulled([]), { ids: [], ns: [] })
 })
