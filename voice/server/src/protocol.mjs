@@ -30,6 +30,7 @@ import { parseCrash } from './crashes.mjs'
 //                  {type:"chiefDay", since?}                              Bolin's day (DECISIONS 74): his entries from
 //                                                       `since` (ms; the phone's midnight for "Today"), newest first
 //                  {type:"briefs"}                                        Bolin's briefs (DECISIONS 76), newest first
+//                  {type:"brief", id}                                     one brief in full (its text), when opened
 //                  {type:"briefOpened", id}                               the owner opened one here: opened on every phone
 //                  {type:"usage?", zone?}                                Claude usage now (src/usage.mjs; a fresh read
 //                                                       at most once a minute); zone: the phone's time zone, for "today"
@@ -65,12 +66,14 @@ import { parseCrash } from './crashes.mjs'
 //                                                       voice command); his answers are messages with session: his name.
 //                                                       No chief: {type:"chief", name:null} after hello (forget him).
 //                                                       Search results leave his chat out
-//                  {type:"briefs", list:[{id, at, kind, spoken, text, opened}], added?}   Bolin's briefs (DECISIONS
-//                                                       76, kept 30 days): the answer to briefs (newest first; empty with
-//                                                       no chief), and each new one as he sends it (added:true). kind:
-//                                                       morning | evening | other; spoken: what the glasses said; text:
-//                                                       the full brief, markdown. Each is also a message from him (as his
-//                                                       reply, spoken), carrying brief:<id>, and a "brief" entry in his day
+//                  {type:"briefs", list:[{id, at, kind, spoken, opened}], added?}   Bolin's briefs (DECISIONS 76,
+//                                                       kept 30 days): the answer to briefs (newest first, at most 60;
+//                                                       empty with no chief), and each new one as he sends it (added:true).
+//                                                       kind: morning | evening | other; spoken: what the glasses said. No
+//                                                       text: {type:"brief", id, brief:{…, text} | null} answers a brief
+//                                                       frame (text: the full brief, markdown). Each is also a message
+//                                                       from him (as his reply, spoken), carrying brief:<id>, and a
+//                                                       "brief" entry in his day
 //                  {type:"briefOpened", id}             one was opened on a phone: show it opened (every phone)
 //                  {type:"proposals", list:[{id, kind:"proposal", from, session, text, why, at, expiresAt}]}
 //                                                       the chief's proposals waiting for the owner's OK (DECISIONS 66),
@@ -198,6 +201,8 @@ export function parseClientFrame(raw) {
     // Bolin's briefs (DECISIONS 76): the list, and one opened on this phone
     case 'briefs':
       return { type: 'briefs' }
+    case 'brief':
+      return typeof j.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(j.id) ? { type: 'brief', id: j.id } : { error: 'brief needs an id' }
     case 'briefOpened':
       return typeof j.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(j.id) ? { type: 'briefOpened', id: j.id } : { error: 'briefOpened needs an id' }
     case 'usage?':

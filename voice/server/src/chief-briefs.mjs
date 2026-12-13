@@ -11,6 +11,8 @@ export const BRIEF_KEEP_MS = 30 * 24 * 60 * 60_000
 export const BRIEF_MAX = 200
 /** A whole brief, as markdown. */
 export const BRIEF_TEXT_MAX = 20_000
+/** At most this many in one answer to a phone (newest first; two a day for 30 days). */
+export const BRIEF_PAGE = 60
 
 export class ChiefBriefs {
   /** `file`: where they are kept (null: memory only, for tests). `log`: said once if the file can't be read. */
@@ -37,7 +39,7 @@ export class ChiefBriefs {
     if (!BRIEF_KINDS.includes(kind)) throw new Error(`kind is one of ${BRIEF_KINDS.join(', ')}`)
     const t = clean(text)
     if (!t) throw new Error('a brief needs its text')
-    const b = { id: `b-${randomUUID().slice(0, 8)}`, at: this.now(), kind, spoken: String(spoken ?? '').trim(), text: t, opened: false,
+    const b = { id: `b-${randomUUID().slice(0, 8)}`, at: this.now(), kind, spoken: clean(String(spoken ?? '')).replace(/\s+/g, ' ').trim(), text: t, opened: false,
       ...(typeof src === 'string' && src ? { src: src.slice(0, 80) } : {}) }
     this.briefs.push(b)
     this.prune()
@@ -47,6 +49,9 @@ export class ChiefBriefs {
 
   /** The one a tool call sent (`src`), if kept. */
   bySrc(src) { const b = src ? this.briefs.find(x => x.src === src) : null; return b ? wire(b) : null }
+
+  /** One in full, or null. */
+  get(id) { const b = this.briefs.find(x => x.id === id); return b ? wire(b) : null }
 
   /** Mark one opened; null for an id not kept. */
   open(id) {
@@ -65,8 +70,10 @@ export class ChiefBriefs {
   save() { writePrivate(this.file, { briefs: this.briefs }) }
 }
 
-/** What phones get: {id, at, kind, spoken, text, opened}. */
+/** One in full: {id, at, kind, spoken, text, opened}. */
 const wire = ({ id, at, kind, spoken, text, opened }) => ({ id, at, kind, spoken, text, opened })
+/** In a phone's list: without its text (fetched when opened; review, 2026-12-13). */
+export const listed = ({ id, at, kind, spoken, opened }) => ({ id, at, kind, spoken, opened })
 
 /**
  * Markdown kept as written (newlines, tabs, indentation); other control characters, line and paragraph separators and

@@ -12,6 +12,11 @@ const KEEP_IDS = 500          // message ids remembered as put in
 const KEEP_REPLIES = 50       // replies kept while the hub is away
 /** The hub's close code for a bridge a newer one for the same session replaced (src/hub.mjs): final, no reconnect. */
 export const REPLACED = 4001
+/**
+ * Refused: a bridge naming the chief without his own sign-in (his token, from his listed address; review, 2026-12-13).
+ * The hub never lets it near his real bridge; the link stops for good (its settings are wrong, retrying changes nothing).
+ */
+export const CHIEF_ONLY = 4003
 
 /**
  * `idleMs`: a remote hub (the chief's link, over Tailscale) that sends nothing — no words, no ping (the hub pings every
@@ -79,6 +84,11 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
       // A newer bridge for this session took over (an old Claude Code still running, say): reconnecting would take it
       // back, and the two would take turns forever (test drive, 2026-12-11). This one stops.
       if (code === REPLACED) { stopped = replaced = true; log('replaced by a newer bridge for this session; not reconnecting'); return }
+      if (code === CHIEF_ONLY) {
+        stopped = true; replaced = 'refused'
+        log("refused: this session has the chief's name, which opens only with the chief's own token from his machine; not reconnecting")
+        return
+      }
       if (!stopped) timer = setTimeout(connect, backoff.next())
     })
     ws.on('error', () => {})
@@ -90,6 +100,7 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
    */
   function reply(args, replyId = randomUUID()) {
     // replaced: nothing here reaches the hub again, so Claude is told, not "kept"
+    if (replaced === 'refused') return Promise.resolve({ error: "The hub refused this bridge: the chief's name opens only with the chief's own token from his machine. The owner will not get this." })
     if (replaced) return Promise.resolve({ error: 'This bridge was replaced by a newer one for this session; the owner will not get this.' })
     unsent.set(replyId, args)
     if (unsent.size > KEEP_REPLIES) unsent.delete(unsent.keys().next().value)

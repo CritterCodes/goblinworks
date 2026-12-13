@@ -75,9 +75,10 @@ object Protocol {
     data class DayEntry(val id: String, val at: String, val kind: String, val text: String, val session: String?)
     /**
      * One of Bolin's briefs (DECISIONS 76), kept by the hub 30 days: [at] ISO; [kind] morning, evening or other; [spoken]
-     * what the glasses said; [text] the whole brief, markdown; [opened] on any of his phones.
+     * what the glasses said; [text] the whole brief, markdown (null in a list: fetched when opened); [opened] on any of
+     * his phones.
      */
-    data class Brief(val id: String, val at: String, val kind: String, val spoken: String, val text: String, val opened: Boolean)
+    data class Brief(val id: String, val at: String, val kind: String, val spoken: String, val text: String?, val opened: Boolean)
 
     data class Commit(val sha: String, val subject: String, val ts: String)
 
@@ -145,6 +146,8 @@ object Protocol {
         data class Briefs(val list: List<Brief>, val added: Boolean) : Frame
         /** A brief was opened on one of his phones: opened here too. */
         data class BriefOpened(val id: String) : Frame
+        /** One brief in full (the answer to [brief]); null: the hub no longer keeps it. */
+        data class BriefFull(val id: String, val brief: Brief?) : Frame
     }
 
     private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifEmpty { null }
@@ -212,14 +215,17 @@ object Protocol {
                 val at = time(e, "at") ?: return@items null
                 DayEntry(id, at, e.str("kind") ?: "other", e.optString("text"), e.str("session"))
             }, j.optBoolean("added", false))
-            "briefs" -> Frame.Briefs(j.optJSONArray("list").items { b ->
-                val id = b.str("id") ?: return@items null
-                val at = time(b, "at") ?: return@items null
-                Brief(id, at, b.str("kind") ?: "other", b.optString("spoken"), b.optString("text"), b.optBoolean("opened", false))
-            }, j.optBoolean("added", false))
+            "briefs" -> Frame.Briefs(j.optJSONArray("list").items(::brief), j.optBoolean("added", false))
+            "brief" -> j.str("id")?.let { id -> Frame.BriefFull(id, j.optJSONObject("brief")?.let(::brief)) }
             "briefOpened" -> j.str("id")?.let { Frame.BriefOpened(it) }
             else -> null
         }
+    }
+
+    private fun brief(b: JSONObject): Brief? {
+        val id = b.str("id") ?: return null
+        val at = time(b, "at") ?: return null
+        return Brief(id, at, b.str("kind") ?: "other", b.optString("spoken"), b.str("text"), b.optBoolean("opened", false))
     }
 
     /** A time as the hub may send it: an ISO string, or milliseconds since 1970 (made ISO here). */
@@ -338,4 +344,6 @@ object Protocol {
     fun briefs() = frame("briefs")
     /** He opened brief [id] here: opened on every phone. */
     fun briefOpened(id: String) = frame("briefOpened", "id" to id)
+    /** Brief [id] in full: the list carries no text. */
+    fun brief(id: String) = frame("brief", "id" to id)
 }

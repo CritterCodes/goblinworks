@@ -7,10 +7,10 @@ import { withAttachments } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
 import { Outbox, SeenIds, SavedPrompts, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
-import { REPLACED } from './link.mjs'
+import { REPLACED, CHIEF_ONLY } from './link.mjs'
 import { validName } from './sessions.mjs'
 import { NOTE_KINDS } from './chief-day.mjs'
-import { BRIEF_KINDS } from './chief-briefs.mjs'
+import { BRIEF_KINDS, BRIEF_PAGE, listed } from './chief-briefs.mjs'
 import { fromSession } from './delivery.mjs'
 import { wire } from './chat.mjs'
 import { samePrompt, wirePrompt, spokenPrompt, paneShows, parsePane, keysFor, dialogText } from './approvals.mjs'
@@ -851,7 +851,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /**
    * brief (DECISIONS 76), the chief's bridge only: a morning, evening or other brief. Sent to the phones like his reply
    * (`spoken` said in the glasses, by his replies' speaking rules; `text` the full markdown), kept in full for 30 days
-   * (`briefs`), pushed to the phones' list ({type:"briefs", list:[b], added:true}) and written in his day. `src`: the
+   * (`briefs`), pushed to the phones' list without its text ({type:"briefs", list:[b], added:true}) and written in his day. `src`: the
    * tool call's id; the same call sent again is kept once. Returns {brief, message}.
    */
   function brief(from, { kind, spoken, text } = {}, src = null) {
@@ -866,7 +866,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const said = normalizeReply({ speak: typeof spoken === 'string' ? spoken : '', text: body })
     const b = briefs.add({ kind, spoken: said.speak, text: body, src })
     const m = reply(from, { speak: said.speak, text: b.text }, src, { brief: b.id })
-    toPhones({ type: 'briefs', list: [b], added: true })
+    toPhones({ type: 'briefs', list: [listed(b)], added: true })
     dayAdd('brief', `${kind === 'other' ? 'Brief' : `${kind[0].toUpperCase()}${kind.slice(1)} brief`}: ${b.spoken}`)
     log(`${chief} sent a ${kind} brief (${b.id})`)
     return { brief: b, message: m }
@@ -1165,7 +1165,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             break
           // Bolin's briefs (DECISIONS 76): newest first; empty with no chief
           case 'briefs':
-            send(ws, { type: 'briefs', list: chief && briefs ? briefs.list() : [] })
+            send(ws, { type: 'briefs', list: chief && briefs ? briefs.list().slice(0, BRIEF_PAGE).map(listed) : [] })
+            break
+          // one in full, when opened (the list carries no text)
+          case 'brief':
+            send(ws, { type: 'brief', id: f.id, brief: chief && briefs ? briefs.get(f.id) : null })
             break
           // opened on one phone: opened on every phone, and kept so
           case 'briefOpened': {
@@ -1186,9 +1190,16 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   /** `withReceipts`: the bridge confirms each delivery; until it does, the words stay in the outbox (item 2). */
-  function attachBridge(ws, name, { withReceipts = false, started = 0 } = {}) {
+  function attachBridge(ws, name, { withReceipts = false, started = 0, access = 'local' } = {}) {
     if (!known(name)) { send(ws, { type: 'error', error: `unknown session ${name}` }); return ws.close() }
     const isChief = !!chief && name === chief
+    // The chief's name only on his own sign-in (src/auth.mjs bridgeAccess 'chief'): a bridge from this machine with the
+    // phones' token naming him is refused before it touches his (review, 2026-12-13: it could send briefs as him and
+    // knock his real bridge off with "replaced"). And his sign-in names only him.
+    if (isChief !== (access === 'chief')) {
+      log(`bridge for ${name}: refused (${isChief ? "the chief's name without his sign-in" : "the chief's sign-in for another name"})`)
+      return ws.close(CHIEF_ONLY, "the chief's name opens only with the chief's own sign-in")
+    }
     // One bridge per session: the newer process's (its start time; unknown counts as new) is kept, whatever order they
     // connect in; the other is told it was replaced, so it does not reconnect and take it back (test drive, review).
     const held = bridges.get(name)

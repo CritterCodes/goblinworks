@@ -69,6 +69,8 @@ object AppState {
     val briefs = mutableStateListOf<Protocol.Brief>()
     /** The brief open in full on his tab, by id, or null. */
     val briefOpen = mutableStateOf<String?>(null)
+    /** Where the open brief was opened from ("today": its card; back returns there), or null (the list). */
+    val briefFrom = mutableStateOf<String?>(null)
     /** His tab is on screen: the chat list loaded is his, and words typed there go to him. */
     val chiefShown = mutableStateOf(false)
     /** He said something since his tab was last seen (spoken or not): the dot on the goblin. */

@@ -68,7 +68,7 @@ export function historyFrom(rows, limit = 60, imageUrl = () => null) {
     for (const b of r.message?.content || []) {
       let t = ''
       if (b.type === 'text') t = b.text
-      else if (b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')) { t = b.input?.text || b.input?.speak || ''; if (b.id) ids.push(b.id) }
+      else if (b.type === 'tool_use' && /goblin-voice__(reply|brief)$/.test(b.name || '')) { t = b.input?.text || b.input?.speak || ''; if (b.id) ids.push(b.id) }
       if (!t?.trim()) continue
       claude ??= { role: 'claude', text: '', ts: r.timestamp }
       claude.text += (claude.text ? '\n\n' : '') + t.trim()

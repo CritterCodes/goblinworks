@@ -122,7 +122,8 @@ export async function startHttp({ hub, store, token, chief = null, hosts, port, 
       const withReceipts = req.headers['x-goblin-receipts'] === '1'
       // x-goblin-started: when the bridge's process started, so the newer of two bridges for one session is kept
       const started = Number(req.headers['x-goblin-started']) || 0
-      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts, started }) : hub.attachPhone(ws)))
+      // `access`: which sign-in it was ('local' or 'chief'): the chief's name opens on his own only (review, 2026-12-13)
+      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts, started, access: bridge }) : hub.attachPhone(ws)))
     })
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
     servers.push(server)

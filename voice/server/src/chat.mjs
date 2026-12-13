@@ -32,7 +32,7 @@ const contentOf = row => {
   const c = row?.message?.content
   return typeof c === 'string' ? [{ type: 'text', text: c }] : Array.isArray(c) ? c : []
 }
-const isReply = b => b?.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
+const isReply = b => b?.type === 'tool_use' && /goblin-voice__(reply|brief)$/.test(b.name || '')
 const cut = (s, n = 120) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t }
 const shortPath = p => String(p ?? '').split('/').filter(Boolean).slice(-3).join('/')
 

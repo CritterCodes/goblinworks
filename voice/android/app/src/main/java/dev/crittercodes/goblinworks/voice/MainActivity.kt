@@ -1863,7 +1863,7 @@ class MainActivity : ComponentActivity() {
             for ((label, key) in listOf("Chat" to "chat", "Today" to "today", "Briefs" to "briefs")) {
                 val on = view == key
                 Box(Modifier.clip(RoundedCornerShape(50)).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, RoundedCornerShape(50))
-                    .clickable { AppState.chiefView.value = key; AppState.briefOpen.value = null }.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    .clickable { AppState.chiefView.value = key; AppState.briefOpen.value = null; AppState.briefFrom.value = null }.padding(horizontal = 14.dp, vertical = 6.dp)) {
                     Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground)
                 }
             }
@@ -1879,7 +1879,7 @@ class MainActivity : ComponentActivity() {
         Briefs.pinned(AppState.briefs.toList())?.let { b ->
             Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.card)
                 .border(1.dp, p.accent, RoundedCornerShape(14.dp))
-                .clickable { AppState.chiefView.value = "briefs"; AppState.briefOpen.value = b.id; service?.openBrief(b.id) }
+                .clickable { AppState.chiefView.value = "briefs"; AppState.briefOpen.value = b.id; AppState.briefFrom.value = "today"; service?.openBrief(b.id) }
                 .padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
                 Icon(Icons.Outlined.Description, null, tint = p.accentInk, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
@@ -1936,17 +1936,21 @@ class MainActivity : ComponentActivity() {
         val list = AppState.briefs.toList()
         val shown = AppState.briefOpen.value?.let { id -> list.firstOrNull { it.id == id } }
         if (shown != null) {
-            BackHandler { AppState.briefOpen.value = null }
+            // back: to Today when opened from its card there, else to the list
+            val back = { AppState.chiefView.value = Briefs.backTo(AppState.briefFrom.value); AppState.briefOpen.value = null; AppState.briefFrom.value = null }
+            BackHandler { back() }
             Column(Modifier.weight(1f).fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { AppState.briefOpen.value = null }) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to the briefs", tint = p.foreground, modifier = Modifier.size(20.dp))
+                    IconButton(onClick = { back() }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = p.foreground, modifier = Modifier.size(20.dp))
                     }
                     Text(Briefs.title(shown), style = MaterialTheme.typography.titleSmall, color = p.foreground, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    MessageBody(shown.text)
+                    val text = shown.text
+                    if (text != null) MessageBody(text)
+                    else Text(shown.spoken, style = MaterialTheme.typography.bodyLarge, color = p.mutedForeground)   // the rest is on its way
                 }
             }
             return
@@ -1963,7 +1967,7 @@ class MainActivity : ComponentActivity() {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
             items(list, key = { it.id }) { b ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                    .clickable { AppState.briefOpen.value = b.id; if (!b.opened) service?.openBrief(b.id) }
+                    .clickable { AppState.briefOpen.value = b.id; AppState.briefFrom.value = null; service?.openBrief(b.id) }
                     .padding(vertical = 10.dp, horizontal = 4.dp), verticalAlignment = Alignment.Top) {
                     Icon(Icons.Outlined.Description, null, tint = if (b.opened) p.mutedForeground else p.accentInk, modifier = Modifier.size(18.dp).padding(top = 2.dp))
                     Spacer(Modifier.width(10.dp))

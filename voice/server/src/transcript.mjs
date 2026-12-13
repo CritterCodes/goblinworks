@@ -68,7 +68,7 @@ export function turnToSpeak(rows, lastText = '') {
   const start = turnStart(rows)
   if (start < 0) return null
   const turn = rows.slice(start + 1)
-  const replied = turn.some(r => r.type === 'assistant' && blocks(r).some(b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')))
+  const replied = turn.some(r => r.type === 'assistant' && blocks(r).some(b => b.type === 'tool_use' && /goblin-voice__(reply|brief)$/.test(b.name || '')))
   if (replied) return null
   // The id of the turn's last Claude row: the phone finds the same id in the history item this answer is part of.
   const id = turn.findLast(r => r.type === 'assistant' && r.uuid)?.uuid

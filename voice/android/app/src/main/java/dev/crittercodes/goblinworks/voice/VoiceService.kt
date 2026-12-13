@@ -509,8 +509,14 @@ class VoiceService : Service() {
     /** Bolin's briefs (DECISIONS 76): all the hub keeps; new ones come by themselves. */
     fun loadBriefs() { send(Protocol.briefs()) }
 
-    /** He opened brief [id]: opened here at once, and on his other phones through the hub. */
+    /**
+     * He opened brief [id]: its text asked for if not here yet (the list carries none), and opened here at once and on
+     * his other phones through the hub (once).
+     */
     fun openBrief(id: String) {
+        val b = AppState.briefs.firstOrNull { it.id == id }
+        if (b?.text == null) send(Protocol.brief(id))
+        if (b?.opened == true) return
         val next = Briefs.markOpened(AppState.briefs.toList(), id)
         if (next != AppState.briefs.toList()) { AppState.briefs.clear(); AppState.briefs.addAll(next) }
         send(Protocol.briefOpened(id))
@@ -725,7 +731,8 @@ class VoiceService : Service() {
             }
             // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
             // No chief frame since this connection's hello: the hub has none now (removed, or an older hub).
-            is Protocol.Frame.Ready -> { if (!chiefNamed) { AppState.chief.value = null; settings.chiefName = null; AppState.chiefUnseen.value = false }
+            is Protocol.Frame.Ready -> { if (!chiefNamed) { AppState.chief.value = null; settings.chiefName = null; AppState.chiefUnseen.value = false
+                    AppState.briefs.clear(); AppState.briefOpen.value = null }
                 catchingUp = false; sendCrashes(); flushReplies(); if (chiefNamed) { loadBriefs(); if (AppState.chiefView.value == "today") loadChiefDay() }; if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
             // A hub not yet restarted for crash reports (2026-12-11) doesn't know the frame: no banner for that; sent again later.
             is Protocol.Frame.Error -> if (!f.error.startsWith("unknown type \"crash\"")) {
@@ -760,6 +767,10 @@ class VoiceService : Service() {
             // Bolin's briefs (DECISIONS 76): an answer replaces the list (the hub keeps which are opened); a new one is added.
             is Protocol.Frame.Briefs -> {
                 val next = if (f.added) Briefs.merge(AppState.briefs.toList(), f.list) else Briefs.merge(emptyList(), f.list)
+                AppState.briefs.clear(); AppState.briefs.addAll(next)
+            }
+            is Protocol.Frame.BriefFull -> f.brief?.let { b ->
+                val next = Briefs.merge(AppState.briefs.toList(), listOf(b))
                 AppState.briefs.clear(); AppState.briefs.addAll(next)
             }
             is Protocol.Frame.BriefOpened -> {
