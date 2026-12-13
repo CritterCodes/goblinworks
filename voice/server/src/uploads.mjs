@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import { validName } from './sessions.mjs'
 
 export const MAX_IMAGES = 6
-const MAX_BYTES = 10 * 1024 * 1024
+export const MAX_BYTES = 10 * 1024 * 1024
 const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' }
+/** A saved picture's type, by its extension (served back with it). */
+export const IMAGE_TYPES = Object.fromEntries(Object.entries(EXT).map(([type, ext]) => [ext, type]))
 const LINE = /\n*\[Images attached — open them with the Read tool: ([^\]]+)\]\s*$/
 
 export function saveImages(root, session, images) {

@@ -3,12 +3,12 @@ import { ACTIVITIES } from './activity.mjs'
 import { sanitizePrompt } from './approvals.mjs'
 import http from 'node:http'
 import { WebSocketServer } from 'ws'
-import { checkBearer, bridgeAccess, chiefHttpAccess } from './auth.mjs'
+import { checkBearer, bridgeAccess, chiefHttpAccess, UPLOAD_FILE } from './auth.mjs'
 import { PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { releaseRoutes } from './app-release.mjs'
-import { saveImages } from './uploads.mjs'
-import { createReadStream, existsSync } from 'node:fs'
-import { join, basename } from 'node:path'
+import { saveImages, MAX_BYTES, IMAGE_TYPES } from './uploads.mjs'
+import { createReadStream, lstatSync } from 'node:fs'
+import { join } from 'node:path'
 
 const json = (res, code, obj) => {
   res.writeHead(code, { 'content-type': 'application/json' })
@@ -52,19 +52,29 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
       }
       if (uploadsDir && url.pathname === '/upload' && req.method === 'POST') {
         const b = await readJson(req, 80 * 1024 * 1024)
-        const session = hub.active
+        // `session`: the one the pictures are for (Bolin's tab sends his name, 2026-12-13); else the active, as before.
+        // One that is not there takes nothing, so nothing is kept for it.
+        const session = typeof b.session === 'string' && b.session ? b.session : hub.active
         if (!session) return json(res, 409, { error: 'no session to send to' })
+        if (hub.known && !hub.known(session)) return json(res, 400, { error: `There's no session called ${session}.` })
         const paths = saveImages(uploadsDir, session, b.images)
         const text = typeof b.text === 'string' ? b.text.trim() : ''
         if (!text && !paths.length) return json(res, 400, { error: 'nothing to send' })
-        return json(res, 200, { ok: true, message: hub.say(text, typeof b.id === 'string' ? b.id : null, paths) })
+        return json(res, 200, { ok: true, message: hub.say(text, typeof b.id === 'string' ? b.id : null, paths, b.session ? { session } : undefined) })
       }
-      const up = uploadsDir && req.method === 'GET' && url.pathname.match(/^\/upload\/([a-z0-9-]{1,24})\/([\w.-]{1,80})$/)
+      // A picture, for the phones' Chat and for the chief's bridge (his own session's only: src/auth.mjs chiefUploadPath).
+      // Only a plain file directly in the session's folder, of a picture's name and size: no dot names, links or folders.
+      const up = uploadsDir && req.method === 'GET' && url.pathname.match(/^\/upload\/([a-z0-9-]{1,24})\/([^/]+)$/)
       if (up) {
-        const file = join(uploadsDir, up[1], basename(up[2]))
-        if (!existsSync(file)) return json(res, 404, { error: 'not found' })
-        const type = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' }[file.split('.').pop()] || 'application/octet-stream'
-        res.writeHead(200, { 'content-type': type, 'cache-control': 'private, max-age=86400' })
+        if (asChief && up[1] !== chief.session) return json(res, 401, { error: 'unauthorized' })
+        if (!UPLOAD_FILE.test(up[2])) return json(res, 404, { error: 'not found' })
+        const file = join(uploadsDir, up[1], up[2])
+        let st = null
+        try { st = lstatSync(file) } catch {}
+        if (!st?.isFile()) return json(res, 404, { error: 'not found' })
+        if (st.size > MAX_BYTES) return json(res, 413, { error: 'too large' })
+        const type = IMAGE_TYPES[file.split('.').pop()] || 'application/octet-stream'
+        res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' })
         return createReadStream(file).pipe(res)
       }
       if (url.pathname === '/state' && req.method === 'POST') {

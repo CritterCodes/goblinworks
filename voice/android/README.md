@@ -4,7 +4,7 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-**Version 0.29.2** (2026-12-13). Android only; side-loaded, built from this folder (*Build* below). The app is also the
+**Version 0.29.3** (2026-12-13; 0.29.3: the + for pictures on Bolin's tab too, sent to him). Android only; side-loaded, built from this folder (*Build* below). The app is also the
 owner's surface for the other pieces: every session's chat, Bolin the chief, the questions board, the runner's
 requests and Ship. Decided next for the app: the chief's goblin village in place of today's drawn world (DECISIONS 83,
 READY R10), once the hub keeps an event history (R9).

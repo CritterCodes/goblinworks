@@ -78,6 +78,8 @@ object AppState {
     val projectsLoaded = mutableStateOf(false)
     /** Pictures picked for the next message, not sent yet. */
     val picked = mutableStateListOf<android.net.Uri>()
+    /** Pictures picked on Bolin's tab for him, not sent yet (kept apart from Chat's). */
+    val pickedChief = mutableStateListOf<android.net.Uri>()
     val conversations = mutableStateListOf<Protocol.Conversation>()
     /** Bolin, the Chief of Staff (DECISIONS 64), from the hub's `chief` frame: null until it names one. */
     val chief = mutableStateOf<Protocol.Chief?>(null)

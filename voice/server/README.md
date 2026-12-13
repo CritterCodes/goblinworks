@@ -400,6 +400,15 @@ bridge doesn't get the chief's instructions: that session lines and `[alert]` li
 reconnects at a remote link's pace (1 s doubling to 30 s; `Backoff.REMOTE_HUB`). The hub must listen on its Tailscale
 address (`GOBLIN_VOICE_HOSTS`, the default).
 
+**Pictures for him** (the owner, 2026-12-13: *"I need … a way to send him pictures"*): the app's + on his tab sends
+them with `POST /upload` naming his session (`session`); the hub keeps them in `uploads/<his session>/`, as a local
+session's. The paths it names are no use on his machine, so his bridge (`src/chief-uploads.mjs`) fetches each from
+`GET /upload/<his session>/<file>` with his token (the same base address as his hooks) into
+`$XDG_STATE_HOME/goblinworks-voice/uploads/<his session>/` (0700, each file 0600; `GOBLIN_VOICE_STATE_DIR` moves it),
+and the `[Images attached …]` line Claude gets names those copies. One that could not be fetched (hub away, 404, not a
+picture, over 10 MB) is said in a line of its own, never dropped. The hub serves only a plain file directly in a
+session's folder (no dot names, links or folders), at most 10 MB, with its picture type.
+
 **His hooks** (DECISIONS 74, his live line): nothing more to set. His machine runs his session with the same launcher
 (`bin/voice-session.sh`, unchanged), whose settings already pass the hook commands (`bin/turn-start.mjs`,
 `bin/activity.mjs`, `bin/speak-turn.mjs`); with `GOBLIN_VOICE_HUB_URL` set they post to that hub's base address
@@ -432,7 +441,9 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   but his own bridge and **his hooks' one route** (DECISIONS 74, `src/auth.mjs` `chiefHttpAccess`, tests in
   `test/chief-live.test.mjs`): `POST /state` (`CHIEF_HTTP_ROUTES`), only from an address in `GOBLIN_CHIEF_FROM` (never
   from this machine), and only when the body names his own session (`session` = `GOBLIN_CHIEF_SESSION`); a `prompt` in
-  it is dropped. Every other HTTP route, another session's name, or another address: 401.
+  it is dropped; and **pictures delivered to him** (2026-12-13, `chiefUploadPath`, tests in
+  `test/chief-pictures.test.mjs`): `GET /upload/<his session>/<file>`, from the same addresses. Every other HTTP route,
+  another session's name, or another address: 401.
 
 **What the hub does with him** (`src/hub.mjs`):
 - He is **never in the sessions list** (not the sidebar, not Projects). Phones get a `chief` frame instead —
