@@ -598,9 +598,12 @@ class MainActivity : ComponentActivity() {
             // From the hub's newest event: what happened while the world was still is in the bundle, not replayed.
             var last: Long? = null
             var started = false
+            var hubOf: String? = null
             while (true) {
                 val c = boardClient()
-                if (c == null || !AppState.connected.value) { kotlinx.coroutines.delay(Village.EVENTS_MS); continue }
+                // disconnected, or another hub: start again from that hub's newest id (its ids may not be these)
+                if (c == null || !AppState.connected.value) { started = false; last = null; kotlinx.coroutines.delay(Village.EVENTS_MS); continue }
+                if (c.server.httpBase != hubOf) { started = false; last = null; hubOf = c.server.httpBase }
                 if (!started) {
                     when (val h = kotlinx.coroutines.withContext(io) { c.events(null, 1) }) {
                         is BoardClient.Reply.Ok -> { last = h.value.last ?: 0L; started = true }

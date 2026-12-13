@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
  * paired key as the owner's Bearer token. Blocking: call it off the main thread. Every failure comes back as a
  * [Problem] said plainly for the owner — the hub down, its store not serving (503), the key refused (401) — never thrown.
  */
-class BoardClient(private val server: ServerSettings, private val http: OkHttpClient = DEFAULT) {
+class BoardClient(val server: ServerSettings, private val http: OkHttpClient = DEFAULT) {
     sealed interface Reply<out T> {
         data class Ok<T>(val value: T) : Reply<T>
         data class Failed(val problem: Problem) : Reply<Nothing>

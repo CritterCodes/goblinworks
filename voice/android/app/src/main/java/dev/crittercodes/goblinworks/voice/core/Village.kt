@@ -73,8 +73,10 @@ object Village {
 
     /** The page's two calls: the JSON as a quoted string (its line separators escaped) the page parses. */
     // Passed as a quoted string and parsed in the page: an object literal would treat a "__proto__" key specially.
-    fun hubCall(bundle: String): String = "window.GoblinTown&&GoblinTown.hub(JSON.parse(${org.json.JSONObject.quote(bundle)}))"
-    fun eventsCall(events: String): String = "window.GoblinTown&&GoblinTown.hubEvents(JSON.parse(${org.json.JSONObject.quote(events)}))"
+    fun hubCall(bundle: String): String = "window.GoblinTown&&GoblinTown.hub(JSON.parse(${jsString(bundle)}))"
+    fun eventsCall(events: String): String = "window.GoblinTown&&GoblinTown.hubEvents(JSON.parse(${jsString(events)}))"
+    // Android's own org.json may leave the two line separators as they are (the JVM's escapes them): escaped either way.
+    private fun jsString(s: String) = org.json.JSONObject.quote(s).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     fun runningCall(on: Boolean): String = "window.GoblinTown&&GoblinTown.setRunning&&GoblinTown.setRunning($on)"
     /** Asked once the page has loaded: "true" when the village started (else the drawn world is shown instead). */
     const val READY_CHECK = "typeof window.GoblinTown==='object'&&typeof GoblinTown.hub==='function'&&typeof GoblinTown.setRunning==='function'"
