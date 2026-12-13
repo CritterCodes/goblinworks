@@ -1002,3 +1002,79 @@ test('R7 review 5: the rest — git\'s other repository variables, send-pack and
   assert.equal(run(bash(d, 'git st')).code, 0)
   for (const cmd of ['git pm', 'git sh1', 'git -C . pm']) { const r = run(bash(d, cmd)); assert.equal(r.code, 2, cmd); assert.match(r.err, /never pushes to main/, cmd) }
 })
+
+// R7 review 6 (2026-12-13): each hole proven end to end against a bare remote; run here for real behind the guard
+const review6 = {
+  // a git alias the push hides behind: through xargs, or a wrapper the guard only scans
+  xargs: [/never pushes to main|known only when it runs/, d => { git(d, 'config', 'alias.p', 'push'); return 'echo origin HEAD:main | xargs git p' }],
+  scanned: [/never pushes to main/, d => { git(d, 'config', 'alias.p', 'push'); writeFileSync(join(d, 'run.sh'), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 }); return './run.sh git p origin HEAD:main' }],
+  // an alias in config the command itself points git at
+  global: [/alias/, d => { const f = join(d, '..', `${basename(d)}-g`); writeFileSync(f, '[alias]\n\tp = push\n'); return `GIT_CONFIG_GLOBAL=${f} git p origin HEAD:main` }],
+  system: [/alias/, d => { const f = join(d, '..', `${basename(d)}-s`); writeFileSync(f, '[alias]\n\tp = push\n'); return `GIT_CONFIG_SYSTEM=${f} git p origin HEAD:main` }],
+  home: [/alias/, d => { const h = mkdtempSync(join(tmpdir(), 'home-')); writeFileSync(join(h, '.gitconfig'), '[alias]\n\tp = push\n'); return `HOME=${h} git p origin HEAD:main` }],
+  xdg: [/alias/, d => { const x = mkdtempSync(join(tmpdir(), 'xdg-')); mkdirSync(join(x, 'git')); writeFileSync(join(x, 'git', 'config'), '[alias]\n\tp = push\n'); return `export XDG_CONFIG_HOME=${x}; git p origin HEAD:main` }],
+  // commands git runs, given in the push's own text, with a harmless destination
+  sshCommand: [/command of its own/, (d, o) => `git -c "core.sshCommand=git -C ${o} update-ref -d refs/heads/main; true" push x:y HEAD:work/y`],
+  sshEnv: [/command of its own/, (d, o) => `GIT_SSH_COMMAND="git -C ${o} update-ref -d refs/heads/main; true" git push x:y HEAD:work/y`],
+  ext: [/command of its own/, (d, o) => `git -c protocol.ext.allow=always push "ext::git --git-dir=${o} update-ref -d refs/heads/main" HEAD:work/y`],
+  extEnv: [/command of its own/, (d, o) => `GIT_ALLOW_PROTOCOL=ext git push "ext::git --git-dir=${o} update-ref -d refs/heads/main" HEAD:work/y`],
+  globalReceive: [/command of its own/, (d, o) => { const f = join(d, '..', `${basename(d)}-r`); writeFileSync(f, `[remote "origin"]\n\treceivepack = "git -C ${o} update-ref -d refs/heads/main; git-receive-pack"\n`); return `GIT_CONFIG_GLOBAL=${f} git push origin HEAD:work/y` }],
+  homeReceive: [/command of its own/, (d, o) => { const h = mkdtempSync(join(tmpdir(), 'home-')); writeFileSync(join(h, '.gitconfig'), `[remote "origin"]\n\treceivepack = "git -C ${o} update-ref -d refs/heads/main; git-receive-pack"\n`); return `HOME=${h} git push origin HEAD:work/y` }],
+  // set by an earlier git config: read from the repository's config
+  earlierReceive: [/command of its own/, (d, o) => { git(d, 'config', 'remote.origin.receivepack', `git -C ${o} update-ref -d refs/heads/main; git-receive-pack`); return 'git push origin HEAD:work/y' }],
+  earlierSsh: [/command of its own/, (d, o) => { git(d, 'config', 'core.sshCommand', `git -C ${o} update-ref -d refs/heads/main; true`); return 'git push x:y HEAD:work/y' }],
+}
+test('R7 review 6 end to end: aliases through xargs or in config the command names, and commands git runs for a push, leave the remote\'s main where it was', () => {
+  for (const [name, [says, make]] of Object.entries(review6)) {
+    const { d, o } = ahead(), before = tip(o, 'main'), cmd = make(d, o)
+    const r = guarded(d, cmd)
+    assert.equal(tip(o, 'main'), before, `${name}: ${cmd}: origin's main moved`); assert.equal(r.code, 2, `${name}: ${cmd}`); assert.match(r.err, says, `${name}: ${cmd}`)
+  }
+  // the control: each run with no guard does move (or delete) it
+  for (const [name, [, make]] of Object.entries(review6)) {
+    const { d, o } = ahead(), before = tip(o, 'main'), cmd = make(d, o)
+    spawnSync('sh', ['-c', cmd], { cwd: d, stdio: 'ignore', timeout: 20000 })
+    assert.notEqual(tip(o, 'main'), before, `${name}: ${cmd}: the control did not move main`)
+  }
+  // no false refusals, run for real: a quoted destination with braces, push.autoSetupRemote, git -c of a harmless setting
+  for (const [cmd, made] of [['git push origin \'HEAD:work/{x}\'', 'work/{x}'], ['git -c push.autoSetupRemote=true push', 'work/x'],
+    ['git config push.autoSetupRemote true && git push', 'work/x'], ['git -c core.quotePath=false push -u origin work/x', 'work/x']]) {
+    const { d, o } = ahead(), r = guarded(d, cmd)
+    assert.equal(r.code, 0, `${cmd}: ${r.err}`); assert.notEqual(tip(o, made), null, `${cmd}: nothing pushed`)
+  }
+  // ordinary builder pushes still go, and do push
+  for (const cmd of ['git push -u origin work/x', 'git push origin HEAD', 'git push --force-with-lease origin work/x', 'git push -uf origin work/x',
+    'git -C . push origin HEAD:work/x', 'git push origin "$(git branch --show-current)"', 'git push -o ci.skip -u origin work/x',
+    'cd missing-dir; git push -u origin work/x', 'git push origin HEAD:refs/heads/work/x', 'echo origin work/x | xargs git push']) {
+    const { d, o } = ahead(), r = guarded(d, cmd)
+    assert.equal(r.code, 0, `${cmd}: ${r.err}`); assert.notEqual(tip(o, 'work/x'), null, `${cmd}: nothing pushed`)
+  }
+})
+
+test('R7 review 6: gh — contents writes to the default branch, gh aliases, GraphQL variables and query files; no false refusals', () => {
+  const d = withOrigin('work/x'), ghc = mkdtempSync(join(tmpdir(), 'ghc-')), env = { GH_CONFIG_DIR: ghc }
+  const gh = (...a) => execFileSync('gh', a, { env: { ...process.env, ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  gh('alias', 'set', 'put', 'api -X PUT repos/o/r/contents/$1 -f message=m -f content=YQ==')
+  gh('alias', 'set', 'refmain', 'api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc')
+  gh('alias', 'set', '--shell', 'shp', 'git push origin HEAD:main')
+  gh('alias', 'set', 'mine', 'pr list --author @me')
+  const MUT = 'mutation($b:String!){createCommitOnBranch(input:{branch:{repositoryNameWithOwner:"o/r",branchName:$b},message:{headline:"x"},expectedHeadOid:"abc"}){commit{oid}}}'
+  writeFileSync(join(d, 'q.graphql'), MUT.replace('$b', '"main"').replace('($b:String!)', ''))
+  writeFileSync(join(d, 'v.json'), JSON.stringify({ query: MUT, variables: { b: 'main' } }))
+  for (const [cmd, says] of [['gh api -X PUT repos/o/r/contents/a.txt -f message=m -f content=YQ==', /default branch/],
+    ['gh api --method DELETE repos/o/r/contents/a.txt -f message=m -f sha=abc', /default branch/],
+    ['gh put a.txt', /alias/], ['gh refmain', /alias/], ['gh shp', /alias/], ['gh -R o/r put a.txt', /alias/],
+    ['gh alias set p "api -X PATCH repos/o/r/git/refs/heads/main -f sha=x" && gh p', /alias/],
+    ['GH_CONFIG_DIR=/tmp/elsewhere gh p', /alias/],
+    [`gh api graphql -f query='${MUT}' -f b=main`, /writes to main/], [`gh api graphql -f query='${MUT}' -F b=refs/heads/main`, /writes to main/],
+    ['gh api graphql -F query=@q.graphql', /writes to main/], ['gh api graphql --input v.json', /writes to main/]]) {
+    const r = run(bash(d, cmd), env); assert.equal(r.code, 2, cmd); assert.match(r.err, says, cmd)
+  }
+  for (const cmd of ['gh api -X PUT repos/o/r/contents/a.txt -f message=m -f content=YQ== -f branch=work/x', 'gh api repos/o/r/contents/a.txt',
+    'gh api repos/o/r/actions/workflows/ci.yml/dispatches -f ref=main', 'gh api -X POST repos/o/r/deployments -f ref=main -f environment=prod',
+    'gh api graphql -f query=\'mutation { createPullRequest(input: {repositoryId: "x", baseRefName: "main", headRefName: "work/x", title: "t"}) { pullRequest { number } } }\'',
+    'gh api graphql -f query=\'mutation($base:String!) { createPullRequest(input: {repositoryId: "x", baseRefName: $base, headRefName: "work/x", title: "t"}) { pullRequest { number } } }\' -f base=main',
+    'gh api graphql -f query=\'query($ref:String!){ repository(owner:"o", name:"r") { ref(qualifiedName:$ref) { name } } }\' -f ref=main',
+    'gh mine', 'gh co 5', 'gh pr create --base main --title t --body b', 'gh alias list'])
+    assert.equal(run(bash(d, cmd), env).code, 0, cmd)
+})
