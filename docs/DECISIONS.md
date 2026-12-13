@@ -555,3 +555,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     balanced round Bolin; the swipe up for the switcher stays; the Desk's icon an inbox tray, its badge the count of
     what needs him. The world is a placeholder, drawn from live data behind one composable (`World(rooms, onPick)`), so
     Bolin's pixel compound can replace it. Built in app 0.28.0 (`voice/android/README.md`, *The map*).
+79. **The runner starts building Goblinworks now, under the guard** (2026-12-13, by voice). Its sessions are kept off the
+    owner's settings, secrets, the hub's state and service controls by the `deny` list in `.goblinworks/runner.json`
+    and the harness guard, and get no owner or runner token; a shell command could still reach those folders, and real
+    sealing (Claude Code's sandbox, or a separate user, which needs sudo) was offered as B. Claude recommended A, the
+    trust the other project's builders already run with, since the runner only opens pull requests the owner merges.
+    The owner: *"start now"*. It builds from a clone of its own, not the checkout the voice hub runs from (Claude's
+    choice, said to the owner). Sealing stays a later job.
