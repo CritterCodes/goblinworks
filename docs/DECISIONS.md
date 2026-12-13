@@ -549,4 +549,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     project's day: the Dashboard and Inbox of 77 together); projects are places on the map, not a tab. The owner: *"that
     feels right. BTW bolin has been working on the world"* (Bolin's pixel compound mock-up in his workshop, which the
     owner said he loved on 2026-12-12). Replaces 77's bar; 77's rule (asks you → Desk's "needs you"; about one project →
-    a Desk section; global and rare → the switcher) stands.
+    a Desk section; global and rare → the switcher) stands. Added by the owner the same day (2026-12-13, through the
+    build's coordinator): the bar must look the same as 0.27's (the dark floating bar, lime glow, Bolin raised in the
+    centre notch, icon + label tabs, same sizes, colours and type); only exactly two tabs, Chat left and Desk right,
+    balanced round Bolin; the swipe up for the switcher stays; the Desk's icon an inbox tray, its badge the count of
+    what needs him. The world is a placeholder, drawn from live data behind one composable (`World(rooms, onPick)`), so
+    Bolin's pixel compound can replace it. Built in app 0.28.0 (`voice/android/README.md`, *The map*).

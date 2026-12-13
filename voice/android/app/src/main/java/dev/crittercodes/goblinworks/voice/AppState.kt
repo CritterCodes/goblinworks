@@ -21,8 +21,8 @@ object AppState {
     val active = mutableStateOf<String?>(null)
     /** The project he picked in the switcher (DECISIONS 77); null = the active session's (ProjectHome.current). */
     val pickedProject = mutableStateOf<dev.crittercodes.goblinworks.voice.core.ProjectHome.Picked?>(null)
-    /** The Project tab's section shown ("dashboard", "questions", …: MainActivity.projectSections). */
-    val projectSection = mutableStateOf("dashboard")
+    /** The Desk's section shown (DECISIONS 78): "needs" (Desk.NEEDS, first), or a project section ("dashboard", "questions", …: MainActivity.projectSections). */
+    val projectSection = mutableStateOf(dev.crittercodes.goblinworks.voice.core.Desk.NEEDS)
     /** The Inbox (DECISIONS 77): each hub project's board and requests, read for it; the project chip picked (null: all). */
     val inboxBoards = mutableStateMapOf<String, dev.crittercodes.goblinworks.voice.core.Board.View>()
     val requests = mutableStateMapOf<String, List<dev.crittercodes.goblinworks.voice.core.Requests.Request>>()
