@@ -164,7 +164,7 @@ async function requestsApi() {
   const f = files.hubFiles()
   const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting turns the request API off (said), voice stays
   const refreshMs = tokens.refreshLifetimeFromEnv(process.env) // R8 review 1: how long an app's sign-in lasts (the same)
-  const graceMs = tokens.refreshGraceFromEnv(process.env) // R8 review 2: a refresh token just rotated out, refused unwithdrawn (the same)
+  const graceMs = tokens.refreshGraceFromEnv(process.env) // R8 reviews 2-3: a refresh token just rotated out, taken a few more times (the same)
   // the hub's storage (DECISIONS 47-48): GOBLIN_STORE / GOBLIN_MONGO_URI in its .env, else files beside the hub's own.
   // Opened when first needed, and again after a failure: a database that is down leaves the rest of the hub working.
   let opening = null

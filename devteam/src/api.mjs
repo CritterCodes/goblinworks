@@ -73,8 +73,11 @@ const SIGN_INS = { per: 60_000, max: 120 }
 // one signed-in app's refreshes (R8 review 1): its own budget, not the address's — charged only once the token's hash
 // matched (R8 review 2); a try that did not match is charged to the address
 const REFRESHES = { per: 60_000, max: 30 }
-// the apps seen to sign in or refresh here (R8 review 2): their refreshes pass while the address's budget is full
+// the apps seen to sign in or refresh here (R8 review 2): their refreshes pass while the address's budget is full —
+// R8 review 3: only with a token this process gave them
 const PROVEN_MAX = 5000
+// and for each, the hashes of its newest refresh tokens kept (R8 review 3): the newest, its siblings, the one before
+const PROVEN_HASHES = 4
 
 class ApiError extends Error { constructor(status, message) { super(message); this.status = status } }
 const no = (status, message) => { throw new ApiError(status, message) }
@@ -114,11 +117,15 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
   const ownerHash = sha(owner.token)
   const seen = new Map() // x-report-id → the answer given
   const counts = new Map() // caller → times of its writes / files
-  const proven = new Map() // an app's entry id → when it last signed in or refreshed here (in this process's memory)
-  const prove = (id) => {
-    proven.delete(id); proven.set(id, now())
+  // an app's entry id → the hashes of the refresh tokens this process last gave it (R8 review 3: the newest, a sibling
+  // or two, and the one before), in this process's memory
+  const proven = new Map()
+  const prove = (id, hashes) => {
+    const was = proven.get(id) ?? []
+    proven.delete(id); proven.set(id, [...hashes, ...was].slice(0, PROVEN_HASHES))
     if (proven.size > PROVEN_MAX) proven.delete(proven.keys().next().value)
   }
+  const provenToken = (id, token) => { const h = sha(token); return (proven.get(id) ?? []).some((x) => timingSafeEqual(x, h)) }
 
   const tooMany = (key, rule, { count = true } = {}) => {
     const t = now(), xs = (counts.get(key) ?? []).filter((x) => t - x < rule.per)
@@ -490,22 +497,32 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     const body = await readBody(req, res)
     // R8 review 2: a refresh is charged to its app's own budget only once its token matched; a try that did not match
     // (junk shaped like a real app's token too) to the address's. Every other step: the address's, before anything.
-    // The address's budget applies before the storage is read, except for an app seen to refresh here (its own budget
-    // holds it), so junk cannot stop a real app's refreshes, nor make the hub read its storage without a limit.
+    // R8 review 3: the address's budget applies before the storage is read, except for a token this process gave the
+    // app itself (its hash kept in `proven`): junk carrying a known app's id is held by the address like any junk, and
+    // a real app's refreshes pass while junk fills it. Each place is held before the call and given back when it is not
+    // to be charged, so calls at once cannot pass a budget.
     const address = `o:${req.socket.remoteAddress}`
     const r = step === 'token' && body.grant_type === 'refresh_token' && typeof body.refresh_token === 'string' ? /^gwr_([0-9a-f]{12})_/.exec(body.refresh_token) : null
     if (r) {
-      if (tooMany(`o:r:${r[1]}`, REFRESHES, { count: false })) no(429, 'Too many refreshes of this sign-in in a minute; wait a little.')
-      if (!proven.has(r[1]) && tooMany(address, SIGN_INS, { count: false })) no(429, 'Too many sign-in steps in a minute; wait a little.')
+      const own = `o:r:${r[1]}`, ours = provenToken(r[1], body.refresh_token)
+      // a token not known here (junk, or one given by another hub) holds the address's place; the app's own budget is
+      // charged only once it matched — calls at once with one real token are few (RACE_EXTRA_USES), so held by its use
+      if (tooMany(own, REFRESHES, { count: false })) no(429, 'Too many refreshes of this sign-in in a minute; wait a little.')
+      const giveOwn = ours ? hold(own, REFRESHES) : () => {}
+      if (!giveOwn) no(429, 'Too many refreshes of this sign-in in a minute; wait a little.')
+      const giveAddress = ours ? () => {} : hold(address, SIGN_INS)
+      if (!giveAddress) no(429, 'Too many sign-in steps in a minute; wait a little.')
+      const charged = () => { giveAddress(); if (!ours) tooMany(own, REFRESHES) } // matched: the app's, not the address's
       try {
         const out = await book.refresh({ token: body.refresh_token, client: body.client })
-        tooMany(`o:r:${r[1]}`, REFRESHES); prove(r[1])
+        charged(); prove(r[1], [sha(out.refresh_token), sha(body.refresh_token)])
         return [200, out]
       } catch (e) {
         if (e instanceof OAuthError) {
-          if (e.matched) tooMany(`o:r:${r[1]}`, REFRESHES); else tooMany(address, SIGN_INS)
+          if (e.matched) charged(); else if (ours) { giveOwn(); tooMany(address, SIGN_INS) }
           return oauthRefused(e)
         }
+        giveOwn(); giveAddress()
         throw e
       }
     }
@@ -524,7 +541,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       if (body.grant_type === 'authorization_code') {
         const out = await book.exchange({ code: body.code, verifier: body.verifier, client: body.client, redirect: body.redirect })
         const id = /^gwg_([0-9a-f]{12})_/.exec(body.code)?.[1]
-        if (id) prove(id)
+        if (id) prove(id, [sha(out.refresh_token)])
         return [200, out]
       }
       if (body.grant_type === 'refresh_token') return oauthRefused(new OAuthError('invalid_grant', 'That is not a code this hub gave.'))
