@@ -641,11 +641,11 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     }
   }
 
-  // R8 review 4: a rotation from a sibling pair a racing use gave — a copied token taken over looks like this; the
-  // sign-in stands (two refreshes at once where the app kept the second pair look the same), the owner is told
+  // R8 review 5: a rotation from a sibling pair while another pair of that generation was in use too (two holders) — a
+  // copied token taken over looks like this; the sign-in stands, the owner is told. The book has said it in the log
+  // (once: review 5's nit); the ordinary race and a rotation from a sibling nobody else used are only logged there.
   function tellRaced(w) {
-    log(`an app refreshed from a sibling pair: ${w.name} (${w.app ?? 'an app'}, ${w.id})`)
-    try { notice?.({ speak: `The app sign-in ${w.name} refreshed with a second token, given when an old one came back. If that app did not just refresh twice at once, someone may hold a copy.`, text: `${w.name} (${w.app ?? 'an app'}, token ${w.id}): a refresh token just rotated out came back within the grace window and got a second pair, and that pair has now been refreshed. Two refreshes at once by the app look the same. If in doubt, withdraw it (bin/hub.mjs token withdraw ${w.name}) and make a new sign-in code.`, from: 'hub' }) } catch (x) { log(`telling the owner failed: ${x.message}`) }
+    try { notice?.({ speak: `The app sign-in ${w.name} is being used from two places: a second token, given when an old one came back, was refreshed while the first was in use too. If that is not you, someone may hold a copy.`, text: `${w.name} (${w.app ?? 'an app'}, token ${w.id}): a refresh token just rotated out came back within the grace window and got a second pair; that pair has now been refreshed while the other pair was in use too. One app refreshing twice at once rarely does this. If in doubt, withdraw it (bin/hub.mjs token withdraw ${w.name}) and make a new sign-in code.`, from: 'hub' }) } catch (x) { log(`telling the owner failed: ${x.message}`) }
   }
 
   // a refusal in OAuth's words; one that withdrew an app's sign-in is logged and told to the owner

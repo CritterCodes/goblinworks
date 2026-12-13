@@ -60,8 +60,17 @@
 // (other than the one just rotated out, within the window) withdraws the sign-in and tells the owner, however old; junk
 // shaped like one withdraws nothing. The key is on the entry in the storage: whoever reads the storage could make an old
 // token and so withdraw the sign-in — no more than they could do there already; the current token is still only a hash.
-// A rotation from a sibling a racing use gave is told to the owner too (the sign-in stands): a copied token taken over
-// looks like that, and so do two refreshes at once where the app kept the second pair.
+// R8 review 5 (2026-12-13): a racing use was granted to any genuine token rotated out, and after a rotation those are
+// the siblings too — so a copied sibling, never refreshed from, could be presented after each of the app's rotations
+// for a new quiet sibling, for the whole refresh lifetime. Now a rotation records the token presented (`previous.rotated`)
+// and only that one races; any other genuine token of the generation before withdraws the sign-in and tells the owner.
+// The real cases (two or three refreshes at once, a retry whose answer was lost) all present that one token and keep
+// the sign-in. The owner is told only what looks like a copy: a genuine old token (withdrawn, above), and a rotation
+// from a sibling while another pair of that generation was in use too (two holders; the sign-in stands, the notice
+// says how to withdraw it) — an access token's first use while siblings are out is marked on its pair (`seen`) for that.
+// An ordinary race, and a rotation from a sibling no other pair used, are said in the log only.
+// A sign-in made before review 4 has refresh tokens without a generation (`gwr_<id>_<secret>`) and no mark: its refresh
+// is refused (the app signs in again), said in the log once per sign-in; given back (/revoke), it withdraws nothing.
 // R8 review 1 (2026-12-13): the app's name is its own to choose, so a code may be made for the host the app sends access
 // to (`host`, `--host`): the sign-in page's step refuses it for a redirect elsewhere. Either way the entry keeps the host
 // it signed in to (`token list` shows it).
@@ -121,6 +130,8 @@ export function redirectOk(u) {
 }
 // a refresh token: the entry's id, its generation, its secret (16 random bytes and 16 of the mark), R8 review 4
 const REFRESH_TOKEN = /^gwr_([0-9a-f]{12})_(0|[1-9]\d{0,8})_([A-Za-z0-9_-]{43})$/
+/** A refresh token as made before R8 review 4 (no generation): refused, its app signs in again (review 5). */
+const OLD_REFRESH_TOKEN = /^gwr_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/, VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/, CLIENT = /^[\x21-\x7e]{1,1024}$/
 const secretPart = (n) => randomBytes(n).toString('base64url')
 const hashOf = (s) => sha(s).toString('hex')
@@ -410,6 +421,9 @@ export class TokenBook {
       if (!t || t.revokedAt || !acc || !(acc.until > this.now().getTime())) return null
       if (!Array.isArray(t.projects) || !ROLES.includes(t.role) || t.role === 'runner') return null
       if (!(await inForce(names, t))) return null
+      // R8 review 5: while siblings are out, a pair's first use is marked, so a rotation from a sibling can tell whether
+      // another pair of that generation was in use too (two holders)
+      if (Array.isArray(t.oauth.siblings) && t.oauth.siblings.length && !acc.seen) await this.#seen(tokens, t.id, token)
       return shown(t)
     }
     const m = /^gw_([0-9a-f]{12})_[A-Za-z0-9_-]{32}$/.exec(token)
@@ -420,6 +434,19 @@ export class TokenBook {
     if (!Array.isArray(t.projects) || !ROLES.includes(t.role)) return null
     if (!(await inForce(names, t))) return null
     return shown(t)
+  }
+
+  /** Marks the pair whose access token is `token` as used (R8 review 5); a failure is said in the log, the check stands. */
+  async #seen(tokens, id, token) {
+    const mark = (p) => (p?.access && sameHash(p.access.hash, token) ? { ...p, access: { ...p.access, seen: true } } : p)
+    try {
+      await mutate(tokens, id, (x) => {
+        const o = x.oauth
+        if (!o) return x
+        const own = mark({ access: o.access, refresh: o.refresh })
+        return { ...x, oauth: { ...o, access: own.access, siblings: Array.isArray(o.siblings) ? o.siblings.map(mark) : o.siblings } }
+      })
+    } catch (e) { this.log(`${id}: marking an access token used failed: ${e.message}`) }
   }
 
   /** The sign-in page's step: a person's one-time sign-in `code`, for the app `client` sending them back to `redirect`
@@ -486,19 +513,23 @@ export class TokenBook {
    *  ("racing"); past that it is refused, nothing withdrawn.
    *  R8 review 4: any other genuine refresh token of the sign-in (its mark right, whatever its generation) was rotated
    *  out and copied (RFC 9700 §4.14.2): the entry is withdrawn, said in the log, and the refusal carries `withdrawn`
-   *  (the entry) for the API to tell the owner. A refusal for a token that matched carries `matched`. A rotation from a
-   *  sibling carries `raced` (the entry) beside the token answer, for the API to tell the owner. */
+   *  (the entry) for the API to tell the owner. A refusal for a token that matched carries `matched`.
+   *  R8 review 5: only the token presented at the last rotation (`previous.rotated`) races; another genuine token of the
+   *  generation before withdraws, as above. A rotation from a sibling while another pair of its generation was in use
+   *  too carries `raced` (the entry) beside the token answer, for the API to tell the owner; any other is logged only. */
   async refresh({ token, client } = {}) {
     const s = await this.open(), tokens = s.collection('tokens')
+    const old = typeof token === 'string' ? OLD_REFRESH_TOKEN.exec(token) : null
+    if (old) await this.#oldFormat(tokens, old[1])
     const t = await appEntry(tokens, REFRESH_TOKEN, token)
     const gen = Number(REFRESH_TOKEN.exec(token)[2])
     const bad = (m = 'That refresh token is not one the hub gave, or it was used or withdrawn: sign in again.') => oauthFail('invalid_grant', m)
     const now = this.now().getTime()
     const matched = (m) => { throw Object.assign(new OAuthError('invalid_grant', m), { matched: true }) }
-    let pair = null, reused = false, capped = false, race = 0, fromSibling = false
+    let pair = null, reused = false, capped = false, race = 0, fromSibling = false, twoHolders = false
     const out = await mutate(tokens, t.id, (x) => {
       const o = x.oauth
-      reused = capped = fromSibling = false; race = 0
+      reused = capped = fromSibling = twoHolders = false; race = 0
       if (x.revokedAt || !o?.refresh || client !== o.client || typeof o.mark !== 'string' || !Number.isInteger(o.gen)) bad()
       const siblings = Array.isArray(o.siblings) ? o.siblings : []
       const current = [o.refresh.hash, ...siblings.map((y) => y.refresh?.hash)]
@@ -508,7 +539,8 @@ export class TokenBook {
       if (which < 0) {
         if (!marked(o.mark, x.id, token)) bad() // junk, even shaped like one of this app's: nothing withdrawn
         const prev = o.previous
-        if (prev && gen === o.gen - 1 && Array.isArray(prev.hashes) && prev.hashes.some((h) => sameHash(h, token)) && now < prev.at + this.graceMs) {
+        // R8 review 5: only the very token presented at that rotation — not the other pairs rotated out with it
+        if (prev && gen === o.gen - 1 && sameHash(prev.rotated, token) && now < prev.at + this.graceMs) {
           // rotated out just now: two refreshes at once, or a retry whose answer was lost — a sibling pair, a few times
           if (prev.uses >= RACE_EXTRA_USES) { capped = true; return x }
           lifetime()
@@ -520,8 +552,10 @@ export class TokenBook {
       }
       lifetime()
       fromSibling = which > 0
+      // two holders: a pair of this generation other than the one presented was used too (marked at its first use)
+      twoHolders = fromSibling && oauthPairs(o).some((p, i) => i !== which && p.access?.seen === true)
       pair = newPair(x.id, now, { mark: o.mark, gen: o.gen + 1 })
-      return { ...x, oauth: { ...o, ...pair.stored, gen: o.gen + 1, siblings: [], previous: { hashes: current, at: now, uses: 0 } } }
+      return { ...x, oauth: { ...o, ...pair.stored, gen: o.gen + 1, siblings: [], previous: { rotated: current[which], at: now, uses: 0 } } }
     })
     if (!out) bad()
     if (capped) {
@@ -534,12 +568,26 @@ export class TokenBook {
     }
     // a copied token racing the app's own refreshes looks just like this: it is said, so it stays visible
     if (race) this.log(`${out.name} (${out.app ?? 'an app'}, ${out.id}): racing — a refresh token just rotated out came back within the grace window (use ${race} of ${RACE_EXTRA_USES}): a sibling pair given; two refreshes at once, a retry, or a copy`)
-    if (fromSibling) {
-      this.log(`${out.name} (${out.app ?? 'an app'}, ${out.id}): refreshed from a sibling pair a racing use gave — two refreshes at once where the app kept the second pair, or a copied token taken over; the sign-in stands, the owner is told`)
+    if (fromSibling && twoHolders) {
+      this.log(`${out.name} (${out.app ?? 'an app'}, ${out.id}): refreshed from a sibling pair a racing use gave while another pair of that generation was in use too — two holders, maybe a copied token; the sign-in stands, the owner is told`)
       return { ...pairOut(pair), raced: { id: out.id, name: out.name, app: out.app } }
     }
+    if (fromSibling) this.log(`${out.name} (${out.app ?? 'an app'}, ${out.id}): refreshed from a sibling pair a racing use gave, no other pair of it in use — two refreshes at once where the app kept that pair, or a retry; the sign-in stands`)
     return pairOut(pair)
   }
+
+  /** R8 review 5: a refresh token from before review 4 (no generation). Its sign-in, made before then (no mark), is
+   *  refused — the app signs in again — and said in the log once per sign-in; anything else is junk, refused as such. */
+  async #oldFormat(tokens, id) {
+    const t = await tokens.get(id)
+    if (!t?.oauth?.refresh || t.revokedAt || typeof t.oauth.mark === 'string') oauthFail('invalid_grant', 'That is not a code this hub gave.')
+    if (!this.#oldSaid.has(id)) {
+      this.#oldSaid.add(id)
+      this.log(`${t.name} (${t.app ?? 'an app'}, ${id}): a sign-in made before this hub's update (its refresh tokens carry no generation) is refused; the app must sign in again with a new sign-in code (giving its old token back withdraws nothing: withdraw it by name)`)
+    }
+    oauthFail('invalid_grant', 'This sign-in was made before the hub was updated and its refresh tokens are no longer accepted: sign in again with a new sign-in code from the hub.')
+  }
+  #oldSaid = new Set()
 
   /** An app's sign-in withdrawn because one of its codes or tokens may have been copied: said in the log. */
   async #withdrawCopied(entry, why) {

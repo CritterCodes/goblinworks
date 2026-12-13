@@ -371,8 +371,9 @@ test(`${kind}: the real cases keep the sign-in and tell nobody: three refreshes 
   assert.equal(h.notices.length, 0, JSON.stringify(h.notices))
   assert.ok(h.logs.some((m) => /racing/.test(m)), h.logs.join('\n'))
   // R8 review 5, nit: a refresh from a sibling is logged once, not by the book and again by the API
-  const fromSibling = h.logs.filter((m) => /sibling/.test(m) && /refresh/.test(m) && !/racing/.test(m))
-  assert.equal(fromSibling.length, 1, h.logs.join('\n'))
+  // (two here: the pair kept from the three at once, and the retry's)
+  const fromSibling = h.logs.filter((m) => /refreshed from a sibling/.test(m))
+  assert.equal(fromSibling.length, 2, h.logs.join('\n'))
 })
 
 // R8 review 5, should-fix: told only for the suspicious patterns — a racing use followed by a rotation from a sibling
@@ -392,7 +393,7 @@ test(`${kind}: a rotation from a sibling while the other pair was in use too is 
   assert.equal(h.notices.length, 1, JSON.stringify(h.notices))
   assert.match(h.notices[0].speak, /phone/); assert.doesNotMatch(h.notices[0].speak, /was withdrawn/)
   assert.match(h.notices[0].text, /withdraw/i, 'says how to end it')
-  assert.equal(h.logs.filter((m) => /phone/.test(m) && /sibling/.test(m) && !/racing/.test(m)).length, 1, h.logs.join('\n'))
+  assert.equal(h.logs.filter((m) => /phone/.test(m) && /refreshed from a sibling/.test(m)).length, 1, h.logs.join('\n'))
   assert.equal((await h.book.list()).find((x) => x.name === 'phone').revokedAt, null, 'the sign-in stands')
   // a rotation from the app's own current token tells nothing
   h.clock.at += 30_000
