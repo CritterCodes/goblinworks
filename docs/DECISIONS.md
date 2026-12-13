@@ -240,3 +240,7 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     (`GET /upload/<his session>/<file>`); his bridge fetches them to his own machine and Claude gets those paths, a
     failed one said in the words (voice/server/README.md, *Pictures for him*). Not built: pictures from a session or
     Bolin back to the owner (no session's `reply` carries files today).
+85. **Review fixes go onto the same pull request** (2026-12-13, by voice). Overnight, each review-fix request opened a
+    new pull request on top of the old one ("replaces #N": #6 → #8, #10 → #12 → #13, #11 → #14), leaving older
+    ones to be closed by hand. Claude proposed that a fix request push onto the existing pull request's branch, so
+    Ship shows one card per feature. The owner: *"Yes, review fixes should go on the same pull request."*
