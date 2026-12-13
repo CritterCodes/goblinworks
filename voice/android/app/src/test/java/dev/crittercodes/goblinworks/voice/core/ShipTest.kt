@@ -68,6 +68,49 @@ class ShipTest {
         assertTrue(noKey.message.contains("phone's own key"))
     }
 
+    // ---- app 0.29.1, the owner's screenshot 2026-12-13 ----
+    private fun one(fields: String) = Ship.parse("""{"pulls":[{"number":2,"title":"t","checks":{"state":"green"},"mergeable":"UNKNOWN",$fields}]}""")!![0]
+
+    @Test fun `GitHub still working out whether it merges is a grey Checking, not amber`() {
+        val p = one(""""safe":false,"checking":true,"line":"Checking…","waitingOn":[{"kind":"mergeable-unknown","words":"GitHub working out whether it merges"}]""")
+        assertTrue(p.checking)
+        assertEquals(Ship.Tone.GREY, Ship.tone(p))
+        assertEquals("Checking…", Ship.shown(p))
+        assertNull(Ship.alsoChecking(p))
+        // an older hub (0.29.0) says it the old way: shown the same
+        val old = one(""""safe":false,"line":"Waiting on GitHub working out whether it merges","waitingOn":[{"kind":"mergeable-unknown","words":"GitHub working out whether it merges"}]""")
+        assertEquals(Ship.Tone.GREY, Ship.tone(old)); assertEquals("Checking…", Ship.shown(old))
+    }
+
+    @Test fun `checking beside something else: amber for the rest, a grey note for the checking`() {
+        val p = one(""""safe":false,"checking":true,"line":"Waiting on checks red: GitGuardian Security Checks","waitingOn":[{"kind":"checks-red","words":"checks red: GitGuardian Security Checks"},{"kind":"mergeable-unknown","words":"GitHub working out whether it merges"}]""")
+        assertEquals(Ship.Tone.AMBER, Ship.tone(p))
+        assertEquals("Waiting on checks red: GitGuardian Security Checks", Ship.shown(p))
+        assertEquals("Checking whether it merges…", Ship.alsoChecking(p))
+    }
+
+    @Test fun `the lime Merge only on a safe card; otherwise a quiet Merge anyway`() {
+        val (a, b) = Ship.parse(body)!!
+        assertEquals(Ship.MergeLook.PRIMARY, Ship.mergeLook(a)); assertEquals("Merge", Ship.mergeLabel(a))
+        assertEquals(Ship.MergeLook.QUIET, Ship.mergeLook(b)); assertEquals("Merge anyway…", Ship.mergeLabel(b))
+        val checking = one(""""safe":false,"checking":true,"line":"Checking…","waitingOn":[{"kind":"mergeable-unknown","words":"x"}]""")
+        assertEquals(Ship.MergeLook.QUIET, Ship.mergeLook(checking))
+    }
+
+    @Test fun `the Merge anyway question says why plainly`() {
+        val (_, b) = Ship.parse(body)!!
+        assertEquals("It is not safe to merge: waiting on checks red: test, a hold: Claude (review), a review is pending. Merge it only if you mean to.", Ship.anywayWhy(b))
+        val checking = one(""""safe":false,"checking":true,"line":"Checking…","waitingOn":[{"kind":"mergeable-unknown","words":"x"}]""")
+        assertEquals("GitHub is still checking whether it merges. Merge it only if you mean to.", Ship.anywayWhy(checking))
+    }
+
+    @Test fun `a card still checking asks for one more read, a settled list none`() {
+        val settled = mapOf("demo" to Ship.parse(body)!!)
+        assertFalse(Ship.anyChecking(settled))
+        val p = one(""""safe":false,"checking":true,"line":"Checking…","waitingOn":[{"kind":"mergeable-unknown","words":"x"}]""")
+        assertTrue(Ship.anyChecking(settled + ("other" to listOf(p))))
+    }
+
     @Test fun `the Ship section is one of Ops' sections`() {
         assertTrue(Desk.chips(listOf("dashboard", Ship.SECTION, "questions")).contains(Ship.SECTION))
         assertEquals("ship", Ship.SECTION)
