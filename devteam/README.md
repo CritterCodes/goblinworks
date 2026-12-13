@@ -305,6 +305,57 @@ The steps the first end-to-end run took (A10, 2026-12-13, on a throwaway reposit
    that are made again (`node_modules`, build output, the harness's hooks file, the env files the project lists).
 6. Claims the oldest filed request of its projects; else, for a project with `readyList`, the next ready-list row.
 
+**Review fixes go onto the same pull request** (DECISIONS 85, 2026-12-13). A request whose words fix an open pull
+request ("fixes for PR #13", "review fixes on pull request #13", "fix PR #13", "fixes for #13", "fix the review
+comments on PR #13", "branch from #13's head") is built on that pull request's branch. The fix word is right before
+the number, or a few words before a "for", "on", "to" or "in" that is, and not negated in its clause: "see PR #13",
+"the crash PR #13 introduced", "a regression from PR #13" and "do not branch from #13's head" fix nothing. Quotations
+are passed over — double, single and curly quotes, backticks, fenced code and `>` blockquote lines (an apostrophe, as
+in "#13's", is not a quote), each leaving a word behind, so 'Fix "the" PR #13 introduced' does not read as "Fix PR #13". Every "PR #N", "pull request #N" and "#N's" outside them is counted: more than one, and which
+to fix is not known (review 1 of #18, 2026-12-13):
+
+- The runner reads the pull request on GitHub (`gh pr view`). Open, on the project's own repository, its head neither the
+  base nor `main`/`master`: the worktree's branch (the request's own, `work/<date>-request-<n>`) is made from origin's
+  copy of that head, fetched first. Its own name, because the head may still be checked out in the earlier request's
+  worktree.
+- The session commits there and pushes with `git push origin HEAD:<head>`, so the pull request updates. It opens no new
+  pull request and writes no "replaces #N". It posts a short comment on the pull request listing what the fixes changed
+  (`gh pr comment N --body-file …/pr-comment-request-<n>.md`, written beside the saved bodies, ending with its
+  `Request:` line), and its ready words name the pull request. The runner notes on the request at the start that its
+  fixes go onto pull request #N, so the request links to it. A push rejected (someone else pushed there meanwhile) is
+  never forced: the session fetches the head, rebases or merges onto it, and pushes again; it posts the comment only
+  once `git ls-remote` shows its commit there. Not only the prompt says so (review 2 of #18): the runner starts a fix
+  session with `GOBLIN_GUARD_NO_FORCE=1`, and the harness guard then refuses every forced or deleting push
+  (`--force`, `-f`, `--force-with-lease`, a `+refspec`, `--delete`, `:branch`; `harness/README.md`). A project not
+  under the harness has no guard: there the prompt is all that stops it.
+- One fix request at a time for a pull request, on a runner: a second waits ("later") while the first's session runs,
+  and while its end is not yet settled (the runner's `finishing` list: telling the hub can fail and be tried again).
+- At the session's end, the runner reads the pull request's branch, not the request's own. Its head counts as the
+  session's push only when it is the session's own work: past where it began, in the session's history (its branch,
+  or a commit it made on a detached HEAD; `git merge-base --is-ancestor`), and holding at least one commit the session
+  made itself — read from its branch's and its worktree HEAD's reflogs: a commit, an amend, a cherry-pick, a rebase's
+  picks, a merge git made; never a fast-forward, a reset or a checkout (review 2 of #18). Origin's head moved by
+  another fix or the owner is not its push, nor is a session that only pulled the owner's newer push. The branch gone
+  from origin (pushed, merged, and deleted by GitHub): the merged head is read from the pull request and counts the
+  same way. Pushed and not reported: ready on that pull request when it is open, or merged with what was pushed as its
+  merged head; merged
+  without it (the push may have made the deleted branch again, with no pull request), closed meanwhile, or not
+  readable: a person looks. Before ready, the pull request must carry a comment ending with the request's `Request:`
+  line; the session posted none, the runner posts the one it saved (when it names the request), else a short one of
+  its own. Nothing pushed of its own: as any session that ended without a word. It never opens a pull request for a
+  fix.
+- After a fix push to an open pull request, the runner puts a Ship hold on it (`POST …/ship/<n>/hold`, reason "new
+  commits from request <n>, waiting for review") before it marks the request ready, whether or not the session
+  reported ready itself; it never takes a hold off. A hub without Ship holds (404) is skipped, and the ready words
+  say so; any other failure is tried again next pass, never ready without its hold (asked in request 18, 2026-12-13).
+- Falls back to building a new pull request, as before, and says why (on the request and in the session's prompt,
+  which has the session say it in its pull request's body), when the pull request is merged or closed, is a fork's,
+  has a head that is the base or `main`, is not found, or its branch is gone from origin, or when the words name more
+  than one pull request. A pull request GitHub did not answer about is tried again a few minutes later, never built
+  into a new one on a guess.
+
+The guard's rules are kept: nothing is pushed to the base or `main`, and nothing is merged.
+
 A session it starts is recorded in its state file (pid and the process's start time). A restarted runner adopts those
 that still run and are under eight hours old, stops older ones, and takes up requests whose session is gone. It never
 adopts another process that happens to work in the worktree. But a working request it has no record of (its state file
