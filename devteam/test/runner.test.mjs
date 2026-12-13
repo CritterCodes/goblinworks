@@ -49,6 +49,8 @@ function world(o = {}) {
     // the owner told through the hub (a GitHub sign-in that does not work, a state file not read)
     notice: async (p, body) => { calls.push(['notice', p, body]); return { status: 200 } },
     // A7: requests that finished with no pull request, closed (api.mjs close-finished)
+    // review 2 of #18: a Ship hold after a fix push (the hub's POST …/ship/<n>/hold)
+    hold: async (p, n, reason) => { calls.push(['hold', p, n, reason]); return { status: o.holdStatus ?? 200 } },
     closeFinished: async (p, body) => { calls.push(['closeFinished', p, body]); const st = o.closeStatus?.() ?? 200; return st === 200 ? { status: 200, closed: o.closed ?? [] } : { status: st, error: 'no' } },
   }
   const procOf = (pid) => (o.procs ?? {})[pid] ?? (pid >= 1000 && pid < 1100 && !(o.dead ?? []).includes(pid) ? `t${pid}` : null)
@@ -61,7 +63,9 @@ function world(o = {}) {
     busy: () => { if (o.busyFails) throw new Error('/proc cannot be listed'); return o.busy ?? [] },
     runnerSettings: () => o.settings ?? SETTINGS,
     identity: () => o.identity ?? { name: 'Pat Example', email: 'pat@example.com' },
-    worktreeFor: (x) => { if (o.wtBusy) throw Object.assign(new Error('a process still works in it (pid 77)'), { busy: true }); if (o.wtFails) throw new Error('git said no'); calls.push(['worktree', x.n, x.branch]); return { dir: join(TOP, `wt${x.n}`) } },
+    worktreeFor: (x) => { if (o.wtBusy) throw Object.assign(new Error('a process still works in it (pid 77)'), { busy: true }); if (o.wtFails) throw new Error('git said no'); if (x.onto && o.ontoGone) throw Object.assign(new Error(`origin has no branch ${x.onto}`), { gone: true }); calls.push(['worktree', x.n, x.branch, ...(x.onto ? [x.onto] : [])]); return { dir: join(TOP, `wt${x.n}`), ...(x.onto ? { head: 'aaa111' } : {}) } },
+    // DECISIONS 85: the pull request a fix request names, read from GitHub (machine.mjs pullHead)
+    pullHead: (p, n) => { calls.push(['pullHead', p, n]); if (o.pullHeadFails) throw new Error('gh pr view: HTTP 502'); return o.pullHead ? o.pullHead(n) : null },
     startSession: (x) => { if (o.startFails) throw new Error('no log folder'); const c = new EventEmitter(); c.pid = 1000 + children.length; c.args = x; children.push(c); return c },
     procStart: (pid) => { if (o.procFails?.()) throw new Error('/proc/1011/stat cannot be read: EMFILE'); return procOf(pid) },
     logAt: () => (o.logAt === undefined ? 0 : o.logAt),
@@ -74,6 +78,8 @@ function world(o = {}) {
     copyEnvFiles: (x) => { calls.push(['envFiles', x.files, x.dir]); if (o.envFails) throw new Error(o.envFails) },
     runSetup: async (x) => { calls.push(['setup', x.command, x.minutes, x.env, x.cwd]); return o.setupResult ?? { ok: true, code: 0 } },
     pullsNaming: async (p, only) => { calls.push(['pulls', p, only?.id ?? null]); const f = o.pullsFail?.(); if (f) throw Object.assign(new Error(typeof f === 'string' ? f : 'gh pr list: HTTP 502'), f === 'many' ? { tooMany: true } : {}); return o.pulls ?? { ids: ['req_000000000009'], ns: [9] } },
+    // DECISIONS 88: Claude Swap's listing, one per read (an Error: the read fails); absent: no Claude Swap here
+    ...(o.usage ? { usageListing: async () => { calls.push(['usage']); const x = o.usage.shift(); if (x instanceof Error) throw x; return x } } : {}),
     githubToken: () => { calls.push(['github']); return o.gh ?? { token: 'ghp_good', from: 'GH_TOKEN', login: 'bot' } },
     sessionDeps: (p, job, log) => (calls.push(['deps', job.n, log]), { tail:async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async (x) => { calls.push(['openPull', x.base]); return { number: 9 } }, ...(o.deps?.(job) ?? {}) }),
   }
@@ -82,7 +88,7 @@ function world(o = {}) {
   const clock = { t: Date.parse(o.now ?? NOW) }
   const logs = []
   const beats = []
-  const runner = createRunner({ machine: 'bench', beat: (what) => beats.push(what), projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, runnerRoot: o.runnerRoot ?? '/opt/gw', holdNew: o.holdNew, log: (m) => logs.push(m) })
+  const runner = createRunner({ machine: 'bench', beat: (what) => beats.push(what), projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host', ...(o.env ?? {}) }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, runnerRoot: o.runnerRoot ?? '/opt/gw', holdNew: o.holdNew, log: (m) => logs.push(m) })
   return { runner, calls, children, stateDir, clock, o, logs, beats, reports: () => calls.filter((x) => x[0] === 'report') }
 }
 
@@ -553,7 +559,81 @@ test('A4: each session is noted on its request — the model named at its start;
   const end = notes()[1][3]
   assert.deepEqual(end, { key: c.marker.nonce, model: 'claude-opus-5-5', endedAt: NOW.replace('Z', '.000Z'), exitCode: 0, tokens: STREAM.tokens, costUsd: 0.5, turns: 3 })
   assert.ok(w.calls.some((x) => x[0] === 'readStream' && x[1] === c.log))
-  assert.match(w.logs.join('\n'), /request 1 in demo: session ended \(exit code 0, claude-opus-5-5, 10 in \/ 20 out tokens\)/)
+  assert.match(w.logs.join('\n'), /request 1 in demo: session ended \(exit code 0, claude-opus-5-5, 10 in \/ 20 out tokens, API-equivalent \$0\.50\)/)
+})
+
+/** A made-up `claude-swap list --json` with one active account. */
+const swap = (five, week, { email = 'pat@example.com', alias = 'work' } = {}) => ({ accounts: [{ number: 1, email, alias, active: true, usage: { fiveHour: { pct: five, resetsAt: '2026-12-10T23:30:00Z' }, sevenDay: { pct: week, resetsAt: '2026-12-15T09:00:00Z' } } }] })
+const HOUR = 3600_000
+
+test('DECISIONS 88: usage is read at a job\'s start and end and noted on its end; dollars from GOBLIN_SUBSCRIPTIONS, the API price second', async () => {
+  const w = world({ stream: STREAM, usage: [swap(10, 20), swap(22, 30)], env: { GOBLIN_SUBSCRIPTIONS: '3x40' } })
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'usage').length, 1) // read before the session started
+  w.clock.t += HOUR
+  w.children[0].emit('close', 0); await tick()
+  const end = w.calls.filter((x) => x[0] === 'note')[1][3]
+  assert.deepEqual(end.usage, { account: 'Account 1', fiveHourPts: 12, weekPts: 10, dollars: 0.92 })
+  assert.equal(end.costUsd, 0.5)
+  assert.match(w.logs.join('\n'), /session ended \(exit code 0, claude-opus-5-5, 10 in \/ 20 out tokens, 10 weekly points \(\$0\.92\), 12 5-hour points, API-equivalent \$0\.50\)/)
+  assert.deepEqual(w.runner.mem.usage, { readings: [], spans: {} }) // nothing kept once no session runs
+})
+
+test('DECISIONS 88: no setting, only points; a failed read is said; no Claude Swap, no usage at all', async () => {
+  const a = world({ stream: STREAM, usage: [swap(10, 20), swap(12, 23)] })
+  await a.runner.pass(); a.clock.t += HOUR; a.children[0].emit('close', 0); await tick()
+  assert.deepEqual(a.calls.filter((x) => x[0] === 'note')[1][3].usage, { account: 'Account 1', fiveHourPts: 2, weekPts: 3, dollars: null })
+  const b = world({ stream: STREAM, usage: [new Error('cswap: not signed in'), swap(12, 23)] })
+  await b.runner.pass(); b.clock.t += HOUR; b.children[0].emit('close', 0); await tick()
+  assert.equal(b.calls.filter((x) => x[0] === 'note')[1][3].usage.note, 'unknown: usage was not read at the job\'s start')
+  const c = world({ stream: STREAM })
+  await c.runner.pass(); c.children[0].emit('close', 0); await tick()
+  assert.equal('usage' in c.calls.filter((x) => x[0] === 'note')[1][3], false)
+})
+
+test('review 1 of #23: the account noted and kept is "Account <n>"; a failed read is logged in fixed words, never claude-swap\'s text', async () => {
+  const w = world({ stream: STREAM, usage: [new Error('cswap: pat@example.com is not signed in {"email":"pat@example.com"'), swap(12, 23)] })
+  await w.runner.pass()
+  assert.ok(!JSON.stringify(w.runner.mem.usage).includes('@'))
+  w.clock.t += HOUR; w.children[0].emit('close', 0); await tick()
+  const logs = w.logs.filter((l) => /usage|session ended/.test(l)).join('\n') // (the session's git identity is the test's own)
+  assert.ok(!logs.includes('@') && !logs.includes('pat'), logs)
+  assert.match(logs, /the Claude account's usage was not read \(it could not be read\)/)
+  const kept = readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')
+  assert.ok(!kept.includes('@') && !kept.includes('work'))
+  const x = world({ stream: STREAM, usage: [swap(10, 20), swap(10, 20)] })
+  await x.runner.pass()
+  assert.deepEqual(x.runner.mem.usage.readings.map((r) => [r.key, r.label]), [['Account 1', 'Account 1']])
+})
+
+test('review 1 of #23: readings kept by the version before (keyed by email) are dropped when the state is read', async () => {
+  const at = Date.parse(NOW) - HOUR
+  const win = { fiveHour: { pct: 1, resetsAt: null }, week: { pct: 2, resetsAt: null } }
+  const mem = { usage: { readings: [{ at, key: 'pat@example.com|', label: 'pat', ...win }, { at: at + 1, key: 'Account 2', label: 'Account 2', ...win }, { at: at + 2, failed: true }], spans: {} } }
+  const w = world({ mem })
+  assert.deepEqual(w.runner.mem.usage.readings.map((r) => r.key ?? 'failed'), ['Account 2', 'failed'])
+})
+
+test('DECISIONS 88: a session that never started leaves no span to share a later job\'s usage', async () => {
+  const w = world({ startFails: true, usage: [swap(0, 10)] })
+  await w.runner.pass()
+  assert.equal(w.children.length, 0)
+  assert.deepEqual(w.runner.mem.usage.spans, {})
+})
+
+test('DECISIONS 88: two sessions at once share the rise over their overlap evenly', async () => {
+  const queue = [req(1), req(2)]
+  const w = world({ max: 2, queue, stream: STREAM, usage: [swap(0, 10), swap(4, 12), swap(10, 18), swap(12, 19)] })
+  await w.runner.pass()                    // request 1 at 18:00
+  queue.shift()                            // claimed: no longer filed
+  w.clock.t += HOUR; await w.runner.pass() // request 2 at 19:00
+  assert.deepEqual(w.children.map((c) => c.args.cwd), [join(TOP, 'wt1'), join(TOP, 'wt2')])
+  w.clock.t += HOUR; w.children[0].emit('close', 0); await tick() // 1 ends at 20:00
+  assert.equal(Object.keys(w.runner.mem.usage.spans).length, 2) // 1's span kept: 2 still runs beside it
+  w.clock.t += HOUR; w.children[1].emit('close', 0); await tick() // 2 ends at 21:00
+  const ends = Object.fromEntries(w.calls.filter((x) => x[0] === 'note' && x[3].endedAt).map((x) => [x[2], x[3].usage]))
+  assert.deepEqual(ends[req(1).id], { account: 'Account 1', fiveHourPts: 7, weekPts: 5, dollars: null })
+  assert.deepEqual(ends[req(2).id], { account: 'Account 1', fiveHourPts: 5, weekPts: 4, dollars: null })
 })
 
 test('A4: no model named by the project: Claude Code\'s own, named from its stream once it starts', async () => {
@@ -982,4 +1062,117 @@ test('A10: the project\'s "deny" reaches its session with the rest of its settin
   const w = world({ settings: { settings: { ...SETTINGS.settings, model: 'opus', deny: ['Edit(~/.config/goblinworks/**)'] } } })
   assert.deepEqual(await w.runner.pass(), { did: 'started', project: 'demo', n: 1 })
   assert.deepEqual(w.children[0].args.settings.deny, ['Edit(~/.config/goblinworks/**)'])
+})
+
+test('DECISIONS 87: a proposed request in the queue is never claimed — only the owner\'s approval makes it filed', async () => {
+  const w = world({ queue: [req(1, { state: 'proposed', proposedBy: 'Bolin' })] })
+  assert.deepEqual(await w.runner.pass(), { did: 'idle' })
+  assert.equal(w.calls.filter((x) => x[0] === 'claim').length, 0)
+  assert.equal(w.children.length, 0)
+})
+
+// DECISIONS 85 (owner, 2026-12-13): review fixes go onto the same pull request
+const OPEN13 = (n) => ({ number: n, state: 'OPEN', headRefName: 'work/2026-12-13-request-7', isCrossRepository: false, baseRefName: 'main' })
+const FIX11 = req(11, { words: 'Review 3 fixes for PR #13: the refresh race' })
+const fixWorld = (o = {}) => world({ queue: [FIX11], filedReq: { 11: FIX11 }, pullHead: OPEN13, ...o })
+
+test('DECISIONS 85: a request fixing an open pull request is built on its head and pushed there — no new pull request', async () => {
+  const w = fixWorld()
+  assert.equal((await w.runner.pass()).n, 11)
+  assert.deepEqual(w.calls.find((x) => x[0] === 'pullHead'), ['pullHead', 'demo', 13])
+  assert.deepEqual(w.calls.find((x) => x[0] === 'worktree'), ['worktree', 11, 'work/2026-12-10-request-11', 'work/2026-12-13-request-7'])
+  const c = w.children[0].args
+  assert.match(c.prompt, /git push origin HEAD:work\/2026-12-13-request-7/); assert.doesNotMatch(c.prompt, /gh pr create/)
+  // the request links to the pull request at once, and its job keeps where it began (for its end, across a restart)
+  const note = w.reports().find((x) => x[3].state === 'working')[3]
+  assert.match(note.words, /pull request #13/); assert.deepEqual(note.onlyFrom, ['working'])
+  assert.deepEqual(w.runner.live.get('req_000000000011').job.fixes, { pull: 13, branch: 'work/2026-12-13-request-7', from: 'aaa111', dir: join(TOP, 'wt11') })
+  // review 2: the guard refuses a forced push in a fix session (its hooks read this from the session's environment)
+  assert.equal(c.env.GOBLIN_GUARD_NO_FORCE, '1')
+  assert.deepEqual(JSON.parse(readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')).sessions.req_000000000011.job.fixes.pull, 13)
+})
+
+test('DECISIONS 85: merged, closed, a fork\'s, or its branch gone — built as before, and why is said', async () => {
+  for (const [o, why] of [
+    [{ pullHead: (n) => ({ ...OPEN13(n), state: 'MERGED' }) }, /merged/],
+    [{ pullHead: (n) => ({ ...OPEN13(n), state: 'CLOSED' }) }, /closed/],
+    [{ pullHead: (n) => ({ ...OPEN13(n), isCrossRepository: true }) }, /fork/],
+    [{ pullHead: () => null }, /not found/],
+    [{ ontoGone: true }, /no branch work\/2026-12-13-request-7/],
+  ]) {
+    const w = fixWorld(o)
+    assert.equal((await w.runner.pass()).n, 11, String(why))
+    assert.deepEqual(w.calls.filter((x) => x[0] === 'worktree').at(-1), ['worktree', 11, 'work/2026-12-10-request-11'])
+    const c = w.children[0].args
+    assert.match(c.prompt, /gh pr create --base main/); assert.match(c.prompt, why)
+    const note = w.reports().find((x) => x[3].state === 'working')[3]
+    assert.match(note.words, why); assert.match(note.words, /new pull request/)
+    assert.doesNotMatch(note.words, /\b(?:pull request|PR) #\d+/) // the fallback note never reads as the request's own pull request (closesWithoutPull)
+    assert.equal(w.runner.live.get('req_000000000011').job.fixes, undefined)
+  }
+})
+
+test('DECISIONS 85: the pull request not readable on GitHub — tried again later, never built into a new one on a guess', async () => {
+  const w = fixWorld({ pullHeadFails: true })
+  assert.deepEqual(await w.runner.pass(), { did: 'idle' })
+  assert.equal(w.children.length, 0)
+  const r = w.reports()[0][3]
+  assert.deepEqual(r.stop, { for: 'runner', why: 'later' }); assert.match(r.words, /502/)
+})
+
+test('DECISIONS 85: a request naming no pull request to fix never asks GitHub for one', async () => {
+  const w = world()
+  await w.runner.pass()
+  assert.equal(w.calls.some((x) => x[0] === 'pullHead'), false)
+  assert.equal(w.reports().length, 0)
+})
+
+test('review 1: one fix request at a time for one pull request — a second waits, never pushed over the first', async () => {
+  const FIX12 = req(12, { words: 'More fixes for PR #13' })
+  const queue = [FIX11, FIX12]
+  const w = fixWorld({ queue, filedReq: { 11: FIX11, 12: FIX12 }, max: 2 })
+  assert.equal((await w.runner.pass()).n, 11)
+  queue.shift() // claimed: the hub no longer queues it
+  await w.runner.pass()
+  assert.equal(w.children.length, 1)
+  const r = w.reports().find((x) => x[2] === 'req_000000000012')[3]
+  assert.equal(r.state, 'blocked'); assert.deepEqual(r.stop, { for: 'runner', why: 'later' })
+  assert.match(r.words, /request 11/i); assert.match(r.words, /#13/)
+})
+
+test('review 1 nit: GitHub\'s words are cut short before they reach the request', async () => {
+  const long = fixWorld({ pullHead: (n) => ({ ...OPEN13(n), state: 'Q'.repeat(3000) }) })
+  await long.runner.pass()
+  const note = long.reports().find((x) => x[3].state === 'working')[3]
+  assert.ok(note.words.length < 400, String(note.words.length))
+})
+
+test('review 2: a fix whose session ended but whose end is not settled yet still holds its pull request — a second waits', async () => {
+  const FIX12 = req(12, { words: 'More fixes for PR #13' })
+  const queue = [FIX11, FIX12]
+  // its end cannot be settled (GitHub's comments not read): it stays in mem.finishing
+  const w = fixWorld({ queue, filedReq: { 11: FIX11, 12: FIX12 }, max: 2, deps: () => ({ pushedSha: async () => 'bbb222', localSha: async () => 'bbb222', madeCommits: async () => ['bbb222'], isAncestor: async (a, b) => a === b || a === 'aaa111', pullState: async (n) => ({ number: n, state: 'OPEN', headRefOid: 'bbb222' }), pullComments: async () => { throw new Error('gh pr view 13: HTTP 502') } }) })
+  assert.equal((await w.runner.pass()).n, 11)
+  queue.shift()
+  w.children[0].emit('close', 0)
+  await tick()
+  assert.ok(w.runner.mem.finishing.req_000000000011)
+  assert.equal(w.runner.live.size, 0)
+  await w.runner.pass()
+  assert.equal(w.children.length, 1)
+  const r = w.reports().find((x) => x[2] === 'req_000000000012')?.[3]
+  assert.equal(r?.state, 'blocked'); assert.deepEqual(r.stop, { for: 'runner', why: 'later' }); assert.match(r.words, /request 11/i)
+})
+
+test('review 2: a fix session that pushed its own commits — the runner puts a Ship hold on the pull request', async () => {
+  const w = fixWorld({ deps: () => ({ pushedSha: async () => 'bbb222', localSha: async () => 'bbb222', madeCommits: async () => ['bbb222'], isAncestor: async (a, b) => a === b || a === 'aaa111', pullState: async (n) => ({ number: n, state: 'OPEN', headRefOid: 'bbb222' }), pullComments: async () => ['Request: req_000000000011'], savedComment: async () => null, postComment: async () => true }) })
+  await w.runner.pass()
+  w.children[0].emit('close', 0)
+  await tick()
+  assert.deepEqual(w.calls.find((x) => x[0] === 'hold'), ['hold', 'demo', 13, 'new commits from request 11, waiting for review'])
+  assert.equal(w.reports().at(-1)[3].state, 'ready')
+  // a session that fixes no pull request: its guard is as before
+  const plain = world()
+  await plain.runner.pass()
+  assert.equal(plain.children[0].args.env.GOBLIN_GUARD_NO_FORCE, undefined)
 })

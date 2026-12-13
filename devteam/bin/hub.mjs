@@ -7,6 +7,9 @@
 //   node bin/hub.mjs token issue <name> --app <app> [--host <host>] [--filer] [--project <p>]... an app's one-time
 //                                     sign-in code for the Goblinworks MCP's OAuth page (R8): the owner's app, or with
 //                                     --filer a teammate's; with --host, only for an app that sends access to that host
+//   node bin/hub.mjs token issue <name> --proposer [--projects a,b]           one that only proposes (DECISIONS 87)
+//   node bin/hub.mjs token issue <name> --reader [--project <p>]...           reads requests, board, ship list, events; writes nothing (DECISIONS 82)
+//   (--projects a,b and --project a --project b are the same, for every role)
 //   node bin/hub.mjs token list
 //   node bin/hub.mjs token withdraw <name or id>
 // A token is printed once; the hub keeps only its hash. Tokens are kept in the hub's storage (S1f), opened from the same
@@ -34,7 +37,7 @@ const f = hubFiles()
 const [what, verb, ...rest] = process.argv.slice(2)
 const say = (s) => console.log(s)
 const fail = (s, code = 1) => { console.error(`hub: ${s}`); process.exit(code) }
-const usage = () => fail('usage: hub.mjs project add <name> [<folder>] | project list | token issue <name> (--filer | --runner <machine> | --app <app> [--host <host>] [--filer]) [--project <p>]... | token list | token withdraw <name>', 2)
+const usage = () => fail('usage: hub.mjs project add <name> [<folder>] | project list | token issue <name> (--filer | --reader | --runner <machine> | --proposer | --app <app> [--host <host>] [--filer]) [--project <p>]... [--projects a,b] | token list | token withdraw <name>', 2)
 
 // the token book on the hub's storage, the old token file imported first if it is still there
 async function withBook(fn) {
@@ -64,7 +67,14 @@ try {
     const [name, ...flags] = rest
     let role = null, machine = null, app = null, host = null, filer = false; const projects = []
     for (let i = 0; i < flags.length; i++) {
-      if (flags[i] === '--filer' && !filer && role !== 'runner') filer = true
+      if (flags[i] === '--filer' && !filer && (role === null || role === 'app')) filer = true
+      else if (flags[i] === '--proposer' && !role && !filer) role = 'proposer'
+      else if (flags[i] === '--reader' && !role && !filer) role = 'reader'
+      else if (flags[i] === '--projects' && flags[i + 1]) {
+        const named = flags[++i].split(',').map((p) => p.trim()).filter(Boolean)
+        if (!named.length) fail(`--projects ${JSON.stringify(flags[i])} names no project (left out, a token is for every project).`) // never every project by mistake
+        projects.push(...named)
+      }
       else if (flags[i] === '--runner' && !role && !filer && flags[i + 1]) { role = 'runner'; machine = flags[++i] }
       else if (flags[i] === '--app' && !role && flags[i + 1]) { role = 'app'; app = flags[++i] }
       else if (flags[i] === '--host' && host === null && flags[i + 1]) host = flags[++i]

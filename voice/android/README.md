@@ -4,7 +4,7 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-**Version 0.30.0** (2026-12-13; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
+**Version 0.31.1** (2026-12-13; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
 owner's surface for the other pieces: every session's chat, Bolin the chief, the questions board, the runner's
 requests and Ship.
 
@@ -74,6 +74,22 @@ out through `onPick(Workshop.Pick)`: a session, Bolin, or a room. The rooms are 
 the system bars' icons are always light). `still` says a sheet covers it: nothing moves then; otherwise only working
 goblins do (`Workshop.animates`), animated in the draw phase, never by recomposing; it keeps clear of the system bars
 itself and never reads the keyboard. With the hub not connected every goblin is grey and dimmed.
+
+## Bolin's projects (0.31.0, DECISIONS 87)
+
+The chief runs a small project of his own and PUTs a compact JSON feed for it to the hub each hour (voice/server
+README, *The chief*, "His project feeds"). The hub sends the feeds to the app as plain data (`chiefFeeds` after hello,
+`chiefFeed` on each change or delete); nothing in them is shown as HTML. Read in `core/ChiefFeeds.kt` (tests
+`ChiefFeedsTest`), leniently: a field missing or of the wrong kind shows "—", never a crash.
+
+- **Bolin tab → Projects** (the fourth view beside Chat, Today and Briefs, shown once he has a feed): a card per
+  feed, by title — the week's views, downloads and purchases, earned, cost and margin in dollars (a negative margin
+  red); the current bet (name, price, state, success measure, pieces); the team's roles with a dot (green running,
+  amber partial, grey anything else); the products (the name, or "Product N"; public or draft; their numbers; the
+  24 h and 7 d change). The card's corner says "updated 12 min ago"; after 3 hours, "Not updated for 5 hours", in
+  amber.
+- **The switcher** (swipe up on the bar): under the projects, "Bolin's projects", a row per feed with this week's
+  earnings ("stale" after 3 hours); a tap opens his tab on Projects, scrolled to that card.
 
 ## The village (0.30.0, DECISIONS 83)
 

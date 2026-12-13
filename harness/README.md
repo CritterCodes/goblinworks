@@ -70,6 +70,12 @@ its default:
 - `leaveOut`: files only the merge queue changes (generated files). They are left out of a session's commits.
 - `statusCommand`: a command whose output the session summary shows. It runs only once trusted (see below).
 
+**No forced pushes, for one session** (goblinworks review 2 of #18, 2026-12-13): a session whose environment has
+`GOBLIN_GUARD_NO_FORCE=1` (the Goblinworks runner sets it for a session that pushes onto another's pull request) has every
+forced or deleting push refused: `--force`, `-f`, `--force-with-lease`, a `+refspec`, `--delete`, `-d`, `:branch`,
+`--mirror`, `--prune`, and a forced `git send-pack`. The hook reads it from its own environment, which is the session's
+from its start; a command in the session's shell cannot change it. Other sessions are as before.
+
 **A project with no remote** takes its rules from its own `main`, which a session could change. So the settings on
 `main` are pinned on each machine the first time the guard runs there:
 - A change that only makes the rules stricter is accepted by itself.

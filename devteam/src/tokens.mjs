@@ -1,7 +1,11 @@
 // Who may use the hub's request API (job 2c; DECISIONS 40, the owner 2026-12-10: his teammates and the automation file
-// requests too, each with a token he issues and can withdraw). Three kinds of caller besides the owner, whose token is the
+// requests too, each with a token he issues and can withdraw). Five kinds of caller besides the owner, whose token is the
 // hub's own:
 // - filer: a teammate or a program (the night shift, a failing check) — files requests, reads them, withdraws its own;
+// - proposer (DECISIONS 87, 2026-12-13: the chief of staff): only proposes — its requests are always `proposed`, waiting
+//   for the owner's approve or decline; it reads only its own and withdraws its own while they are still proposed;
+// - reader (DECISIONS 82, 2026-12-13): a window onto the dev team — reads the requests, the board, the ship list and the
+//   event history, and writes nothing;
 // - runner: one machine's runner — claims, reports and tidies; its machine name is in its token, so it claims only as itself;
 // - session: one build session — reports on its own request only, and only while the claim that made it lasts. Not
 //   stored: made from the hub's secret when the runner claims, naming the claim's count and the runner's token, so it
@@ -85,7 +89,7 @@ import { dirname } from 'node:path'
 import { readState } from '../../harness/src/state.mjs'
 import { mutate, setNote, getNote } from './storage/index.mjs'
 
-export const ROLES = ['filer', 'runner', 'app']
+export const ROLES = ['filer', 'runner', 'app', 'reader', 'proposer']
 export const CODE_MS = 10 * 60_000, GRANT_MS = 5 * 60_000, ACCESS_MS = 60 * 60_000
 const DAY = 24 * 60 * 60_000
 export const REFRESH_MS = 90 * DAY
@@ -283,7 +287,7 @@ export class TokenBook {
    *  of a token. */
   async issue({ name, role, machine = null, projects = ['*'], app = null, host = null }) {
     if (typeof name !== 'string' || !NAME.test(name)) fail('A name: up to 48 letters, digits, spaces, dots, dashes or underscores.')
-    if (!ROLES.includes(role)) fail(`A role: ${ROLES.join(' or ')}.`)
+    if (!ROLES.includes(role)) fail(`A role: ${ROLES.join(', ')}.`)
     if (role === 'runner' && app !== null) fail('A runner never signs in through an app.')
     if (role === 'app' && app === null) fail('An app token names its app (--app <app>).')
     if (app !== null && (typeof app !== 'string' || !APP.test(app))) fail('An app\'s name: up to 48 letters, digits, spaces, dots, dashes or underscores.')

@@ -9,6 +9,8 @@
 // - the sessions it started — pid, the process's start time, when, its log — so a restarted runner adopts exactly those
 //   (review 1, 2026-12-10: a scan of the processes in a worktree adopted a session's tool command instead of the
 //   session, and a second session started beside it);
+// - DECISIONS 88: the machine's usage readings (one at each session's start and end) and each session's span, while a
+//   running session still needs them (jobUsage.mjs);
 // - the ends it could not yet tell the hub (review 1: a failed report left a request working with nobody watching) —
 //   tried again every pass.
 // Everything outside — the hub, git, the disk, processes — comes in `hub` and `sys`; bin/runner.mjs gives the real ones.
@@ -22,11 +24,12 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { readState, writeState } from '../../harness/src/state.mjs'
-import { branchOf, pickedUpOn } from './requests.mjs'
+import { branchOf, pickedUpOn, pullFixed, fixPlan, shortWords } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
 import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, ADOPT_MAX_MIN, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
 import { afterSession, outcomeWords } from './afterSession.mjs'
 import { insideRunner, jobEnvOf } from './launch.mjs'
+import { parseSubscriptions, readingOf, jobUsage, pruneUsage, usageWords, usageFailure, ACCOUNT_LABEL } from './jobUsage.mjs'
 
 const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
 const STOP_AGAIN_MS = 5 * 60_000 // a hung session still running this long after its stop is stopped again (A3)
@@ -40,17 +43,20 @@ const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !=
  *        hub, sys, now = () => new Date(), log, beat(what) — a long step begins: the loop is alive (bin/runner.mjs: its stall timer and watchdog),
  *        holdNew() — why nothing new may start now (A9: the runner's own code waits to be installed), or null }
  * hub (as this machine's runner): queue(p), list(p), claim(p, n) → { status, request?, sessionToken? },
- *   report(p, id, body) → { status }, tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
- * sys: freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
+ *   report(p, id, body) → { status }, hold(p, n, reason) → { status } (review 2 of #18: POST …/ship/<n>/hold), tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
+ * env.GOBLIN_SUBSCRIPTIONS (DECISIONS 88): "<accounts>x<monthly dollars>"; a bad one throws here (bin/runner.mjs says it).
+ * sys: usageListing() → Claude Swap's `list --json`, parsed (jobUsage.mjs readListing; absent: no Claude Swap here, no usage noted), freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
  *   trees(root) → [{ project, n }], runnerSettings(dir), identity(dir, settings) → { name, email } | { problem },
  *   worktreeFor(o), startSession(o) → child, procStart(pid) → its start (text) or null when gone, logAt(file) → ms,
- *   stop(pid, start) — the session and every process under it, each only while it is still the same process, readyList(dir) → { file, commit, rows } | { problem }, sessionDeps(project, job, log) → afterSession's
+ *   stop(pid, start) — the session and every process under it, each only while it is still the same process, readyList(dir) → { file, commit, rows } | { problem },
+ *   pullHead(project, n) → pull request n { number, state, headRefName, isCrossRepository } | null (DECISIONS 85: a fix's), sessionDeps(project, job, log) → afterSession's
  *   deps less hub, pause and now
  */
 export function createRunner(o) {
   const { machine, projects, stateDir, hub, sys, log = () => {} } = o
   const now = o.now ?? (() => new Date())
   const max = o.maxSessions ?? 1
+  const subscriptions = parseSubscriptions((o.env ?? process.env).GOBLIN_SUBSCRIPTIONS)
   const beat = (what) => { try { o.beat?.(what) } catch { /* only a sign of life */ } }
   const memFile = join(stateDir, 'runner-state.json')
   const root = join(stateDir, 'worktrees')
@@ -74,7 +80,11 @@ export function createRunner(o) {
     const v = r.state === 'ok' && r.value && typeof r.value === 'object' ? r.value : {}
     const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {})
     const starts = Array.isArray(v.starts) ? v.starts.filter(Number.isFinite) : []
-    return { pausedUntil: Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0, sessions: obj(v.sessions), finishing: obj(v.finishing), starts, startsSaid: Number.isFinite(v.startsSaid) ? v.startsSaid : 0 }
+    const u = obj(v.usage)
+    // review 1 of #23: a reading the version before kept (keyed by the account's email) is dropped, never carried on
+    const keptReading = (x) => x && Number.isFinite(x.at) && (x.failed === true || (ACCOUNT_LABEL.test(x.key) && x.label === x.key))
+    const usage = { readings: Array.isArray(u.readings) ? u.readings.filter(keptReading) : [], spans: Object.fromEntries(Object.entries(obj(u.spans)).filter(([, x]) => x && Number.isFinite(x.from))) }
+    return { pausedUntil: Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0, sessions: obj(v.sessions), finishing: obj(v.finishing), starts, startsSaid: Number.isFinite(v.startsSaid) ? v.startsSaid : 0, usage }
   }
   const mem = (() => { const r = readState(memFile); if (r.state === 'broken') stateUnknown = r.why; return memOf(r) })()
   const save = () => { if (stateUnknown) return; try { writeState(memFile, mem) } catch (e) { log(`could not keep the runner's state: ${e.message}`) } }
@@ -117,11 +127,13 @@ export function createRunner(o) {
     if (s?.model) note.model = s.model
     if (s?.tokens) note.tokens = s.tokens
     if (s?.result) { if (s.result.costUsd !== null) note.costUsd = s.result.costUsd; note.turns = s.result.turns }
+    if (f.usage) note.usage = f.usage // DECISIONS 88: what the subscription paid; costUsd stays, as the API-equivalent
     let r
     try { r = await hub.noteSession(f.project, f.job.id, note) } catch (e) { if (e.status === 401 || e.status === 403) r = { status: e.status, error: e.message }; else throw e }
     if (r?.status === 401 || r?.status === 403 || r?.status === 404 || r?.status === 409) log(`request ${f.job.n} in ${f.project}: its session was not noted on it (the hub answered ${r.status}${r.error ? `: ${r.error}` : ''})`)
     else told(r)
-    return [note.exitCode === null ? 'exit code not known' : `exit code ${note.exitCode}`, s?.model, s?.tokens ? `${s.tokens.input} in / ${s.tokens.output} out tokens` : null].filter(Boolean).join(', ')
+    return [note.exitCode === null ? 'exit code not known' : `exit code ${note.exitCode}`, s?.model, s?.tokens ? `${s.tokens.input} in / ${s.tokens.output} out tokens` : null,
+      usageWords(f.usage), Number.isFinite(note.costUsd) ? `API-equivalent $${note.costUsd.toFixed(2)}` : null].filter(Boolean).join(', ')
   }
 
   /** Tells the hub how a session ended; kept and tried again every pass until it is told. */
@@ -140,7 +152,7 @@ export function createRunner(o) {
       if (!f.job.base) { const got = sys.runnerSettings(projects.find((p) => p.name === f.project)?.dir); if (got?.settings?.base) f.job = { ...f.job, base: got.settings.base } } // A2: never guessed
       const r = await afterSession(f.job, f.code, {
         ...sys.sessionDeps(f.project, f.job, f.log),
-        hub: { report: async (rid, body) => told(await hub.report(f.project, rid, body)) },
+        hub: { report: async (rid, body) => told(await hub.report(f.project, rid, body)), hold: async (n, reason) => hub.hold(f.project, n, reason) },
         pause: async (until) => pause(until),
         now,
       }, f.words ? { said: f.words } : { stopped: f.stopped ?? null })
@@ -202,7 +214,49 @@ export function createRunner(o) {
     live.delete(job.id); delete mem.sessions[job.id]
     mem.finishing[job.id] = { project, job, code, log: logFile, key: s?.marker?.nonce ?? null, stopped: extra.stopped ?? s?.stopping ?? null, words: extra.words ?? null }
     save()
+    const usage = await usageAtEnd(job) // DECISIONS 88
+    if (usage && mem.finishing[job.id]) { mem.finishing[job.id].usage = usage; save() }
     await settle(job.id)
+  }
+
+  /**
+   * DECISIONS 88: the active account's usage now, kept among the machine's readings; returns its time (ms). Never
+   * throws: a read that failed is kept as failed (a job it starts or ends says so).
+   */
+  async function readUsage() {
+    const at = now().getTime()
+    let r
+    try { r = readingOf(await sys.usageListing(), at) } catch (e) {
+      r = { at, failed: true }
+      // review 1 of #23: fixed words only — claude-swap's own text can carry the accounts' addresses
+      const why = usageFailure(e)
+      sayOnce(`usage:${why}`, `the Claude account's usage was not read (${why}); a job it starts or ends says its usage is not known`)
+    }
+    mem.usage.readings.push(r)
+    return at
+  }
+  /** At a job's start: its span begins with a reading. Nothing without Claude Swap on this machine. */
+  async function usageAtStart(job) {
+    if (!sys.usageListing) return
+    beat('usage')
+    const at = await readUsage()
+    mem.usage.spans[job.id] = { from: at }; save()
+  }
+  /** At a job's end: a reading, the job's usage from it, and what no running session needs any more dropped. */
+  async function usageAtEnd(job) {
+    const span = mem.usage.spans[job.id]
+    if (!span || !sys.usageListing) return null
+    let u = null
+    try {
+      span.to = await readUsage()
+      u = jobUsage(job.id, { ...mem.usage, subscriptions })
+    } catch (e) { log(`request ${job.n}: its usage was not worked out (${e.message})`) }
+    // an open span with no session recorded (one handed back or lost) runs beside nothing any more
+    for (const k of Object.keys(mem.usage.spans)) if (k !== job.id && !Number.isFinite(mem.usage.spans[k].to) && !mem.sessions[k]) delete mem.usage.spans[k]
+    // its span stays while a session that ran beside it still runs: that one's share depends on it
+    if (!Object.entries(mem.usage.spans).some(([k, x]) => k !== job.id && !Number.isFinite(x.to) && x.from < span.to)) delete mem.usage.spans[job.id]
+    pruneUsage(mem.usage, now().getTime()); save()
+    return u
   }
 
   /** A4: a gone session's exit code from its end marker — null when it left none, or it cannot be read (said). */
@@ -316,11 +370,44 @@ export function createRunner(o) {
       const today = now()
       const claimedAt = Date.parse(r.claim?.at ?? '') // A7 review: the claim's day, as adopt and the orphan check read it
       const job = { id: r.id, n: r.n, branch: branchOf(r.n, Number.isFinite(claimedAt) ? new Date(claimedAt) : today), base: s.base, words: r.words }
+      // DECISIONS 85: a request that fixes an open pull request goes onto it — read from GitHub now; not read is tried
+      // again later, never built into a new pull request on a guess. Closed, merged, a fork's: built as before, saying why
+      let fix = null, fixFallback = null
+      const named = pullFixed(r.words)
+      if (named?.many) fixFallback = { pulls: named.many, why: 'they name more than one, so which to fix is not known' }
+      else if (named) {
+        beat('github')
+        let pr
+        try { pr = await sys.pullHead(project, named.pull) } catch (e) { await block(`The request fixes pull request #${named.pull}, which GitHub did not show (${shortWords(e.message)}); it is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false }
+        const plan = fixPlan({ pull: named.pull, pr, base: s.base })
+        if (plan.on) fix = plan.on; else fixFallback = { pulls: [named.pull], why: plan.fallback }
+      }
+      // review 1 of #18: one fix request at a time for a pull request — two at once push over each other's work
+      // review 2: and one whose session has ended but whose end is not settled yet (mem.finishing; settling can keep failing)
+      const other = fix && [...live.values(), ...Object.values(mem.finishing).map((f) => ({ project: f.project, n: f.job?.n, job: f.job }))]
+        .find((x) => x.project === project && x.job?.id !== r.id && x.job?.fixes?.pull === fix.pull)
+      if (other) { await block(`Request ${other.n} is fixing pull request #${fix.pull} now; this one waits until its session ends and is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false }
       const envFiles = s.envFiles ?? []
       let wt
       beat('worktree')
-      try { wt = sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project), envFiles }) } catch (e) {
+      const wtOf = (onto) => sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project), envFiles, ...(onto ? { onto } : {}) })
+      try {
+        try { wt = wtOf(fix?.branch) } catch (e) {
+          if (!fix || !e.gone) throw e
+          fixFallback = { pulls: [fix.pull], why: shortWords(e.message) }; fix = null // its branch gone from origin: built as before
+          wt = wtOf(null)
+        }
+      } catch (e) {
         await block(`The runner could not make its worktree: ${e.message}`, e.busy ? { for: 'runner', why: 'later' } : { for: 'runner', why: 'other' }); return false // A7 re-review: a busy folder is tried again
+      }
+      if (fix) job.fixes = { pull: fix.pull, branch: fix.branch, from: wt.head ?? null, dir: wt.dir } // kept with the session's record: its end reads the pull request's branch
+      // said on the request: the fix names its pull request (the request links to it); a fallback says why — in words that
+      // never name a pull request as its own (requests.mjs PULL_NAMED), so one that finds nothing to do still closes
+      const fixNote = fix ? `Its fixes go onto pull request #${fix.pull} (its branch ${fix.branch}): no new pull request is opened.`
+        : fixFallback ? `The request names ${fixFallback.pulls.map((n) => `#${n}`).join(' and ')} for its fixes, but ${fixFallback.why}: it is built as before, into a new pull request.` : null
+      if (fixNote) {
+        log(`request ${r.n} in ${project}: ${fixNote}`)
+        try { const t = await hub.report(project, r.id, { state: 'working', words: fixNote, onlyFrom: ['working'] }); if (t?.status !== 200) log(`request ${r.n} in ${project}: the hub did not take that note (it answered ${t?.status})`) } catch (e) { log(`request ${r.n} in ${project}: the hub did not take that note (${e.message})`) }
       }
       // A6: exactly the env files the project lists (none by default); one missing is its user's to fix
       try { if (envFiles.length) sys.copyEnvFiles({ repo: p.dir, dir: wt.dir, files: envFiles }) } catch (e) {
@@ -341,15 +428,18 @@ export function createRunner(o) {
           await block(done.stopped ? `The runner was stopped while the project's setup command ran; no session was started, and the request goes back to be built.` : `The project's setup command (${s.setup.command}) failed (${done.words}). Its output is in its log on ${machine}. No session was started; the runner tries once more.`, done.stopped ? { for: 'runner', why: 'later' } : { for: 'runner', why: 'ended' }); return 'setup' // a stop is never counted against it
         }
       }
-      const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today: Number.isFinite(claimedAt) ? new Date(claimedAt) : today, ready, identity, check: s.check ?? null })
-      const env = sessionEnv(o.env ?? process.env, { ghToken, requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity, jobEnv, repository: s.repository })
+      const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today: Number.isFinite(claimedAt) ? new Date(claimedAt) : today, ready, identity, check: s.check ?? null, fix, fixFallback })
+      // review 2: a fix session's guard refuses a forced push (its hooks read GOBLIN_GUARD_NO_FORCE from this environment)
+      const env = sessionEnv(o.env ?? process.env, { ghToken, requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity, jobEnv, repository: s.repository, noForce: !!job.fixes })
       const chosen = modelFor(s, kind) // A5: the kind's model, else the project's default, else Claude Code's
       if (handingBack) { await notNow(); return false } // a claim that came back while the runner was handing back
+      await usageAtStart(job) // DECISIONS 88: before the session, so its first use is counted
       beat('session')
       await runSession(project, job, { cwd: wt.dir, prompt, env, settings: s, kind, who, spawned: () => { spawned = true } }, { model: chosen.model, from: chosen.from, log: logFile, at: today })
       return true
     } catch (e) {
       if (spawned) { log(`request ${r.n} in ${project}: after its session started: ${e.message} (the session is kept)`); return true } // never handed back once a child exists
+      if (mem.usage.spans[r.id] && !Number.isFinite(mem.usage.spans[r.id].to)) { delete mem.usage.spans[r.id]; save() } // DECISIONS 88: no session ran
       log(`request ${r.n} in ${project}: could not start its session: ${e.message}`)
       try { await block(`The runner could not start its build session (${e.message}). It tries once more.`, { for: 'runner', why: 'ended' }) } catch (e2) {
         log(`request ${r.n} in ${project}: the hub was not told (${e2.message}); the orphan check takes it up`)

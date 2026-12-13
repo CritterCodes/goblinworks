@@ -34,6 +34,8 @@ cd devteam && npm install                    # only needed for the MongoDB stora
 node bin/hub.mjs project add <name> <folder> # a project the hub takes requests for, and reads questions from
 node bin/hub.mjs token issue <name> --filer  # a token for someone who files requests
 node bin/hub.mjs token issue <name> --app <app> [--host <host>] [--filer]  # a one-time sign-in code for an AI app (the MCP's OAuth page); --host: only for that host
+node bin/hub.mjs token issue <name> --proposer [--projects a,b]  # one that only proposes; you approve each (see below)
+node bin/hub.mjs token issue <name> --reader # a read-only token: requests, board, ship list, events (below)
 ```
 
 ### Storage: a database, or none
@@ -130,7 +132,8 @@ updating the unit file: `systemctl --user daemon-reload && systemctl --user rest
 
 Its settings are in `.env` (see [../.env.example](../.env.example)): `GOBLIN_RUNNER_HUB` (scheme, host and port only),
 `GOBLIN_RUNNER_TOKEN`, `GOBLIN_RUNNER_PROJECTS` (`name=/path,…`), and optionally `GOBLIN_RUNNER_MACHINE`,
-`GOBLIN_RUNNER_STATE` (default `~/.local/state/goblinworks-runner`: worktrees, logs, its state) and `GOBLIN_RUNNER_MAX`.
+`GOBLIN_RUNNER_STATE` (default `~/.local/state/goblinworks-runner`: worktrees, logs, its state), `GOBLIN_RUNNER_MAX`
+and `GOBLIN_SUBSCRIPTIONS` (what each job cost the subscription, below).
 
 ### Its own code: a pinned copy of main, updated by itself
 
@@ -140,7 +143,7 @@ naming the one the service starts (`--install` makes the first, from origin's ma
 The service starts `bin/runner-start.mjs` from that copy, a small launcher that starts the runner beside it.
 
 - **When the runner's own code changes on main** (`devteam/bin`, `devteam/src`, the harness's `src`, or their package
-  files; docs and tests do not count), looked at after each pass with main fetched at most every five minutes: nothing
+  files, and the usage reader it shares with the hub, `voice/server/src/usage.mjs`; docs and tests do not count), looked at after each pass with main fetched at most every five minutes: nothing
   new is claimed, its sessions finish, and then it installs that commit in a new copy (`git worktree add`, `npm ci
   --ignore-scripts` without the runner's secrets in its environment, the new copy's `--self-test`), points `current` at
   it and exits; `Restart=always` starts it on the new code. The copy it ran from is kept as the way back; older ones are
@@ -305,6 +308,57 @@ The steps the first end-to-end run took (A10, 2026-12-13, on a throwaway reposit
    that are made again (`node_modules`, build output, the harness's hooks file, the env files the project lists).
 6. Claims the oldest filed request of its projects; else, for a project with `readyList`, the next ready-list row.
 
+**Review fixes go onto the same pull request** (DECISIONS 85, 2026-12-13). A request whose words fix an open pull
+request ("fixes for PR #13", "review fixes on pull request #13", "fix PR #13", "fixes for #13", "fix the review
+comments on PR #13", "branch from #13's head") is built on that pull request's branch. The fix word is right before
+the number, or a few words before a "for", "on", "to" or "in" that is, and not negated in its clause: "see PR #13",
+"the crash PR #13 introduced", "a regression from PR #13" and "do not branch from #13's head" fix nothing. Quotations
+are passed over — double, single and curly quotes, backticks, fenced code and `>` blockquote lines (an apostrophe, as
+in "#13's", is not a quote), each leaving a word behind, so 'Fix "the" PR #13 introduced' does not read as "Fix PR #13". Every "PR #N", "pull request #N" and "#N's" outside them is counted: more than one, and which
+to fix is not known (review 1 of #18, 2026-12-13):
+
+- The runner reads the pull request on GitHub (`gh pr view`). Open, on the project's own repository, its head neither the
+  base nor `main`/`master`: the worktree's branch (the request's own, `work/<date>-request-<n>`) is made from origin's
+  copy of that head, fetched first. Its own name, because the head may still be checked out in the earlier request's
+  worktree.
+- The session commits there and pushes with `git push origin HEAD:<head>`, so the pull request updates. It opens no new
+  pull request and writes no "replaces #N". It posts a short comment on the pull request listing what the fixes changed
+  (`gh pr comment N --body-file …/pr-comment-request-<n>.md`, written beside the saved bodies, ending with its
+  `Request:` line), and its ready words name the pull request. The runner notes on the request at the start that its
+  fixes go onto pull request #N, so the request links to it. A push rejected (someone else pushed there meanwhile) is
+  never forced: the session fetches the head, rebases or merges onto it, and pushes again; it posts the comment only
+  once `git ls-remote` shows its commit there. Not only the prompt says so (review 2 of #18): the runner starts a fix
+  session with `GOBLIN_GUARD_NO_FORCE=1`, and the harness guard then refuses every forced or deleting push
+  (`--force`, `-f`, `--force-with-lease`, a `+refspec`, `--delete`, `:branch`; `harness/README.md`). A project not
+  under the harness has no guard: there the prompt is all that stops it.
+- One fix request at a time for a pull request, on a runner: a second waits ("later") while the first's session runs,
+  and while its end is not yet settled (the runner's `finishing` list: telling the hub can fail and be tried again).
+- At the session's end, the runner reads the pull request's branch, not the request's own. Its head counts as the
+  session's push only when it is the session's own work: past where it began, in the session's history (its branch,
+  or a commit it made on a detached HEAD; `git merge-base --is-ancestor`), and holding at least one commit the session
+  made itself — read from its branch's and its worktree HEAD's reflogs: a commit, an amend, a cherry-pick, a rebase's
+  picks, a merge git made; never a fast-forward, a reset or a checkout (review 2 of #18). Origin's head moved by
+  another fix or the owner is not its push, nor is a session that only pulled the owner's newer push. The branch gone
+  from origin (pushed, merged, and deleted by GitHub): the merged head is read from the pull request and counts the
+  same way. Pushed and not reported: ready on that pull request when it is open, or merged with what was pushed as its
+  merged head; merged
+  without it (the push may have made the deleted branch again, with no pull request), closed meanwhile, or not
+  readable: a person looks. Before ready, the pull request must carry a comment ending with the request's `Request:`
+  line; the session posted none, the runner posts the one it saved (when it names the request), else a short one of
+  its own. Nothing pushed of its own: as any session that ended without a word. It never opens a pull request for a
+  fix.
+- After a fix push to an open pull request, the runner puts a Ship hold on it (`POST …/ship/<n>/hold`, reason "new
+  commits from request <n>, waiting for review") before it marks the request ready, whether or not the session
+  reported ready itself; it never takes a hold off. A hub without Ship holds (404) is skipped, and the ready words
+  say so; any other failure is tried again next pass, never ready without its hold (asked in request 18, 2026-12-13).
+- Falls back to building a new pull request, as before, and says why (on the request and in the session's prompt,
+  which has the session say it in its pull request's body), when the pull request is merged or closed, is a fork's,
+  has a head that is the base or `main`, is not found, or its branch is gone from origin, or when the words name more
+  than one pull request. A pull request GitHub did not answer about is tried again a few minutes later, never built
+  into a new one on a guess.
+
+The guard's rules are kept: nothing is pushed to the base or `main`, and nothing is merged.
+
 A session it starts is recorded in its state file (pid and the process's start time). A restarted runner adopts those
 that still run and are under eight hours old, stops older ones, and takes up requests whose session is gone. It never
 adopts another process that happens to work in the worktree. But a working request it has no record of (its state file
@@ -324,12 +378,37 @@ session starts) grows as the session works: one JSON event per line. To read it 
 the last 20, by the runner that holds it: `POST /projects/<p>/requests/<n>/session`): at its start the model asked for
 (`null` when the project names none: Claude Code's own default, named from the stream at the end), and at its end the
 model that ran, its tokens (input, output, cache read and written, the session's own count from its last event), its
-cost as Claude Code reckons it, its turns and its exit code. A note the hub did not take at the end is tried again each
+subscription usage (below), its API-equivalent cost (`costUsd`: what Claude Code reckons the API would have charged,
+not what the subscription paid), its turns and its exit code. A note the hub did not take at the end is tried again each
 pass with the session's end, never holding the end up (a refusal — the request no longer this runner's — is nothing
 to note). Each session runs under a small shell that, when it ends, writes its exit
 code and a random word the runner keeps to `<log>.end`. A session that ended while no runner was running reports its
 real exit code when the runner starts again (a marker with another word is someone else's and is not read). A session
 stopped with its whole process group leaves no marker; its end is said as not known.
+
+**What a job cost the subscription** (DECISIONS 88, 2026-12-13; `src/jobUsage.mjs`). With Claude Swap on the runner's
+machine (`claude-swap` or `cswap` on PATH or in `~/.local/bin`, or `GOBLIN_USAGE_CMD`, read as the hub's usage card
+reads it: `voice/server/src/usage.mjs`), the runner reads the active account's usage — 5-hour and weekly percent, and
+which account — just before a build session starts and when it ends. The job's usage is the rise in each window's
+points from its start to its end; where other sessions of this runner ran at the same time, the rise over that time is
+split evenly between them (each start and end is a reading; a reading that failed leaves a longer stretch, split by
+the time each ran). An account switch or a window reset during the job is said rather than a wrong number ("unknown:
+the account switched during the job", "5-hour: unknown: the window reset"), and so is a reading that failed at the
+start or the end. When Claude Swap has no fresh reading, only its last good one, that one counts at a job's end only if
+it was fetched after the job started, and never at its start (else the same old reading at both ends would say 0
+points and $0): the job's usage is said as unknown. A read takes at most 5 seconds; one that fails is logged in fixed
+words (Claude Swap's exit status), never Claude Swap's own text, which can carry the accounts' addresses. The runner's
+state keeps readings by the same `Account <number>`. With `GOBLIN_SUBSCRIPTIONS` set (`<accounts>x<monthly dollars>`, e.g. `3x40`), weekly points are
+also dollars: points × monthly × 12 ÷ 52 ÷ 100 (about $0.09 a point at $40); 5-hour points are usage only. It is
+noted on the session's end as `usage: { account, fiveHourPts, weekPts, dollars, note? }` (`dollars` null without the
+setting; `account` is `Account <number>`, Claude Swap's number for it — never its email, any part of it, or its alias,
+since filers and proposers read it; the hub refuses anything else), beside `costUsd`, and is readable
+with the rest of the request: `GET /projects/<p>/requests/<n>` → `request.sessions[].usage` (the chief reads it there
+for briefs). The runner's log says it first and the API-equivalent second: `session ended (exit code 0, <model>, …
+tokens, 10 weekly points ($0.92), 12 5-hour points, API-equivalent $1.25)`. What it cannot tell apart: sessions the
+runner did not start (your own, the voice session) on the same account count in the job's rise, and Claude Swap serves
+readings up to a few minutes old, so a short job's numbers are rough. Without Claude Swap nothing is noted. The event
+history (DECISIONS 82) is not built yet; its `session.end` is to carry the same `usage` when it is.
 
 **One runner per machine, and a gentle stop.** A runner first takes the runner turn (the harness's heavy-turn code; the
 file `runner-turn.json` in its state folder, so two runners sharing one folder can never both run) and beats it every
@@ -484,6 +563,65 @@ branch (2026-12-10) its store and API were moved onto the storage, following the
   named), with tests of their own for two hubs filing one row at once, a filing cut off midway, and a replacement
   that cannot be written.
 
+## Requests: their states and who may do what
+
+A request moves `proposed → filed → working → blocked / ready → shipping → shipped`, or ends `withdrawn`:
+
+| State | What it means |
+|---|---|
+| `proposed` | A proposer's request, waiting for your yes. No runner ever picks it up. You approve it (→ `filed`) or decline it (→ `withdrawn`, with a word why if you like). |
+| `filed` | Waiting to be picked up; runners take filed requests oldest first, by number. |
+| `working` | A runner claimed it; its build session is running. |
+| `blocked` | Stuck: it needs an answer, another job, or the runner's retry. |
+| `ready` | Its pull request is open. |
+| `shipping` | You said "ship it". |
+| `shipped` | Merged or closed as done. |
+| `withdrawn` | Withdrawn or declined. It never runs. |
+
+Each caller has a token (`node bin/hub.mjs token issue …`). The owner's is the hub's own:
+
+| Role | May | May not |
+|---|---|---|
+| owner | everything below; the only one who says "ship it", approves or declines a proposal, and answers questions | — |
+| filer (`--filer`) | file requests (filed at once, as itself), read the list and any request, withdraw its own | claim, report, ship, approve |
+| proposer (`--proposer`) | propose requests (always `proposed`, as itself, whatever it asks), read its own and their states (declined ones too), withdraw its own while still `proposed` | file directly, approve or decline, claim, report, ship, refile, read the queue, the questions board or anyone else's requests |
+| runner (`--runner <machine>`) | read the list and queue, claim filed requests as its own machine, report, tidy | file anything but ready-list rows, ship, approve |
+| session (made by a claim) | report on its own request while its claim lasts | anything else |
+
+Every role but the session's can be kept to some projects (`--project p`, repeated, or `--projects a,b`).
+
+A proposer is for an assistant that should suggest work but not start it (DECISIONS 87, 2026-12-13: the chief of staff
+files work as proposals the owner approves with one tap). Its proposals count toward the same cap as a filer's (30 an
+hour).
+
+### The proposal routes (for an app)
+
+| Route | What | Who |
+|---|---|---|
+| `POST /projects/<p>/requests` `{ words }` | From a proposer: answers `201 { request }` with `state: "proposed"` and `proposedBy` (its token's name) | proposer (owner and filer: filed as before) |
+| `GET /projects/<p>/requests?state=proposed` | `{ requests, count }`: the proposals, newest first, each with `proposedBy` | owner, filer, runner; a proposer sees only its own |
+| `GET /projects/<p>/requests` | The list as before, plus `proposals`: how many wait for you (a badge) | owner, filer, runner; a proposer gets only its own, in every state |
+| `POST /projects/<p>/requests/<n>/approve` | `proposed → filed`: it joins the queue by its number. `409` if it is no longer proposed | owner |
+| `POST /projects/<p>/requests/<n>/decline` `{ words? }` | `proposed → withdrawn`, the words kept on it ("Declined by …"). `409` if it is no longer proposed | owner |
+| `POST /projects/<p>/requests/<n>/withdraw` `{ words? }` | A proposer takes back its own while it is still proposed (`409` once approved, `403` for another's) | owner, filer (its own), proposer (its own) |
+
+A request approved or declined has `approvedBy` or `declinedBy` on it. When the hub keeps an event history, it records
+`request.proposed`, `request.approved` and `request.declined` (project, number, id, who). Recording never holds up the
+request, and a history that fails is only logged. (The app's approve and decline buttons are built separately, on the
+voice branch.)
+
+**Who reads a proposal's words:** the owner, and also every filer and runner kept to that project — they read the list
+and any request, proposals included (`?state=proposed` too). Only another proposer is kept from them. So a proposal
+should say nothing a filer or a runner of that project may not read.
+
+**Rolling the hub back across proposals** (to a version from before DECISIONS 87, or one storage shared by an older and
+a newer hub): an older hub does not know the state `proposed`, and a request in it makes that project's list fail on the
+older hub ("not one this version reads"). Before such a rollback, approve or decline every proposal still waiting
+(`GET /projects/<p>/requests?state=proposed` lists them, with `count`), and withdraw or stop the proposer tokens (an older
+hub does not know the role either, so it refuses them). A proposal approved, declined or withdrawn is stored in a form an
+older hub reads: the update it was proposed with is kept as `filed` (its words still say "Proposed by …"), and the
+`proposedBy`, `approvedBy` and `declinedBy` fields an older hub leaves alone.
+
 ## Ship: pull requests, safe to merge (DECISIONS 80, 2026-12-13)
 
 Each project's open pull requests, read on GitHub by the hub with **its own `gh` sign-in** (`gh auth login` as the
@@ -548,14 +686,101 @@ faked: no real pull request is read, labelled, merged or closed).
 
 | Route | What | Who |
 |---|---|---|
-| `GET /projects` | The projects the token may use (`{ name, board }`, no folders; `board`: whether the hub reads questions for it, added with a folder) and who it is; the [MCP](../mcp/README.md)'s `list_projects` and the app's Questions tab | owner, filer, runner |
-| `GET /projects/<p>/questions` | Open and parked questions, each with its answers (each answer says `yours`: the caller's to take back) | owner, filer, runner |
-| `GET /projects/<p>/questions/Q<n>` | One question | owner, filer, runner |
+| `GET /projects` | The projects the token may use (`{ name, board }`, no folders; `board`: whether the hub reads questions for it, added with a folder) and who it is; the [MCP](../mcp/README.md)'s `list_projects` and the app's Questions tab | owner, filer, runner, app, reader |
+| `GET /projects/<p>/questions` | Open and parked questions, each with its answers (each answer says `yours`: the caller's to take back) | owner, filer, runner, app, reader |
+| `GET /projects/<p>/questions/Q<n>` | One question | owner, filer, runner, app, reader |
 | `POST /projects/<p>/questions/Q<n>/answers` | `{ stance, words, via }`: `stance` is one of answer, agree, disagree, talk or note; `via` is voice, phone or `mcp:<app>` (from the owner's app: always `mcp:<the app named with --app>`, from its token) | owner, the owner's app |
 | `GET /projects/<p>/answers?unrecorded=1` | Answers waiting to be written into the docs, with the prompt for the records session | owner, runner |
 | `POST /projects/<p>/answers/<id>/take-back` | Takes an answer back, before it is recorded | whoever gave it |
 
 The phone app's **Questions** tab uses these routes with the paired key (voice/android/README.md).
+
+## The event history
+
+DECISIONS 82 (the owner, 2026-12-13, by voice: *"yes"*; recorded on the voice branch `work/2026-12-11-voice-qol`, not
+yet on main): one event history on the hub — an append-only, timestamped, typed log of what the dev team did, for
+briefs, timelines and a replay of a day. Code: `src/events.mjs`; its routes in `src/api.mjs`.
+
+**An event:** `{ id, at, type, project?, data }`. `id` is a whole number that rises with each event (the storage's
+counter); `at` the hub's time (ISO); `project` absent for a machine-wide event (a runner's own). It is kept through the
+storage interface (collection `events`; memory, files or MongoDB, DECISIONS 47–48) and bounded: events older than
+`GOBLIN_EVENTS_DAYS` (90) — counted back from the newest event, so a clock that jumps ahead lets nothing go — and the
+oldest past `GOBLIN_EVENTS_MAX` (20 000) are let go, checked every 50 events. On the files storage `GOBLIN_EVENTS_MAX`
+goes up to 50 000 (event review 2: the whole history is read into memory when first asked and a prune rewrites the file —
+200 000 events took 820 ms to load and held the hub 193 ms a prune); a larger history needs MongoDB.
+
+**What recording costs the hub** (event review 1, 2026-12-13; the hub is also the voice hub, so a held event loop is a
+stalled call): no route waits for an event to be kept — a claim, a report or a filing answers at once, and the events
+are kept in the order asked, behind it (at most 1000 waiting; past that, they are let go — said in the hub's log once
+when it starts, and once with the count when the storage answers again — when the waiting is down to half, so a
+storage that is slow rather than stopped is said once, not on and off with each event let through: event review 3). On the
+files storage the history is its own JSON-lines file, `events.jsonl`: an event is one line appended, never a rewrite. A
+prune runs beside the appends, never inside one: one bulk remove each for the size and the age (`removeMany` in the
+storage contract — one `deleteMany` on MongoDB, one rewrite written off the event loop on files). Measured in
+`test/events.test.mjs`: a prune of 20 000 on files holds the event loop about 15 ms (the test allows 50).
+
+**What is recorded, and where** — the hub records what it sees; a runner tells it only its own:
+
+| Type | `data` | Recorded |
+|---|---|---|
+| `request.filed` | `n, by, via?` (the owner's: voice, phone…), `row?, machine?, replaces?, waiting?` (a ready-list row) | `POST /requests`; a row filed, or replaced at its row check |
+| `request.claimed` | `n, machine` | `POST /requests/<n>/claim` |
+| `request.ready` | `n, machine, commit, pull?` | a report `ready`; `move-on` |
+| `request.stopped` | `n, machine, for, why, onRequest?, onPull?` | a report `blocked` for the owner or another job; a row gone or waiting on a question |
+| `request.handedBack` | `n, machine, why` | a report `blocked` with the runner's own stop (it is built again) |
+| `request.refiled`, `request.withdrawn` | `n, by?, machine?` | `refile`, `withdraw`, the runner's tidy |
+| `request.shipping` | `n, by` | `ship` ("ship it" said: on its way, not yet shipped) |
+| `request.shipped` | `n, state` (`shipped`), `machine, how` | `close-finished` (it finished with no pull request); once per request, so a count of these is a count of shipped requests (event review 2). Nothing yet moves a request from `shipping` to `shipped`: `close-finished` (from `ready`) is the only move to shipped on main. Whatever adds that step — the merge queue — must record `request.shipped` there too (event review 3) |
+| `session.start`, `session.end` | `n, name` (the session's key), `machine, model, kind?`; at the end `exitCode, tokens, costUsd, turns` when known | `POST /requests/<n>/session` |
+| `notice` | `machine, speak, text?` | `POST /runner/notice` (told to the owner) |
+| `runner.up`, `runner.down`, `runner.updated`, `runner.watchdog` | `machine, commit`, and `why`, `from`, `projects` | the runner (`bin/runner.mjs`) through `POST /runner/event`: at start; when it exits; when it installs new code; when its own 45-minute stall check makes it exit |
+| `runner.rolledBack` | `machine, commit` (the copy it went back to), `from` | the runner on its previous copy, with its word to the owner (`src/selfUpdate.mjs`) |
+| `pr.opened`, `pr.held`, `pr.unheld`, `pr.merged`, `pr.closed` | `project, number` (needed), `by?, reason?` | accepted from a runner (`POST /runner/event`); nothing on main records them yet — the merge queue that holds and merges pull requests (`ship.mjs`, on the voice branch) is where they belong once it lands |
+| `memory.alert` | up to 12 fields, each short text or a number (no shape written for it yet) | accepted from a runner; nothing on main records it yet |
+
+Any other well-formed type (`word.word`, letters and digits) the hub records is kept and read back as it is. A runner's
+`POST /projects/<p>/runner/event` `{ type, data }` tells only its own: the `runner.*`, `pr.*` and `memory.alert` types
+above, each `data` in the shape the table gives (a field not listed, a commit that is not 7–40 hex digits, a project
+that is not one, text past its cap: 400; `RUNNER_EVENTS` in `src/api.mjs`); every other type is refused (400). Its
+`machine` is always its token's, and a `runner.*` event is machine-wide. The answer is 201 with the event when it is
+kept within 200 ms, or 202 when it is taken and not yet kept (a slow storage holds up no runner).
+
+**A broken events file** (files storage): a line in the middle of `events.jsonl` that cannot be read stops the history —
+nothing more is recorded, `GET /events` answers 503, the hub's log says each event let go, and the owner is told once
+(a notice on the phone) with the file and the line. (A last line cut short by a kill is not broken: it is let go when the
+file is read.) While it is broken the file is not read again for each event: the failure is remembered until the file's
+mtime changes (a person saved it) or the hub restarts (event review 3). A write that fails — a full disk, permissions —
+is not a broken file: the event is said in the hub's log and counted with those let go, and the owner is not told; a
+broken line found later is still told (event review 3). To fix it: stop the hub; open `events.jsonl` in the hub's storage folder (`devteam/store/` in the voice
+hub's state folder: `~/.local/state/goblinworks-voice/` unless `GOBLIN_VOICE_STATE_DIR` says otherwise); each line is one event as JSON — delete the line the notice names, or mend
+it; start the hub. To start the history afresh instead, move the file aside. Event ids come from the `counters` file, so
+they keep rising either way.
+
+**Never in an event:** a token, a secret, a prompt or a transcript. The hub records no request's words (a session's
+prompt) and no report's words; `data` is cleaned before it is kept (`cleanData`): keys naming secrets, passwords,
+prompts, transcripts, cookies, credentials or keys are dropped (and `pw`, `pwd`, `auth`), a key naming a token is kept
+only for counts, a `__proto__`, `constructor` or `prototype` key is left out and said in the hub's log, token-like text
+(this hub's tokens, `Bearer …`, API, GitHub and AWS keys, JWTs, a password in an address, `pwd=…`, `auth: …`) is hidden, each text is cut at 500
+characters, and an event's data at 4 KB. A storage that cannot take an event is said in the hub's log; what the hub was
+doing goes on.
+
+**Reading it:** `GET /events?since=<id or ISO time>&type=<type[,type…]>&project=<p>&limit=<n>` — oldest first, up to
+`limit` (100; at most 1000). `since` an id gives the events after it; a time, those at or after it; none, the latest.
+A time is ISO with its zone (`2026-12-13T10:00:00Z`, `2026-12-13T12:00+02:00`); a day that does not exist
+(2026-02-30), an hour past 23 or a time with no zone is refused (400).
+The answer: `{ events, last, more }` — `last` the highest id given (or the `since` id when there is nothing new),
+`more` whether there were more than `limit`. Who: the owner, and a **reader** token.
+
+**The reader role:** `node bin/hub.mjs token issue <name> --reader [--project <p>]…` — reads the requests (the list, one,
+the queue: the ship list), the questions board and the event history, and writes nothing: every `POST` refuses it
+(403), before any route is looked at (tests: `test/api.test.mjs`, "a reader … every write refuses it"). A reader kept
+to some projects reads only their events; a machine-wide event (a runner's own) is for a reader of every project.
+
+**A live tail, later:** no websocket is needed. A client follows the history by polling: read `GET /events?since=0`
+(or a time) once, keep `last`, then every few seconds ask `GET /events?since=<last>` and keep the new `last`; while
+`more` is true, ask again at once. Ids rise in the order one hub recorded them; when several hubs share one storage,
+an id can land a moment after a higher one from another hub — a follower that must not miss one asks a few ids behind
+its `last` and skips the ids it has.
 
 ## Tests
 

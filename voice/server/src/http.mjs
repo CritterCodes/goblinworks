@@ -7,6 +7,7 @@ import { checkBearer, bridgeAccess, chiefHttpAccess, UPLOAD_FILE } from './auth.
 import { PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { releaseRoutes } from './app-release.mjs'
 import { saveImages, MAX_BYTES, IMAGE_TYPES } from './uploads.mjs'
+import { FEED_NAME, FEED_MAX_BYTES } from './chief-feeds.mjs'
 import { createReadStream, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -24,7 +25,36 @@ function readJson(req, limit = 16_384) {
   })
 }
 
-// requestsApi: the dev team's request API (devteam/src/api.mjs), when that piece is installed: /projects and /projects/… with its own tokens, and /oauth/… (an app's sign-in for the MCP, R8).
+/** Past a body's limit, this much more is read and dropped (so a 413 still reaches the sender); past that, the stream is cut. */
+export const DRAIN_MAX_BYTES = 1024 * 1024
+
+/**
+ * A body of at most `limit` bytes, as parsed JSON. Over it: an error with status 413, the rest read and dropped (so
+ * the answer still reaches the sender) up to DRAIN_MAX_BYTES, past which the request is destroyed (one endless stream
+ * no longer ties the hub up to its timeout: review 1 of #25, 2026-12-13); not JSON: status 400. Numbers too big for a
+ * double parse as Infinity: the caller's checks refuse them.
+ */
+function readJsonBytes(req, limit) {
+  return new Promise((resolve, reject) => {
+    const parts = []
+    let size = 0, dropped = 0, over = Number(req.headers['content-length'] ?? 0) > limit
+    const tooLarge = () => Object.assign(new Error(`too large (at most ${limit} bytes)`), { status: 413 })
+    req.on('data', c => {
+      if (!over) { size += c.length; if (size <= limit) return parts.push(c); over = true; parts.length = 0; dropped = size - limit }
+      else dropped += c.length
+      if (dropped > DRAIN_MAX_BYTES) { reject(tooLarge()); req.destroy() }
+    })
+    req.on('end', () => {
+      if (over) return reject(tooLarge())
+      try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8') || 'null')) }
+      catch { reject(Object.assign(new Error('not JSON'), { status: 400 })) }
+    })
+    req.on('error', reject)
+  })
+}
+
+// requestsApi: the dev team's request API (devteam/src/api.mjs), when that piece is installed: /projects, /projects/… and
+// /events (its event history, DECISIONS 82) with its own tokens, and /oauth/… (an app's sign-in for the MCP, R8).
 // chief: his settings (src/config.mjs loadChief), or null: his hooks may post his own state (chiefHttpAccess).
 export function createHttpHandler({ hub, store, token, chief = null, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null }) {
   const app = appDir ? releaseRoutes(appDir) : null
@@ -32,7 +62,7 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
     const url = new URL(req.url, 'http://x')
     // inCall: a phone is in a call, so whoever restarts the hub can wait for it to end (round 3, 2026-12-11)
     if (url.pathname === '/health') return json(res, 200, { ok: true, inCall: !!hub.inCall })
-    if (requestsApi && (url.pathname === '/projects' || url.pathname.startsWith('/projects/') || url.pathname.startsWith('/oauth/')) && await requestsApi(req, res, url)) return
+    if (requestsApi && (url.pathname === '/projects' || url.pathname.startsWith('/projects/') || url.pathname === '/events' || url.pathname === '/events/' || url.pathname.startsWith('/oauth/')) && await requestsApi(req, res, url)) return
     // The chief's hooks, from his machine (DECISIONS 74): his token on /state only, for his own session (below).
     const asChief = !checkBearer(req.headers.authorization, token)
     if (asChief && !chiefHttpAccess({ address: req.socket?.remoteAddress, authorization: req.headers.authorization, method: req.method, path: url.pathname }, chief)) {
@@ -99,6 +129,27 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
       if (url.pathname === '/usage' && req.method === 'GET') return json(res, 200, usage ? await usage.ask() : { type: 'usage', available: false })
       // the project watcher (src/watch.mjs): each rule's state, last check and output; enabled:false with no config
       if (url.pathname === '/watch' && req.method === 'GET') return json(res, 200, watch ? watch.status() : { enabled: false, rules: [] })
+      // The chief's project feeds (DECISIONS 87, src/chief-feeds.mjs): he PUTs (his token, from his address: src/auth.mjs
+      // chiefFeedPath); the owner's token lists, reads and deletes. No chief on this hub: none, and nothing to write.
+      const feed = url.pathname.match(/^\/chief\/feeds(?:\/([^/]+))?$/)
+      if (feed) {
+        const name = feed[1] ?? null
+        const kept = hub.feeds ?? null
+        if (req.method === 'PUT' && name) {
+          if (!asChief) return json(res, 403, { error: 'only the chief writes his feeds' })
+          if (!FEED_NAME.test(name)) return json(res, 400, { error: 'a feed\'s name is lowercase letters, digits and dashes (at most 40), starting with a letter or digit' })
+          if (!kept) return json(res, 404, { error: 'this hub keeps no feeds for the chief' })
+          let body
+          try { body = await readJsonBytes(req, FEED_MAX_BYTES) } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+          try {
+            const { feed: f, trimmed } = hub.putFeed(name, body)
+            return json(res, 200, { ok: true, name: f.name, receivedAt: f.receivedAt, trimmed })
+          } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+        }
+        if (req.method === 'GET' && !name) return json(res, 200, { feeds: kept ? kept.list() : [] })
+        if (req.method === 'GET') { const f = kept?.get(name); return f ? json(res, 200, { feed: f }) : json(res, 404, { error: 'not found' }) }
+        if (req.method === 'DELETE' && name) return hub.removeFeed(name) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'not found' })
+      }
       if (url.pathname === '/notify' && req.method === 'POST') {
         const b = await readJson(req)
         return json(res, 200, { ok: true, message: hub.notice(b) })

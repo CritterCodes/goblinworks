@@ -35,7 +35,8 @@ const need = (r, what) => {
 }
 
 /** What the runner runs: a change to any of these on main is a change to the runner (docs, tests and other pieces are not). */
-export const RUNNER_CODE = [/^devteam\/(?:bin|src)\//, /^devteam\/package(?:-lock)?\.json$/, /^harness\/src\//, /^harness\/package(?:-lock)?\.json$/]
+// voice/server/src/usage.mjs: the usage reader the runner shares with the hub's dashboard (DECISIONS 88)
+export const RUNNER_CODE = [/^devteam\/(?:bin|src)\//, /^devteam\/package(?:-lock)?\.json$/, /^harness\/src\//, /^harness\/package(?:-lock)?\.json$/, /^voice\/server\/src\/usage\.mjs$/]
 export const runnerCodeChanged = (files) => (files ?? []).some((f) => RUNNER_CODE.some((r) => r.test(f)))
 
 export const DRAIN_SAY_MIN = 20
@@ -127,7 +128,7 @@ export function afterRunnerExit({ codeDir, sha, code, signal, healthy, stopped, 
     delete c.crashes[sha]
     c.bad = { sha, why: `it crashed on start ${n} times (last: ${how})` }
     c.current = prev; c.previous = null
-    c.toTell.push({ speak: `The runner on ${machine} crashed on start ${n} times on its new code, so it switched back to its previous copy.`, text: `${words}. Its log (journalctl --user -u goblinworks-runner) says why.` })
+    c.toTell.push({ speak: `The runner on ${machine} crashed on start ${n} times on its new code, so it switched back to its previous copy.`, text: `${words}. Its log (journalctl --user -u goblinworks-runner) says why.`, event: { type: 'runner.rolledBack', data: { commit: prev, from: sha } } })
     writeCopies(codeDir, c)
     pointCurrent(codeDir, prev)
     return { switchedBack: prev, words }
@@ -216,8 +217,10 @@ export async function keepLocalEdits({ dir, pinned, machine, at = new Date(), ru
  * for its sessions), 'failed' (its install failed: building goes on), or 'restart' (switched: the runner exits for its
  * service to start it on the new code). `holding` is the reason no new work starts, or null.
  * `tell(speak, text)` → the hub's answer status (200: taken); a word not taken is tried again at the next tick.
+ * `event(type, data)` (DECISIONS 82): a word that is also an event for the hub's history (a switch back:
+ * runner.rolledBack) is sent with it, once, when the word is taken.
  */
-export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, log = () => {}, now = Date.now, fetchEveryMs = 5 * 60_000, install = npmInstall, selfTest = selfTestCopy, runner = run, stopping = () => false }) {
+export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, event = null, log = () => {}, now = Date.now, fetchEveryMs = 5 * 60_000, install = npmInstall, selfTest = selfTestCopy, runner = run, stopping = () => false }) {
   const pinned = pinnedOf(runnerRoot, codeDir)
   const said = new Set()
   const sayOnce = (k, m) => { if (!said.has(k)) { said.add(k); log(m) } }
@@ -233,7 +236,10 @@ export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, log = ()
     let c; try { c = readCopies(codeDir) } catch { return }
     if (!c.toTell.length) return
     const left = []
-    for (const x of c.toTell) if (!(await tryTell(x))) left.push(x)
+    for (const x of c.toTell) {
+      if (!(await tryTell(x))) { left.push(x); continue }
+      if (event && x.event && typeof x.event.type === 'string') { try { await event(x.event.type, x.event.data ?? {}) } catch (e) { log(`the ${x.event.type} event was not sent (${e.message})`) } }
+    }
     if (left.length === c.toTell.length) return
     try { const now2 = readCopies(codeDir); now2.toTell = now2.toTell.filter((x) => left.some((y) => y.speak === x.speak && y.text === x.text)); writeCopies(codeDir, now2) } catch (e) { log(`could not keep ${copiesFile(codeDir)}: ${e.message}`) }
   }

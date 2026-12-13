@@ -58,6 +58,7 @@ test('runner code is devteam\'s bin and src, its package files and the harness\'
   assert.equal(runnerCodeChanged(['devteam/package-lock.json']), true)
   assert.equal(runnerCodeChanged(['devteam/package.json']), true)
   assert.equal(runnerCodeChanged(['harness/src/state.mjs']), true)
+  assert.equal(runnerCodeChanged(['voice/server/src/usage.mjs']), true) // DECISIONS 88: the usage reader it shares with the hub
   assert.equal(runnerCodeChanged(['docs/READY.md', 'devteam/README.md', 'devteam/test/runner.test.mjs', 'voice/server/src/x.mjs']), false)
   assert.equal(runnerCodeChanged([]), false)
 })
@@ -277,9 +278,13 @@ test('three crashes on start switch back to the previous copy, say so, and that 
   const c = readCopies(w.codeDir)
   assert.equal(c.current, w.first); assert.equal(c.bad.sha, next); assert.equal(c.previous, null)
   // the runner on the previous copy tells the owner (the launcher has no hub), and does not install that commit again
-  const u = w.updater()
+  const recorded = [] // DECISIONS 82: the switch back is in the hub's event history too, once
+  const u = w.updater({ event: async (type, data) => { recorded.push({ type, data }); return 201 } })
   assert.equal((await u.tick({ idle: true })).did, 'skipped')
   assert.ok(w.told.some((x) => /switched back/.test(x.speak)))
+  assert.deepEqual(recorded, [{ type: 'runner.rolledBack', data: { commit: w.first, from: next } }])
+  await u.tick({ idle: true })
+  assert.equal(recorded.length, 1)
   assert.deepEqual(readCopies(w.codeDir).toTell, [])
   assert.equal(u.holding, null)
 })

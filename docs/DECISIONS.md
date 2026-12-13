@@ -262,3 +262,20 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     token for that repository only; others stay read-only, 67); (3) a short sudo list on his machine (installing
     packages, restarting his own services); (4) his money project, Goblin Goods, as a Goblinworks project the runner
     builds in. The owner: *"I want all of it"*.
+88. **A job's cost is what the subscription pays** (2026-12-13; the chief's proposal p-e723e3ac, filed as request 17).
+    The owner: *"our subscriptions cost $40 each, we have 3"*. A job's cost is shown as what the subscription pays,
+    not the API price: one setting, `GOBLIN_SUBSCRIPTIONS` (e.g. `3x40`, the number of Claude accounts and the monthly
+    price of each; unset: usage points only, no dollars); the runner reads the active account's 5-hour and weekly
+    percent at each build session's start and end; a job's usage is the change in each window, the change over an
+    overlap with other sessions on the machine split evenly; an account switch or a window reset is said ("unknown:
+    the window reset"), never a wrong number; dollars = weekly points × monthly price × 12 ÷ 52 ÷ 100 (≈ $0.09 a point
+    at $40), 5-hour points as usage only; recorded on the session next to `costUsd`, which stays, renamed
+    "API-equivalent" wherever shown and shown second; readable through the API for the chief's briefs. Built
+    2026-12-13 (devteam/README.md, *What a job cost the subscription*). Claude's choices, not the owner's: a bad
+    setting stops the runner at its start, saying why; the account is named `Account <number>` (Claude Swap's number),
+    never by its email, any part of it, or its alias (review 1 of #23, 2026-12-13; at first its alias or its email's
+    part before the @); Claude Swap's last good reading counts only at a job's end and only if fetched after the job
+    started, else the job's usage is unknown; a read takes at most 5 s and a failed one is logged in fixed words; a
+    reading that failed at a job's start or end is said as unknown; a stretch whose readings are
+    missing is split by the time each session ran; the event history's `session.end` (82) is not built yet, so it
+    carries nothing yet. The app's part is built separately.
