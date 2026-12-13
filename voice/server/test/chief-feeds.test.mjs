@@ -16,7 +16,7 @@ import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
 import { chiefHttpAccess } from '../src/auth.mjs'
-import { ChiefFeeds, cleanFeed, FEED_NAME, FEEDS_MAX, FEED_MAX_BYTES, FEED_STRING_MAX, FEED_ARRAY_MAX } from '../src/chief-feeds.mjs'
+import { ChiefFeeds, cleanFeed, FEED_NAME, FEEDS_MAX, FEED_MAX_BYTES, FEED_STRING_MAX, FEED_ARRAY_MAX, FEED_TITLE_MAX } from '../src/chief-feeds.mjs'
 import { until, closeAfter, sync } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
@@ -75,20 +75,62 @@ test('data only: numbers finite, strings cleaned of HTML and capped, lists cappe
   assert.equal(cleanFeed('a', { s: 'price < $5 > cost' }).data.s, 'price < $5 > cost')
 })
 
+test('updatedAt: kept only from 30 days before it came to 5 minutes after, else when it came (review 1 of #25)', () => {
+  const t = Date.parse('2026-12-13T20:00:00Z')
+  const feeds = new ChiefFeeds({ now: () => t })
+  const at = v => feeds.put('a', { updatedAt: v }).feed.updatedAt
+  assert.equal(at('2026-12-13T19:00:00Z'), t - 3600_000)
+  assert.equal(at(t - 30 * 86400_000), t - 30 * 86400_000, '30 days before: kept')
+  assert.equal(at(t + 5 * 60_000), t + 5 * 60_000, '5 minutes ahead: kept')
+  for (const bad of ['9999-01-01', -1e300, 1e300, t - 30 * 86400_000 - 1, t + 5 * 60_000 + 1, '1970-01-01', 'soon']) {
+    assert.equal(at(bad), t, `${bad}: when it came`)
+  }
+  // a file kept before this: the same window, from when it came
+  const file = join(tmp(), 'chief-feeds.json')
+  writeFileSync(file, JSON.stringify({ feeds: [{ name: 'old', title: 'Old', updatedAt: 253402300800000, receivedAt: t, data: {} },
+    { name: 'neg', title: 'Neg', updatedAt: -1e300, receivedAt: t, data: {} }] }))
+  const again = new ChiefFeeds({ file, now: () => t })
+  assert.equal(again.get('old').updatedAt, t)
+  assert.equal(again.get('neg').updatedAt, t)
+})
+
+test('keys are cleaned like strings: bidi overrides and zero-width characters go; empty, clashing or bad after that: refused', () => {
+  const c = cleanFeed('a', { team: { ['\u202escout\u200b']: 'running', ['cri\u2066tic']: 'off' } })
+  assert.deepEqual(Object.keys(c.data.team).sort(), ['cri tic', 'scout'])
+  assert.throws(() => cleanFeed('a', { ['\u200b\u202e']: 1 }), /key/)
+  assert.throws(() => cleanFeed('a', { a: 1, ['a\u200b']: 2 }), /key/)
+  assert.throws(() => cleanFeed('a', { ['__proto__\u200b']: { x: 1 } }), /key/)
+  assert.throws(() => cleanFeed('a', { ['<b>x</b>']: 1 }), /key/)
+})
+
+test('cuts never split a character, and no tag survives nesting (review 1 of #25)', () => {
+  const s = 'z'.repeat(FEED_STRING_MAX - 1) + '\u{1F47A}\u{1F47A}'
+  const c = cleanFeed('a', { s, t: '\u{1F47A}'.repeat(5) })
+  assert.equal([...c.data.s].length, FEED_STRING_MAX)
+  assert.ok(c.data.s.endsWith('\u{1F47A}'), 'the last character whole')
+  assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(c.data.s), 'no lone high surrogate')
+  assert.equal(cleanFeed('a', { t: 'x'.repeat(FEED_TITLE_MAX - 1) + '\u{1F47A}!', title: 'x'.repeat(FEED_TITLE_MAX - 1) + '\u{1F47A}!' }).title, 'x'.repeat(FEED_TITLE_MAX - 1) + '\u{1F47A}')
+  for (const s of ['<<b>script>alert(1)<</b>/script>', '<<b>script>', '<scr<b>ipt>', '<<<b>>>']) {
+    const out = cleanFeed('a', { s }).data.s
+    assert.ok(!/<[a-zA-Z!\/]/.test(out), `no tag kept from ${s}: ${out}`)
+  }
+})
+
 test('the store: put, list (with updatedAt), get, remove; at most 8; on disk 0600 and read again', () => {
   const file = join(tmp(), 'chief-feeds.json')
-  let t = 5_000
+  const T = Date.parse(SAMPLE.updatedAt) + 60_000
+  let t = T
   const feeds = new ChiefFeeds({ file, now: () => t })
   const { feed: f } = feeds.put('goblin-goods', SAMPLE)
   assert.equal(f.name, 'goblin-goods')
   assert.equal(f.title, 'Goblin Goods')
-  assert.equal(f.receivedAt, 5_000)
+  assert.equal(f.receivedAt, T)
   assert.equal(f.updatedAt, Date.parse('2026-12-13T19:47:31+00:00'))
-  assert.deepEqual(feeds.list(), [{ name: 'goblin-goods', title: 'Goblin Goods', updatedAt: f.updatedAt, receivedAt: 5_000 }])
+  assert.deepEqual(feeds.list(), [{ name: 'goblin-goods', title: 'Goblin Goods', updatedAt: f.updatedAt, receivedAt: T }])
   assert.equal(statSync(file).mode & 0o777, 0o600)
   // no updatedAt in the feed: when the hub got it
-  t = 6_000
-  assert.equal(feeds.put('b', { week: {} }).feed.updatedAt, 6_000)
+  t = T + 1_000
+  assert.equal(feeds.put('b', { week: {} }).feed.updatedAt, T + 1_000)
   for (let i = 0; i < FEEDS_MAX - 2; i++) feeds.put(`n${i}`, {})
   assert.throws(() => feeds.put('one-more', {}), e => e.status === 409)
   feeds.put('goblin-goods', { ...SAMPLE, title: 'Goods' })   // a feed already kept may always change
@@ -235,6 +277,25 @@ test('names, size and shape: 400 for a bad name or body, 413 over 32 KB, 409 for
   for (let i = 1; i < FEEDS_MAX; i++) assert.equal((await request(port, { path: `/chief/feeds/f${i}`, body: {} })).status, 200)
   assert.equal((await request(port, { path: '/chief/feeds/ninth', body: {} })).status, 409)
   assert.equal((await request(port, { path: '/chief/feeds/f1', body: { week: { views: 1 } } })).status, 200, 'one kept may change')
+})
+
+test('a body far over the limit: the hub stops reading after about 1 MB and closes the stream (review 1 of #25)', async () => {
+  const { port } = await setup()
+  const closed = await new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'PUT', path: '/chief/feeds/goblin-goods', localAddress: '127.0.0.2',
+      headers: { authorization: `Bearer ${CHIEF_TOKEN}`, 'content-type': 'application/json', 'transfer-encoding': 'chunked' } })
+    const timer = setTimeout(() => { req.destroy(); resolve(false) }, 4000)
+    const done = () => { clearTimeout(timer); resolve(true) }
+    req.on('response', r => { r.resume(); r.on('end', done); r.on('error', done) })
+    req.on('error', done)
+    req.on('close', done)
+    // a stream that never ends: 64 KB at a time, far past 1 MB
+    const chunk = Buffer.alloc(64 * 1024, 0x20)
+    const pump = () => { if (!req.destroyed && req.write(chunk)) setImmediate(pump) }
+    req.on('drain', pump)
+    pump()
+  })
+  assert.equal(closed, true, 'the stream was cut, not read to the timeout')
 })
 
 test('kept across a hub restart', async () => {

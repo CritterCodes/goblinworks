@@ -22,6 +22,15 @@ export const FEED_KEY_MAX = 60
 export const FEED_DEPTH_MAX = 5
 /** The display title (the body's `title`, else made from the name). */
 export const FEED_TITLE_MAX = 60
+/** A feed's own `updatedAt` is kept only from this long before the hub got it … */
+export const FEED_PAST_MAX_MS = 30 * 24 * 3600_000
+/** … to this long after (a clock a little ahead); else it is when the hub got it (review 1 of #25, 2026-12-13). */
+export const FEED_AHEAD_MAX_MS = 5 * 60_000
+
+/** `own` (ms) if within the window around `receivedAt`, else `receivedAt`. */
+export function updatedAtOf(own, receivedAt) {
+  return Number.isFinite(own) && own >= receivedAt - FEED_PAST_MAX_MS && own <= receivedAt + FEED_AHEAD_MAX_MS ? own : receivedAt
+}
 
 const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -35,13 +44,16 @@ export function titleOf(name) {
 
 /**
  * A string as data: tags (`<b>`, `</script>`, `<!-- -->`) removed, control characters, line and paragraph separators and
- * bidi overrides made spaces, zero-width characters gone, runs of spaces made one, trimmed, capped at `max`.
+ * bidi overrides made spaces, zero-width characters gone, runs of spaces made one, trimmed, capped at `max` characters
+ * (code points: a cut never splits a pair). A "<" left before a letter or "/" gets a space after it, so "<<b>script>" keeps no "<script>".
  * Returns [text, cut].
  */
 function cleanString(s, max = FEED_STRING_MAX) {
-  const t = s.replace(/<\/?[a-zA-Z!][^<>]*>/g, ' ').replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
-    .replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, ' ').replace(/\s+/g, ' ').trim()
-  return t.length > max ? [t.slice(0, max), true] : [t, false]
+  const t = s.replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, ' ')
+    .replace(/<\/?[a-zA-Z!][^<>]*>/g, ' ').replace(/<(?=[a-zA-Z!\/])/g, '< ').replace(/\s+/g, ' ').trim()
+  const chars = [...t]
+  return chars.length > max ? [chars.slice(0, max).join(''), true] : [t, false]
 }
 
 /**
@@ -72,9 +84,11 @@ function cleanObject(o, path, depth, trimmed) {
   const keys = Object.keys(o)
   if (keys.length > FEED_KEYS_MAX) throw fail(400, `${path || 'the feed'}: at most ${FEED_KEYS_MAX} keys`)
   const out = {}
-  for (const k of keys) {
-    if (BAD_KEYS.has(k) || !k || k.length > FEED_KEY_MAX || /[\u0000-\u001f<>]/.test(k)) throw fail(400, `${path ? `${path}: ` : ''}bad key "${k.slice(0, 20)}"`)
-    out[k] = cleanValue(o[k], path ? `${path}.${k}` : k, depth + 1, trimmed)
+  for (const raw of keys) {
+    // cleaned like a string (bidi overrides and zero-width characters out: review 1 of #25), then checked
+    const k = raw.length > FEED_KEY_MAX || /[\u0000-\u001f<>]/.test(raw) ? '' : cleanString(raw, FEED_KEY_MAX)[0]
+    if (!k || BAD_KEYS.has(k) || Object.hasOwn(out, k)) throw fail(400, `${path ? `${path}: ` : ''}bad key "${[...k || raw].slice(0, 20).join('')}"`)
+    out[k] = cleanValue(o[raw], path ? `${path}.${k}` : k, depth + 1, trimmed)
   }
   return out
 }
@@ -102,15 +116,15 @@ export class ChiefFeeds {
     for (const f of Array.isArray(j?.feeds) ? j.feeds : []) {
       if (f && typeof f.name === 'string' && FEED_NAME.test(f.name) && typeof f.title === 'string' && Number.isFinite(f.receivedAt)
         && f.data && typeof f.data === 'object' && !Array.isArray(f.data) && this.feeds.size < FEEDS_MAX) {
-        this.feeds.set(f.name, { name: f.name, title: f.title, updatedAt: Number.isFinite(f.updatedAt) ? f.updatedAt : f.receivedAt, receivedAt: f.receivedAt, data: f.data })
+        this.feeds.set(f.name, { name: f.name, title: f.title, updatedAt: updatedAtOf(f.updatedAt, f.receivedAt), receivedAt: f.receivedAt, data: f.data })
       }
     }
   }
 
   /**
    * Keep feed `name` (replacing the one before). Throws status 400 (a bad name or body) or 409 (FEEDS_MAX kept and this
-   * is a new one). Returns it as phones get it: {name, title, updatedAt (ms: the feed's own `updatedAt`, else when it
-   * came), receivedAt (ms), data}, with `trimmed` beside it.
+   * is a new one). Returns it as phones get it: {name, title, updatedAt (ms: the feed's own `updatedAt` when from 30 days
+   * before it came to 5 minutes after, else when it came), receivedAt (ms), data}, with `trimmed` beside it.
    */
   put(name, body) {
     if (typeof name !== 'string' || !FEED_NAME.test(name)) throw fail(400, 'a feed\'s name is lowercase letters, digits and dashes (at most 40), starting with a letter or digit')
@@ -118,7 +132,7 @@ export class ChiefFeeds {
     if (!this.feeds.has(name) && this.feeds.size >= FEEDS_MAX) throw fail(409, `at most ${FEEDS_MAX} feeds: the owner may delete one`)
     const at = this.now()
     const own = typeof data.updatedAt === 'string' ? Date.parse(data.updatedAt) : Number.isFinite(data.updatedAt) ? data.updatedAt : NaN
-    const feed = { name, title, updatedAt: Number.isFinite(own) ? own : at, receivedAt: at, data }
+    const feed = { name, title, updatedAt: updatedAtOf(own, at), receivedAt: at, data }
     this.feeds.set(name, feed)
     this.save()
     return { feed, trimmed }

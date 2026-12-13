@@ -25,18 +25,27 @@ function readJson(req, limit = 16_384) {
   })
 }
 
+/** Past a body's limit, this much more is read and dropped (so a 413 still reaches the sender); past that, the stream is cut. */
+export const DRAIN_MAX_BYTES = 1024 * 1024
+
 /**
  * A body of at most `limit` bytes, as parsed JSON. Over it: an error with status 413, the rest read and dropped (so
- * the answer still reaches the sender); not JSON: status 400. Numbers too big for a double parse as Infinity: the
- * caller's checks refuse them.
+ * the answer still reaches the sender) up to DRAIN_MAX_BYTES, past which the request is destroyed (one endless stream
+ * no longer ties the hub up to its timeout: review 1 of #25, 2026-12-13); not JSON: status 400. Numbers too big for a
+ * double parse as Infinity: the caller's checks refuse them.
  */
 function readJsonBytes(req, limit) {
   return new Promise((resolve, reject) => {
     const parts = []
-    let size = 0, over = Number(req.headers['content-length'] ?? 0) > limit
-    req.on('data', c => { if (over) return; size += c.length; if (size > limit) { over = true; parts.length = 0 } else parts.push(c) })
+    let size = 0, dropped = 0, over = Number(req.headers['content-length'] ?? 0) > limit
+    const tooLarge = () => Object.assign(new Error(`too large (at most ${limit} bytes)`), { status: 413 })
+    req.on('data', c => {
+      if (!over) { size += c.length; if (size <= limit) return parts.push(c); over = true; parts.length = 0; dropped = size - limit }
+      else dropped += c.length
+      if (dropped > DRAIN_MAX_BYTES) { reject(tooLarge()); req.destroy() }
+    })
     req.on('end', () => {
-      if (over) return reject(Object.assign(new Error(`too large (at most ${limit} bytes)`), { status: 413 }))
+      if (over) return reject(tooLarge())
       try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8') || 'null')) }
       catch { reject(Object.assign(new Error('not JSON'), { status: 400 })) }
     })

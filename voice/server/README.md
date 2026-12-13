@@ -575,10 +575,11 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   *"dashboard needs to be in goblinworks somewhere"*; `src/chief-feeds.mjs`, tests `test/chief-feeds.test.mjs`). He
   runs a small project of his own and writes a compact JSON feed for it, hourly, with **`PUT /chief/feeds/<name>`**:
   his token, from an address in `GOBLIN_CHIEF_FROM` only. The name is `^[a-z0-9][a-z0-9-]{0,39}$`; the body a JSON
-  object of at most 32 KB (413 over it); at most 8 feeds (a ninth new name: 409; one kept may always change). `title`
+  object of at most 32 KB (413 over it; past about 1 MB more the hub stops reading and cuts the stream); at most 8 feeds (a ninth new name: 409; one kept may always change). `title`
   in the body is the card's title (at most 60 characters; none: made from the name, `goblin-goods` → "Goblin Goods");
-  the rest is kept **as data only**: strings cleaned of tags and control characters and cut at 300 characters, lists
-  cut at 50, numbers finite (else 400), at most 5 levels deep and 50 keys an object, no `__proto__`-like keys. What
+  the rest is kept **as data only**: strings cleaned of tags, control characters, bidi overrides and zero-width
+  characters and cut at 300 characters (never inside one), lists cut at 50, numbers finite (else 400), at most 5 levels
+  deep and 50 keys an object; keys cleaned the same way (one empty, clashing or `__proto__`-like after that: 400). What
   was cut is named in the answer (`{ok, name, receivedAt, trimmed:[paths]}`). Unknown fields are kept (the shape may
   grow). Nothing from him is ever rendered as HTML. Kept in `chief-feeds.json` beside his briefs (0600; a file that
   can't be read is set aside, said once in the log; none without a chief). The shape the app reads:
@@ -603,11 +604,12 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   ```
 
   The owner's token (the phones') reads and deletes: `GET /chief/feeds` (`{feeds:[{name, title, updatedAt,
-  receivedAt}]}`, times in ms; `updatedAt` is the feed's own, else when it came), `GET /chief/feeds/<name>`
+  receivedAt}]}`, times in ms; `updatedAt` is the feed's own when from 30 days before it came to 5 minutes after, else when it
+  came), `GET /chief/feeds/<name>`
   (`{feed:{name, title, updatedAt, receivedAt, data}}`), `DELETE /chief/feeds/<name>`. The owner's token cannot write
   one (403); his token cannot read or delete (401). Phones get `{type:"chiefFeeds", feeds}` after `hello` (all, an
   empty list too), `{type:"chiefFeed", feed}` on each PUT and `{type:"chiefFeed", name, removed:true}` on a delete.
-  The app (0.31.0) shows a card per feed on his tab's Projects view, and lists them under "Bolin's projects" in the
+  The app (0.31.0; 0.31.1 clamps a feed's time before reading its age) shows a card per feed on his tab's Projects view, and lists them under "Bolin's projects" in the
   switcher.
 
 - **`usage`** (the owner, 2026-12-13: *"also bolin needs access to usage data"*): his bridge only, no arguments,

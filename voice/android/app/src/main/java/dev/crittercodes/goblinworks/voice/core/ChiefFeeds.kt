@@ -108,13 +108,18 @@ object ChiefFeeds {
         else -> Dot.OTHER
     }
 
+    /** How long ago [f] was updated, in ms: its time clamped to [0, now] first, so a far one never overflows (review 1 of #25). */
+    private fun age(f: Feed, now: Instant): Long? {
+        val n = now.toEpochMilli().coerceAtLeast(0)
+        return f.updatedAt?.let { n - it.coerceIn(0, n) }
+    }
+
     /** Not updated for more than [STALE]. */
-    fun stale(f: Feed, now: Instant): Boolean = f.updatedAt?.let { now.toEpochMilli() - it > STALE.toMillis() } ?: false
+    fun stale(f: Feed, now: Instant): Boolean = age(f, now)?.let { it > STALE.toMillis() } ?: false
 
     /** "updated 12 min ago", "updated 2 h ago"; past [STALE], "Not updated for 5 hours" (or days). */
     fun updated(f: Feed, now: Instant): String {
-        val at = f.updatedAt ?: return "updated $DASH"
-        val min = ((now.toEpochMilli() - at) / 60_000).coerceAtLeast(0)
+        val min = (age(f, now) ?: return "updated $DASH") / 60_000
         if (stale(f, now)) {
             val hours = min / 60
             return if (hours >= 48) "Not updated for ${hours / 24} days" else "Not updated for $hours hours"

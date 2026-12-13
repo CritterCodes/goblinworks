@@ -2513,11 +2513,11 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.background(p.muted, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 1.dp))
                     }
                     Text("${ChiefFeeds.count(pr.views)} views · ${ChiefFeeds.count(pr.downloads)} downloads · ${ChiefFeeds.count(pr.purchases)} purchases",
-                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${ChiefFeeds.money(pr.earned)} earned · ${ChiefFeeds.money(pr.cost)} cost · ${ChiefFeeds.money(pr.margin)} margin",
-                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("24 h ${ChiefFeeds.change(pr.delta24h)} · 7 d ${ChiefFeeds.change(pr.delta7d)}",
-                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

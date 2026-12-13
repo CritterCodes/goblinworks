@@ -114,6 +114,20 @@ class ChiefFeedsTest {
         assertEquals("updated —", ChiefFeeds.updated(f.copy(updatedAt = null, receivedAt = null), at))
     }
 
+    @Test fun `updated - a time far in the past never overflows into just now (review 1 of #25)`() {
+        val f = ChiefFeeds.parse(org.json.JSONObject(sample))!!
+        for (t in listOf(Long.MIN_VALUE, Long.MIN_VALUE + 1, -1L)) {
+            val g = f.copy(updatedAt = t)
+            assertTrue("$t stale", ChiefFeeds.stale(g, at))
+            assertTrue("$t: ${ChiefFeeds.updated(g, at)}", ChiefFeeds.updated(g, at).startsWith("Not updated for"))
+        }
+        // -1e300 as the hub might once have sent it
+        val h = ChiefFeeds.parse(org.json.JSONObject(sample.replace("\"updatedAt\":${at.toEpochMilli()}", "\"updatedAt\":-1e300")))!!
+        assertTrue(ChiefFeeds.updated(h, at).startsWith("Not updated for"))
+        // far ahead: just now, as before
+        assertEquals("updated just now", ChiefFeeds.updated(f.copy(updatedAt = Long.MAX_VALUE), at))
+    }
+
     @Test fun `the list - one changed replaces its name's, one removed goes, by title`() {
         val a = ChiefFeeds.parse(org.json.JSONObject(sample))!!
         val b = a.copy(name = "abc", title = "Another")
