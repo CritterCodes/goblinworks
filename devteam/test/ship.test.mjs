@@ -37,8 +37,8 @@ test('safe to merge: checks green, mergeable, no hold', () => {
   assert.deepEqual(v.waitingOn, [])
 })
 
-test('a pull request with no checks at all is safe, and says so', () => {
-  const v = verdict(pr({ statusCheckRollup: [] }), null)
+test('a pull request with no checks at all, from someone with write access, is safe, and says so', () => {
+  const v = verdict(pr({ statusCheckRollup: [] }), null, { trusted: new Set(['builder-bot']) })
   assert.equal(v.safe, true)
   assert.equal(v.line, 'Safe to merge (no checks run on it)')
 })
@@ -92,6 +92,7 @@ function fakeGh({ pulls = [pr()], methods = { mergeCommitAllowed: true, squashMe
     calls.push({ args, cwd })
     if (fail) throw new Error(fail)
     const [a, b] = args
+    if (a === 'api' && /collaborators/.test(b)) return 'builder-bot\nCritterCodes\n'
     if (a === 'pr' && b === 'list') return JSON.stringify(pulls.filter((p) => p.state === 'OPEN'))
     if (a === 'pr' && b === 'view') { const p = pulls.find((x) => String(x.number) === args[2]); if (!p) throw new Error('no pull requests found'); return JSON.stringify(p) }
     if (a === 'repo' && b === 'view') return JSON.stringify(methods)
@@ -170,8 +171,9 @@ test('a hold by a runner (Claude, a review pending): the label goes on, the hub 
   assert.ok(h.gh.calls.some((c) => c.args.join(' ') === 'pr edit 7 --add-label hold'))
   const card = (await h.call('GET', '/projects/demo/ship', OWNER)).body.pulls[0]
   assert.equal(card.safe, false)
-  assert.equal(card.line, 'Waiting on a hold: Claude (review), a review is pending')
-  assert.deepEqual({ by: card.hold.by, reason: card.hold.reason, token: card.hold.token }, { by: 'Claude (review)', reason: 'a review is pending', token: 'bench runner' })
+  // the review (F): `by` is the token's name, never what the body says
+  assert.equal(card.line, 'Waiting on a hold: bench runner, a review is pending')
+  assert.deepEqual({ by: card.hold.by, reason: card.hold.reason, token: card.hold.token }, { by: 'bench runner', reason: 'a review is pending', token: 'bench runner' })
   assert.equal(statSync(join(h.dir, 'ship-holds.json')).mode & 0o777, 0o600)
   // without a reason: no hold
   assert.equal((await h.call('POST', '/projects/demo/ship/7/hold', OWNER, {})).status, 400)
@@ -239,7 +241,7 @@ test('a hold stops Merge too; Merge anyway goes past it and the hold is forgotte
   const h = await hub(); t.after(h.close)
   await h.call('POST', '/projects/demo/ship/7/hold', h.runner, { reason: 'reviewing', by: 'Claude (review)' })
   const no = await h.call('POST', '/projects/demo/ship/7/merge', OWNER, {}, { key: PHONE_KEY })
-  assert.equal(no.status, 409); assert.match(no.body.error, /a hold: Claude \(review\), reviewing/)
+  assert.equal(no.status, 409); assert.match(no.body.error, /a hold: bench runner, reviewing/)
   assert.equal((await h.call('POST', '/projects/demo/ship/7/merge', OWNER, { anyway: true }, { key: PHONE_KEY })).status, 200)
   assert.equal(h.holds.get('demo', 7), null)
 })
