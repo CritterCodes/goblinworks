@@ -51,7 +51,12 @@ if (args[0] === '--install') {
 // ── the launch ──
 const sha = pinnedOf(HERE, codeDir) // null: run from a checkout, not a pinned copy — nothing counted (the runner says its self-update is off)
 // its own process group: a Ctrl-C at a terminal reaches the runner once (passed on here), not twice (twice hands back)
-const child = spawn(process.execPath, [RUNNER, ...args], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], detached: true })
+// systemd's watchdog names this launcher (WATCHDOG_PID, the service's main process), but the runner is what keeps it
+// alive (src/watchdog.mjs: its keepalives while its loop comes round; NotifyAccess=all lets them through): it is told the
+// watchdog is its own. When none come, systemd sends this launcher SIGABRT (below).
+const childEnv = { ...env }
+delete childEnv.WATCHDOG_PID
+const child = spawn(process.execPath, [RUNNER, ...args], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], detached: true, env: childEnv })
 let healthy = false, stops = 0, ended = false
 child.on('message', (m) => {
   if (m?.runner !== 'healthy' || healthy) return
@@ -67,5 +72,13 @@ const end = (code, signal) => {
   }
   process.exit(Number.isSafeInteger(code) ? code : signal ? 128 + (constants.signals[signal] ?? 0) : 1)
 }
+// review: the watchdog's kill (SIGABRT, systemd's WatchdogSignal) or a quit: the runner is hung — it and its process
+// group are killed at once (its sessions run in groups of their own and are adopted by the next runner), and this exits
+// non-zero for systemd to start it again
+for (const sig of ['SIGABRT', 'SIGQUIT']) process.on(sig, () => {
+  say(`${sig}: the runner is hung (no keepalive for systemd's watchdog): killing it`)
+  try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* gone already */ } }
+  setTimeout(() => process.exit(134), 5000).unref() // its exit is waited for, but not for ever
+})
 child.on('error', (e) => { say(`the runner could not be started: ${e.message}`); end(1, null) })
 child.on('exit', end)

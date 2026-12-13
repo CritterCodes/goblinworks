@@ -173,7 +173,7 @@ const giveTurn = await takeRunnerTurn({ file: runnerTurnFile(stateDir), say })
 // timer counts from here, and the watchdog hears it now, before a step that may hold the loop (review)
 const beat = () => { loopAt = Date.now(); if (watchdogMs) keepAlive({ loopAt, log: say }) }
 // A9: the self-update, told to the owner through the hub (the first project's notice, as the state file's words are)
-const updater = createSelfUpdater({ runnerRoot: RUNNER_ROOT, codeDir: codeDirOf(stateDir), machine, log: say, tell: async (speak, text) => (await hub.notice(projects[0].name, { speak, text })).status })
+const updater = createSelfUpdater({ runnerRoot: RUNNER_ROOT, codeDir: codeDirOf(stateDir), machine, log: say, stopping: () => stops > 0, tell: async (speak, text) => (await hub.notice(projects[0].name, { speak, text })).status })
 runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, runnerRoot: RUNNER_ROOT, log: say, beat, holdNew: () => updater.holding })
 setInterval(() => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); process.exit(70) } }, 60_000)
 

@@ -117,15 +117,24 @@ The service starts `bin/runner-start.mjs` from that copy, a small launcher that 
 
 - **When the runner's own code changes on main** (`devteam/bin`, `devteam/src`, the harness's `src`, or their package
   files; docs and tests do not count), looked at after each pass with main fetched at most every five minutes: nothing
-  new is claimed, its sessions finish, and then it installs that commit in a new copy (`git worktree add`, `npm ci`, the
-  new copy's `--self-test`), points `current` at it and exits; `Restart=always` starts it on the new code. The copy it
-  ran from is kept as the way back; older ones are removed.
+  new is claimed, its sessions finish, and then it installs that commit in a new copy (`git worktree add`, `npm ci
+  --ignore-scripts` without the runner's secrets in its environment, the new copy's `--self-test`), points `current` at
+  it and exits; `Restart=always` starts it on the new code. The copy it ran from is kept as the way back; older ones are
+  removed. A stop that comes while it installs leaves `current` as it was (the next runner tries again).
 - **A drain that takes over 20 minutes** (a long session still running) is said once to the owner, through the hub.
 - **An install that fails** (npm, the self-test) is said; the runner goes on building on the code it has, and that
-  commit is not tried again. The next change to the runner's code on main is.
+  commit is not tried again, nor later commits whose runner code is still the same. The next change to the runner's
+  code on main is.
 - **Three crashes on start** (the runner exiting before its first pass, not stopped and not cleanly) on a new copy:
   the launcher points `current` back at the previous copy, and that commit is never installed again. The owner is told
-  by the runner once it is back on the previous copy.
+  by the runner once it is back on the previous copy. A settings mistake in `.env` that stops the runner at start
+  counts as a crash too (the previous copy then fails the same way, and the log says why). The counting is done by the
+  launcher in the copy itself, so a new copy whose launcher does not load is not caught by it: the install's
+  `--self-test` runs that launcher before any switch.
+- **systemd's watchdog** names the launcher (the service's main process), but it is the runner that sends the
+  keepalives (`NotifyAccess=all`); the launcher tells it the watchdog is its own. A hung runner sends none: systemd sends
+  the launcher SIGABRT, which kills the runner and its process group at once (its sessions run in groups of their own
+  and are adopted by the next runner) and exits non-zero, and the service starts again.
 - **Local edits in the runner's copy** (changed or new files, or commits made there) are kept before an update: as a
   commit on a new branch, `kept/runner-<machine>-<time>`, in the repository the copies come from (your checkout's, so
   `git branch` there shows it), and said to the owner. The new copy does not have them; put them in a pull request.

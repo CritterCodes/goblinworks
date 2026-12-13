@@ -87,12 +87,12 @@ function pointCurrent(codeDir, sha) {
 /** Switches to the copy `sha`: `current` points at it; the copy it pointed at (or `previous`) becomes the way back. */
 export function switchCurrent(codeDir, sha, { previous } = {}) {
   const c = readCopies(codeDir)
-  pointCurrent(codeDir, sha)
   const back = previous !== undefined ? previous : c.current
   if (back !== sha) c.previous = back ?? null
   c.current = sha
   delete c.crashes[sha]
-  writeCopies(codeDir, c)
+  writeCopies(codeDir, c) // first (review): a crash between leaves the file ahead of the link, and the link is what runs (pinnedOf)
+  pointCurrent(codeDir, sha)
 }
 
 /** The launcher heard the runner's first pass: its crash count is cleared. */
@@ -117,23 +117,29 @@ export function afterRunnerExit({ codeDir, sha, code, signal, healthy, stopped, 
   const prev = c.previous
   if (n >= CRASHES_TO_SWITCH_BACK && c.current === sha && prev && prev !== sha && existsSync(join(codeDir, prev))) {
     const words = `the runner's code at ${short(sha)} crashed on start ${n} times (last: ${how}): switched back to the previous copy, ${short(prev)}; ${short(sha)} is not installed again`
-    pointCurrent(codeDir, prev)
     delete c.crashes[sha]
     c.bad = { sha, why: `it crashed on start ${n} times (last: ${how})` }
     c.current = prev; c.previous = null
     c.toTell.push({ speak: `The runner on ${machine} crashed on start ${n} times on its new code, so it switched back to its previous copy.`, text: `${words}. Its log (journalctl --user -u goblinworks-runner) says why.` })
     writeCopies(codeDir, c)
+    pointCurrent(codeDir, prev)
     return { switchedBack: prev, words }
   }
   writeCopies(codeDir, c)
   return { switchedBack: null, words: n >= CRASHES_TO_SWITCH_BACK && !(prev && prev !== sha) ? `the runner crashed on start ${n} times (last: ${how}), with no previous copy to go back to` : `the runner crashed on start (${how}; ${n} of ${CRASHES_TO_SWITCH_BACK} before it switches back)` }
 }
 
-/** `npm ci` where the copy has a lock file the runner needs. */
+/** The environment an install runs in: the runner's own, less its secrets and its watchdog (review). */
+const SECRET_ENV = /^GOBLIN_|TOKEN|SECRET|PASSW|CREDENTIAL|_KEY$|^NOTIFY_SOCKET$|^WATCHDOG_/i
+export const installEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !SECRET_ENV.test(k)))
+/**
+ * `npm ci` where the copy has a lock file the runner needs: without install scripts (the runner's dependencies need
+ * none: the storage drivers are plain JavaScript) and without the runner's secrets.
+ */
 export async function npmInstall(dir, { runner = run } = {}) {
   for (const sub of ['devteam', 'harness']) {
     if (!existsSync(join(dir, sub, 'package-lock.json'))) continue
-    need(await runner(join(dir, sub), 'npm', ['ci', '--no-audit', '--no-fund'], INSTALL_MS), `npm ci in ${sub}`)
+    need(await runner(join(dir, sub), 'npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], INSTALL_MS, installEnv()), `npm ci in ${sub}`)
   }
 }
 /** The copy's launcher and runner load whole (their --self-test), with no settings. */
@@ -204,12 +210,13 @@ export async function keepLocalEdits({ dir, pinned, machine, at = new Date(), ru
  * service to start it on the new code). `holding` is the reason no new work starts, or null.
  * `tell(speak, text)` → the hub's answer status (200: taken); a word not taken is tried again at the next tick.
  */
-export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, log = () => {}, now = Date.now, fetchEveryMs = 5 * 60_000, install = npmInstall, selfTest = selfTestCopy, runner = run }) {
+export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, log = () => {}, now = Date.now, fetchEveryMs = 5 * 60_000, install = npmInstall, selfTest = selfTestCopy, runner = run, stopping = () => false }) {
   const pinned = pinnedOf(runnerRoot, codeDir)
   const said = new Set()
   const sayOnce = (k, m) => { if (!said.has(k)) { said.add(k); log(m) } }
   const pending = []
   let holding = null, holdingSince = null, drainSaid = false, fetchedAt = -Infinity, checked = null, origin = null
+  const sameCode = new Map() // "<failed>..<target>" → main's runner code is still the failed commit's
   const release = () => { holding = null; holdingSince = null; drainSaid = false }
   const notify = (speak, text) => { pending.push({ speak, text }) }
 
@@ -262,8 +269,22 @@ export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, log = ()
       checked = { target, changed: runnerCodeChanged(d.out.split('\n').filter(Boolean)) }
     }
     if (!checked.changed) { release(); return { did: 'current' } }
+    // review: a commit that failed or crashed stays skipped while main's runner code is still its (later commits that
+    // change other things leave it so); main's runner code changed since it is tried
     for (const x of [copies.failed, copies.bad]) {
-      if (x?.sha === target) { release(); sayOnce(`skip:${target}`, `main's runner code at ${short(target)} is not installed: ${x.why}`); return { did: 'skipped', why: x.why } }
+      if (!x) continue
+      let same = x.sha === target
+      if (!same) {
+        const k = `${x.sha}..${target}`
+        if (!sameCode.has(k)) {
+          const d = await runner(runnerRoot, 'git', ['diff', '--name-only', x.sha, target])
+          if (d.code !== 0) { release(); sayOnce(`diff:${k}`, `the runner's copy: what changed on main since the commit that failed (${short(x.sha)}) cannot be read (${d.err.split('\n')[0]})`); return { did: 'unknown' } }
+          sameCode.set(k, !runnerCodeChanged(d.out.split('\n').filter(Boolean)))
+          if (sameCode.size > 100) sameCode.delete(sameCode.keys().next().value)
+        }
+        same = sameCode.get(k)
+      }
+      if (same) { release(); sayOnce(`skip:${x.sha}`, `main's runner code at ${short(x.sha)} is not installed: ${x.why}`); return { did: 'skipped', why: x.why } }
     }
     if (!holding) {
       holdingSince = t; drainSaid = false
@@ -294,6 +315,14 @@ export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, log = ()
       notify(`The runner on ${machine} could not install its new code; it goes on building on its current code.`, `${why}. It goes on on ${short(pinned)}, and tries again when main's runner code changes again.`)
       release()
       return { did: 'failed', why }
+    }
+    // review: a stop that came while it installed — the service may already have started a runner on this copy; a switch
+    // now would leave `current` ahead of it (and its own update would then refuse the copy in use). Cleared; the next tries.
+    if (stopping()) {
+      await clearCopy(runnerRoot, join(codeDir, target), runner)
+      log(`the runner was stopped while it installed ${short(target)}: not switched to; the next runner tries again`)
+      release()
+      return { did: 'stopped' }
     }
     switchCurrent(codeDir, target, { previous: pinned })
     await clearOld([target, pinned])
