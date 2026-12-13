@@ -2,6 +2,9 @@ package dev.crittercodes.goblinworks.voice.core
 
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * The Projects tab and Bolin's place (DECISIONS 64, GOAL-CHIEF-OF-STAFF.md): every project with its sessions, and a line
@@ -79,7 +82,24 @@ object Overview {
         else -> Opens.READ
     }
 
-    /** Bolin's header line: connected or offline, and when he last did something. */
-    fun chiefLine(c: Protocol.Chief, now: Instant): String =
-        (if (c.connected) "Connected" else "Offline") + (ago(c.lastActivity, now)?.let { " · active $it" } ?: "")
+    /**
+     * Bolin's header line. Away: "Offline" (and when he last answered). His hooks reporting (DECISIONS 74): "Thinking…",
+     * his step in plain words ("Running tests…"), or "Idle since 6:05 PM". Nothing reported (an older hub, or not since
+     * the hub started): connected, and when he last answered.
+     */
+    fun chiefLine(c: Protocol.Chief, now: Instant, zone: ZoneId = ZoneId.systemDefault()): String = when {
+        !c.connected -> "Offline" + (ago(c.lastActivity, now)?.let { " · active $it" } ?: "")
+        c.state == "thinking" -> (ChatText.doing(c.activity) ?: when (c.activity) {
+            "compacting" -> "Compacting his memory"; "working" -> "Working"; else -> "Thinking" }) + "…"
+        c.state == "idle" -> since(c.activityAt, now, zone)?.let { "Idle since $it" } ?: "Idle"
+        else -> "Connected" + (ago(c.lastActivity, now)?.let { " · active $it" } ?: "")
+    }
+
+    /** "6:05 PM" today, "Dec 11, 6:05 PM" another day (in [zone]); null for no time. */
+    fun since(ts: String?, now: Instant, zone: ZoneId): String? {
+        val then = ts?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+        val t = then.atZone(zone)
+        val clock = DateTimeFormatter.ofPattern("h:mm a", Locale.US).format(t)
+        return if (t.toLocalDate() == now.atZone(zone).toLocalDate()) clock else DateTimeFormatter.ofPattern("MMM d", Locale.US).format(t) + ", " + clock
+    }
 }

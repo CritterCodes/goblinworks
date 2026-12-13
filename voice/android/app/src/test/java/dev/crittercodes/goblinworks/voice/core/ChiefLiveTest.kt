@@ -53,7 +53,9 @@ class ChiefLiveTest {
         assertEquals(now.toString(), f.entries[0].at)
         val one = Protocol.parse("""{"type":"chiefDay","added":true,"entries":[{"id":"d-3","at":${now.toEpochMilli()},"kind":"built","text":"stuck finder"}]}""") as Protocol.Frame.ChiefDay
         assertTrue(one.added)
-        assertEquals("""{"type":"chiefDay","since":5}""", Protocol.chiefDay(5))
+        val ask = org.json.JSONObject(Protocol.chiefDay(5))
+        assertEquals("chiefDay", ask.getString("type")); assertEquals(5L, ask.getLong("since"))
+        assertFalse(org.json.JSONObject(Protocol.chiefDay()).has("since"))
     }
 
     @Test fun `today - merged by id, newest first, only since his midnight`() {

@@ -61,6 +61,10 @@ object AppState {
     val conversations = mutableStateListOf<Protocol.Conversation>()
     /** Bolin, the Chief of Staff (DECISIONS 64), from the hub's `chief` frame: null until it names one. */
     val chief = mutableStateOf<Protocol.Chief?>(null)
+    /** Bolin's day (DECISIONS 74), today's and newer, newest first: asked for when his "Today" opens, grown as entries come. */
+    val chiefDay = mutableStateListOf<Protocol.DayEntry>()
+    /** His tab shows his day ("Today") instead of his chat. */
+    val chiefDayShown = mutableStateOf(false)
     /** His tab is on screen: the chat list loaded is his, and words typed there go to him. */
     val chiefShown = mutableStateOf(false)
     /** He said something since his tab was last seen (spoken or not): the dot on the goblin. */

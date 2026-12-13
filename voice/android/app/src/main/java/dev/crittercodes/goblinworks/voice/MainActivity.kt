@@ -59,6 +59,16 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.NotificationImportant
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.Gavel
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Add
@@ -133,6 +143,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -160,6 +171,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.crittercodes.goblinworks.voice.core.ChatText
+import dev.crittercodes.goblinworks.voice.core.ChiefDay
 import dev.crittercodes.goblinworks.voice.core.NavLayout
 import dev.crittercodes.goblinworks.voice.core.Overview
 import dev.crittercodes.goblinworks.voice.core.Pairing
@@ -1818,7 +1830,8 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        ChatThread(c.name, working = false, activity = null, tab = Tab.BOLIN, top = 8, empty = {
+        BolinViews()
+        if (AppState.chiefDayShown.value) BolinDay(now) else ChatThread(c.name, working = false, activity = null, tab = Tab.BOLIN, top = 8, empty = {
             Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Your Chief of Staff", style = MaterialTheme.typography.headlineSmall, color = p.foreground, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
@@ -1829,6 +1842,73 @@ class MainActivity : ComponentActivity() {
         PlayerBar()
         Composer(to = c.name)
         Spacer(Modifier.height(navPad()))
+    }
+
+    /** Chat | Today on his tab (DECISIONS 74): his conversation, or his day. Today asks the hub for it each time it opens. */
+    @Composable
+    private fun BolinViews() {
+        val p = LocalPalette.current
+        val day = AppState.chiefDayShown.value
+        LaunchedEffect(day) { if (day) service?.loadChiefDay() }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, today) in listOf("Chat" to false, "Today" to true)) {
+                val on = day == today
+                Box(Modifier.clip(RoundedCornerShape(50)).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, RoundedCornerShape(50))
+                    .clickable { AppState.chiefDayShown.value = today }.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground)
+                }
+            }
+        }
+    }
+
+    /** His day, today's, newest first: time, an icon for its kind, one line; tapped open for the rest (ChiefDay). */
+    @Composable
+    private fun ColumnScope.BolinDay(now: Instant) {
+        val p = LocalPalette.current
+        val list = ChiefDay.today(AppState.chiefDay.toList(), now)
+        if (list.isEmpty()) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Nothing yet today", style = MaterialTheme.typography.titleMedium, color = p.foreground, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text("What Bolin looks into, the alerts he handles and what he asks sessions shows here.",
+                    style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, textAlign = TextAlign.Center)
+            }
+            return
+        }
+        val open = remember { mutableStateMapOf<String, Boolean>() }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+            items(list, key = { it.id }) { e ->
+                val expanded = open[e.id] == true
+                val more = ChiefDay.hasMore(e)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = more) { open[e.id] = !expanded }
+                    .animateContentSize().padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.Top) {
+                    Text(ChiefDay.time(e), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.width(64.dp).padding(top = 2.dp))
+                    Icon(dayIcon(e.kind), ChiefDay.label(e.kind), tint = if (e.kind == "alert") p.amber else p.accentInk, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(ChiefDay.firstLine(e), style = MaterialTheme.typography.bodyMedium, color = p.foreground,
+                            maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+                        if (expanded) {
+                            val rest = e.text.trim().substringAfter('\n', "").trim()
+                            if (rest.isNotEmpty()) Text(rest, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun dayIcon(kind: String) = when (kind) {
+        "alert" -> Icons.Outlined.NotificationImportant
+        "tell" -> Icons.Outlined.Forum
+        "ask" -> Icons.Outlined.HelpOutline
+        "nudge" -> Icons.Outlined.TaskAlt
+        "proposal", "outcome" -> Icons.Outlined.Gavel
+        "reply" -> Icons.Outlined.RecordVoiceOver
+        "looked" -> Icons.Outlined.Visibility
+        "quiet" -> Icons.Outlined.VolumeOff
+        "built" -> Icons.Outlined.Build
+        else -> Icons.Outlined.EditNote
     }
 
     /** "Bolin · Chief of Staff", his head in a lime ring, and a dot: green when his Claude is connected, grey when not. */
