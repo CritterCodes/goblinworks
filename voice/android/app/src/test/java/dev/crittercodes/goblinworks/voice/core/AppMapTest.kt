@@ -29,9 +29,6 @@ class AppMapTest {
         assertEquals("goblinworks", ProjectKey.of("/home/x/Goblinworks/"))
         assertEquals("goblinworks", ProjectKey.of("goblinworks"))
         assertEquals("Goblinworks", ProjectKey.name("/home/x/Goblinworks/"))
-        val hub = listOf(Board.Project("gizmo", true), Board.Project("goblinworks", false))
-        assertEquals("goblinworks", ProjectHome.hubProject("/home/x/Goblinworks", hub))
-        assertNull(ProjectHome.hubProject("/home/x/other", hub))
     }
 
     // ---------------------------------------------------------------- the inbox
@@ -118,28 +115,80 @@ class AppMapTest {
         assertEquals(listOf("c1"), g[2].sessions.map { it.name })
     }
 
-    // ---------------------------------------------------------------- the current project
 
-    @Test fun `the current project is the active session's, until he switches project, a new active session takes it back`() {
-        val dirs = listOf("/w/a", "/w/b")
+    // ---------------------------------------------------------------- the projects (review of 0.27.0, 2026-12-13)
+
+    private val hubList = listOf(Board.Project("alpha", true), Board.Project("gizmo", true), Board.Project("solo", false))
+
+    @Test fun `the projects are the hub's and the sessions', one each, matched by folder name, never the chief's`() {
+        val list = ProjectHome.projects(listOf(s("a1", "/w/Alpha"), s("b1", "/w/beta"), s("bolin", "/w/chief"), s("a2", "/w/Alpha")), "bolin",
+            hubList, folders = listOf("/srv/gizmo", "/w/other"))
+        assertEquals(listOf("alpha", "beta", "gizmo", "solo"), list.map { it.key })
+        val alpha = list[0]
+        assertEquals("Alpha", alpha.name); assertEquals("/w/Alpha", alpha.dir); assertEquals("alpha", alpha.hub)
+        assertNull(list[1].hub)   // a session's project the hub keeps nothing for
+        // a hub project with no voice session: its folder from the server's folders when one matches, else none
+        assertEquals("/srv/gizmo", list[2].dir); assertEquals("gizmo", list[2].hub)
+        assertNull(list[3].dir); assertEquals("solo", list[3].hub)
+        assertEquals("gizmo", ProjectHome.find(list, "Gizmo")?.hub)
+        assertEquals("alpha", ProjectHome.find(list, "/x/alpha")?.key)
+    }
+
+    @Test fun `the current project is the active session's, until he picks another, a new active session takes it back`() {
+        val list = ProjectHome.projects(listOf(s("a1", "/w/a"), s("b1", "/w/b")), null, listOf(Board.Project("solo", true)), emptyList())
         val active = s("a1", "/w/a")
-        assertEquals("/w/a", ProjectHome.current(null, active, dirs))
-        assertEquals("/w/b", ProjectHome.current(ProjectHome.Picked("/w/b", "a1"), active, dirs))
+        assertEquals("a", ProjectHome.current(null, active, list)?.key)
+        assertEquals("b", ProjectHome.current(ProjectHome.Picked("b", "a1"), active, list)?.key)
+        // a hub project with no session can be current
+        assertEquals("solo", ProjectHome.current(ProjectHome.Picked("solo", "a1"), active, list)?.key)
         // he switched session since (by voice, say): the project follows the session again
-        assertEquals("/w/a", ProjectHome.current(ProjectHome.Picked("/w/b", "zz"), active, dirs))
-        // a picked project with no sessions left: the active one's
-        assertEquals("/w/a", ProjectHome.current(ProjectHome.Picked("/w/gone", "a1"), active, dirs))
+        assertEquals("a", ProjectHome.current(ProjectHome.Picked("b", "zz"), active, list)?.key)
+        // a picked project gone: the active one's
+        assertEquals("a", ProjectHome.current(ProjectHome.Picked("gone", "a1"), active, list)?.key)
         // no active session: the picked one, else the first
-        assertEquals("/w/b", ProjectHome.current(ProjectHome.Picked("/w/b", null), null, dirs))
-        assertEquals("/w/a", ProjectHome.current(null, null, dirs))
+        assertEquals("solo", ProjectHome.current(ProjectHome.Picked("solo", null), null, list)?.key)
+        assertEquals("a", ProjectHome.current(null, null, list)?.key)
         assertNull(ProjectHome.current(null, null, emptyList()))
     }
 
     @Test fun `the Project tab is labelled with the current project's name, else Project`() {
-        assertEquals("Goblinworks", ProjectHome.tabLabel("/home/x/goblinworks"))
-        assertEquals("Gizmo-app", ProjectHome.tabLabel("/w/gizmo-app/"))
+        val list = ProjectHome.projects(listOf(s("g", "/home/x/goblinworks")), null, listOf(Board.Project("gizmo-app", true)), emptyList())
+        assertEquals("Goblinworks", ProjectHome.tabLabel(list[0]))
+        assertEquals("Gizmo-app", ProjectHome.tabLabel(list[1]))
         assertEquals("Project", ProjectHome.tabLabel(null))
-        assertEquals("Project", ProjectHome.tabLabel("/"))
+    }
+
+    // ---------------------------------------------------------------- the inbox, after review
+
+    @Test fun `Bolin's own prompt is in the inbox, tagged Bolin, answered on its card`() {
+        val ask = Protocol.Prompt("a-9", "question", null, null, "Wake the runner?", listOf("Yes", "No"))
+        val items = Inbox.items(Inbox.Sources(sessions = listOf(s("bolin", "/w/chief", ask)), chief = "bolin"), emptyMap(), now)
+        val it = items.single()
+        assertEquals(Inbox.Kind.PROMPT, it.kind)
+        assertNull(it.project)   // shown as Bolin's, never as a project's
+        assertEquals(Inbox.Target.Chat("bolin"), it.target)
+    }
+
+    @Test fun `only Bolin's newest brief while unopened, older unopened ones stay in his Briefs list`() {
+        val briefs = listOf(Protocol.Brief("b2", "2026-12-13T07:00:00Z", "morning", "New.", null, opened = false),
+            Protocol.Brief("b1", "2026-12-12T19:00:00Z", "evening", "Old.", null, opened = false))
+        assertEquals(listOf("brief:b2"), Inbox.items(Inbox.Sources(briefs = briefs), emptyMap(), now).map { it.key })
+        val newestOpened = listOf(briefs[0].copy(opened = true), briefs[1])
+        assertEquals(emptyList<String>(), Inbox.items(Inbox.Sources(briefs = newestOpened), emptyMap(), now).map { it.key })
+    }
+
+    @Test fun `the filter holds only while its chip is there and there is more than one`() {
+        assertEquals("alpha", Inbox.effectiveFilter("alpha", listOf("Alpha", "beta")))
+        assertNull(Inbox.effectiveFilter("alpha", listOf("alpha")))   // one chip: nothing to filter, all shown
+        assertNull(Inbox.effectiveFilter("gone", listOf("alpha", "beta")))
+        assertNull(Inbox.effectiveFilter(null, listOf("alpha", "beta")))
+    }
+
+    @Test fun `a read's result is kept when it is newer than the last one kept, even if a later read never finished`() {
+        assertTrue(Inbox.takes(read = 3, applied = 2))
+        assertTrue(Inbox.takes(read = 3, applied = 0))   // read 4 was cancelled: read 3 still lands
+        assertFalse(Inbox.takes(read = 2, applied = 3))  // an older one after a newer: dropped
+        assertFalse(Inbox.takes(read = 3, applied = 3))
     }
 
     // ---------------------------------------------------------------- the hub's requests
