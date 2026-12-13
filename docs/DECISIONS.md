@@ -511,3 +511,6 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     self-update); its day and each job's cost in his briefs; memory referee between the two projects on shared machines;
     keeper of the switch-over parity list (71), ticking lines as they are proven. Still watch-and-ask only. The owner:
     *"yes"*.
+76. **Bolin's briefs get their own place** (2026-12-13, by voice). Asked whether Goblinworks has a place for Bolin's
+    briefs, Claude proposed a Briefs view on his tab (each kept in full and dated, 30 days), the newest pinned on Today
+    until opened, a short spoken version in the glasses, sent with a `brief` tool so the hub keeps it. The owner: *"Yes."*
