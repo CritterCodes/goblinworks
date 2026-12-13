@@ -91,12 +91,24 @@ base branch; a session ends in a pull request (and under the [harness](../harnes
 rest). Install it as a user service ([systemd/goblinworks-runner.service](systemd/goblinworks-runner.service)):
 
 ```sh
-node bin/hub.mjs token issue <machine>-runner --runner <machine>   # on the hub's machine; put it in this machine's .env
-node bin/runner-start.mjs --install                                # once: the runner's own pinned copy of main (below)
+node bin/hub.mjs token issue <machine>-runner --runner <machine> --project <p>   # on the hub's machine; put it in this machine's .env
+node bin/runner-start.mjs --install                                # once, from a checkout of main: the runner's own pinned copy (below)
 cp systemd/goblinworks-runner.service ~/.config/systemd/user/      # edit its paths if the repo is not in ~/goblinworks
 systemctl --user daemon-reload && systemctl --user enable --now goblinworks-runner
 loginctl enable-linger "$USER"   # once: else the service stops when you log out and waits for a login after a boot
 ```
+
+**Which projects it builds** is said twice, and both must agree: the token's `--project` (one per project; left out,
+the token is for every project the hub has, `*`), which the hub enforces, and `GOBLIN_RUNNER_PROJECTS`, which this
+runner reads at its start (its log's first line names them: `ready on <machine>: <projects>`). Name the projects in
+both. `GOBLIN_RUNNER_MACHINE` (default: the host name, up to its first dot) must be the same name as the token's
+`--runner <machine>`, letter for letter: the hub records a claim under the token's machine, and the runner looks for
+its own requests (orphans after a restart) under its own name. The token is printed once: send it straight into the
+`.env` (mode 600), never into a terminal's scrollback or a chat.
+
+**A token the hub's plain-files storage holds** can only be issued with the hub stopped (one process at a time); with a
+database (`GOBLIN_MONGO_URI`), issue it while the hub runs. A project added with `bin/hub.mjs project add` is seen by a
+running hub at once (it reads the list at each call).
 
 The service runs under systemd's watchdog (`WatchdogSec=600`): the runner sends a keepalive (`systemd-notify WATCHDOG=1`)
 every few minutes while its loop comes round, so one whose event loop is stuck is restarted after ten minutes; one
@@ -201,6 +213,37 @@ keeps the same in its `sessions` (below), with `fallbackFrom` on a session start
 runner's machine has, usually its owner's. So a stranger's project built on your runner commits under your name and
 email unless its `runner.json` names its own. (Using the machine's git config as the fallback is Claude's reading of
 DECISIONS 52, 2026-12-10, not the owner's ruling.)
+
+### A new project, start to finish
+
+The steps the first end-to-end run took (A10, 2026-12-13, on a throwaway repository), in order:
+
+1. **A checkout on the runner's machine** (`git clone …`), whose origin the runner and the hub fetch without a prompt
+   (an SSH key, or a credential helper for the user they run as).
+2. **The hub takes it:** `node bin/hub.mjs project add <p> <folder>` on the hub's machine (the folder only when the hub
+   runs there: it reads the project's questions from it).
+3. **`.goblinworks/runner.json` on main** (above), with `repository` and `check`. It counts only once it is on main, so
+   it goes in through a pull request that a person merges: a session under the harness's guard can neither push to main
+   nor merge. Until then the runner's log says "There is no .goblinworks/runner.json on main" and nothing is built.
+   **The permission mode in a build session:** `claude -p` has nobody to answer a permission prompt, so with
+   `acceptEdits` (or `manual`, `dontAsk`) a session can edit files, but every shell command the project's Claude Code
+   settings do not allow is refused: its check, `git commit`, `git push`, `gh pr create`. It then ends without a pull
+   request. Either allow those commands in the project's committed `.claude/settings.json` (`permissions.allow`), or use
+   `bypassPermissions` with the harness's guard installed (step 4). (Claude's reading of Claude Code's headless mode,
+   2026-12-13; the A10 run used `bypassPermissions` under the guard.)
+4. **The harness, if you want its guard:** `node <goblinworks>/harness/bin/install-hooks.mjs <folder> --stable`, in the
+   project's own folder; the runner installs it from there into each worktree. The project's `.gitignore` must list
+   `.claude/settings.local.json`.
+5. **The runner:** its token for that project and `GOBLIN_RUNNER_PROJECTS` (above), then `systemctl --user restart
+   goblinworks-runner` (it reads its projects at its start).
+6. **A request:** `POST /projects/<p>/requests` with `{"words": "…"}` and a filer's token (`bin/hub.mjs token issue
+   <name> --filer --project <p>`) as `Authorization: Bearer …`; or the [MCP](../mcp/README.md)'s `request_build`, or
+   the phone app. Load the token in code, never by sourcing the `.env` in a shell.
+7. **Watching it:** `journalctl --user -u goblinworks-runner -f` (claim, worktree, session start with its log's path,
+   end); the session as words, live, with `node bin/session-log.mjs <log> --follow`; and `GET
+   /projects/<p>/requests/<n>`: its state (`ready` once its pull request is open) and `sessions` (model, tokens, cost).
+   `systemctl --user show goblinworks-runner -p WatchdogTimestamp -p NRestarts` shows the keepalives arriving (every
+   200 seconds) and that it has not been restarted.
 
 ### What it does each pass (once a minute)
 
