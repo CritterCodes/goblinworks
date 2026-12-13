@@ -25,7 +25,7 @@ import { readState, writeState } from '../../harness/src/state.mjs'
 import { branchOf, pickedUpOn } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
 import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, ADOPT_MAX_MIN, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
-import { afterSession } from './afterSession.mjs'
+import { afterSession, outcomeWords } from './afterSession.mjs'
 import { insideRunner, jobEnvOf } from './launch.mjs'
 
 const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
@@ -145,7 +145,7 @@ export function createRunner(o) {
         now,
       }, f.words ? { said: f.words } : { stopped: f.stopped ?? null })
       delete mem.finishing[id]; save()
-      log(`request ${f.job.n} in ${f.project}: session ended${f.said ? ` (${f.said})` : ''} — ${r.did}`)
+      log(`request ${f.job.n} in ${f.project}: session ended${f.said ? ` (${f.said})` : ''} — ${outcomeWords(r)}`)
       // A7: it said where it got to — if that was done, with no pull request, it is closed now (not after the sweep's two hours)
       if (r.did === 'left') closeSoon.set(f.job.id, { project: f.project, job: f.job }) // at the next pass: a pull request just opened may not be searchable yet
     } catch (e) {
