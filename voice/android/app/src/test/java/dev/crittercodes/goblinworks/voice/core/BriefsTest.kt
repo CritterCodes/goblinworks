@@ -15,12 +15,12 @@ import java.time.ZoneId
  */
 class BriefsTest {
     private val zone = ZoneId.of("America/Chicago")
-    // Sat 2026-12-13 08:00 in Chicago
-    private val eight = Instant.parse("2026-12-13T14:00:00Z")
+    // Sat 2026-12-12 08:00 in Chicago (2026-12-13 is a Sunday)
+    private val eight = Instant.parse("2026-12-12T14:00:00Z")
     private fun b(id: String, at: Instant, kind: String = "morning", opened: Boolean = false) =
         Protocol.Brief(id, at.toString(), kind, "spoken $id", "# text $id", opened)
 
-    @Test fun `the briefs frame - a whole list or one added; ms times made ISO`() {
+    @Test fun `the briefs frame - a whole list or one added, ms times made ISO`() {
         val f = Protocol.parse("""{"type":"briefs","list":[{"id":"b-2","at":${eight.toEpochMilli()},"kind":"evening","spoken":"A quiet day.","text":"# Evening\n- all quiet","opened":true},{"id":"b-1","at":${eight.toEpochMilli() - 60_000},"kind":"morning","spoken":"Morning.","text":"x"},{"kind":"other"}]}""") as Protocol.Frame.Briefs
         assertFalse(f.added)
         assertEquals(listOf("b-2", "b-1"), f.list.map { it.id })
@@ -34,7 +34,7 @@ class BriefsTest {
         assertTrue(one.added)
     }
 
-    @Test fun `opened on another phone - the briefOpened frame; asking and marking`() {
+    @Test fun `opened on another phone - the briefOpened frame, asking and marking`() {
         assertEquals("b-1", (Protocol.parse("""{"type":"briefOpened","id":"b-1"}""") as Protocol.Frame.BriefOpened).id)
         assertNull(Protocol.parse("""{"type":"briefOpened"}"""))
         assertEquals("briefs", JSONObject(Protocol.briefs()).getString("type"))
@@ -43,13 +43,13 @@ class BriefsTest {
     }
 
     @Test fun `dated - Morning brief, Evening brief, Brief, with the day and time`() {
-        assertEquals("Morning brief · Sat Dec 13, 8:00 AM", Briefs.title(b("a", eight), zone))
-        assertEquals("Evening brief · Sat Dec 13, 8:00 AM", Briefs.title(b("a", eight, "evening"), zone))
-        assertEquals("Brief · Sat Dec 13, 8:00 AM", Briefs.title(b("a", eight, "other"), zone))
+        assertEquals("Morning brief · Sat Dec 12, 8:00 AM", Briefs.title(b("a", eight), zone))
+        assertEquals("Evening brief · Sat Dec 12, 8:00 AM", Briefs.title(b("a", eight, "evening"), zone))
+        assertEquals("Brief · Sat Dec 12, 8:00 AM", Briefs.title(b("a", eight, "other"), zone))
         assertEquals("Morning brief", Briefs.name("morning"))
     }
 
-    @Test fun `merged by id, newest first; opened stays opened`() {
+    @Test fun `merged by id, newest first, opened stays opened`() {
         val have = listOf(b("a", eight.minusSeconds(3600), opened = true), b("b", eight.minusSeconds(7200)))
         val more = listOf(b("c", eight), b("a", eight.minusSeconds(3600), opened = false))
         val list = Briefs.merge(have, more)

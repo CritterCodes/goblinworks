@@ -485,7 +485,7 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   his day ("Morning brief: …", instead of a `reply` entry), and pushes `{type:"briefs", list:[b], added:true}`. The same
   tool call sent again is kept once. Phones ask `{type:"briefs"}` and get `{type:"briefs", list}` newest first (empty
   with no chief); `{type:"briefOpened", id}` marks one opened, kept, and every phone gets `{type:"briefOpened", id}`.
-  The app's Bolin tab has Chat | Today | Briefs: Briefs lists them dated ("Morning brief · Sat Dec 13, 8:00 AM"), a tap
+  The app's Bolin tab has Chat | Today | Briefs: Briefs lists them dated ("Morning brief · Sun Dec 13, 8:00 AM"), a tap
   opens the full text (markdown) and marks it opened; the newest unopened brief is pinned as a card at the top of Today
   until opened (app 0.26.0).
 

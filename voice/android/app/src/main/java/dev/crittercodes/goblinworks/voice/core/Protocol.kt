@@ -73,6 +73,11 @@ object Protocol {
                      val state: String? = null, val activity: String? = null, val activityAt: String? = null)
     /** One entry of Bolin's day (DECISIONS 74): [at] ISO; [kind] alert, tell, ask, nudge, proposal, outcome, reply, looked, quiet, built, other. */
     data class DayEntry(val id: String, val at: String, val kind: String, val text: String, val session: String?)
+    /**
+     * One of Bolin's briefs (DECISIONS 76), kept by the hub 30 days: [at] ISO; [kind] morning, evening or other; [spoken]
+     * what the glasses said; [text] the whole brief, markdown; [opened] on any of his phones.
+     */
+    data class Brief(val id: String, val at: String, val kind: String, val spoken: String, val text: String, val opened: Boolean)
 
     data class Commit(val sha: String, val subject: String, val ts: String)
 
@@ -136,6 +141,10 @@ object Protocol {
         data class Chief(val chief: Protocol.Chief?) : Frame
         /** Bolin's day (DECISIONS 74): the answer to [chiefDay] (newest first), or one entry just written ([added]). */
         data class ChiefDay(val entries: List<DayEntry>, val added: Boolean) : Frame
+        /** Bolin's briefs (DECISIONS 76): the answer to [briefs] (newest first), or one just sent ([added]). */
+        data class Briefs(val list: List<Brief>, val added: Boolean) : Frame
+        /** A brief was opened on one of his phones: opened here too. */
+        data class BriefOpened(val id: String) : Frame
     }
 
     private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifEmpty { null }
@@ -203,6 +212,12 @@ object Protocol {
                 val at = time(e, "at") ?: return@items null
                 DayEntry(id, at, e.str("kind") ?: "other", e.optString("text"), e.str("session"))
             }, j.optBoolean("added", false))
+            "briefs" -> Frame.Briefs(j.optJSONArray("list").items { b ->
+                val id = b.str("id") ?: return@items null
+                val at = time(b, "at") ?: return@items null
+                Brief(id, at, b.str("kind") ?: "other", b.optString("spoken"), b.optString("text"), b.optBoolean("opened", false))
+            }, j.optBoolean("added", false))
+            "briefOpened" -> j.str("id")?.let { Frame.BriefOpened(it) }
             else -> null
         }
     }
@@ -319,4 +334,8 @@ object Protocol {
     fun usage(zone: String? = null) = frame("usage?", "zone" to zone)
     /** Bolin's day from [since] (ms: this phone's midnight, for "Today"). */
     fun chiefDay(since: Long? = null) = frame("chiefDay", "since" to since)
+    /** Bolin's briefs, newest first (DECISIONS 76). */
+    fun briefs() = frame("briefs")
+    /** He opened brief [id] here: opened on every phone. */
+    fun briefOpened(id: String) = frame("briefOpened", "id" to id)
 }

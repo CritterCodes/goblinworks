@@ -15,6 +15,7 @@ import android.net.Network
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import dev.crittercodes.goblinworks.voice.core.Briefs
 import dev.crittercodes.goblinworks.voice.core.ChiefDay
 import dev.crittercodes.goblinworks.voice.core.HeldReplies
 import dev.crittercodes.goblinworks.voice.core.NotifyThreads
@@ -505,6 +506,16 @@ class VoiceService : Service() {
     /** Bolin's day since this phone's midnight (his tab's "Today"); new entries come by themselves. */
     fun loadChiefDay() { send(Protocol.chiefDay(ChiefDay.midnight(java.time.Instant.now()))) }
 
+    /** Bolin's briefs (DECISIONS 76): all the hub keeps; new ones come by themselves. */
+    fun loadBriefs() { send(Protocol.briefs()) }
+
+    /** He opened brief [id]: opened here at once, and on his other phones through the hub. */
+    fun openBrief(id: String) {
+        val next = Briefs.markOpened(AppState.briefs.toList(), id)
+        if (next != AppState.briefs.toList()) { AppState.briefs.clear(); AppState.briefs.addAll(next) }
+        send(Protocol.briefOpened(id))
+    }
+
     /** Ask for a session's chat list (the latest page); its changes come by themselves (`chat` frames). */
     fun loadHistory(session: String) {
         if (AppState.historyOf.value != session) {
@@ -715,7 +726,7 @@ class VoiceService : Service() {
             // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
             // No chief frame since this connection's hello: the hub has none now (removed, or an older hub).
             is Protocol.Frame.Ready -> { if (!chiefNamed) { AppState.chief.value = null; settings.chiefName = null; AppState.chiefUnseen.value = false }
-                catchingUp = false; sendCrashes(); flushReplies(); if (AppState.chiefDayShown.value && chiefNamed) loadChiefDay(); if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
+                catchingUp = false; sendCrashes(); flushReplies(); if (chiefNamed) { loadBriefs(); if (AppState.chiefView.value == "today") loadChiefDay() }; if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
             // A hub not yet restarted for crash reports (2026-12-11) doesn't know the frame: no banner for that; sent again later.
             is Protocol.Frame.Error -> if (!f.error.startsWith("unknown type \"crash\"")) {
                 if (f.final && f.id != null) replyRefused(f.id)
@@ -745,6 +756,15 @@ class VoiceService : Service() {
             is Protocol.Frame.ChiefDay -> {
                 val next = if (f.added) ChiefDay.merge(AppState.chiefDay.toList(), f.entries) else ChiefDay.merge(emptyList(), f.entries)
                 AppState.chiefDay.clear(); AppState.chiefDay.addAll(next)
+            }
+            // Bolin's briefs (DECISIONS 76): an answer replaces the list (the hub keeps which are opened); a new one is added.
+            is Protocol.Frame.Briefs -> {
+                val next = if (f.added) Briefs.merge(AppState.briefs.toList(), f.list) else Briefs.merge(emptyList(), f.list)
+                AppState.briefs.clear(); AppState.briefs.addAll(next)
+            }
+            is Protocol.Frame.BriefOpened -> {
+                val next = Briefs.markOpened(AppState.briefs.toList(), f.id)
+                if (next != AppState.briefs.toList()) { AppState.briefs.clear(); AppState.briefs.addAll(next) }
             }
             is Protocol.Frame.Sessions -> {
                 AppState.sessions.replaceWith(Overview.withoutChief(f.list, AppState.chief.value?.name))
