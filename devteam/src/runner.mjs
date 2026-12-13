@@ -40,7 +40,7 @@ const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !=
  *        hub, sys, now = () => new Date(), log, beat(what) — a long step begins: the loop is alive (bin/runner.mjs: its stall timer and watchdog),
  *        holdNew() — why nothing new may start now (A9: the runner's own code waits to be installed), or null }
  * hub (as this machine's runner): queue(p), list(p), claim(p, n) → { status, request?, sessionToken? },
- *   report(p, id, body) → { status }, tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
+ *   report(p, id, body) → { status }, hold(p, n, reason) → { status } (review 2 of #18: POST …/ship/<n>/hold), tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
  * sys: freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
  *   trees(root) → [{ project, n }], runnerSettings(dir), identity(dir, settings) → { name, email } | { problem },
  *   worktreeFor(o), startSession(o) → child, procStart(pid) → its start (text) or null when gone, logAt(file) → ms,
@@ -141,7 +141,7 @@ export function createRunner(o) {
       if (!f.job.base) { const got = sys.runnerSettings(projects.find((p) => p.name === f.project)?.dir); if (got?.settings?.base) f.job = { ...f.job, base: got.settings.base } } // A2: never guessed
       const r = await afterSession(f.job, f.code, {
         ...sys.sessionDeps(f.project, f.job, f.log),
-        hub: { report: async (rid, body) => told(await hub.report(f.project, rid, body)) },
+        hub: { report: async (rid, body) => told(await hub.report(f.project, rid, body)), hold: async (n, reason) => hub.hold(f.project, n, reason) },
         pause: async (until) => pause(until),
         now,
       }, f.words ? { said: f.words } : { stopped: f.stopped ?? null })
@@ -330,7 +330,9 @@ export function createRunner(o) {
         if (plan.on) fix = plan.on; else fixFallback = { pulls: [named.pull], why: plan.fallback }
       }
       // review 1 of #18: one fix request at a time for a pull request — two at once push over each other's work
-      const other = fix && [...live.values()].find((x) => x.project === project && x.job?.id !== r.id && x.job?.fixes?.pull === fix.pull)
+      // review 2: and one whose session has ended but whose end is not settled yet (mem.finishing; settling can keep failing)
+      const other = fix && [...live.values(), ...Object.values(mem.finishing).map((f) => ({ project: f.project, n: f.job?.n, job: f.job }))]
+        .find((x) => x.project === project && x.job?.id !== r.id && x.job?.fixes?.pull === fix.pull)
       if (other) { await block(`Request ${other.n} is fixing pull request #${fix.pull} now; this one waits until its session ends and is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false }
       const envFiles = s.envFiles ?? []
       let wt
@@ -345,7 +347,7 @@ export function createRunner(o) {
       } catch (e) {
         await block(`The runner could not make its worktree: ${e.message}`, e.busy ? { for: 'runner', why: 'later' } : { for: 'runner', why: 'other' }); return false // A7 re-review: a busy folder is tried again
       }
-      if (fix) job.fixes = { pull: fix.pull, branch: fix.branch, from: wt.head ?? null } // kept with the session's record: its end reads the pull request's branch
+      if (fix) job.fixes = { pull: fix.pull, branch: fix.branch, from: wt.head ?? null, dir: wt.dir } // kept with the session's record: its end reads the pull request's branch
       // said on the request: the fix names its pull request (the request links to it); a fallback says why — in words that
       // never name a pull request as its own (requests.mjs PULL_NAMED), so one that finds nothing to do still closes
       const fixNote = fix ? `Its fixes go onto pull request #${fix.pull} (its branch ${fix.branch}): no new pull request is opened.`
@@ -374,7 +376,8 @@ export function createRunner(o) {
         }
       }
       const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today: Number.isFinite(claimedAt) ? new Date(claimedAt) : today, ready, identity, check: s.check ?? null, fix, fixFallback })
-      const env = sessionEnv(o.env ?? process.env, { ghToken, requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity, jobEnv, repository: s.repository })
+      // review 2: a fix session's guard refuses a forced push (its hooks read GOBLIN_GUARD_NO_FORCE from this environment)
+      const env = sessionEnv(o.env ?? process.env, { ghToken, requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity, jobEnv, repository: s.repository, noForce: !!job.fixes })
       const chosen = modelFor(s, kind) // A5: the kind's model, else the project's default, else Claude Code's
       if (handingBack) { await notNow(); return false } // a claim that came back while the runner was handing back
       beat('session')

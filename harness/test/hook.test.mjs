@@ -1085,7 +1085,7 @@ test('R7 review 6: gh — contents writes to the default branch, gh aliases, Gra
 test('review 2 of #18: a fix session\'s forced push is refused however it is written; a plain one goes', () => {
   const w = withOrigin('work/2026-12-13-request-18')
   const NO_FORCE = { GOBLIN_GUARD_NO_FORCE: '1' }
-  for (const cmd of ['git push --force origin HEAD:work/pr', 'git push -f origin HEAD:work/pr', 'git push -uf origin HEAD:work/pr', 'git push --forc origin HEAD:work/pr',
+  for (const cmd of ['git push --force origin HEAD:work/pr', 'git push -f origin HEAD:work/pr', 'git push -uf origin HEAD:work/pr', 'git push --force-w origin HEAD:work/pr',
     'git push origin +HEAD:work/pr', 'git push origin +HEAD:refs/heads/work/pr', 'git push --force-with-lease origin HEAD:work/pr',
     'git push --force-with-lease=work/pr:abc origin HEAD:work/pr', 'git push --no-force --force origin HEAD:work/pr', 'git push origin --delete work/pr',
     'git push origin :work/pr', 'git push -d origin work/pr', 'git push --force', 'git -c core.x=y push --force origin HEAD:work/pr',

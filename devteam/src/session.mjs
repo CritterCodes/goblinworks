@@ -138,6 +138,7 @@ export function sessionEnv(env, o = {}) {
   if (o.requestId) out.GOBLIN_REQUEST_ID = o.requestId
   if (o.hubUrl) out.GOBLIN_HUB_URL = o.hubUrl
   if (o.hubToken) out.GOBLIN_HUB_TOKEN = o.hubToken
+  if (o.noForce) out.GOBLIN_GUARD_NO_FORCE = '1' // review 2 of #18: a fix session's guard refuses forced pushes (harness hook.mjs)
   if (o.identity) { // launch.mjs `gitIdentity`: the project's setting, else its own git config
     out.GIT_AUTHOR_NAME = out.GIT_COMMITTER_NAME = o.identity.name
     out.GIT_AUTHOR_EMAIL = out.GIT_COMMITTER_EMAIL = o.identity.email

@@ -11,6 +11,7 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rea
 import { join } from 'node:path'
 import { prBodyFile, prCommentFile } from './session.mjs'
 import { requestsPulled } from './requests.mjs'
+import { madeInReflog } from './afterSession.mjs'
 
 /** Runs `cmd` in `cwd`: { code (null when it did not run or was killed), out, err }. */
 export function exec(cwd, cmd, args, timeout = 60_000) {
@@ -180,6 +181,17 @@ export function sessionDeps({ repo, project, job, log, stateDir, run = exec, rep
     pullState: async (n) => { const v = viewPull(n, 'number,state,headRefOid'); return v && Number.isSafeInteger(v.number) ? { number: v.number, state: String(v.state).toUpperCase(), headRefOid: typeof v.headRefOid === 'string' && v.headRefOid ? v.headRefOid : null } : null },
     // review 1 of #18: whether origin's head is the session's own push — its own branch, and git's history
     localSha: async () => { const r = run(repo, 'git', ['rev-parse', '--verify', '-q', `refs/heads/${job.branch}^{commit}`]); if (r.code === 1 && !String(r.err ?? '').trim()) return null; return need(r, `git rev-parse ${job.branch}`).trim() || null },
+    // review 2 of #18: the commits the session made itself — its branch's reflog (here, in the project's checkout) and its
+    // worktree HEAD's (a detached HEAD's commits are only there); the worktree gone, the branch's alone. Not read: a throw
+    madeCommits: async () => {
+      const read = (cwd, ref) => {
+        if (run(cwd, 'git', ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).code !== 0) return ''
+        return need(run(cwd, 'git', ['reflog', 'show', '--no-abbrev', '--format=%H%x09%gs', ref, '--']), `git reflog ${ref}`)
+      }
+      const dir = job.fixes?.dir
+      const texts = [read(repo, `refs/heads/${job.branch}`), ...(typeof dir === 'string' && dir && existsSync(dir) ? [read(dir, 'HEAD')] : [])]
+      return [...new Set(texts.flatMap((t) => madeInReflog(t)))]
+    },
     isAncestor: async (a, b) => {
       const r = run(repo, 'git', ['merge-base', '--is-ancestor', a, b])
       if (r.code === 0) return true

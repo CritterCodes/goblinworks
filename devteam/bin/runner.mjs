@@ -80,6 +80,7 @@ const hub = {
   tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused })),
   noteSession: (p, id, body) => call('POST', `${P(p)}/requests/${id}/session`, body), // A4
   notice: (p, body) => call('POST', `${P(p)}/runner/notice`, body), // A6: what a person must fix here, told to the owner
+  hold: (p, n, reason) => call('POST', `${P(p)}/ship/${n}/hold`, { reason }), // review 2 of #18: after a fix push; never unheld by the runner
   closeFinished: (p, body) => call('POST', `${P(p)}/runner/close-finished`, body), // A7: finished with no pull request
 }
 

@@ -287,13 +287,16 @@ const QUOTED = [
   /(^|[\s([{])'[^'\n]*'(?=$|[\s.,;:!?)\]}])/gm, // a single quote opens after a space, never inside a word
 ]
 const MENTION = /(?:\b(?:PR|pull request)\s*#(\d{1,7})\b)|(?:(?:^|[^\w#])#(\d{1,7})['’]s\b)/gi
-const FIX_OF = /\bfix(?:es|ing)?(?:\s+(?:for|on|to))?\s+(?:PR|pull request)\s*#(\d{1,7})\b/gi
+// review 2: the common wordings too — "fix the review comments on PR #13" (a few words, then for/on/to/in right before
+// it), "fixes for #13" (the number alone after for/on/to/in). Never across a sentence or a clause: no "that", "from"
+const FIX_OF = /\bfix(?:es|ing)?(?:(?:\s+(?!(?:that|which|from)\b)[\w'’-]+){0,4}?\s+(?:for|on|to|in))?\s+(?:(?:PR|pull request)\s*)?#(\d{1,7})\b/gi
 const HEAD_OF = /\b(?:from|on|onto)\s+(?:(?:PR|pull request)\s*)?#(\d{1,7})['’]s\s+(?:head|branch)\b/gi
 const NEGATED = /\b(?:not|never|no|without)\b|n['’]t\b/i
 /** The pull request request words fix: { pull }, { many: [n, …] } when they name more than one, or null for none. */
 export function pullFixed(words) {
   let t = String(words ?? '')
-  for (const q of QUOTED) t = t.replace(q, (m, lead) => (typeof lead === 'string' ? lead : '') + ' ')
+  // review 2: a word stands where the quotation was, never a space — 'Fix "the" PR #13 introduced' does not read "Fix PR #13"
+  for (const q of QUOTED) t = t.replace(q, (m, lead) => (typeof lead === 'string' ? lead : '') + ' quoted ')
   const named = new Set()
   for (const m of t.matchAll(MENTION)) { const n = Number(m[1] ?? m[2]); if (posInt(n)) named.add(n) }
   let fixed = null
