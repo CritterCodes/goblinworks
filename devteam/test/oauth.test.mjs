@@ -16,6 +16,7 @@ import { TokenBook, hubSecret, CODE_MS, GRANT_MS, ACCESS_MS, REFRESH_MS, REFRESH
 import { RequestStore } from '../src/store.mjs'
 import { AnswerStore } from '../src/answers.mjs'
 import { storageKinds } from './kinds.mjs'
+import { mutate } from '../src/storage/index.mjs'
 
 const DIR = mkdtempSync(join(tmpdir(), 'gw-oauth-'))
 after(() => rmSync(DIR, { recursive: true, force: true }))
@@ -220,10 +221,11 @@ test(`${kind}: two refreshes at once with one token: both get a pair, both stay 
   const over = await h.refresh(first.refresh_token)
   assert.equal(over.status, 400); assert.doesNotMatch(over.body.error_description, /withdrawn/)
   assert.ok(h.logs.filter((m) => /racing/.test(m)).length >= 3, h.logs.join('\n'))
-  // every sibling stays good as current: whichever the app kept refreshes, and the others race within that window
+  // every sibling stays good as current: whichever the app kept refreshes, and that same token races within the window
+  // (R8 review 5: only the token presented at the rotation races; its pair rotated out with it does not — below)
   const next = await h.refresh(both[1].body.refresh_token)
   assert.equal(next.status, 200, JSON.stringify(next.body))
-  assert.equal((await h.refresh(both[0].body.refresh_token)).status, 200, 'a sibling, just rotated out with it, races')
+  assert.equal((await h.refresh(both[1].body.refresh_token)).status, 200, 'the token just presented, again, races')
   assert.equal((await h.call('GET', '/projects', next.body.access_token)).status, 200)
   // after the window (counted from that last rotation): one rotated out presented again withdraws
   h.clock.at += REFRESH_GRACE_MS + 1
@@ -313,25 +315,111 @@ test(`${kind}: junk shaped like an old refresh token of a real app withdraws not
   assert.equal((await h.refresh(r1.body.refresh_token)).status, 200, 'the app still refreshes')
 })
 
-// R8 review 4, should-fix: racing uses were only logged. A racing use followed by a rotation from the sibling it gave is
-// the pattern of a copied token taken over: the owner is told (the sign-in stands — two refreshes at once look the same)
-test(`${kind}: a racing use followed by a rotation from its sibling is told to the owner`, async (t) => {
+// R8 review 5 (2026-12-13), must-fix: a racing use was granted to any genuine token among those rotated out, and after a
+// rotation those are the siblings too. An attacker who raced a stolen R0 in got a sibling S; never refreshing from S, it
+// polled with S's access token, and when that ended (the app had just rotated) presented S again within the window for a
+// new quiet sibling — for 90 days, nobody told. Now the rotation records which token was presented, and only that one
+// races; any other genuine token of the generation before withdraws the sign-in and tells the owner.
+test(`${kind}: a sibling never refreshed from, presented after the app's rotation, withdraws the sign-in and tells`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const r0 = await h.signIn('phone')
+  const r1 = await h.refresh(r0.refresh_token); assert.equal(r1.status, 200) // the app
+  h.clock.at += 5_000
+  const s = await h.refresh(r0.refresh_token); assert.equal(s.status, 200, JSON.stringify(s.body)) // the attacker: a sibling
+  assert.equal((await h.call('GET', '/projects', s.body.access_token)).status, 200, 'its access token works for now')
+  h.clock.at += 30 * 60_000
+  const r2 = await h.refresh(r1.body.refresh_token); assert.equal(r2.status, 200) // the app's next rotation
+  assert.equal((await h.call('GET', '/projects', s.body.access_token)).status, 401, 'the sibling\'s access token ended with it')
+  h.clock.at += 10_000 // within the window after that rotation
+  const again = await h.refresh(s.body.refresh_token)
+  assert.equal(again.status, 400, JSON.stringify(again.body)); assert.match(again.body.error_description, /withdrawn/)
+  assert.ok((await h.book.list()).find((x) => x.name === 'phone').revokedAt, 'the entry is withdrawn')
+  assert.equal((await h.call('GET', '/projects', r2.body.access_token)).status, 401)
+  assert.equal(h.notices.filter((n) => /was withdrawn/.test(n.speak) && /phone/.test(n.speak)).length, 1, JSON.stringify(h.notices))
+})
+
+test(`${kind}: after a rotation, the other pair of the generation before (not the one presented) withdraws, even within the window`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const r0 = await h.signIn('phone')
+  const both = await Promise.all([h.refresh(r0.refresh_token), h.refresh(r0.refresh_token)])
+  assert.deepEqual(both.map((x) => x.status), [200, 200])
+  h.clock.at += 1_000
+  assert.equal((await h.refresh(both[0].body.refresh_token)).status, 200)
+  const other = await h.refresh(both[1].body.refresh_token)
+  assert.equal(other.status, 400); assert.match(other.body.error_description, /withdrawn/)
+  assert.ok((await h.book.list()).find((x) => x.name === 'phone').revokedAt)
+  assert.equal(h.notices.length, 1, JSON.stringify(h.notices))
+})
+
+// the real cases all present the same token: two or three refreshes at once, and a retry whose answer was lost — each
+// keeps the sign-in, and (R8 review 5, should-fix) none is told to the owner: logged only, so a notice still means something
+test(`${kind}: the real cases keep the sign-in and tell nobody: three refreshes at once; a lost answer retried, then a refresh from the sibling`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const r0 = await h.signIn('phone')
+  const three = await Promise.all([h.refresh(r0.refresh_token), h.refresh(r0.refresh_token), h.refresh(r0.refresh_token)])
+  assert.deepEqual(three.map((x) => x.status), [200, 200, 200], JSON.stringify(three))
+  h.clock.at += 30 * 60_000
+  // the app kept the last pair it was given, whichever: a refresh from it, its answer lost, retried
+  const kept = three[2].body.refresh_token
+  const lost = await h.refresh(kept); assert.equal(lost.status, 200)
+  h.clock.at += 2_000
+  const retry = await h.refresh(kept); assert.equal(retry.status, 200, JSON.stringify(retry.body))
+  h.clock.at += 30 * 60_000
+  const next = await h.refresh(retry.body.refresh_token); assert.equal(next.status, 200, JSON.stringify(next.body))
+  assert.equal((await h.call('GET', '/projects', next.body.access_token)).status, 200)
+  assert.equal((await h.book.list()).find((x) => x.name === 'phone').revokedAt, null, 'the sign-in stands')
+  assert.equal(h.notices.length, 0, JSON.stringify(h.notices))
+  assert.ok(h.logs.some((m) => /racing/.test(m)), h.logs.join('\n'))
+  // R8 review 5, nit: a refresh from a sibling is logged once, not by the book and again by the API
+  const fromSibling = h.logs.filter((m) => /sibling/.test(m) && /refresh/.test(m) && !/racing/.test(m))
+  assert.equal(fromSibling.length, 1, h.logs.join('\n'))
+})
+
+// R8 review 5, should-fix: told only for the suspicious patterns — a racing use followed by a rotation from a sibling
+// while the other pair of that generation was in use too (two holders: the app and a copy), besides a genuine old token
+test(`${kind}: a rotation from a sibling while the other pair was in use too is told to the owner (the sign-in stands)`, async (t) => {
   const h = await hub(); t.after(h.close)
   const r0 = await h.signIn('phone')
   const r1 = await h.refresh(r0.refresh_token); assert.equal(r1.status, 200)
+  assert.equal((await h.call('GET', '/projects', r1.body.access_token)).status, 200) // one holder uses its pair
+  h.clock.at += 5_000
   const s = await h.refresh(r0.refresh_token); assert.equal(s.status, 200)
   assert.equal(h.notices.length, 0, 'a racing use alone: logged, not told')
+  assert.equal((await h.call('GET', '/projects', s.body.access_token)).status, 200) // and another the sibling
+  assert.equal((await h.call('GET', '/projects', r1.body.access_token)).status, 200)
   h.clock.at += 30_000
   const n = await h.refresh(s.body.refresh_token); assert.equal(n.status, 200)
   assert.equal(h.notices.length, 1, JSON.stringify(h.notices))
   assert.match(h.notices[0].speak, /phone/); assert.doesNotMatch(h.notices[0].speak, /was withdrawn/)
   assert.match(h.notices[0].text, /withdraw/i, 'says how to end it')
-  assert.ok(h.logs.some((m) => /phone/.test(m) && /sibling/.test(m)), h.logs.join('\n'))
+  assert.equal(h.logs.filter((m) => /phone/.test(m) && /sibling/.test(m) && !/racing/.test(m)).length, 1, h.logs.join('\n'))
   assert.equal((await h.book.list()).find((x) => x.name === 'phone').revokedAt, null, 'the sign-in stands')
   // a rotation from the app's own current token tells nothing
   h.clock.at += 30_000
   assert.equal((await h.refresh(n.body.refresh_token)).status, 200)
   assert.equal(h.notices.length, 1)
+})
+
+// R8 review 5, should-fix: a sign-in made before review 4 has refresh tokens without a generation (gwr_<id>_<secret>)
+// and no mark on its entry: refused (the app signs in again), said in the hub's log once; given back, it withdraws nothing
+test(`${kind}: a sign-in from before this change: its old-format refresh token is refused, logged once; given back, nothing withdrawn`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  await h.signIn('phone')
+  const id = (await h.book.list()).find((x) => x.name === 'phone').id
+  const oldToken = `gwr_${id}_` + 'c'.repeat(43)
+  await mutate(h.storage.collection('tokens'), id, (x) => {
+    const { mark, gen, previous, siblings, ...o } = x.oauth
+    return { ...x, oauth: { ...o, refresh: { hash: createHash('sha256').update(oldToken).digest('hex') } } }
+  })
+  for (let i = 0; i < 2; i++) {
+    const r = await h.refresh(oldToken)
+    assert.equal(r.status, 400); assert.equal(r.body.error, 'invalid_grant'); assert.match(r.body.error_description, /sign in again/)
+  }
+  assert.equal(h.logs.filter((m) => /phone/.test(m) && /before/.test(m) && /sign in again/.test(m)).length, 1, h.logs.join('\n'))
+  const back = await h.call('POST', '/oauth/revoke', null, { token: oldToken, client: CLIENT })
+  assert.equal(back.status, 200); assert.equal(back.body.revoked, false)
+  assert.equal((await h.book.list()).find((x) => x.name === 'phone').revokedAt, null)
+  assert.equal(h.notices.length, 0)
 })
 
 // R8 review 4, nit: the API kept the old token's hash among the ones it lets past a full address budget; only the new one
