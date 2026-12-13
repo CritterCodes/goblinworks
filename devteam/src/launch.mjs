@@ -9,6 +9,8 @@
 // sessions commit as (DECISIONS 52: a project's deploys — Vercel, say — may refuse commits from another address); left
 // out, the project's own git config on this machine, then the machine's. readyList: also build the project's ready list
 // (docs/READY.md on main), not only filed requests (default false: nothing is built that nobody asked for).
+// A5: "models" maps a job kind to a model ({ "ready": "sonnet" }; runnerRules.mjs kindOf, modelFor), "model" being the
+// default for the rest; "fallbackModel" is tried once for a session that failed before any output (fallbackModelFor).
 //
 // A session runs detached, in its own process group, writing straight to its log: it outlives a restart of the runner,
 // which adopts it again (runnerRules.mjs `sessionsOnRestart`) — nothing pipes into a runner that is gone.
@@ -21,6 +23,7 @@ import { MAIN_REFS } from '../../harness/src/config.mjs'
 
 export const PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan']
 const MODEL = /^[A-Za-z0-9][\w.:\[\]-]{0,79}$/
+const KIND = /^[a-z][a-z0-9-]{0,31}$/ // a job kind (runnerRules.mjs kindOf)
 const BRANCH = /^(?!.*\.\.)(?!.*\/\/)(?!\/)(?!.*\/$)(?!.*\.lock$)[\w./-]{1,100}$/
 
 /**
@@ -56,10 +59,13 @@ export function runnerSettings(repo) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return { problem: `${file} must hold one JSON object.` }
   if (!PERMISSION_MODES.includes(v.permissionMode)) return { problem: `${file}: "permissionMode" must be one of ${PERMISSION_MODES.join(', ')} — the project's user picks it.` }
   if (v.model !== undefined && (typeof v.model !== 'string' || !MODEL.test(v.model))) return { problem: `${file}: "model" is a model's name or alias (e.g. opus).` }
+  // A5: a model per job kind ({ "ready": "sonnet" }), the default above for the rest, a fallback tried only before any output
+  if (v.models !== undefined && (!v.models || typeof v.models !== 'object' || Array.isArray(v.models) || Object.entries(v.models).some(([k, m]) => !KIND.test(k) || typeof m !== 'string' || !MODEL.test(m)))) return { problem: `${file}: "models" maps a job kind (lower-case: build, ready, …) to a model's name or alias, e.g. { "ready": "sonnet" }.` }
+  if (v.fallbackModel !== undefined && v.fallbackModel !== null && (typeof v.fallbackModel !== 'string' || !MODEL.test(v.fallbackModel))) return { problem: `${file}: "fallbackModel" is a model's name or alias.` }
   if (v.base !== undefined && (typeof v.base !== 'string' || !BRANCH.test(v.base))) return { problem: `${file}: "base" is a branch name.` }
   if (v.identity !== undefined && v.identity !== null && !identityOk(v.identity)) return { problem: `${file}: "identity" is { "name": "…", "email": "…" } — who build sessions commit as (one line each, an email address).` }
   if (v.readyList !== undefined && typeof v.readyList !== 'boolean') return { problem: `${file}: "readyList" is true or false.` }
-  return { settings: { permissionMode: v.permissionMode, model: v.model ?? null, base: v.base ?? 'main', identity: v.identity ? { name: v.identity.name.trim(), email: v.identity.email.trim() } : null, readyList: v.readyList === true } }
+  return { settings: { permissionMode: v.permissionMode, model: v.model ?? null, models: { ...(v.models ?? {}) }, fallbackModel: v.fallbackModel ?? null, base: v.base ?? 'main', identity: v.identity ? { name: v.identity.name.trim(), email: v.identity.email.trim() } : null, readyList: v.readyList === true } }
 }
 
 const NAME_OK = (s) => typeof s === 'string' && s.trim().length > 0 && s.length <= 100 && !/[\x00-\x1f\x7f<>]/.test(s)

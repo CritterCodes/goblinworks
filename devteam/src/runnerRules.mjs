@@ -79,6 +79,36 @@ export function usageResetFrom(line, now, zone = Intl.DateTimeFormat().resolvedO
   return null
 }
 
+// A5: a model per job kind (DECISIONS 42: the project's user's choice), always named, and a fallback only before any output.
+const KIND = /^[a-z][a-z0-9-]{0,31}$/
+/** A request's job kind: its own when it names one; a ready-list row's ("ready"); else "build" (a filed request). */
+export const kindOf = (r) => (typeof r?.kind === 'string' && KIND.test(r.kind) ? r.kind : typeof r?.openKey === 'string' && r.openKey.startsWith('ready:') ? 'ready' : 'build')
+
+/**
+ * The model a job of `kind` runs on, from the project's settings, and where it came from (said in the log and noted on
+ * the request): `models[kind]`, else `model`, else Claude Code's own default (null: the stream names it once it starts).
+ */
+export function modelFor(settings, kind) {
+  const m = settings?.models
+  if (m && Object.hasOwn(m, kind) && typeof m[kind] === 'string') return { model: m[kind], from: `runner.json models.${kind}` }
+  if (typeof settings?.model === 'string' && settings.model) return { model: settings.model, from: 'runner.json model' }
+  return { model: null, from: 'Claude Code\'s default' }
+}
+
+/**
+ * The model a failed session is started again on, or null. Only a session that ended with a known, non-zero exit code
+ * before any output (no model answered, no tool ran: its work is never thrown away), that the runner did not stop, that
+ * did not die of usage (that pauses every session instead), and only once, on a fallback the project names that is not
+ * the model that failed. `o`: { code, output, words (its last words), model, fallback, fellBack, stopped }.
+ */
+export function fallbackModelFor(o) {
+  if (!o?.fallback || o.fellBack || o.stopped || o.output) return null
+  if (!Number.isSafeInteger(o.code) || o.code === 0) return null
+  if (o.model && o.fallback === o.model) return null
+  if (usageLimitLine(o.words ?? '')) return null
+  return o.fallback
+}
+
 /** How long the runner waits after a session ran out of usage when nothing says when it resets, in minutes. */
 export const USAGE_WAIT_MIN = 30
 const USAGE_WAIT_MAX_MS = 8 * 86_400_000

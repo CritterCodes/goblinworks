@@ -119,13 +119,20 @@ cannot be reached, the runner says so once in its log (and once when it is back)
 | Setting | What | Left out |
 |---|---|---|
 | `permissionMode` | How build sessions run: `acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk` or `plan` | Required: nothing is built |
-| `model` | Any model name or alias Claude Code takes | Claude Code's default |
+| `model` | Any model name or alias Claude Code takes: the default for every kind of job `models` does not name | Claude Code's default (the model it ran on is still named, from its stream) |
+| `models` | A model per job kind, e.g. `{ "ready": "sonnet", "build": "opus" }`. A filed request is a `build`, a ready-list row a `ready` | Every kind on `model` |
+| `fallbackModel` | A model to start a session on again when it failed before any output (it ended with an error before a model answered or a tool ran, and not on usage): once, and never after any output, so no work is thrown away | No fallback: the request is handed back as usual |
 | `base` | The branch builds start from and pull requests go into | `main` |
 | `identity` | Who build sessions commit as. Hosts that deploy on a push (Vercel, say) may refuse commits whose email is not a member's, so set the one your deploys accept | The project's own git config on that machine (`git -C <project> config user.email …`), then the machine's. With none at all the request is stopped and says so; no address is made up |
 | `readyList` | Also build the project's ready list (below), not only filed requests | `false`: nothing is built that nobody asked for |
 
 The identity is put in the session's environment (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`). The runner's own author
 settings never reach a session.
+
+The model is always named: the runner's log says which model a session starts on and where that came from
+(`runner.json models.ready`, `runner.json model`, `runner.json fallbackModel`, or Claude Code's default), and the request
+keeps the same in its `sessions` (below), with `fallbackFrom` on a session started again on the fallback. Claude Code's own
+`--fallback-model` is not used: it may switch models in the middle of a session, after work was done.
 
 **On a shared runner, set `identity`.** With none set, a project's commits are made as whatever git identity the
 runner's machine has, usually its owner's. So a stranger's project built on your runner commits under your name and

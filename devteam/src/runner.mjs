@@ -24,7 +24,7 @@ import { join } from 'node:path'
 import { readState, writeState } from '../../harness/src/state.mjs'
 import { branchOf, pickedUpOn } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
-import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES } from './runnerRules.mjs'
+import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
 import { afterSession } from './afterSession.mjs'
 
 const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
@@ -150,6 +150,49 @@ export function createRunner(o) {
     live.set(job.id, { ...rec, project, n: job.n, job, timer: t })
   }
 
+  /**
+   * Starts one session of `job` in its worktree (`ctx`: { cwd, prompt, env, settings, kind, who }) on `m.model` (null:
+   * Claude Code's default), logging to `m.log`; `m.fallbackFrom`: the model whose session failed before any output (A5).
+   * A session that ends so is started once more on the project's fallback model; any other end goes to finish().
+   */
+  async function runSession(project, job, ctx, m) {
+    const marker = { file: `${m.log}.end`, nonce: randomBytes(8).toString('hex') } // A4: its end, written even when no runner listens
+    const child = sys.startSession({ cwd: ctx.cwd, prompt: ctx.prompt, settings: { ...ctx.settings, model: m.model }, env: ctx.env, log: m.log, marker })
+    let ended = false
+    const end = async (code) => {
+      if (ended) return
+      ended = true
+      try {
+        const s = live.get(job.id)
+        let st = null
+        try { st = sys.readStream(m.log) } catch (e) { log(`request ${job.n} in ${project}: its log was not read (${e.message})`) }
+        // A5: failed before any output — not read counts as output, so nothing is started again on a guess
+        const fb = fallbackModelFor({ code, output: st ? st.output : true, words: st?.words ?? '', model: m.model ?? st?.model ?? null, fallback: ctx.settings.fallbackModel, fellBack: m.fellBack === true, stopped: !!s?.stopping || handed.has(job.id) })
+        if (fb) {
+          live.delete(job.id); delete mem.sessions[job.id]; save()
+          try { await noteEnd({ project, job, code, log: m.log, key: marker.nonce }) } catch (e) { log(`request ${job.n} in ${project}: its failed session was not noted (${e.message})`) }
+          log(`request ${job.n} in ${project}: its session on ${m.model ?? st?.model ?? 'Claude Code\'s default model'} failed before any output (exit code ${code}${st?.words ? `: ${st.words.slice(0, 160)}` : ''}) — started again on ${fb} (runner.json fallbackModel)`)
+          const at = now()
+          await runSession(project, job, ctx, { model: fb, from: 'runner.json fallbackModel', fellBack: true, fallbackFrom: m.model ?? st?.model ?? null, log: m.log.replace(/\.log$/, `-fallback-${at.toISOString().replace(/[:.]/g, '-')}.log`), at })
+          return
+        }
+      } catch (e) { log(`request ${job.n} in ${project}: after its session, ${e.message}`) }
+      finish(project, job, code, m.log)
+    }
+    child.on('error', (e) => { log(`request ${job.n} in ${project}: claude did not start: ${e.message}`); if (!child.pid) end(1) })
+    child.on('close', (code) => end(code ?? 1))
+    if (child.pid) {
+      const rec = { project, n: job.n, pid: child.pid, start: sys.procStart(child.pid), at: m.at.getTime(), log: m.log, job, marker }
+      live.set(job.id, rec)
+      mem.sessions[job.id] = rec; save()
+    }
+    log(`request ${job.n} in ${project}: build session started in ${ctx.cwd} as ${ctx.who.name} <${ctx.who.email}> on ${m.model ? `${m.model} (${m.from})` : 'Claude Code\'s default model'}; log ${m.log}`)
+    // A4: noted on the request at once (the model asked for; null: Claude Code's own, named from its stream at the end).
+    // A note not taken is said, never a reason to stop the session; the end's note is kept until the hub takes it.
+    const note = { key: marker.nonce, model: m.model, modelFrom: m.from, kind: ctx.kind, startedAt: m.at.toISOString(), ...(m.fallbackFrom ? { fallbackFrom: m.fallbackFrom } : {}) }
+    try { const n = await hub.noteSession(project, job.id, note); if (n?.status !== 200) log(`request ${job.n} in ${project}: its session was not noted at its start (the hub answered ${n?.status})`) } catch (e) { log(`request ${job.n} in ${project}: its session was not noted at its start (${e.message})`) }
+  }
+
   /** Starts request `r`'s session. Anything failing after the claim hands the request back — never left working. */
   async function launch(project, r, sessionToken) {
     const p = projects.find((x) => x.name === project)
@@ -181,22 +224,9 @@ export function createRunner(o) {
       const logFile = join(stateDir, 'logs', project, `request-${r.n}-${today.toISOString().replace(/[:.]/g, '-')}.log`)
       const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today, ready, identity: { name: who.name, email: who.email } })
       const env = sessionEnv(o.env ?? process.env, { requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity: { name: who.name, email: who.email } })
-      const marker = { file: `${logFile}.end`, nonce: randomBytes(8).toString('hex') } // A4: its end, written even when no runner listens
-      const model = got.settings.model ?? null
-      const child = sys.startSession({ cwd: wt.dir, prompt, settings: got.settings, env, log: logFile, marker })
-      let ended = false
-      const end = (code) => { if (!ended) { ended = true; finish(project, job, code, logFile) } }
-      child.on('error', (e) => { log(`request ${r.n} in ${project}: claude did not start: ${e.message}`); if (!child.pid) end(1) })
-      child.on('close', (code) => end(code ?? 1))
-      if (child.pid) {
-        const rec = { project, n: r.n, pid: child.pid, start: sys.procStart(child.pid), at: today.getTime(), log: logFile, job, marker }
-        live.set(r.id, rec)
-        mem.sessions[r.id] = rec; save()
-      }
-      log(`request ${r.n} in ${project}: build session started in ${wt.dir} as ${who.name} <${who.email}> on ${model ?? 'Claude Code\'s default model'}; log ${logFile}`)
-      // A4: noted on the request at once (the model asked for; null: Claude Code's own, named from its stream at the end).
-      // A note not taken is said, never a reason to stop the session; the end's note is kept until the hub takes it.
-      try { const n = await hub.noteSession(project, r.id, { key: marker.nonce, model, startedAt: today.toISOString() }); if (n?.status !== 200) log(`request ${r.n} in ${project}: its session was not noted at its start (the hub answered ${n?.status})`) } catch (e) { log(`request ${r.n} in ${project}: its session was not noted at its start (${e.message})`) }
+      const kind = kindOf(r)
+      const chosen = modelFor(got.settings, kind) // A5: the kind's model, else the project's default, else Claude Code's
+      await runSession(project, job, { cwd: wt.dir, prompt, env, settings: got.settings, kind, who }, { model: chosen.model, from: chosen.from, log: logFile, at: today })
       return true
     } catch (e) {
       log(`request ${r.n} in ${project}: could not start its session: ${e.message}`)
