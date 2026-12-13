@@ -729,6 +729,25 @@ test(`${kind}: A4: the runner holding a request notes each of its sessions on it
   const s = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request.sessions
   assert.equal(s.length, 20); assert.equal(s.at(-1).key, '2423456789abcdef')
 })
+
+test(`${kind}: A6: a runner's notice reaches the owner through the hub (no GitHub sign-in works; its state file unread); only a runner sends one`, async (t) => {
+  const heard = []
+  const h = await hub({ notice: (n) => { heard.push(n); return { seq: 1 } } }); t.after(h.close)
+  const runner = (await h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' })).token
+  const sam = (await h.book.issue({ name: 'Sam', role: 'filer' })).token
+  const r = await h.call('POST', '/projects/demo/runner/notice', runner, { speak: 'The runner on bench has no GitHub sign-in.', text: 'No GitHub sign-in works: …' })
+  assert.equal(r.status, 200)
+  assert.deepEqual(heard, [{ speak: 'The runner on bench has no GitHub sign-in.', text: 'The runner on bench, demo: No GitHub sign-in works: …', from: 'runner' }])
+  assert.equal((await h.call('POST', '/projects/demo/runner/notice', sam, { speak: 'x' })).status, 403)
+  assert.equal((await h.call('POST', '/projects/demo/runner/notice', OWNER, { speak: 'x' })).status, 403)
+  assert.equal((await h.call('POST', '/projects/demo/runner/notice', runner, {})).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/runner/notice', runner, { speak: 'x'.repeat(301) })).status, 400)
+  assert.equal((await h.call('POST', '/projects/demo/runner/notice', runner, { speak: 'x', text: 'y'.repeat(4001) })).status, 400)
+  const none = await hub(); t.after(none.close) // a hub with no voice piece: said, never lost silently
+  const r2 = (await none.book.issue({ name: 'r1', role: 'runner', machine: 'bench' })).token
+  const n = await none.call('POST', '/projects/demo/runner/notice', r2, { speak: 'x' })
+  assert.equal(n.status, 501); assert.match(n.body.error, /no way to tell the owner/)
+})
 }
 
 // ---- S1f review 1 (2026-12-10) ----

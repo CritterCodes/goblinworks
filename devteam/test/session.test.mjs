@@ -1,7 +1,7 @@
 // Job 2e: what a build session is told, and its environment.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildPrompt, sessionEnv, prBodyFile, WAIT_RULE } from '../src/session.mjs'
+import { buildPrompt, sessionEnv, prBodyFile, WAIT_RULE, WORK_RULES } from '../src/session.mjs'
 
 const r = { id: 'req_0a1b2c3d4e5f', n: 3, byName: 'The owner', words: 'Search on the home page' }
 const o = { report: 'node /opt/gw/devteam/bin/report.mjs', bodyDir: '/home/u/.local/state/goblinworks/runs', today: new Date(Date.UTC(2026, 11, 10, 15)) }
@@ -53,6 +53,23 @@ test('the session signs in to GitHub as the runner does; nothing points its git 
   // no working sign-in read: what the runner has is left as it is
   assert.deepEqual(sessionEnv({ PATH: '/bin', GH_TOKEN: 'mine' }), { PATH: '/bin', GH_TOKEN: 'mine' })
   assert.deepEqual(sessionEnv(undefined), {})
+})
+
+test('A6: general working rules in every prompt — PR state before a push, exit codes, no stash, no env file sourced, worktrees removed', () => {
+  const p = buildPrompt(r, o)
+  assert.ok(p.includes(WORK_RULES))
+  assert.match(WORK_RULES, /before each push/i); assert.match(WORK_RULES, /gh pr view/)
+  assert.match(WORK_RULES, /exit code/i); assert.match(WORK_RULES, /never `git stash`/i)
+  assert.match(WORK_RULES, /never source/i); assert.match(WORK_RULES, /git worktree remove/)
+})
+
+test('A6: the project\'s own env for the job, its repository for gh; never a name that would aim the session elsewhere', () => {
+  const env = sessionEnv({ PATH: '/bin', GH_REPO: 'someone/else' }, { ghToken: 'good', repository: 'owner/project', jobEnv: { NODE_ENV: 'test', DB_URI: 'mongodb://localhost/readonly' } })
+  assert.equal(env.GH_REPO, 'owner/project'); assert.equal(env.NODE_ENV, 'test'); assert.equal(env.DB_URI, 'mongodb://localhost/readonly')
+  assert.equal(env.GH_TOKEN, 'good')
+  // the runner's own names win over a job's: a job's env never sets them (refused when the settings are read, and here)
+  const sneaky = sessionEnv({ PATH: '/bin' }, { ghToken: 'good', requestId: 'req_1', hubToken: 'tok', jobEnv: { GH_TOKEN: 'evil', GOBLIN_HUB_TOKEN: 'evil', GIT_DIR: '/x', PATH: '/evil' } })
+  assert.equal(sneaky.GH_TOKEN, 'good'); assert.equal(sneaky.GOBLIN_HUB_TOKEN, 'tok'); assert.equal(sneaky.GIT_DIR, undefined); assert.equal(sneaky.PATH, '/bin')
 })
 
 // Review 1 of job 2e.

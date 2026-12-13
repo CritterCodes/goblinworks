@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { sessionDeps, liveSessions, tail, logAt, bytesOf } from '../src/machine.mjs'
+import { sessionDeps, liveSessions, tail, logAt, bytesOf, githubToken } from '../src/machine.mjs'
 
 const TOP = mkdtempSync(join(tmpdir(), 'gw-machine-'))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -51,6 +51,32 @@ test('A2: /proc that cannot be listed is unknown — never "no session runs here
   symlinkSync(join(root, 'demo', 'request-5'), join(proc, '4242', 'cwd'))
   writeFileSync(join(proc, '4242', 'stat'), `4242 (claude) S 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0`)
   assert.deepEqual(liveSessions(root, { proc, bootMs: 0, now: 0 }).map((s) => [s.project, s.n, s.pid]), [['demo', 5, 4242]])
+})
+
+test('A6: the repository from the project\'s settings: every gh call after a session names it', async () => {
+  const calls = []
+  const run = (cwd, cmd, args) => { calls.push([cmd, ...args]); return { code: 0, out: cmd === 'gh' && args.includes('list') ? '[]' : 'https://github.com/owner/project/pull/5', err: '' } }
+  const d = sessionDeps({ repo: TOP, project: 'demo', job, log: null, stateDir: TOP, run, repository: 'owner/project' })
+  await d.pullCount(); await d.openPull({ branch: job.branch, base: 'main', title: 't', body: 'b' })
+  for (const c of calls.filter((x) => x[0] === 'gh')) assert.deepEqual(c.slice(-2), ['--repo', 'owner/project'], c.join(' '))
+})
+
+test('A6: the GitHub sign-in checked at each start — the first that works, stale ones passed over; a note when none works', () => {
+  const tried = []
+  // a stand-in for gh: `gh api user` works for the token "good" only; `gh auth token` gives what gh keeps
+  const run = (cmd, args, env) => {
+    tried.push([args.join(' '), env.GH_TOKEN ?? null])
+    if (args[0] === 'auth') return { code: 0, out: 'kept\n', err: '' }
+    return env.GH_TOKEN === 'good' || env.GH_TOKEN === 'kept' ? { code: 0, out: 'someone', err: '' } : { code: 1, out: '', err: 'HTTP 401: Bad credentials' }
+  }
+  assert.deepEqual(githubToken({ env: { GOBLIN_RUNNER_GH_TOKEN: 'stale', GH_TOKEN: 'good', GITHUB_TOKEN: 'other' }, run }), { token: 'good', from: 'GH_TOKEN', login: 'someone' })
+  assert.deepEqual(tried.map((t) => t[1]), ['stale', 'good']) // in order, stopping at the first that works
+  tried.length = 0
+  assert.deepEqual(githubToken({ env: { GITHUB_TOKEN: 'stale' }, run }), { token: 'kept', from: 'gh auth token', login: 'someone' })
+  const none = githubToken({ env: { GH_TOKEN: 'stale' }, run: (cmd, args, env) => (args[0] === 'auth' ? { code: 1, out: '', err: 'not logged in' } : { code: 1, out: '', err: 'HTTP 401: Bad credentials' }) })
+  assert.equal(none.token, undefined)
+  assert.match(none.problem, /No GitHub sign-in works.*GH_TOKEN: HTTP 401: Bad credentials.*gh auth token: not logged in/s)
+  assert.doesNotMatch(none.problem, /stale/) // a token's value is never said
 })
 
 test('A2: a folder du cannot measure has no size (null), never 0', () => {

@@ -38,6 +38,8 @@ function world(o = {}) {
     rowCheck: async (p, n) => { calls.push(['rowCheck', p, n]); const a = (o.rowChecks ?? {})[n]; if (a instanceof Error) throw a; return a ?? { status: 200, go: true, file: o.ready?.file ?? 'docs/READY.md' } },
     // A4: each session noted on its request (model, tokens, exit code)
     noteSession: async (p, id, body) => { calls.push(['note', p, id, body]); if (o.noteFails?.()) throw new Error('hub down'); return { status: 200 } },
+    // the owner told through the hub (a GitHub sign-in that does not work, a state file not read)
+    notice: async (p, body) => { calls.push(['notice', p, body]); return { status: 200 } },
   }
   const procOf = (pid) => (o.procs ?? {})[pid] ?? (pid >= 1000 && pid < 1100 && !(o.dead ?? []).includes(pid) ? `t${pid}` : null)
   const sys = {
@@ -56,13 +58,17 @@ function world(o = {}) {
     // A4: what the session's streamed log says (stream.mjs readStream), and its end marker
     readStream: (log) => { calls.push(['readStream', log]); return typeof o.stream === 'function' ? o.stream(log) : o.stream ?? { model: null, models: [], output: false, tokens: null, result: null, words: '' } },
     endMarker: (m) => { calls.push(['marker', m?.file]); return o.marker ? o.marker(m) : null },
+    // A6: the env files the project lists, its setup command, the GitHub sign-in that works
+    copyEnvFiles: (x) => { calls.push(['envFiles', x.files, x.dir]); if (o.envFails) throw new Error(o.envFails) },
+    runSetup: async (x) => { calls.push(['setup', x.command, x.minutes, x.env, x.cwd]); return o.setupResult ?? { ok: true, code: 0 } },
+    githubToken: () => { calls.push(['github']); return o.gh ?? { token: 'ghp_good', from: 'GH_TOKEN', login: 'bot' } },
     sessionDeps: (p, job, log) => (calls.push(['deps', job.n, log]), { tail:async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async (x) => { calls.push(['openPull', x.base]); return { number: 9 } }, ...(o.deps?.(job) ?? {}) }),
   }
   const stateDir = o.stateDir ?? mkdtempSync(join(TOP, `s${k++}-`))
   if (o.mem) writeFileSync(join(stateDir, 'runner-state.json'), JSON.stringify(o.mem))
   const clock = { t: Date.parse(o.now ?? NOW) }
   const logs = []
-  const runner = createRunner({ machine: 'bench', projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, log: (m) => logs.push(m) })
+  const runner = createRunner({ machine: 'bench', projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, runnerRoot: o.runnerRoot ?? '/opt/gw', log: (m) => logs.push(m) })
   return { runner, calls, children, stateDir, clock, o, logs, reports: () => calls.filter((x) => x[0] === 'report') }
 }
 
@@ -595,4 +601,62 @@ test('A4: an adopted session that ends later reports its exit code from its mark
   await w.runner.adopt()
   w.o.dead = [1011]; await tick(); await tick()
   assert.match(w.reports()[0][3].words, /exit code 3/)
+})
+
+const A6 = { settings: { ...SETTINGS.settings, repository: 'owner/project', setup: { command: 'npm ci', minutes: 20 }, envFiles: ['.env.local'], check: 'npm test', env: { '*': { NODE_ENV: 'test' }, build: { DB_URI: 'mongodb://localhost/readonly' }, ready: { ONLY_READY: '1' } } } }
+
+test('A6: the session gets what the project says — its env files, its setup first, the check, its job\'s env, the repository, the GitHub sign-in', async () => {
+  const w = world({ settings: A6 })
+  assert.equal((await w.runner.pass()).did, 'started')
+  const order = w.calls.map((x) => x[0]).filter((x) => ['worktree', 'envFiles', 'setup'].includes(x))
+  assert.deepEqual(order, ['worktree', 'envFiles', 'setup']) // the env files before the setup that may need them
+  assert.deepEqual(w.calls.find((x) => x[0] === 'envFiles')[1], ['.env.local'])
+  const setup = w.calls.find((x) => x[0] === 'setup')
+  assert.equal(setup[1], 'npm ci'); assert.equal(setup[2], 20); assert.equal(setup[4], join(TOP, 'wt1'))
+  assert.equal(setup[3].GOBLIN_HUB_TOKEN, undefined) // the setup never gets the session's hub token
+  assert.equal(setup[3].NODE_ENV, 'test'); assert.equal(setup[3].GH_TOKEN, 'ghp_good')
+  const c = w.children[0].args
+  assert.match(c.prompt, /Check what your change touches with `npm test`/)
+  assert.match(c.prompt, /never `git stash`/i) // the general working rules
+  assert.equal(c.env.NODE_ENV, 'test'); assert.equal(c.env.DB_URI, 'mongodb://localhost/readonly'); assert.equal(c.env.ONLY_READY, undefined)
+  assert.equal(c.env.GH_REPO, 'owner/project'); assert.equal(c.env.GH_TOKEN, 'ghp_good')
+  assert.equal(c.runnerRoot, '/opt/gw') // the session refuses the runner's own checkout (launch.mjs)
+  // nothing listed: no env files, no setup
+  const none = world()
+  await none.runner.pass()
+  assert.deepEqual(none.calls.find((x) => x[0] === 'envFiles')?.[1] ?? [], [])
+  assert.equal(none.calls.filter((x) => x[0] === 'setup').length, 0)
+})
+
+test('A6: a failed setup stops the job — no session, the request handed back saying why; a missing env file stops it for its user', async () => {
+  const w = world({ settings: A6, setupResult: { ok: false, code: 1, words: 'exit 1: npm ERR! network' } })
+  assert.equal((await w.runner.pass()).did, 'idle')
+  assert.equal(w.children.length, 0)
+  const r = w.reports()[0][3]
+  assert.match(r.words, /setup command \(npm ci\) failed: exit 1: npm ERR! network/); assert.deepEqual(r.stop, { for: 'runner', why: 'ended' })
+  const e = world({ settings: A6, envFails: '.env.local is not in /p on this machine' })
+  await e.runner.pass()
+  assert.equal(e.children.length, 0); assert.equal(e.calls.filter((x) => x[0] === 'setup').length, 0)
+  const r2 = e.reports()[0][3]
+  assert.match(r2.words, /\.env\.local is not in/); assert.equal(r2.stop.for, 'owner')
+})
+
+test('A6: no GitHub sign-in works — said once in the log and to the owner; the session starts without one', async () => {
+  const w = world({ gh: { problem: 'No GitHub sign-in works (GH_TOKEN: HTTP 401: Bad credentials).' }, queue: [req(1), req(2)] })
+  await w.runner.pass()
+  assert.equal(w.children[0].args.env.GH_TOKEN, undefined)
+  w.children[0].emit('close', 0); await tick()
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'github').length, 2) // checked at each start
+  assert.equal(w.logs.filter((l) => /No GitHub sign-in works/.test(l)).length, 1)
+  const told = w.calls.filter((x) => x[0] === 'notice')
+  assert.equal(told.length, 1); assert.match(told[0][2].speak, /GitHub/); assert.match(told[0][2].text, /HTTP 401/)
+})
+
+test('A6: worktrees inside the runner\'s own checkout are refused — nothing is built there', async () => {
+  const w = world({ runnerRoot: TOP }) // its state folder (and so its worktrees) inside the runner's checkout
+  assert.equal((await w.runner.pass()).did, 'idle')
+  assert.equal(w.children.length, 0); assert.equal(w.calls.filter((x) => x[0] === 'worktree').length, 0)
+  const r = w.reports()[0][3]
+  assert.match(r.words, /runner's own checkout/); assert.equal(r.stop.for, 'owner')
 })

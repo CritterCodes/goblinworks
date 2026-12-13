@@ -2,10 +2,10 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn, endMarker } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn, endMarker, copyEnvFiles, runSetup, insideRunner } from '../src/launch.mjs'
 
 const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-launch-')))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -30,9 +30,10 @@ test('settings: the project\'s user picks the permission mode; no silent default
   settingsIn(d, { permissionMode: 'plan', model: 'a b' }); assert.match(runnerSettings(d).problem, /model/)
   settingsIn(d, { permissionMode: 'plan', base: '../x' }); assert.match(runnerSettings(d).problem, /base/)
   settingsIn(d, { permissionMode: 'acceptEdits' })
-  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'acceptEdits', model: null, models: {}, fallbackModel: null, base: 'main', identity: null, readyList: false })
+  const A6_NONE = { repository: null, setup: null, envFiles: [], check: null, env: {} }
+  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'acceptEdits', model: null, models: {}, fallbackModel: null, base: 'main', identity: null, readyList: false, ...A6_NONE })
   settingsIn(d, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop' })
-  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'bypassPermissions', model: 'opus', models: {}, fallbackModel: null, base: 'develop', identity: null, readyList: false })
+  assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'bypassPermissions', model: 'opus', models: {}, fallbackModel: null, base: 'develop', identity: null, readyList: false, ...A6_NONE })
   // A4: always streamed
   assert.deepEqual(sessionArgs('go', runnerSettings(d).settings), ['-p', 'go', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus'])
   assert.deepEqual(sessionArgs('go', { permissionMode: 'plan', model: null }), ['-p', 'go', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan'])
@@ -168,6 +169,66 @@ test('A5: a model per job kind, a default, and a fallback — each a model\'s na
   assert.deepEqual(s.models, { ready: 'sonnet', records: 'haiku' }); assert.equal(s.model, 'opus'); assert.equal(s.fallbackModel, 'sonnet')
   for (const bad of [{ models: 'opus' }, { models: ['opus'] }, { models: { Build: 'opus' } }, { models: { build: 'a b' } }, { models: { build: 7 } }, { fallbackModel: 'a b' }, { fallbackModel: 3 }])
     { settingsIn(d, { permissionMode: 'plan', ...bad }); assert.match(runnerSettings(d).problem, /"models"|"fallbackModel"/, JSON.stringify(bad)) }
+})
+
+test('A6: what sessions get is the project\'s to say — repository, setup and its limit, env files, the check, env per job', () => {
+  const d = repo()
+  settingsIn(d, { permissionMode: 'plan', repository: 'owner/project', setup: { command: 'npm ci', minutes: 15 }, envFiles: ['.env.local', 'apps/web/.env'], check: 'npm test', env: { '*': { NODE_ENV: 'test' }, ready: { DB_URI: 'mongodb://localhost/readonly' } } })
+  const s = runnerSettings(d).settings
+  assert.equal(s.repository, 'owner/project'); assert.deepEqual(s.setup, { command: 'npm ci', minutes: 15 })
+  assert.deepEqual(s.envFiles, ['.env.local', 'apps/web/.env']); assert.equal(s.check, 'npm test')
+  assert.deepEqual(s.env, { '*': { NODE_ENV: 'test' }, ready: { DB_URI: 'mongodb://localhost/readonly' } })
+  settingsIn(d, { permissionMode: 'plan', setup: 'npm ci' }) // a command alone: 20 minutes
+  assert.deepEqual(runnerSettings(d).settings.setup, { command: 'npm ci', minutes: 20 })
+  for (const [bad, what] of [
+    [{ repository: 'not a slug' }, 'repository'], [{ repository: 'a/b/c' }, 'repository'],
+    [{ setup: { command: '' } }, 'setup'], [{ setup: { command: 'a\nb' } }, 'setup'], [{ setup: { command: 'x', minutes: 0 } }, 'setup'], [{ setup: { command: 'x', minutes: 41 } }, 'setup'], [{ setup: 7 }, 'setup'],
+    [{ envFiles: '.env' }, 'envFiles'], [{ envFiles: ['../secrets'] }, 'envFiles'], [{ envFiles: ['/etc/passwd'] }, 'envFiles'], [{ envFiles: ['a/../../b'] }, 'envFiles'], [{ envFiles: [''] }, 'envFiles'], [{ envFiles: ['.git/config'] }, 'envFiles'],
+    [{ check: 'a\nb' }, 'check'], [{ check: 3 }, 'check'],
+    [{ env: { '*': { 'not a name': 'x' } } }, 'env'], [{ env: { '*': { GH_TOKEN: 'x' } } }, 'env'], [{ env: { '*': { GOBLIN_HUB_TOKEN: 'x' } } }, 'env'], [{ env: { '*': { GIT_DIR: 'x' } } }, 'env'], [{ env: { '*': { PATH: 'x' } } }, 'env'],
+    [{ env: { '*': { A: 1 } } }, 'env'], [{ env: { Build: { A: 'x' } } }, 'env'], [{ env: ['x'] }, 'env'],
+  ]) { settingsIn(d, { permissionMode: 'plan', ...bad }); assert.match(String(runnerSettings(d).problem), new RegExp(`"${what}"`), JSON.stringify(bad)) }
+})
+
+test('A6: a worktree gets exactly the env files listed — none by default; one missing or tracked stops it', () => {
+  const d = repo()
+  writeFileSync(join(d, '.gitignore'), '.env*\napps/web/.env\n'); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'ignore')
+  writeFileSync(join(d, '.env.local'), 'A=1\n'); writeFileSync(join(d, '.env.production'), 'PROD=secret\n')
+  mkdirSync(join(d, 'apps', 'web'), { recursive: true }); writeFileSync(join(d, 'apps', 'web', '.env'), 'B=2\n')
+  const w = worktreeFor({ repo: d, n: 1, branch: 'work/e1', base: 'main', root: join(TOP, 'wt-env') })
+  const extra = () => git(w.dir, 'status', '--porcelain', '--ignored', '--untracked-files=all').split('\n').filter(Boolean).map((l) => l.slice(3)).sort()
+  assert.deepEqual(extra(), []) // nothing by default
+  copyEnvFiles({ repo: d, dir: w.dir, files: ['.env.local', 'apps/web/.env'] })
+  assert.deepEqual(extra(), ['.env.local', 'apps/web/.env']) // exactly these: never .env.production
+  assert.equal(readFileSync(join(w.dir, '.env.local'), 'utf8'), 'A=1\n')
+  assert.equal(statSync(join(w.dir, '.env.local')).mode & 0o777, 0o600)
+  // made again by the runner: a leftover with them is not "unsaved", and is built again
+  assert.equal(unsavedIn(w.dir, { remade: ['.env.local', 'apps/web/.env'] }), '')
+  assert.match(unsavedIn(w.dir), /git-ignored files/)
+  assert.throws(() => copyEnvFiles({ repo: d, dir: w.dir, files: ['.env.missing'] }), /\.env\.missing is not in .* on this machine/)
+  assert.throws(() => copyEnvFiles({ repo: d, dir: w.dir, files: ['a.txt'] }), /a\.txt is tracked by git/)
+})
+
+test('A6: the setup command runs in the worktree with its time limit; a failure or a timeout is said, its output in the log', async () => {
+  const cwd = repo(), log = join(TOP, 'setup.log')
+  const ok = await runSetup({ cwd, command: 'echo installing; echo "$SETUP_SEEN"', minutes: 1, env: { PATH: process.env.PATH, SETUP_SEEN: 'env-ok' }, log })
+  assert.deepEqual(ok, { ok: true, code: 0 })
+  assert.match(readFileSync(log, 'utf8'), /installing\nenv-ok/)
+  const bad = await runSetup({ cwd, command: 'echo nope >&2; exit 4', minutes: 1, env: { PATH: process.env.PATH }, log })
+  assert.equal(bad.ok, false); assert.equal(bad.code, 4); assert.match(bad.words, /exit 4.*nope/)
+  const slow = await runSetup({ cwd, command: 'sleep 30 & sleep 30; wait', minutes: 1, env: { PATH: process.env.PATH }, log, limitMs: 300 })
+  assert.equal(slow.ok, false); assert.equal(slow.timedOut, true); assert.match(slow.words, /did not finish in/)
+})
+
+test('A6: a session or a setup in the runner\'s own checkout is refused', async () => {
+  const runnerCheckout = repo()
+  mkdirSync(join(runnerCheckout, 'sub'))
+  for (const cwd of [runnerCheckout, join(runnerCheckout, 'sub')]) {
+    assert.throws(() => startSession({ cwd, prompt: 'p', settings: { permissionMode: 'plan', model: null }, env: {}, log: join(TOP, 'x.log'), bin: '/bin/true', runnerRoot: runnerCheckout }), /the runner's own checkout/)
+    await assert.rejects(runSetup({ cwd, command: 'true', minutes: 1, env: {}, log: join(TOP, 'x.log'), runnerRoot: runnerCheckout }), /the runner's own checkout/)
+  }
+  assert.equal(insideRunner(join(TOP, 'elsewhere'), runnerCheckout), false)
+  assert.equal(insideRunner(`${runnerCheckout}-other`, runnerCheckout), false) // a name that only starts the same
 })
 
 test('A4: an end marker with the exit code — read after the runner was down, only when it is this session\'s', async () => {
