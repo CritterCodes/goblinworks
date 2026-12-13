@@ -24,7 +24,11 @@ import { plainLines } from './stream.mjs'
  *   pushedSha(branch) → the sha origin has for the branch, or null
  *   pullCount(branch) → how many pull requests (any state) the branch has, or null when it could not be counted
  *   newestPull(branch) → the branch's newest pull request { number, state: OPEN | MERGED | CLOSED }, or null
- *   pullState(n) → pull request n { number, state }, or null when there is none (DECISIONS 85: a fix's)
+ *   pullState(n) → pull request n { number, state, headRefOid }, or null when there is none (DECISIONS 85: a fix's)
+ *   localSha() → the session's own branch's sha in the checkout, or null (review 1 of #18: a fix's)
+ *   isAncestor(a, b) → whether commit a is in b's history (a commit the checkout does not have: false)
+ *   pullComments(n) → the bodies of pull request n's comments; savedComment() → the fix comment the session saved, or null
+ *   postComment(n, body) — a comment on pull request n
  *   savedBody() → the pull request body the session saved, or null
  *   openPull({ branch, base, title, body }) → { number, url }
  *   pause(until: Date) — the usage pause, remembered by the runner across restarts
@@ -88,13 +92,25 @@ export async function afterSession(job, code, deps, o = {}) {
  * began at }). Pushed onto that branch past where it began and never said: ready on the pull request (still open, or merged
  * meanwhile), or a person looks (closed, or not readable). Nothing pushed: as any session that ended without a word.
  * Never a pull request opened: the fixes have theirs. Where it began not known is never read as pushed.
+ *
+ * Review 1 of #18: origin's head moving is not proof the session pushed — another fix request, or the owner, may have
+ * pushed meanwhile while the session's own push was rejected. It is the session's push only when it is in the session's
+ * own history and past where it began (`from` ⊂ pushed ⊂ the session's branch). Merged meanwhile: ready only when what
+ * it pushed is the head that merged — else its push made the branch again, after GitHub deleted it, with no pull request:
+ * a person looks. And the pull request carries a comment naming the request; one the session did not post, the runner
+ * posts (the session's saved one when it names the request, else its own short one) before it marks it ready.
  */
 async function afterFix(job, { ended, said, usage, usageStop }, deps) {
   const { pull, branch, from } = job.fixes
   const sha = await deps.pushedSha(branch)
-  if (sha && from && sha !== from) {
+  if (sha && from && sha !== from && (await ownPush(deps, { sha, from }))) {
     const pr = await deps.pullState(pull)
+    if (pr?.state === 'MERGED' && pr.headRefOid !== sha) {
+      const r = await deps.hub.report(job.id, { state: 'blocked', words: `The build session ${ended} after pushing its fixes (${sha.slice(0, 12)}) to ${branch}, but pull request #${pull} merged without them${pr.headRefOid ? ` (its merged head is ${String(pr.headRefOid).slice(0, 12)})` : ''}: the push may have made the branch again with no pull request. A person looks — it is not rebuilt over it.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] })
+      return { did: r.status === 409 ? 'left' : 'mergedWithout', ...hubSaid(r) }
+    }
     if (pr && (pr.state === 'OPEN' || pr.state === 'MERGED')) {
+      await commentNamed(job, { pull, sha }, deps)
       const r = await deps.hub.report(job.id, { state: 'ready', commit: sha, words: `The build session pushed its fixes onto pull request #${pull} but did not report; the runner marks it ready.`, onlyFrom: ['working'] })
       return { did: r.status === 409 ? 'left' : 'ready', pull, ...hubSaid(r) }
     }
@@ -105,6 +121,23 @@ async function afterFix(job, { ended, said, usage, usageStop }, deps) {
   if (usage) return usageStop()
   const r = await deps.hub.report(job.id, { state: 'blocked', words: `${said} The runner tries it once more; its log is on the runner.`, stop: { for: 'runner', why: 'ended' }, onlyFrom: ['working'] })
   return { did: r.status === 409 ? 'left' : 'handedBack', ...hubSaid(r) }
+}
+
+/** Review 1 of #18: `sha` on origin is the session's own push — past where it began, and in its own branch's history. */
+async function ownPush(deps, { sha, from }) {
+  const local = await deps.localSha()
+  if (!local) return false
+  return (await deps.isAncestor(from, sha)) && (await deps.isAncestor(sha, local))
+}
+
+/** Review 1 of #18: the fix's pull request has a comment naming the request — posted by the runner when the session did not. */
+async function commentNamed(job, { pull, sha }, deps) {
+  const line = new RegExp(`^Request: ${job.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'm')
+  if ((await deps.pullComments(pull)).some((b) => line.test(String(b ?? '')))) return
+  const saved = await deps.savedComment()
+  const body = typeof saved === 'string' && line.test(saved) ? saved
+    : `Request ${job.n}'s build session pushed its fixes onto this pull request (${sha}) but posted no comment listing them; the commits say what changed.\n\nRequest: ${job.id}\n`
+  await deps.postComment(pull, body)
 }
 
 // A10: 'left' — the hub refused the runner's word (409) because the session had said where it got to; the hub's

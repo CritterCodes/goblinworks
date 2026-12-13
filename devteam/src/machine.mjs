@@ -9,7 +9,7 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { prBodyFile } from './session.mjs'
+import { prBodyFile, prCommentFile } from './session.mjs'
 import { requestsPulled } from './requests.mjs'
 
 /** Runs `cmd` in `cwd`: { code (null when it did not run or was killed), out, err }. */
@@ -169,13 +169,31 @@ export function pullHead({ repo, pull, repository = null, run = exec }) {
 /** afterSession's reads and GitHub calls for `job` of `project`, whose checkout is `repo` (afterSession.mjs `deps`, less hub, pause and now). `repository`: owner/name from the project's settings (A6), named on every gh call. */
 export function sessionDeps({ repo, project, job, log, stateDir, run = exec, repository = null }) {
   const gh = (args, what) => need(run(repo, 'gh', [...args, ...(repository ? ['--repo', repository] : [])]), what)
+  // DECISIONS 85: pull request n's fields, or null when there is none (not read: a throw)
+  const viewPull = (n, fields) => { const what = `gh pr view ${n}`; const r = run(repo, 'gh', ['pr', 'view', String(n), '--json', fields, ...(repository ? ['--repo', repository] : [])]); if (r.code !== 0 && NO_SUCH_PULL.test(String(r.err ?? ''))) return null; const v = jsonOf(need(r, what), what); return v && typeof v === 'object' ? v : null }
   const list = (more) => { const what = `gh pr list --head ${job.branch}`; const v = jsonOf(gh(['pr', 'list', '--head', job.branch, '--state', 'all', ...more], what), what); if (!Array.isArray(v)) throw new Error(`${what} answered something that is not a list`); return v }
   return {
     // the named log, else the newest for the request; none at all is nothing to read (an orphan's), a log not readable is unknown
     tail: async () => { const f = log ?? latestLog(stateDir, project, job.n); const t = tail(f); return t === '' && log && !existsSync(log) ? tail(latestLog(stateDir, project, job.n)) : t },
     // DECISIONS 85: a fix pushes to the pull request's branch, not its own
     pushedSha: async () => { const b = job.fixes?.branch ?? job.branch; return need(run(repo, 'git', ['ls-remote', 'origin', `refs/heads/${b}`]), `git ls-remote origin ${b}`).split(/\s/)[0] || null },
-    pullState: async (n) => { const what = `gh pr view ${n}`; const r = run(repo, 'gh', ['pr', 'view', String(n), '--json', 'number,state', ...(repository ? ['--repo', repository] : [])]); if (r.code !== 0 && NO_SUCH_PULL.test(String(r.err ?? ''))) return null; const v = jsonOf(need(r, what), what); return v && Number.isSafeInteger(v.number) ? { number: v.number, state: String(v.state).toUpperCase() } : null },
+    pullState: async (n) => { const v = viewPull(n, 'number,state,headRefOid'); return v && Number.isSafeInteger(v.number) ? { number: v.number, state: String(v.state).toUpperCase(), headRefOid: typeof v.headRefOid === 'string' && v.headRefOid ? v.headRefOid : null } : null },
+    // review 1 of #18: whether origin's head is the session's own push — its own branch, and git's history
+    localSha: async () => { const r = run(repo, 'git', ['rev-parse', '--verify', '-q', `refs/heads/${job.branch}^{commit}`]); if (r.code === 1 && !String(r.err ?? '').trim()) return null; return need(r, `git rev-parse ${job.branch}`).trim() || null },
+    isAncestor: async (a, b) => {
+      const r = run(repo, 'git', ['merge-base', '--is-ancestor', a, b])
+      if (r.code === 0) return true
+      if (r.code === 1) return false
+      // a commit this checkout never had (someone else's push, not fetched) is not the session's own
+      for (const c of [a, b]) if (run(repo, 'git', ['cat-file', '-e', `${c}^{commit}`]).code !== 0) return false
+      throw new Error(`git merge-base --is-ancestor ${a} ${b} failed (${String(r.err || r.out || `exit ${r.code}`).trim().split('\n')[0]})`)
+    },
+    pullComments: async (n) => { const v = viewPull(n, 'number,comments'); if (!v || !Array.isArray(v.comments)) throw new Error(`gh pr view ${n} did not list its comments`); return v.comments.map((c) => String(c?.body ?? '')) },
+    savedComment: async () => {
+      const f = join(stateDir, 'bodies', project, prCommentFile(job.n))
+      try { return readFileSync(f, 'utf8') } catch (e) { if (e.code === 'ENOENT') return null; throw new Error(`the pull request comment the session saved, ${f}, cannot be read (${e.code ?? e.message})`) }
+    },
+    postComment: async (n, body) => { gh(['pr', 'comment', String(n), '--body', body], `gh pr comment ${n}`); return true },
     pullCount: async () => list(['--json', 'number']).length,
     newestPull: async () => { const [p] = list(['--limit', '1', '--json', 'number,state']); return p && Number.isSafeInteger(p.number) ? { number: p.number, state: String(p.state).toUpperCase() } : null },
     savedBody: async () => {

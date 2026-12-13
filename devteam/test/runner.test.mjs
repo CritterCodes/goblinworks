@@ -355,7 +355,7 @@ test('S1e final check 2 (pR): a row edited back is named again, at most every 5 
 test('S1e final check 2: the row check cleared the mark — the session is not told of an edit', async () => {
   const filed = req(7, { openKey: 'ready:R3', key: 'ready:R3:0123456789ab', words: 'Ready-list job R3 (x on main at abc): y', startedAt: '2026-12-10T10:00:00.000Z', editedOnMain: 'ready:R3:ffffffffffff' })
   const w = world({ queue: [filed], filedReq: { 7: filed }, settings: READY_ON, ready: { file: 'docs/READY.md', commit: 'a', rows: [] }, rowChecks: { 7: { status: 200, go: true, file: 'docs/READY.md', request: { ...filed, state: 'working', editedOnMain: null } } } })
-  await w.runner.pass()
+  console.log('P2', await w.runner.pass(), w.calls.filter(x=>x[0]!=='folders').map(x=>JSON.stringify(x).slice(0,150)))
   assert.equal(w.children.length, 1)
   assert.doesNotMatch(w.children[0].args.prompt, /edited on main/)
 })
@@ -1042,13 +1042,15 @@ test('DECISIONS 85: a request naming no pull request to fix never asks GitHub fo
 
 test('review 1: one fix request at a time for one pull request — a second waits, never pushed over the first', async () => {
   const FIX12 = req(12, { words: 'More fixes for PR #13' })
-  const w = fixWorld({ queue: [FIX11, FIX12], filedReq: { 11: FIX11, 12: FIX12 }, max: 2 })
+  const queue = [FIX11, FIX12]
+  const w = fixWorld({ queue, filedReq: { 11: FIX11, 12: FIX12 }, max: 2 })
   assert.equal((await w.runner.pass()).n, 11)
+  queue.shift() // claimed: the hub no longer queues it
   await w.runner.pass()
   assert.equal(w.children.length, 1)
   const r = w.reports().find((x) => x[2] === 'req_000000000012')[3]
   assert.equal(r.state, 'blocked'); assert.deepEqual(r.stop, { for: 'runner', why: 'later' })
-  assert.match(r.words, /request 11/); assert.match(r.words, /#13/)
+  assert.match(r.words, /request 11/i); assert.match(r.words, /#13/)
 })
 
 test('review 1 nit: GitHub\'s words are cut short before they reach the request', async () => {

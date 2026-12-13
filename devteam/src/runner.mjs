@@ -22,7 +22,7 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { readState, writeState } from '../../harness/src/state.mjs'
-import { branchOf, pickedUpOn, pullFixed, fixPlan } from './requests.mjs'
+import { branchOf, pickedUpOn, pullFixed, fixPlan, shortWords } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
 import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, ADOPT_MAX_MIN, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
 import { afterSession, outcomeWords } from './afterSession.mjs'
@@ -325,10 +325,13 @@ export function createRunner(o) {
       else if (named) {
         beat('github')
         let pr
-        try { pr = await sys.pullHead(project, named.pull) } catch (e) { await block(`The request fixes pull request #${named.pull}, which GitHub did not show (${e.message}); it is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false }
+        try { pr = await sys.pullHead(project, named.pull) } catch (e) { await block(`The request fixes pull request #${named.pull}, which GitHub did not show (${shortWords(e.message)}); it is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false }
         const plan = fixPlan({ pull: named.pull, pr, base: s.base })
         if (plan.on) fix = plan.on; else fixFallback = { pulls: [named.pull], why: plan.fallback }
       }
+      // review 1 of #18: one fix request at a time for a pull request — two at once push over each other's work
+      const other = fix && [...live.values()].find((x) => x.project === project && x.job?.id !== r.id && x.job?.fixes?.pull === fix.pull)
+      if (other) { await block(`Request ${other.n} is fixing pull request #${fix.pull} now; this one waits until its session ends and is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false }
       const envFiles = s.envFiles ?? []
       let wt
       beat('worktree')
@@ -336,7 +339,7 @@ export function createRunner(o) {
       try {
         try { wt = wtOf(fix?.branch) } catch (e) {
           if (!fix || !e.gone) throw e
-          fixFallback = { pulls: [fix.pull], why: e.message }; fix = null // its branch gone from origin: built as before
+          fixFallback = { pulls: [fix.pull], why: shortWords(e.message) }; fix = null // its branch gone from origin: built as before
           wt = wtOf(null)
         }
       } catch (e) {
