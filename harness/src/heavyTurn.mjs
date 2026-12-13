@@ -15,6 +15,9 @@
 // - "First" jobs (FIRST_ENV, e.g. the merge queue's check) go ahead: while one waits it says so in <file>.first, and no
 //   one else takes a free turn. A first claim left behind is removed the same careful way.
 // - A job inside a turn passes through only when TURN_ENV names the holder, still running.
+// - With `silentMs` (the runner's turn, A3): a holder beats (`beat`), and one still running but silent past `silentMs`
+//   (hung: not even its own stall check came round) is stopped by the waiter — SIGTERM, SIGKILL `graceMs` later, each
+//   only while it is still the same process — and then taken over as left behind. Without it, never.
 // Linux and macOS: start times and the boot from /proc, or from ps and sysctl. Turns are per user (the files live in the
 // user's state folder): jobs of two users on one machine do not wait for each other.
 import { execFileSync } from 'node:child_process'
@@ -110,7 +113,8 @@ function replaceLeft(file, seen, me, boot) {
  * Waits for the turn and takes it. Returns how to give it back — or null when the wait ran out (said; the job must not
  * run). Throws (one-line message) when the turn's files cannot be used. Options: file, waitMs (90 minutes), everyMs
  * (5 s), env (process.env: read for TURN_ENV/FIRST_ENV; TURN_ENV is set in it for the job's own steps while the turn is
- * held), boot, say, first (else FIRST_ENV).
+ * held), boot, say, first (else FIRST_ENV), why (the rule, in what is said), silentMs and graceMs (15 s) (see above),
+ * kill (process.kill).
  */
 export async function takeTurn(what, o = {}) {
   const env = o.env ?? process.env
@@ -123,6 +127,19 @@ export async function takeTurn(what, o = {}) {
   const first = o.first ?? !!env[FIRST_ENV]
   const me = { pid: process.pid, what, at: Date.now(), boot, start: processStart(process.pid) }
   const dropClaim = () => { if (first && readTurn(firstFile)?.h?.pid === process.pid) rmSync(firstFile, { force: true }) }
+  const why = o.why ?? 'one heavy job at a time on this machine'
+  const graceMs = o.graceMs ?? 15_000, kill = o.kill ?? ((pid, sig) => process.kill(pid, sig))
+  let stopping = null // the silent holder this waiter is stopping: { key, at, killed }
+  const stopSilent = () => {
+    const h = readTurn(file)?.h
+    if (!h || h.pid === process.pid || leftBehind(h, boot)) return
+    const quiet = Date.now() - (Number.isFinite(h.beatAt) ? h.beatAt : Number(h.at))
+    if (!(quiet > o.silentMs)) return
+    const key = `${h.pid}:${h.start}`
+    const send = (sig) => { if (alive(h.pid, h.start)) try { kill(h.pid, sig) } catch { /* gone meanwhile */ } }
+    if (stopping?.key !== key) { stopping = { key, at: Date.now(), killed: false }; say(`${what}: "${h.what ?? 'another job'}" (pid ${h.pid}) holds the turn but has been silent ${mins(quiet)}: stopping it (SIGTERM)`); send('SIGTERM') }
+    else if (!stopping.killed && Date.now() - stopping.at >= graceMs) { stopping.killed = true; say(`${what}: pid ${h.pid} is still there ${mins(graceMs)} after SIGTERM: SIGKILL`); send('SIGKILL') }
+  }
   mkdirSync(dirname(file), { recursive: true })
   const t0 = Date.now(); let told = false
   for (;;) {
@@ -141,14 +158,15 @@ export async function takeTurn(what, o = {}) {
       const t = readTurn(file)
       if (!t) continue                                                       // given back just now: create again
       if (leftBehind(t.h, boot) && replaceLeft(file, t, mine, boot)) break
+      if (o.silentMs) stopSilent()
     }
     const ahead = yielding ? claim.h?.what : readTurn(file)?.h?.what ?? 'another job'
     if (Date.now() - t0 >= waitMs) {
       dropClaim()
-      say(`${what}: not run — waited ${mins(waitMs)} for "${ahead ?? 'another job'}" (one heavy job at a time on this machine). Try again when it has finished.`)
+      say(`${what}: not run — waited ${mins(waitMs)} for "${ahead ?? 'another job'}" (${why}). Try again when it has finished.`)
       return null
     }
-    if (!told) { say(`${what}: waiting its turn — "${ahead ?? 'another job'}" ${yielding ? 'goes first' : 'is running'} (one heavy job at a time on this machine)`); told = true }
+    if (!told) { say(`${what}: waiting its turn — "${ahead ?? 'another job'}" ${yielding ? 'goes first' : 'is running'} (${why})`); told = true }
     await new Promise(r => setTimeout(r, Math.max(1, Math.min(everyMs, t0 + waitMs - Date.now()))))   // never past the deadline
   }
   dropClaim()
@@ -163,6 +181,14 @@ export async function takeTurn(what, o = {}) {
   }
   process.once('exit', give)
   return give
+}
+
+/** The holder says it is still working (see `silentMs`): true when the turn is ours and the beat was written. */
+export function beat(file) {
+  const t = readTurn(file)
+  if (t?.h?.pid !== process.pid) return false
+  renameSync(writeTmp(file, { ...t.h, beatAt: Date.now() }), file)
+  return true
 }
 
 /** Records the job the holder started, and its process group, so the turn stays held while any of it runs. */

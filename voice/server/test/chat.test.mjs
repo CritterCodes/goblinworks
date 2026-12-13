@@ -381,3 +381,8 @@ test('a session\'s line (the chief\'s question) shows in the chat as a note, not
   ])
   assert.deepEqual(items.map(i => [i.id, i.role, i.text]), [['k-1', 'note', '[Bolin asks] why are the builders off?'], ['k-2', 'note', '[Bolin asks] and the runner?']])
 })
+
+test('a reply with blank text shows what it said (main\'s fix, 2026-12-10)', () => {
+  const items = chatItemsFrom([voice('p-1', 'go', 0), tool('u-1', 'toolu_1', 'mcp__goblin-voice__reply', { text: '  ', speak: 'Going.' }, 1)])
+  assert.deepEqual(shown(items), [['you', 'go'], ['claude', 'Going.']])
+})

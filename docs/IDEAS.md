@@ -65,3 +65,20 @@ The owner, 2026-12-09, in a Claude Code session: *"I kind of see it all as one e
     releases and sessions that catches a block or error within minutes, tells him, messages the sessions involved
     (through the hub, as he does), and starts a fix within limits he sets — so he comes back to solutions, not problems.
     First steps in the research doc's phased path (event feed and rule alerts, then a brief), aimed at the release path.
+
+## The dev team: later (2026-12-10; not decided)
+
+Numbered 5–7 on main until the voice branch was merged in (2026-12-12), whose 5–12 came first.
+
+13. **A hub-side idempotency key on `POST …/answers`.** Later; not decided. Source: the round-5 review of job R4 (S1d, the app's
+   Questions page), 2026-12-10, not the owner. Like `x-report-id` for reports: the app sends a key with each answer, so a save whose
+   reply was lost can be sent again safely. It would replace most of the app's board-lookup checking (`core/SaveGuard.kt`) and help
+   the MCP too.
+14. **An answer tied to the wording it answered.** Later; not decided. Source: the final check of job R4 (S1d), 2026-12-10, not
+   the owner. The hub keeps an answer by question id only, so a question edited on main while he writes is answered in its
+   new wording without his seeing it at Save. Either record the board's commit with each answer, or show the question's
+   body in the read-back. Whether the gap is acceptable at all is the owner's call.
+15. **Flag pull requests that change what sessions do.** Claude's proposal (2026-12-10, from review 2 of S1e): a pull
+   request that touches a project's ready list or `.goblinworks/runner.json` changes what future build sessions are
+   told and how freely they run (main is the trust boundary: devteam/README.md). The review screen could mark such pull
+   requests so the owner reads those lines before he ships. Later; not a decided job.

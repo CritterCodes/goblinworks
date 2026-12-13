@@ -32,7 +32,7 @@ export function reportProblem(from, to) {
 // this field, never the wording.
 export const STOP_FOR = Object.freeze(['owner', 'runner', 'waiting'])
 /** Why it stopped — what the runner does with its own (`stopsToTidy`). */
-export const STOP_WHY = Object.freeze(['asked', 'conflict', 'red', 'ended', 'waiting', 'usage', 'other'])
+export const STOP_WHY = Object.freeze(['asked', 'conflict', 'red', 'ended', 'waiting', 'usage', 'later', 'other'])
 const DEFAULT_WHY = Object.freeze({ owner: 'asked', runner: 'other', waiting: 'waiting' })
 const posInt = (v) => (Number.isSafeInteger(v) && v > 0 ? v : null)
 /** A request or pull number from the wire: a positive integer, or its digits as text ("128", "#7"). */
@@ -67,7 +67,10 @@ export function stopWhen(prev, given, words, now) {
   const f = g?.for ?? (asks(words) ? 'owner' : 'runner')
   const why = g?.why ?? DEFAULT_WHY[f]
   const again = p && p.why === why && (why === 'ended' || why === 'red')
-  return { for: f, why, onRequest: g?.onRequest ?? null, onPull: g?.onPull ?? null, retried: again ? p.retried + 1 : 0, at: now }
+  const out = { for: f, why, onRequest: g?.onRequest ?? null, onPull: g?.onPull ?? null, retried: again ? p.retried + 1 : 0, at: now }
+  // "later": a run of them goes on while the stop before was "later" too; reaching ready clears `since`, ending it
+  if (why === 'later') out.since = p?.why === 'later' && typeof prev.since === 'string' ? prev.since : now
+  return out
 }
 
 /** Whom a request's stop is for — null when it is not stopped. */
@@ -80,6 +83,8 @@ export function stopFor(r) {
 }
 
 const WEEK_MS = 7 * 86_400_000
+/** How long a stop for "later" (the runner could not read what it needed — the hub's main, say) waits before it is tried again. */
+export const LATER_MS = 10 * 60_000
 /**
  * What the runner does with the stops that are not the owner's, each time it looks: a session that ended without a report
  * is tried once more, then set aside; a job waiting on another goes back to be built when that one merges; a red check
@@ -98,6 +103,13 @@ export function stopsToTidy(rs, merged, now, o = {}) {
     if (!f || f === 'owner') continue
     const s = storedStop(r.stop)
     if (s?.why === 'usage') { if (!o.usagePaused) act(r, 'refile', 'Usage is back; this goes back to be built.'); continue }
+    if (s?.why === 'later') { // never counted toward setting it aside: what failed was a read, not the build
+      const age = now.getTime() - time(r.updatedAt)
+      const began = time(r.stop?.since ?? r.updatedAt)
+      if (now.getTime() - (Number.isFinite(began) ? began : time(r.updatedAt)) >= WEEK_MS) act(r, 'setAside', 'Set aside: what it needed could not be read for a week. The runner\'s log says why.')
+      else if (age >= LATER_MS) act(r, 'refile', 'Tried again: what the runner could not read before may be readable now.')
+      continue
+    }
     if (s?.why === 'ended') {
       if (s.retried < 1) act(r, 'refile', 'The build session ended early; the runner tries it once more.')
       else act(r, 'setAside', 'Set aside: the build session ended early twice. Its logs are on the runner.')
@@ -126,7 +138,7 @@ export function movesOnWithPull(r, pull) {
 
 /** How long a request said ready stands before the runner's sweep reads it as finished with no pull request. */
 export const NO_PULL_SETTLE_MS = 2 * 3_600_000
-const PULL_NAMED = /github\.com\/\S+\/pull\/\d+|\bpull request #\d+/i
+const PULL_NAMED = /github\.com\/\S+\/pull\/\d+|\b(?:pull request|PR) #\d+/i
 /**
  * A request that finished with no pull request closes itself (jobs found already built, routines that found nothing — else
  * "ready" for ever): ready, named by no pull request (`pulled`: request ids and numbers named by any pull request), its
@@ -163,11 +175,14 @@ const quoted = (v, max = 120) => { const w = String(v ?? ''); return `“${w.len
 const updatesOf = (r) => (Array.isArray(r.updates) ? r.updates.filter((u) => u && typeof u === 'object') : [])
 const where = (r) => `${r.state === 'blocked' && stopFor(r) !== 'owner' ? `stopped — ${stopBadge(r).toLowerCase()}` : STATE_WORD[r.state] ?? String(r.state)}${typeof r.commit === 'string' && r.commit && ['ready', 'shipping', 'shipped'].includes(r.state) ? ` (${r.commit.slice(0, 8)})` : ''}`
 
+/** A ready-list request whose row was edited on main after its session ran (S1e review 6: said before it is shipped). */
+const edited = (r) => typeof r.editedOnMain === 'string' && r.editedOnMain !== '' && !['shipped', 'withdrawn'].includes(r.state)
+
 /** The requests given, each with where it stands and its latest word. */
 export function statusText(rs) {
   const list = Array.isArray(rs) ? rs.filter((r) => r && typeof r === 'object') : []
   if (!list.length) return 'No build requests.'
-  return list.map((r) => { const last = updatesOf(r).at(-1); return `Request ${r.n} — ${quoted(r.words)} — ${where(r)}${last ? `: ${String(last.words ?? '')}` : ''}` }).join('\n')
+  return list.map((r) => { const last = updatesOf(r).at(-1); return `Request ${r.n} — ${quoted(r.words)} — ${where(r)}${edited(r) ? ' (its row was edited on main since its session ran)' : ''}${last ? `: ${String(last.words ?? '')}` : ''}` }).join('\n')
 }
 
 /** One request in full: what was asked, by whom, and every update in order. */
@@ -175,6 +190,7 @@ export function requestText(r) {
   return [
     `Request ${r.n}, asked by ${r.byName} on ${day(r.createdAt)}: ${quoted(r.words, 2_000)}`,
     `Now: ${where(r)}.`,
+    ...(edited(r) ? ['Its row was edited on main since its session ran: what is built is the old words.'] : []),
     ...(updatesOf(r).length
       ? ['What the build session said:', ...updatesOf(r).map((u) => { const t = isoOf(u.at); return `- ${t ? `${t.slice(0, 10)} ${t.slice(11, 16)} UTC` : 'at an unknown time'}, ${STATE_WORD[u.state] ?? String(u.state)}: ${String(u.words ?? '')}` })]
       : ['The build session has not picked it up yet.']),
@@ -229,6 +245,22 @@ export function leftPullPlan(x) {
   if (typeof x.body !== 'string') return { do: 'cannot', why: 'no saved body' }
   if (!new RegExp(`^Request: ${escapeRe(x.id)}\\s*$`, 'm').test(x.body)) return { do: 'cannot', why: 'its saved body names another request' }
   return { do: 'open' }
+}
+
+/**
+ * A7: the requests pull requests name (`prs`: [{ body, branch, title }], any state) — for `closesWithoutPull`. A pull
+ * request names a request by its body's own `Request: <id>` line (the body a session saves, session.mjs) or by the
+ * runner's branch for it (`branchOf`, a `-rebuild` after it too). Nothing else counts: a sentence that mentions an id,
+ * or a title, is not read as naming it. Returns { ids, ns }.
+ */
+export function requestsPulled(prs) {
+  const ids = new Set(), ns = new Set()
+  for (const p of prs ?? []) {
+    for (const m of String(p?.body ?? '').matchAll(/^Request: (req_[0-9a-f]{12})\s*$/gm)) ids.add(m[1])
+    const b = /^work\/\d{4}-\d{2}-\d{2}-request-(\d+)(?:-rebuild)?$/.exec(String(p?.branch ?? ''))
+    if (b && posInt(Number(b[1]))) ns.add(Number(b[1]))
+  }
+  return { ids: [...ids], ns: [...ns].sort((a, b) => a - b) }
 }
 
 /** One line for every pushed branch the runner could not open (once, not as many silent stopped requests); null when none. */
