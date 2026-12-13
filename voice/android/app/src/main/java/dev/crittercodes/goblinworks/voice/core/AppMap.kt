@@ -77,7 +77,9 @@ object ProjectHome {
 
 /** The runner's requests, as the hub's GET /projects/<p>/requests answers them (devteam/src/api.mjs, requests.mjs). */
 object Requests {
-    data class Request(val id: String, val n: Int, val words: String, val state: String, val stopFor: String?, val byName: String, val updatedAt: String)
+    data class Request(val id: String, val n: Int, val words: String, val state: String, val stopFor: String?, val byName: String, val updatedAt: String,
+                       /** The machine whose runner holds it (its claim), while it is held; the village seats it there. */
+                       val machine: String? = null)
 
     /** Each state as said (requests.mjs STATE_WORD). */
     private val WORDS = mapOf("filed" to "waiting to be picked up", "working" to "being built", "blocked" to "stuck — it needs an answer",
@@ -96,7 +98,8 @@ object Requests {
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = o.optString("id").ifEmpty { return@mapNotNull null }
             Request(id, o.optInt("n"), o.optString("words"), o.optString("state"),
-                o.optJSONObject("stop")?.optString("for")?.ifEmpty { null }, o.optString("byName"), o.optString("updatedAt"))
+                o.optJSONObject("stop")?.optString("for")?.ifEmpty { null }, o.optString("byName"), o.optString("updatedAt"),
+                o.optJSONObject("claim")?.optString("machine")?.ifEmpty { null })
         }
     }
 }

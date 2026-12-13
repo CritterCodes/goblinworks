@@ -4,7 +4,7 @@
 **Status:** approved 2026-12-11 (DECISIONS 64: *"do it"*); in use. As of 2026-12-13 jobs 1 and 2 are built, reviewed
 and merged into the voice branch (`work/2026-12-11-voice-qol`; app 0.29.2), job 3 runs on his machine but is not in
 this repository, and the owner uses him (job 4). Next for him: the hub's event history (DECISIONS 82, READY R9,
-being built) and his village as the app's world (DECISIONS 83, R10).
+being built); his village as the app's world (DECISIONS 83, R10) is built in app 0.30.0, not merged yet.
 
 **Why:** the owner, 2026-12-11, about Bolin (IDEAS 12): *"I want him to be my second in command … keeping things healthy …
 problems being caught as soon as they're happening"*; then *"no I want to make him always on"* and *"yes chief of staff"*

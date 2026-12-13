@@ -234,7 +234,11 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     Ops (78), once the event history (82) gives it read-only data. Claude proposed a web view in the app, the page
     served by the hub, taps on a building opening the matching card, today's world kept as the fallback; or first a
     private link to see it alone. The owner: *"I'm fine with just integrating it."* Coming into this repository, its
-    names and fixtures are made general (no other project's names or data), under MIT.
+    names and fixtures are made general (no other project's names or data), under MIT. Built (2026-12-13, app 0.30.0,
+    not merged): the page in the app's assets, in a WebView, fed the app's own reads and the event history, taps
+    opening Ops, Bolin's sheet or usage, the drawn world as the fallback (`voice/android/README.md`, *The village*).
+    Claude's choices, not the owner's: the page ships in the app rather than served by the hub; the founder's name is
+    a setting on the phone; the event history is read only while the world shows, from that moment on.
 84. **Pictures for Bolin** (2026-12-13). The owner: *"I need … a way to send him pictures"*. Built (app 0.29.3): his
     tab's composer gets the same + as Chat; the hub keeps them in his upload folder and his token may fetch those only
     (`GET /upload/<his session>/<file>`); his bridge fetches them to his own machine and Claude gets those paths, a

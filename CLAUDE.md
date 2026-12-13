@@ -45,7 +45,8 @@ it, like anyone else's.
 
 ## Where things are in this repo
 
-- `voice/server` — the channel server (Node) and the live-session launcher; `voice/android` — the app (Kotlin). How they were
+- `voice/server` — the channel server (Node) and the live-session launcher; `voice/android` — the app (Kotlin); its world,
+  the goblin village page, in `voice/android/app/src/main/assets/village` (Node tests: `voice/android/village-test`). How they were
   built and tested: `docs/RUN-2026-12-09.md`. Build tools live in `~/.local/goblinworks` on BenchGoblin (no sudo).
 
 Machine-specific notes (where earlier code lives, the owner's devices) go in a git-ignored `CLAUDE.local.md` at the repo root,

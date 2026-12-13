@@ -208,6 +208,7 @@ import dev.crittercodes.goblinworks.voice.core.Desk
 import dev.crittercodes.goblinworks.voice.core.Drafts
 import dev.crittercodes.goblinworks.voice.core.Home
 import dev.crittercodes.goblinworks.voice.core.Workshop
+import dev.crittercodes.goblinworks.voice.core.Village
 import androidx.compose.material.icons.outlined.Inbox as InboxTray
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.layout.asPaddingValues
@@ -296,6 +297,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         AppState.themeMode.value = settings.themeMode
+        AppState.villageOn.value = settings.village
+        founderName.value = settings.founderName
         // his unsent words come back after the app was closed (a new process: none in memory yet)
         if (AppState.drafts.isEmpty()) AppState.drafts.putAll(settings.drafts)
         // the swipe-up tell's pill, the first few starts (not on a re-creation: a rotation is not a start)
@@ -554,11 +557,90 @@ class MainActivity : ComponentActivity() {
     /** Room the world keeps clear below for the bar (a constant: the keyboard is never read for the world). */
     private val barRoom = (NavLayout.BOTTOM + NavLayout.total + 6).dp
 
-    /** The world (WorldView.kt) from the live data, still while a sheet covers it; in its own scope, so nothing else recomposes it. */
+    /**
+     * The world: the goblin village (DECISIONS 83, VillageView.kt) while it is wanted and could start on this phone,
+     * else the drawn world (WorldView.kt) from the live data; still while a sheet covers it, the app is away or the
+     * screen is off. In its own scope, so nothing else recomposes it.
+     */
     @Composable
     private fun WorldLayer() {
-        World(worldRooms(), onPick = ::pick, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = barRoom),
-            empty = "No projects yet.\nSwipe up on the bar to start a session in a project.", still = page.value !is Page.World)
+        val still = page.value !is Page.World
+        if (AppState.villageOn.value && !AppState.villageFailed.value) {
+            VillageWorld(village, onTap = ::villageTap, onFailed = { AppState.villageFailed.value = true }, modifier = Modifier.fillMaxSize())
+            VillageFeed(running = !still && resumed.value)
+        } else World(worldRooms(), onPick = ::pick, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = barRoom),
+            empty = "No projects yet.\nSwipe up on the bar to start a session in a project.", still = still)
+    }
+
+    /** The village's page and what it was handed (VillageView.kt). */
+    private val village = VillageHost()
+    /** His name on the founder's hall (Settings › World), as state so the village follows an edit. */
+    private val founderName = mutableStateOf("")
+    /** The last time a hub event asked for a fresh read of the hub's side (requests, pull requests): at most every 15 s. */
+    private var villageReadAt = 0L
+
+    /**
+     * What feeds the village: the bundle from what the app already reads (its own scope: a change of sessions, requests,
+     * pull requests or usage hands a new one in); while [running], the hub's side read again every few minutes and its
+     * event history polled every few seconds from the moment the world showed (a hub without one, 404: quietly, now and
+     * then). Nothing is read while the world is still.
+     */
+    @Composable
+    private fun VillageFeed(running: Boolean) {
+        val bundle = Village.bundle(founderName.value, AppState.chief.value?.name, allProjects(), AppState.sessions.toList(),
+            AppState.requests.toMap(), AppState.pulls.toMap(), AppState.usage.value)
+        LaunchedEffect(bundle) { village.bundle(bundle) }
+        LaunchedEffect(running) {
+            village.running(running)
+            if (!running) return@LaunchedEffect
+            launch { while (true) { kotlinx.coroutines.delay(Village.SNAPSHOT_MS); if (AppState.connected.value) refreshInbox() } }
+            val io = kotlinx.coroutines.Dispatchers.IO
+            // From the hub's newest event: what happened while the world was still is in the bundle, not replayed.
+            var last: Long? = null
+            var started = false
+            var hubOf: String? = null
+            while (true) {
+                val c = boardClient()
+                // disconnected, or another hub: start again from that hub's newest id (its ids may not be these)
+                if (c == null || !AppState.connected.value) { started = false; last = null; kotlinx.coroutines.delay(Village.EVENTS_MS); continue }
+                if (c.server.httpBase != hubOf) { started = false; last = null; hubOf = c.server.httpBase }
+                if (!started) {
+                    when (val h = kotlinx.coroutines.withContext(io) { c.events(null, 1) }) {
+                        is BoardClient.Reply.Ok -> { last = h.value.last ?: 0L; started = true }
+                        is BoardClient.Reply.Failed -> {
+                            kotlinx.coroutines.delay(if (h.problem.kind == BoardClient.Kind.NO_EVENTS) Village.NO_EVENTS_MS else 30_000L); continue
+                        }
+                    }
+                }
+                val r = kotlinx.coroutines.withContext(io) { c.events(Village.since(last)) }
+                val wait = when (r) {
+                    is BoardClient.Reply.Ok -> {
+                        val before = last
+                        last = Village.next(last, r.value)
+                        if (r.value.count > 0) village.events(r.value.events)
+                        if (r.value.touchesWork && System.currentTimeMillis() - villageReadAt > 15_000L) {
+                            villageReadAt = System.currentTimeMillis(); launch { refreshInbox() }
+                        }
+                        // straight on only while the cursor moves: a "more" that doesn't move it would spin
+                        if (r.value.more && last != before) 0L else Village.EVENTS_MS
+                    }
+                    // no event history on this hub yet (its piece not merged or not installed): snapshots alone
+                    is BoardClient.Reply.Failed -> if (r.problem.kind == BoardClient.Kind.NO_EVENTS) Village.NO_EVENTS_MS else 30_000L
+                }
+                kotlinx.coroutines.delay(wait)
+            }
+        }
+    }
+
+    /** A tap in the village (Village.tap): a project's hall, the chief's tower, the dock, the granary, a builder. */
+    private fun villageTap(json: String) {
+        when (val g = Village.tap(json, allProjects())) {
+            is Village.Go.World -> pick(g.pick)
+            is Village.Go.Project -> openProject(g.name, g.section)
+            Village.Go.Dock -> currentProject()?.let { openProject(it.name, Ship.SECTION) } ?: goTab(Tab.DESK)
+            Village.Go.Usage -> { service?.loadUsage(); go(Page.Usage) }
+            null -> {}
+        }
     }
 
     /** The dim layer under an open sheet, to the screen's edges; a tap on it (the world outside the sheet) closes the sheet. */
@@ -3426,6 +3508,18 @@ class MainActivity : ComponentActivity() {
                 Text(if (whole) "Your glasses read the whole answer; code blocks, links and file paths are left out. A tap stops it."
                      else "Your glasses read the first sentence or two; the whole answer is in Chat.",
                     style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+            }
+            KCard("World") {
+                // DECISIONS 83: the goblin village behind Chat · Bolin · Ops; off, or when it can't load: the drawn world
+                var on by remember { mutableStateOf(settings.village) }
+                SettingRow("Goblin village", if (AppState.villageFailed.value) "It could not start on this phone: the drawn world shows instead"
+                    else "The world as a pixel village, fed by the hub; off: the simple drawn world") {
+                    Switch(on, { on = it; settings.village = it; AppState.villageOn.value = it })
+                }
+                var name by remember { mutableStateOf(settings.founderName) }
+                GwField(name, { name = it.take(40); settings.founderName = name; founderName.value = name.trim() }, Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                    placeholder = { Text(dev.crittercodes.goblinworks.voice.core.Village.FOUNDER) },
+                    supportingText = { Text("Your name on the founder's hall. Kept on this phone.") })
             }
             KCard("Voice") { VoiceSettings(settings) }   // its own file: VoiceSettings.kt
             KCard("Call") {

@@ -4,10 +4,9 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-**Version 0.29.3** (2026-12-13; 0.29.3: the + for pictures on Bolin's tab too, sent to him). Android only; side-loaded, built from this folder (*Build* below). The app is also the
+**Version 0.30.0** (2026-12-13; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
 owner's surface for the other pieces: every session's chat, Bolin the chief, the questions board, the runner's
-requests and Ship. Decided next for the app: the chief's goblin village in place of today's drawn world (DECISIONS 83,
-READY R10), once the hub keeps an event history (R9).
+requests and Ship.
 
 ## The map: where things are (0.29.0, DECISIONS 78, 80)
 
@@ -65,17 +64,67 @@ Global and rare: an entry in `Switcher.Footer` and its row in the switcher. The 
 order, the switcher's order, the current project; tested in `AppMapTest`) and `core/World.kt` (the world's rooms and
 goblins, the sheets opening and closing, back, app start, the first section of Ops; tested in `WorldTest`).
 
-**The World seam** (for Bolin's pixel compound). The world is one composable, `World(rooms, onPick)` in
+**The World seam** (the drawn world: since 0.30.0 the fallback behind the village, *The village* below). The world is one composable, `World(rooms, onPick)` in
 `WorldView.kt`. Everything it knows comes in as `List<Workshop.Room>` — a room is a project (or Bolin's, `chief`),
 with its name, whether it is the current project, and its goblins; a goblin is a session (or Bolin) with its state
 (`WORKING`, `WAITING`, `IDLE`), whether it is connected and whether it is the selected session. Everything it does goes
 out through `onPick(Workshop.Pick)`: a session, Bolin, or a room. The rooms are made from live data by
-`Workshop.rooms` (`core/World.kt`); what a pick does is `MainActivity.pick`. **Today's drawing is a placeholder**
-(rooms as cards on a faint grid, goblins as coloured blocks); the pixel compound replaces the inside of `World()`,
-keeps that signature, and nothing else changes. It is always dark green-black, whatever the app's theme (so once paired
+`Workshop.rooms` (`core/World.kt`); what a pick does is `MainActivity.pick`. Its drawing is simple
+(rooms as cards on a faint grid, goblins as coloured blocks). It is always dark green-black, whatever the app's theme (so once paired
 the system bars' icons are always light). `still` says a sheet covers it: nothing moves then; otherwise only working
 goblins do (`Workshop.animates`), animated in the draw phase, never by recomposing; it keeps clear of the system bars
 itself and never reads the keyboard. With the hub not connected every goblin is grey and dimmed.
+
+## The village (0.30.0, DECISIONS 83)
+
+The world behind Chat · Bolin · Ops is a **goblin village**: a dependency-free canvas page shipped in the app's
+assets (`app/src/main/assets/village/`, MIT) and shown in a WebView (`VillageView.kt`). Projects are halls (the first
+three take the village's project plots in the app's order, the rest are built as they come; an unused plot is a
+*Free plot*), machines are build wings (a wing per machine the hub's requests are being built on; a third wing with no
+machine is a dark *Spare*), each request being built is a builder at a bench, voice sessions sit at their project's
+desks, open pull requests wait at the shipping dock (a red or held one is a red parcel), Claude usage fills the
+granary's silos, the chief keeps the watchtower and your name is on the founder's hall (Settings › **World**: *Your
+name on the founder's hall*, kept on the phone; empty: "Founder"). The season and the light follow the phone's date
+and clock.
+
+**How data flows.** The page holds no token, reads no file but its own and makes no network call (the WebView blocks
+network loads and file access too). The app reduces what it already reads to plain fields — `Village.bundle`
+(`core/Village.kt`): the founder's name, the chief's name, the projects, the sessions by project, each request's number,
+state and machine (never its words), each open pull request's number and whether it is red, held or safe, the usage
+reading — and hands it in with `evaluateJavascript("GoblinTown.hub(…)")`, only when it changed (a new snapshot cuts
+short the animations in flight). The page's `TownAdapters.fromHub` turns that into its snapshot. While the world shows,
+the hub's side (requests, pull requests, boards: the Inbox's own read) is read again every 2 minutes, and the hub's
+event history (`GET /events?since=…`, DECISIONS 82) every 5 seconds, from the moment the world showed (what happened
+while it was hidden is in the next bundle, not replayed). New events go in raw with `GoblinTown.hubEvents(…)`;
+`TownAdapters.fromEvents` turns each into a village event: a runner picking up a request or starting a build session
+→ the crew goes to work; a session's end → a courier carries the work to the dock with its cost; ready to ship, or a
+request stopped for you → a crow carries a letter to the founder; shipping → a courier to the dock; shipped → the
+release cart leaves; a pull request merged → a green parcel through the gate; closed → to the archive bin; held → a red
+parcel; the runner up / down / updated → its chimney smokes / its crew waits outside / a repair courier; a roll-back,
+the watchdog, a notice or a memory alert → the watchtower flashes. Filed requests and opened pull requests show in the
+next bundle. A request, pull request or session event also asks for a fresh read of the hub's side (at most every
+15 s). **A hub without the event history yet** (404) is no events, quietly: asked again every 5 minutes; the bundle
+alone keeps the village right.
+
+**Taps** come back through one bridge method (`GoblinBridge.tap(json)`, a small card of plain fields;
+`Village.tap` reads it): a project's hall → that project on Ops; the watchtower → the chief's sheet; the dock → the
+current project's Ship; the granary → Claude usage; a builder → its project's Requests. The page's own dialogs stay shut
+in the app.
+
+**Battery.** At most 30 frames a second; no frame at all (and no reading of the hub for it) while a sheet covers the
+world, the app is in the background or the screen is off (`GoblinTown.setRunning(false)` and the WebView paused); it
+picks up again when the world shows. The page also stops by itself while hidden.
+
+**The fallback.** If the phone has no WebView (or one being updated), the page fails to load or its renderer dies,
+the drawn world (`WorldView.kt`, the World seam above) shows instead for the rest of the run, and Settings › World says
+so. The same switch turns the village off.
+
+**The page alone**, for working on it: serve `app/src/main/assets/village/` (`python3 -m http.server`) and open
+`index.html` for the made-up demo (Tour, Fit, ⋯ for night watch, sound, seasons and a replay of a sample afternoon),
+`?fixtures=1` for the sample feeds in `data/fixtures/`, `#embed` for the app's mode (empty until a host calls
+`GoblinTown.hub`). Its tests (no browser): `node --test village-test/*.test.js` from this folder — the adapters
+(`fromHub`, `fromEvents` and the collector feeds), the page's API, embed mode (empty start, bundle, events, taps to the
+bridge, the capped and paused frame loop) and the demo's drawing, growth and replay.
 
 **0.28.1** (review of 0.28.0): over the world, pills above the bar say *Not connected · Tap to retry* and, during a call,
 *On a call* (tap: Chat; End). The new-user hint shows while there is no project's room, even beside Bolin's. The
@@ -313,7 +362,8 @@ owner's call, not decided (docs/IDEAS.md 14).
 ```
 
 Gradle needs a JDK: `build-apk.sh` uses `$GOBLIN_JDK`, else `$JAVA_HOME`, else `~/.local/goblinworks/jdk`. Run `./gradlew`
-yourself with it set, e.g. `JAVA_HOME=~/.local/goblinworks/jdk ./gradlew :app:testDebugUnitTest`.
+yourself with it set, e.g. `JAVA_HOME=~/.local/goblinworks/jdk ./gradlew :app:testDebugUnitTest`. The village page's
+own tests are Node's: `node --test village-test/*.test.js`.
 
 Live check of the app's network code against a running server (reads the token from the .env file itself):
 

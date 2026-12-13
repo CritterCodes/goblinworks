@@ -35,6 +35,15 @@ class Settings(context: Context) {
         get() = p.getString("chiefName", null)
         set(v) = p.edit().putString("chiefName", v).apply()
 
+    /** His name on the founder's hall in the village (DECISIONS 83); empty: "Founder". Never sent anywhere but the page. */
+    var founderName: String
+        get() = p.getString("founderName", "") ?: ""
+        set(v) = p.edit().putString("founderName", v.trim().take(40)).apply()
+    /** The village as the world (DECISIONS 83); off: the drawn world (WorldView.kt). */
+    var village: Boolean
+        get() = p.getBoolean("village", true)
+        set(v) = p.edit().putBoolean("village", v).apply()
+
     /** The swipe-up tell (core/SwipeHint.kt): how many starts showed its pill, and whether he has swiped up yet. */
     var swipeHintsShown: Int
         get() = p.getInt("swipeHintsShown", 0)
