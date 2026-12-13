@@ -68,8 +68,11 @@ const handOver = mode === 'channel'
   : tmuxDelivery({ tmuxBin: process.env.GOBLIN_VOICE_TMUX || 'tmux', target: process.env.GOBLIN_VOICE_TMUX_SESSION || `gv-${name}`, log })
 // On another machine than the hub (the chief's): pictures are fetched here first, and Claude gets the local copies'
 // paths (src/chief-uploads.mjs); one that failed is said in the words.
+// One after another (review 1): a later message never overtakes one whose pictures are still being fetched.
+let inOrder = Promise.resolve()
 const deliver = settings.uploadsDir
-  ? async msg => handOver(await fetchAttachments(msg, { base: settings.httpBase, token, session: name, dir: settings.uploadsDir, log }))
+  ? msg => (inOrder = inOrder.catch(() => {}).then(async () =>
+      handOver(await fetchAttachments(msg, { base: settings.httpBase, token, session: name, dir: settings.uploadsDir, log }))))
   : handOver
 
 // ---- the link to the hub (src/link.mjs): receipts for the owner's words, replies kept while the hub is away ----

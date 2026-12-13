@@ -195,3 +195,16 @@ test('the hub away: every picture is said missing; words without pictures pass a
   const plain = { id: 'm4', text: 'hello' }
   assert.equal(await fetchAttachments(plain, { base: 'http://127.0.0.1:9', token: CHIEF_TOKEN, session: 'bolin', dir }), plain)
 })
+
+test('review 1: a file or link already at a picture\'s path is replaced, never written through, and is private', async () => {
+  const base = await fileServer({ '/upload/bolin/1-0.png': {} })
+  const top = mkdtempSync(join(tmpdir(), 'chief-local-')), dir = join(top, 'uploads')
+  mkdirSync(join(dir, 'bolin'), { recursive: true })
+  const outside = join(top, 'outside.txt'); writeFileSync(outside, 'keep')
+  symlinkSync(outside, join(dir, 'bolin', '1-0.png'))
+  const out = await fetchAttachments({ id: 'm9', text: withAttachments('', ['/h/bolin/1-0.png']), files: ['/h/bolin/1-0.png'] },
+    { base, token: CHIEF_TOKEN, session: 'bolin', dir })
+  assert.equal(readFileSync(outside, 'utf8'), 'keep')
+  assert.deepEqual(readFileSync(out.files[0]), PNG)
+  assert.equal(statSync(out.files[0]).mode & 0o777, 0o600)
+})

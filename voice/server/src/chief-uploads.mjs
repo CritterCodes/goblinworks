@@ -3,7 +3,7 @@
 // here. So each one is fetched from the hub (GET /upload/<session>/<file>, with this bridge's own token) into a private
 // folder on this machine, and the words Claude gets name those copies. One that could not be fetched is said in the
 // words, never dropped silently.
-import { mkdirSync, chmodSync, writeFileSync } from 'node:fs'
+import { mkdirSync, chmodSync, writeFileSync, rmSync } from 'node:fs'
 import { join, basename } from 'node:path'
 import { UPLOAD_FILE } from './auth.mjs'
 import { MAX_BYTES, IMAGE_TYPES, splitAttachments, withAttachments } from './uploads.mjs'
@@ -28,7 +28,7 @@ async function fetchOne(url, token, timeoutMs) {
   let size = 0
   for await (const chunk of res.body) {
     size += chunk.length
-    if (size > MAX_BYTES) throw new Error('too big')
+    if (size > MAX_BYTES) drop('too big')
     parts.push(chunk)
   }
   return Buffer.concat(parts)
@@ -52,7 +52,8 @@ export async function fetchAttachments(msg, { base, token, session, dir, timeout
     try {
       const bytes = await fetchOne(`${base}/upload/${session}/${name}`, token, timeoutMs)
       const path = join(folder, name)
-      writeFileSync(path, bytes, { mode: 0o600 })
+      rmSync(path, { force: true })                       // review 1: a file or link already there is not written through
+      writeFileSync(path, bytes, { mode: 0o600, flag: 'wx' })
       local.push(path)
     } catch (e) {
       log(`picture ${name} not fetched: ${e.message}`)
