@@ -244,3 +244,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     new pull request on top of the old one ("replaces #N": #6 → #8, #10 → #12 → #13, #11 → #14), leaving older
     ones to be closed by hand. Claude proposed that a fix request push onto the existing pull request's branch, so
     Ship shows one card per feature. The owner: *"Yes, review fixes should go on the same pull request."*
+86. **Bolin switches accounts by himself** (2026-12-13, by voice). Bolin stopped mid-task when his account hit its
+    usage limit and waited until someone switched him by hand; the owner: *"there hasto be a more automated way"*.
+    Claude proposed a watcher on Bolin's machine, with no Claude in it: once a minute, when the active account is at
+    95% or his session shows a limit, claude-swap switches him to the account with the most room and, if he was
+    stuck, tells him to carry on from his notes; when every account is out, the owner is told once and Bolin is woken
+    at the earliest reset; the "belongs to another account" dialog is turned off so a switch keeps the conversation.
+    The owner: *"Build it."* Built that day; it lives on Bolin's machine only, not in this repository yet.
