@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequestsApi } from '../src/api.mjs'
-import { TokenBook, hubSecret, CODE_MS, GRANT_MS, ACCESS_MS } from '../src/tokens.mjs'
+import { TokenBook, hubSecret, CODE_MS, GRANT_MS, ACCESS_MS, REFRESH_MS, refreshLifetimeFromEnv } from '../src/tokens.mjs'
 import { RequestStore } from '../src/store.mjs'
 import { AnswerStore } from '../src/answers.mjs'
 import { storageKinds } from './kinds.mjs'
@@ -25,12 +25,13 @@ const challengeOf = (v) => createHash('sha256').update(v).digest('base64url')
 const CLIENT = 'gwc1.client-for-tests', REDIRECT = 'https://app.example/callback'
 
 for (const [kind, openKind] of storageKinds(DIR)) {
-async function hub() {
+async function hub(o = {}) {
   const dir = mkdtempSync(join(DIR, 'h-'))
   const storage = await openKind()
   const clock = { at: Date.parse('2026-12-12T10:00:00Z') }
   const now = () => new Date(clock.at)
-  const book = new TokenBook({ storage, now, log: () => {} })
+  const logs = [], notices = []
+  const book = new TokenBook({ storage, now, log: (m) => logs.push(m), ...(o.refreshMs ? { refreshMs: o.refreshMs } : {}) })
   const stores = new Map()
   const answers = new AnswerStore({ storage, project: 'demo' })
   const view = { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', questions: [{ id: 'Q1', title: 'Which licence?', state: 'open' }], closed: [], recorded: new Set(), problems: [] }
@@ -39,6 +40,7 @@ async function hub() {
     listProjects: () => [{ name: 'demo', dir: '/x/demo' }, { name: 'other', dir: null }],
     storeFor: (p) => { if (!['demo', 'other'].includes(p)) return null; if (!stores.has(p)) stores.set(p, new RequestStore({ storage, project: p })); return stores.get(p) },
     boardFor: (p) => (p === 'demo' ? { read: async () => view, answers } : null),
+    log: (m) => logs.push(m), notice: (n) => notices.push(n),
   })
   const server = createServer(async (req, res) => { if (!(await handle(req, res, new URL(req.url, 'http://x')))) { res.writeHead(418); res.end() } })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -53,12 +55,12 @@ async function hub() {
   const refresh = (token, o = {}) => call('POST', '/oauth/token', null, { grant_type: 'refresh_token', refresh_token: token, client: CLIENT, ...o })
   // a whole sign-in: the access and refresh tokens
   const signIn = async (name, o = {}) => {
-    const { code } = await book.issue({ name, role: o.filer ? 'filer' : 'app', app: o.app ?? 'Claude', projects: o.projects ?? ['*'] })
+    const { code } = await book.issue({ name, role: o.filer ? 'filer' : 'app', app: o.app ?? 'Claude', projects: o.projects ?? ['*'], ...(o.host ? { host: o.host } : {}) })
     const a = await authorize(code); assert.equal(a.status, 200, JSON.stringify(a.body))
     const t = await exchange(a.body.code); assert.equal(t.status, 200, JSON.stringify(t.body))
     return t.body
   }
-  return { book, storage, clock, call, authorize, exchange, refresh, signIn, close: async () => { server.close(); await storage.close({ drop: true }) } }
+  return { book, storage, clock, logs, notices, call, authorize, exchange, refresh, signIn, close: async () => { server.close(); await storage.close({ drop: true }) } }
 }
 
 test(`${kind}: an app's sign-in: a one-time code, shown once, kept only as a hash; it is not a token by itself`, async (t) => {
@@ -162,9 +164,97 @@ test(`${kind}: an access token lasts an hour; the refresh token gives a new pair
   assert.equal(r.status, 200)
   assert.notEqual(r.body.refresh_token, first.refresh_token)
   assert.equal((await h.call('GET', '/projects', r.body.access_token)).status, 200)
-  assert.equal((await h.refresh(first.refresh_token)).status, 400, 'an old refresh token is refused')
   assert.equal((await h.refresh(r.body.refresh_token, { client: 'gwc1.another-app' })).status, 400, 'another app')
   assert.equal((await h.refresh('gwr_000000000000_' + 'a'.repeat(43))).status, 400)
+  assert.equal((await h.refresh(r.body.refresh_token)).status, 200, 'refused for another app, it is still good for its own')
+})
+
+// R8 review 1 (2026-12-13): RFC 9700 §4.14.2 — a refresh token rotated out and presented again was copied: the sign-in
+// is withdrawn, said in the log and told to the owner
+test(`${kind}: a refresh token used again after it was rotated out withdraws the app's sign-in, logged and told`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const first = await h.signIn('phone')
+  const r = await h.refresh(first.refresh_token)
+  assert.equal(r.status, 200)
+  const again = await h.refresh(first.refresh_token)
+  assert.equal(again.status, 400); assert.equal(again.body.error, 'invalid_grant'); assert.match(again.body.error_description, /withdrawn/)
+  assert.equal((await h.call('GET', '/projects', r.body.access_token)).status, 401, 'the access token it gave ends')
+  assert.equal((await h.refresh(r.body.refresh_token)).status, 400, 'and the newest refresh token')
+  assert.ok((await h.book.list()).find((x) => x.name === 'phone').revokedAt, 'the entry is withdrawn')
+  assert.ok(h.logs.some((m) => /phone/.test(m) && /refresh token/i.test(m) && /withdrawn/.test(m)), h.logs.join('\n'))
+  assert.equal(h.notices.length, 1); assert.match(h.notices[0].speak, /phone/)
+  // an older one still (two rotations back) is refused, not mistaken for a reuse of another entry
+  assert.equal((await h.refresh('gwr_000000000000_' + 'a'.repeat(43))).status, 400)
+})
+
+test(`${kind}: a refresh token lasts at most the refresh lifetime from the sign-in (90 days by default, a setting)`, async (t) => {
+  assert.equal(REFRESH_MS, 90 * 24 * 60 * 60_000)
+  assert.equal(refreshLifetimeFromEnv({}), REFRESH_MS)
+  assert.equal(refreshLifetimeFromEnv({ GOBLIN_OAUTH_REFRESH_DAYS: '30' }), 30 * 24 * 60 * 60_000)
+  for (const bad of ['0', 'x', '-1', '1.5', '10000']) assert.throws(() => refreshLifetimeFromEnv({ GOBLIN_OAUTH_REFRESH_DAYS: bad }), (e) => e.code === 'settings', bad)
+  const h = await hub(); t.after(h.close)
+  const first = await h.signIn('phone')
+  h.clock.at += REFRESH_MS - 60_000
+  const r = await h.refresh(first.refresh_token)
+  assert.equal(r.status, 200, 'still within it')
+  h.clock.at += 2 * 60_000
+  const late = await h.refresh(r.body.refresh_token)
+  assert.equal(late.status, 400, 'a refresh does not lengthen it'); assert.match(late.body.error_description, /sign in again/)
+  const short = await hub({ refreshMs: 24 * 60 * 60_000 }); t.after(short.close)
+  const s = await short.signIn('phone')
+  short.clock.at += 24 * 60 * 60_000 + 1
+  assert.equal((await short.refresh(s.refresh_token)).status, 400, 'the setting is used')
+})
+
+// R8 review 1: the sign-in budget is per calling address, and all of it comes from the MCP's one address — junk must
+// not starve a real refresh
+test(`${kind}: junk at the sign-in steps does not use up a known app's refreshes`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const tk = await h.signIn('phone')
+  let limited = false
+  for (let i = 0; i < 130 && !limited; i++) limited = (await h.refresh('gwr_000000000000_' + 'a'.repeat(43))).status === 429
+  assert.ok(limited, 'junk is limited')
+  assert.equal((await h.authorize('gwc_000000000000_' + 'a'.repeat(32))).status, 429, 'on the address')
+  const r = await h.refresh(tk.refresh_token)
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  // a known entry has its own budget, so one app refreshing in a loop is held too
+  let own = false
+  let cur = r.body.refresh_token
+  for (let i = 0; i < 40 && !own; i++) { const x = await h.refresh(cur); if (x.status === 429) own = true; else { assert.equal(x.status, 200); cur = x.body.refresh_token } }
+  assert.ok(own, 'one entry\'s refreshes are limited')
+})
+
+// R8 review 1: a sign-in code can be bound to the host the app sends access to (--host); the host it signed in to is kept
+test(`${kind}: a sign-in code made for a host works only for a redirect there; the host signed in to is kept and listed`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const { code } = await h.book.issue({ name: 'bound', role: 'app', app: 'Claude', host: 'App.Example' })
+  const evil = await h.authorize(code, { client: 'gwc1.evil', redirect: 'https://evil.example/cb' })
+  assert.equal(evil.status, 400); assert.equal(evil.body.error, 'invalid_grant'); assert.match(evil.body.error_description, /app\.example/)
+  const ok = await h.authorize(code)
+  assert.equal(ok.status, 200, 'a refusal for another host leaves it unused'); assert.equal(ok.body.host, 'app.example')
+  const listed = await h.book.list()
+  assert.equal(listed.find((x) => x.name === 'bound').host, 'app.example')
+  await h.signIn('free')
+  assert.equal((await h.book.list()).find((x) => x.name === 'free').host, 'app.example', 'an unbound code: the host it signed in to')
+  for (const bad of ['https://app.example', 'app.example/cb', 'a b', '']) await assert.rejects(h.book.issue({ name: 'b2', role: 'app', app: 'Claude', host: bad }), /host/, bad)
+  await assert.rejects(h.book.issue({ name: 'b3', role: 'filer', host: 'app.example' }), /host/, 'a host only with an app')
+})
+
+// R8 review 1: RFC 7009 — an app gives back its token; its sign-in is withdrawn
+test(`${kind}: revocation: an app's refresh or access token given back withdraws its sign-in; anything else is a quiet 200`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const revoke = (token, o = {}) => h.call('POST', '/oauth/revoke', null, { token, client: CLIENT, ...o })
+  const a = await h.signIn('by refresh')
+  assert.equal((await revoke(a.refresh_token, { client: 'gwc1.another-app' })).status, 200)
+  assert.equal((await h.call('GET', '/projects', a.access_token)).status, 200, 'another app cannot withdraw it')
+  assert.equal((await revoke(a.refresh_token)).status, 200)
+  assert.equal((await h.call('GET', '/projects', a.access_token)).status, 401)
+  assert.equal((await h.refresh(a.refresh_token)).status, 400)
+  const b = await h.signIn('by access')
+  assert.equal((await revoke(b.access_token)).status, 200)
+  assert.equal((await h.refresh(b.refresh_token)).status, 400)
+  for (const junk of ['gwr_000000000000_' + 'a'.repeat(43), 'nonsense', OWNER]) assert.equal((await revoke(junk)).status, 200, junk)
+  assert.equal((await h.call('GET', '/projects', OWNER)).status, 200, 'the hub\'s key is never withdrawn by it')
 })
 
 test(`${kind}: withdrawn like any other token: the access and refresh tokens stop at once, the name is free again`, async (t) => {
@@ -193,8 +283,9 @@ test(`${kind}: the owner's app token is narrower than the hub's key: board, answ
   // the board: read, answer (as the owner: answering is the owner's until Q5), take back
   assert.equal((await h.call('GET', '/projects/demo/questions', app)).status, 200)
   assert.equal((await h.call('GET', '/projects/demo/questions/Q1', app)).status, 200)
-  const ans = await h.call('POST', '/projects/demo/questions/Q1/answers', app, { stance: 'answer', words: 'MIT.', via: 'mcp:Claude' })
+  const ans = await h.call('POST', '/projects/demo/questions/Q1/answers', app, { stance: 'answer', words: 'MIT.', via: 'mcp:SomethingElse' })
   assert.equal(ans.status, 201); assert.equal(ans.body.answer.byName, 'The owner'); assert.equal(ans.body.answer.yours, true)
+  assert.equal(ans.body.answer.via, 'mcp:Claude', 'which app answered: from its token\'s entry, not what the caller says')
   assert.equal((await h.call('POST', `/projects/demo/answers/${ans.body.answer.id}/take-back`, app)).status, 200)
   // filing: as the owner; its own requests it may withdraw, others' not
   const filed = await h.call('POST', '/projects/demo/requests', app, { words: 'Add a dark mode', byName: 'Someone else' })
@@ -249,4 +340,12 @@ test('bin/hub.mjs token issue <name> --app <app> [--filer]: a sign-in code, show
   assert.match(list.stdout, /Sam {2}filer app Claude .* waiting for its sign-in code/)
   assert.equal(hubCli('token', 'withdraw', 'my claude').status, 0)
   assert.match(hubCli('token', 'list').stdout, /my claude .* withdrawn/)
+  // R8 review 1: --host binds the code to where the app sends access; the output says to check the page's host
+  const bound = hubCli('token', 'issue', 'bound', '--app', 'Claude', '--host', 'claude.ai')
+  assert.equal(bound.status, 0, bound.stderr)
+  assert.match(bound.stdout, /only for an app that sends access to claude\.ai/)
+  assert.match(owner.stdout, /Signing in sends access to/, 'without --host: check the host the page names')
+  assert.match(hubCli('token', 'list').stdout, /bound {2}app app Claude .* for claude\.ai/)
+  assert.equal(hubCli('token', 'issue', 'x2', '--app', 'Claude', '--host', 'https://claude.ai').status, 2, 'a host, not an address')
+  assert.equal(hubCli('token', 'issue', 'x3', '--filer', '--host', 'claude.ai').status, 2, 'a host only with --app')
 })

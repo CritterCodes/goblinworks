@@ -124,6 +124,22 @@ test('the sign-in page: it names the app and what it may do, asks for the one-ti
   assert.match(html, /hub\.mjs token issue/)
   assert.match(html, /never .*ship it/i)
   assert.match(html, /<form[^>]+method="post"/i)
+  // R8 review 1: the app's name is its own to choose; where the sign-in sends access is the redirect's host, said plainly
+  assert.match(html, /Signing in sends access to <strong[^>]*>claude\.example<\/strong>/)
+  assert.match(html, /name the app chose/i)
+})
+
+test('R8 review 1: a code made for one host is refused on the page for an app sending access elsewhere', async () => {
+  const evil = await register({ client_name: 'Claude', redirect_uris: ['https://evil.example/cb'] })
+  const { code } = await book.issue({ name: 'bound to claude', role: 'app', app: 'Claude', host: 'claude.example' })
+  const r = await postForm('/authorize', { ...formOf(evil, code), redirect_uri: 'https://evil.example/cb' })
+  assert.equal(r.status, 400); assert.equal(r.headers.get('location'), null)
+  assert.match(await r.text(), /claude\.example/)
+  const page = await (await get(`${authQuery(evil, { redirect_uri: 'https://evil.example/cb' })}`)).text()
+  assert.match(page, /Signing in sends access to <strong[^>]*>evil\.example<\/strong>/)
+  // the right app still signs in with it
+  const c = await register()
+  assert.equal((await postForm('/authorize', formOf(c, code))).status, 302)
 })
 
 test('refused: a foreign redirect — never sent there; no PKCE or a plain one — said to the app', async () => {
@@ -135,17 +151,20 @@ test('refused: a foreign redirect — never sent there; no PKCE or a plain one �
   assert.equal(post.status, 400); assert.equal(post.headers.get('location'), null)
   // the code was not used up by a refusal before it was checked: it still signs in
   assert.equal((await postForm('/authorize', formOf(c, code))).status, 302)
-  for (const o of [{ code_challenge_method: 'plain' }, { code_challenge: '' }, { response_type: 'token' }]) {
-    const r = await get(authQuery(c, o))
-    assert.equal(r.status, 302, JSON.stringify(o))
-    const back = new URL(r.headers.get('location'))
-    assert.equal(back.origin + back.pathname, REDIRECT)
-    assert.match(back.searchParams.get('error'), /invalid_request|unsupported_response_type/)
-    assert.equal(back.searchParams.get('code'), null)
+  // R8 review 1 (RFC 9700 §4.11.2): anyone may register a redirect, so a bad ask is said on a page, never by a
+  // redirect — the server is no open redirector
+  for (const o of [{ code_challenge_method: 'plain' }, { code_challenge: '' }, { response_type: 'token' }, { resource: 'https://other.example/' }]) {
+    for (const r of [await get(authQuery(c, o)), await postForm('/authorize', formOf(c, 'gwc_000000000000_' + 'a'.repeat(32), o))]) {
+      assert.equal(r.status, 400, JSON.stringify(o))
+      assert.equal(r.headers.get('location'), null)
+      assert.match(await r.text(), /PKCE|response_type|signs in for/)
+    }
   }
-  // a form posted from another site
+  // a form posted from another site, or from an opaque origin (a sandboxed frame, a data: page)
   const { code: code2 } = await book.issue({ name: 'cross', role: 'app', app: 'Claude' })
   assert.equal((await postForm('/authorize', formOf(c, code2), { origin: 'https://evil.example' })).status, 403)
+  assert.equal((await postForm('/authorize', formOf(c, code2), { origin: 'null' })).status, 403)
+  assert.equal((await postForm('/authorize', formOf(c, code2), { origin: PUBLIC })).status, 302, 'its own page')
 })
 
 test('a wrong sign-in code is said on the page, never sent to the app; the whole flow signs in to the MCP', async () => {
@@ -204,4 +223,21 @@ test('a withdrawn app token is refused within seconds: the access token at the M
   const r = await callMcp(tk.access_token)
   assert.equal(r.status, 401); assert.match(r.headers.get('www-authenticate'), /invalid_token/)
   assert.equal((await tokenCall({ grant_type: 'refresh_token', refresh_token: tk.refresh_token, client_id: c.client_id })).status, 400)
+})
+
+test('R8 review 1: revocation (RFC 7009): the app gives back its token, its sign-in is withdrawn; the metadata names it', async () => {
+  const as = await (await get('/.well-known/oauth-authorization-server')).json()
+  assert.equal(as.revocation_endpoint, `${PUBLIC}/revoke`)
+  assert.deepEqual(as.revocation_endpoint_auth_methods_supported, as.token_endpoint_auth_methods_supported)
+  const c = await register()
+  const tk = await (await exchange(c, await signInPage(c, 'to give back'))).json()
+  assert.equal((await callMcp(tk.access_token)).status, 200)
+  const r = await postForm('/revoke', { token: tk.refresh_token, token_type_hint: 'refresh_token', client_id: c.client_id })
+  assert.equal(r.status, 200)
+  assert.equal((await callMcp(tk.access_token)).status, 401, 'at once: not kept as signed in for the few seconds')
+  assert.equal((await tokenCall({ grant_type: 'refresh_token', refresh_token: tk.refresh_token, client_id: c.client_id })).status, 400)
+  assert.equal((await postForm('/revoke', { token: 'nonsense', client_id: c.client_id })).status, 200, 'a token it does not know: 200, as RFC 7009 says')
+  assert.equal((await postForm('/revoke', { token: tk.refresh_token })).status, 401, 'no app named: invalid_client')
+  const conf = await register({ token_endpoint_auth_method: 'client_secret_post' })
+  assert.equal((await postForm('/revoke', { token: 'x', client_id: conf.client_id, client_secret: 'wrong' })).status, 401)
 })
