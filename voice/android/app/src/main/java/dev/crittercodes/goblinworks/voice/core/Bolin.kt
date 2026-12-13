@@ -22,7 +22,8 @@ object Bolin {
     const val SLEEP_AFTER_MINUTES = 10
 
     fun pose(i: Inputs): Pose = when {
-        !i.hubConnected -> Pose("disconnected", "face_blink")
+        // Offline he dozes (the chat says "Offline · reconnecting…"): looking busy would say Claude is working.
+        !i.hubConnected -> Pose("disconnected", "face_asleep")
         !i.sessionConnected -> Pose("connecting", "face_blink")
         i.speaking -> Pose("talking", "face_blink")
         i.listening -> Pose("listening", "face_blink")
@@ -35,7 +36,7 @@ object Bolin {
 
     /** Until the model has a move (docs/BOLIN.md, phases), the nearest one it has. */
     private val FALLBACK = mapOf(
-        "listening" to "idle", "connecting" to "thinking", "disconnected" to "thinking",
+        "listening" to "idle", "connecting" to "thinking", "disconnected" to "asleep",
         "coding" to "thinking", "working" to "thinking", "celebrate" to "happy", "success" to "happy",
     )
 

@@ -10,6 +10,9 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/.local/goblinworks/android-sdk}"
 [[ -f local.properties ]] || echo "sdk.dir=$ANDROID_HOME" > local.properties
 # The commit count: every build from a newer commit is a newer version.
 code="$(git rev-list --count HEAD)"
+# Never lower than the build already offered (a fresh clone or rewritten history counts fewer commits).
+prev="$(sed -n 's/.*"versionCode":\([0-9]*\).*/\1/p' ../../out/app.json 2>/dev/null || true)"
+[[ -n "$prev" && "$code" -le "$prev" ]] && code=$((prev + 1))
 ./gradlew --no-daemon -q -PversionCode="$code" :app:testDebugUnitTest :app:assembleDebug
 version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
 out=../../out

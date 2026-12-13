@@ -14,11 +14,13 @@ function repo() {
   return d
 }
 
-test('a git folder gets its own worktree on its own branch; a plain folder gets none', () => {
+test('a git folder gets its own worktree on its own branch; a plain folder gets none', async () => {
   const d = repo(), root = mkdtempSync(join(tmpdir(), 'wt-root-'))
   assert.equal(gitRoot(d), d)
   assert.equal(gitRoot(mkdtempSync(join(tmpdir(), 'plain-'))), null)
-  const w = addWorktree(d, 'fixer', root)
+  const making = addWorktree(d, 'fixer', root)
+  assert.ok(making instanceof Promise, 'git and the harness installer run off the hub\'s event loop (item 4, 2026-12-11)')
+  const w = await making
   assert.equal(w.branch, 'voice/fixer')
   assert.equal(w.base, 'main')
   assert.ok(existsSync(join(w.dir, 'a.txt')))
@@ -26,14 +28,14 @@ test('a git folder gets its own worktree on its own branch; a plain folder gets 
   assert.equal(git(d, 'branch', '--show-current'), 'main')        // the main checkout is untouched
 })
 
-test('removing: a clean, merged worktree goes with its branch; unmerged work is kept', () => {
+test('removing: a clean, merged worktree goes with its branch; unmerged work is kept', async () => {
   const d = repo(), root = mkdtempSync(join(tmpdir(), 'wt-root-'))
-  const clean = addWorktree(d, 'clean', root)
+  const clean = await addWorktree(d, 'clean', root)
   assert.equal(removeWorktree(d, clean).removed, true)
   assert.equal(existsSync(clean.dir), false)
   assert.equal(git(d, 'branch', '--list', 'voice/clean'), '')
 
-  const busy = addWorktree(d, 'busy', root)
+  const busy = await addWorktree(d, 'busy', root)
   writeFileSync(join(busy.dir, 'b.txt'), 'b\n'); git(busy.dir, 'add', '.'); git(busy.dir, 'commit', '-qm', 'two')
   const r = removeWorktree(d, busy)
   assert.equal(r.removed, false)
@@ -48,20 +50,20 @@ test('a worktree of a project under the harness gets the harness too; if it cann
   const { mkdirSync, readFileSync } = await import('node:fs')
   const d = repo(), root = mkdtempSync(join(tmpdir(), 'wt-root-'))
   execFileSync(process.execPath, [join(HARNESS_BIN, 'install-hooks.mjs'), d], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), 'xdg-')) } })
-  const w = addWorktree(d, 'guarded', root)
+  const w = await addWorktree(d, 'guarded', root)
   assert.equal(w.guarded, true)
   const hooks = JSON.parse(readFileSync(join(w.dir, '.claude', 'settings.local.json'), 'utf8')).hooks
   assert.ok(hooks.PreToolUse[0].hooks[0].args.includes('--goblinworks-harness'))
   // kept out of git, as in the main checkout — by the project's own exclude, not this machine's global ignores
   assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: w.dir, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), 'xdg-')) } }).trim(), '')
 
-  const plain = addWorktree(repo(), 'plain', root)
+  const plain = await addWorktree(repo(), 'plain', root)
   assert.equal(plain.guarded, false)
 
   const broken = repo()
   mkdirSync(join(broken, '.claude'))
   writeFileSync(join(broken, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: process.execPath, args: ['/nowhere/harness/bin/guard.mjs', '--goblinworks-harness'] }] }] } }))
-  assert.throws(() => addWorktree(broken, 'unguarded', root), /harness/)
+  await assert.rejects(addWorktree(broken, 'unguarded', root), /harness/)
   assert.equal(existsSync(join(root, 'unguarded')), false)
   assert.equal(git(broken, 'branch', '--list', 'voice/unguarded'), '')
 })

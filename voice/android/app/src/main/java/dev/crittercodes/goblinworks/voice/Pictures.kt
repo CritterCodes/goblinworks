@@ -18,7 +18,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Pictures: sending them to the active session (shrunk to 1600 px, JPEG, through the hub's POST /upload with the
+ * Pictures: sending them to the active session or Bolin (shrunk to 1600 px, JPEG, through the hub's POST /upload with the
  * token), and fetching them back for Chat (GET /upload/<session>/<file>, cached in memory). Never on the main thread.
  */
 object Pictures {
@@ -40,17 +40,22 @@ object Pictures {
         return ByteArrayOutputStream().use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 85, out); out.toByteArray() }
     }
 
-    /** Send words and pictures to the active session. Throws with a message for the owner when it fails. */
-    fun send(context: Context, text: String, uris: List<Uri>) {
+    /**
+     * Send words and pictures to the active session, or to [session] (Bolin's tab). Throws with a message for the owner
+     * when it fails; the words' id when they went.
+     */
+    fun send(context: Context, text: String, uris: List<Uri>, session: String? = null): String {
         val server = Settings(context).server ?: error("Not connected to a server")
         val images = JSONArray()
         for (u in uris) images.put(JSONObject().put("mime", "image/jpeg").put("data", Base64.encodeToString(shrink(context, u), Base64.NO_WRAP)))
-        val body = JSONObject().put("text", text).put("id", "p-" + UUID.randomUUID().toString().take(8)).put("images", images).toString()
+        val id = dev.crittercodes.goblinworks.voice.core.Protocol.sayId()
+        val body = JSONObject().put("text", text).put("id", id).put("images", images).apply { if (session != null) put("session", session) }.toString()
         val req = Request.Builder().url("${server.httpBase}/upload").header("Authorization", server.authHeader)
             .post(body.toRequestBody("application/json".toMediaType())).build()
         http.newCall(req).execute().use { res ->
             if (!res.isSuccessful) error(runCatching { JSONObject(res.body!!.string()).optString("error") }.getOrNull()?.ifBlank { null } ?: "Sending failed (${res.code})")
         }
+        return id
     }
 
     /** A picture on the hub, for Chat; null if it can't be had. */
