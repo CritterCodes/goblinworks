@@ -499,3 +499,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     up [another project] runner in like a single day"*. So: core first (the runner taking jobs and building Goblinworks
     itself in a day or two), the rest grown by the runner; Goblinworks builds on BenchGoblin and BushCat, one at a time,
     and a spare laptop joins if found.
+74. **See what Bolin is doing: a live line, then his day; the pixel office later** (2026-12-13, by voice). The owner:
+    *"bolin is "always on" but its really hard to tell what hes doing or if hes working on anything. is that where our
+    visual of all the bots running around come in? … or is there another way to peer into his life?"* Claude offered, smallest
+    first: 1 a live line under his name (his steps reported from his machine like the other sessions'), 2 "Bolin's day"
+    on his tab (what he looked at, alerts handled and why he stayed quiet, asks, proposals, workshop builds), 3 the
+    pixel office later, fed by the same events. The owner: *"yes to bolin upgrades"*.
