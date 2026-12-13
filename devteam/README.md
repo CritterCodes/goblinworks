@@ -97,6 +97,11 @@ systemctl --user daemon-reload && systemctl --user enable --now goblinworks-runn
 loginctl enable-linger "$USER"   # once: else the service stops when you log out and waits for a login after a boot
 ```
 
+The service runs under systemd's watchdog (`WatchdogSec=600`): the runner sends a keepalive (`systemd-notify WATCHDOG=1`)
+every few minutes while its loop comes round, so one whose event loop is stuck is restarted after ten minutes; one
+whose loop has not come round in 45 minutes exits on its own. Its sessions never get the watchdog's settings. After
+updating the unit file: `systemctl --user daemon-reload && systemctl --user restart goblinworks-runner`.
+
 Its settings are in `.env` (see [../.env.example](../.env.example)): `GOBLIN_RUNNER_HUB` (scheme, host and port only),
 `GOBLIN_RUNNER_TOKEN`, `GOBLIN_RUNNER_PROJECTS` (`name=/path,…`), and optionally `GOBLIN_RUNNER_MACHINE`,
 `GOBLIN_RUNNER_STATE` (default `~/.local/state/goblinworks-runner`: worktrees, logs, its state) and `GOBLIN_RUNNER_MAX`.
@@ -208,7 +213,7 @@ file, a session's log or `du` cannot be read, the decision that needed it is not
 the command wrote to stderr, and it is tried again later: a failed `git ls-remote` is not "not pushed", a failed
 `gh pr list` is not "no pull request", a hooks file that cannot be read stops the worktree (no session starts unguarded),
 a log that cannot be read never makes a session "silent", a base branch not read is never guessed as `main`. A state
-file that is not whole JSON stops the runner from starting anything (it is said once, and left as it is): look at
+file that is not whole JSON stops the runner from starting anything (it is said once in its log, told to the owner through the hub, and left as it is): look at
 `runner-state.json` in its state folder, then fix or remove it. If the sessions from before a restart cannot be looked
 for (the hub or /proc not read), nothing new starts until they are.
 

@@ -107,6 +107,7 @@ export function sessionEnv(env, o = {}) {
     if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|NAMESPACE|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/.test(k)) continue // the worktree's git, not the runner's
     if (k === 'GH_REPO' || k === 'GH_HOST') continue // gh would aim at another repository
     if (k === 'CLAUDECODE' || k === 'CLAUDE_CODE_ENTRYPOINT') continue // the session is a session of its own, not one nested in the runner's
+    if (k === 'NOTIFY_SOCKET' || k === 'WATCHDOG_USEC' || k === 'WATCHDOG_PID') continue // the runner's systemd watchdog (watchdog.mjs): a session never keeps a hung runner alive
     if (/^(GIT_AUTHOR_|GIT_COMMITTER_)(NAME|EMAIL|DATE)$|^EMAIL$/.test(k)) continue // who commits is the project's (DECISIONS 52), never the runner's environment
     if (o.ghToken && /^(GITHUB_TOKEN|GH_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN)$/.test(k)) continue
     out[k] = v

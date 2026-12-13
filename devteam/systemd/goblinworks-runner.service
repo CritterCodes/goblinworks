@@ -22,6 +22,11 @@ RestartSec=30
 KillMode=process
 # A stop drains: the pass under way finishes (a claimed request is started, never left) before the runner exits.
 TimeoutStopSec=300
+# A hung runner is restarted: it sends a keepalive (systemd-notify WATCHDOG=1, src/watchdog.mjs) every few minutes while
+# its loop comes round; none for ten minutes (its event loop stuck) and systemd restarts it. NotifyAccess=all because
+# the keepalive comes from systemd-notify, a child of the runner. Its sessions never get the watchdog's settings.
+WatchdogSec=600
+NotifyAccess=all
 
 [Install]
 WantedBy=default.target

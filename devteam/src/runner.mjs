@@ -76,17 +76,30 @@ export function createRunner(o) {
     return { pausedUntil: Number.isFinite(v.pausedUntil) ? v.pausedUntil : 0, sessions: obj(v.sessions), finishing: obj(v.finishing), starts, startsSaid: Number.isFinite(v.startsSaid) ? v.startsSaid : 0 }
   })()
   const save = () => { if (stateUnknown) return; try { writeState(memFile, mem) } catch (e) { log(`could not keep the runner's state: ${e.message}`) } }
-  const sayUnknown = () => sayOnce('state', `${stateUnknown} — nothing new starts until then (the sessions it records and the usage pause are not known)`)
+  const sayUnknown = () => {
+    const words = `${stateUnknown} — nothing new starts until then (the sessions it records and the usage pause are not known)`
+    sayOnce('state', words)
+    // told to the owner too: a runner that starts nothing, said only in a log nobody reads, is not heard
+    if (projects[0]) tellOwner('state:owner', projects[0].name, `The runner on ${machine} starts nothing: its state file cannot be read.`, words, { logged: true })
+  }
   // adoption at start (bin/runner.mjs calls adopt() first): one that could not finish — the hub or /proc not read — is
   // tried again by every pass, and nothing new starts before it finishes (A2)
   let adoption = 'not run'
   const pause = (until) => { mem.pausedUntil = Math.max(mem.pausedUntil, until.getTime()); save() }
   const sayOnce = (k, m) => { if (!said.has(k)) { said.add(k); log(m) } }
-  /** Said once in the log, and to the owner through the hub (its notice): what a person must fix on this machine. */
-  const tellOwner = (k, project, speak, text) => {
-    if (said.has(k)) return
-    said.add(k); log(text)
-    Promise.resolve().then(() => hub.notice?.(project, { speak, text })).then((r) => { if (r && r.status !== 200) log(`the owner was not told (the hub answered ${r.status}${r.error ? `: ${r.error}` : ''})`) }, (e) => log(`the owner was not told (${e.message})`))
+  /**
+   * What a person must fix on this machine: said once in the log, and told to the owner through the hub (its notice) —
+   * once it is taken; until then tried again each time it comes up (a hub that was down is not the end of it).
+   */
+  const ownerTold = new Set(), ownerTelling = new Set()
+  const tellOwner = (k, project, speak, text, { logged = false } = {}) => {
+    if (!said.has(k)) { said.add(k); if (!logged) log(text) }
+    if (ownerTold.has(k) || ownerTelling.has(k) || !hub.notice) return
+    ownerTelling.add(k)
+    Promise.resolve().then(() => hub.notice(project, { speak, text })).then((r) => {
+      if (r?.status === 200) ownerTold.add(k)
+      else sayOnce(`notice:${k}`, `the owner was not told (the hub answered ${r?.status}${r?.error ? `: ${r.error}` : ''}); tried again`)
+    }, (e) => sayOnce(`notice:${k}`, `the owner was not told (${e.message}); tried again`)).finally(() => ownerTelling.delete(k))
   }
 
   /**
