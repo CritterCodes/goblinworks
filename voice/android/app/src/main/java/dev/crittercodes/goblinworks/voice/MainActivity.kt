@@ -123,6 +123,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.QuestionAnswer
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WorkOutline
@@ -196,6 +197,7 @@ import dev.crittercodes.goblinworks.voice.core.BoardClient
 import dev.crittercodes.goblinworks.voice.core.Pairing
 import dev.crittercodes.goblinworks.voice.core.PhoneKey
 import dev.crittercodes.goblinworks.voice.core.Ship
+import dev.crittercodes.goblinworks.voice.core.SwipeHint
 import dev.crittercodes.goblinworks.voice.core.SaveGuard
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
@@ -270,6 +272,14 @@ class MainActivity : ComponentActivity() {
     private val page = mutableStateOf<Page>(Page.World)
     /** The switcher (DECISIONS 77): projects and sessions, new ones, Settings and the toggles. */
     private val switcherOpen = mutableStateOf(false)
+    /** The swipe-up tell's pill, this start (core/SwipeHint.kt). */
+    private val swipeHint = mutableStateOf(false)
+    /** The switcher opened from the bar (swipe or handle): the pill goes, and never shows again. */
+    private fun openSwitcherFromBar() {
+        switcherOpen.value = true
+        swipeHint.value = false
+        if (!settings.swipedUp) settings.swipedUp = true
+    }
     /** Where back goes from a question: the Desk's Needs you, or its Questions section. */
     private var questionBack = Desk.NEEDS
     /** Where back goes from Settings, a new project or a new session: the sheet (or the world) they were opened over. */
@@ -286,6 +296,11 @@ class MainActivity : ComponentActivity() {
         AppState.themeMode.value = settings.themeMode
         // his unsent words come back after the app was closed (a new process: none in memory yet)
         if (AppState.drafts.isEmpty()) AppState.drafts.putAll(settings.drafts)
+        // the swipe-up tell's pill, the first few starts (not on a re-creation: a rotation is not a start)
+        if (savedInstanceState == null && SwipeHint.show(settings.swipeHintsShown, settings.swipedUp)) {
+            settings.swipeHintsShown = settings.swipeHintsShown + 1
+            swipeHint.value = true
+        }
         // and are written as he types (half a second after he stops), so a closed or killed app keeps them
         lifecycleScope.launch {
             androidx.compose.runtime.snapshotFlow { AppState.drafts.toMap() }.collectLatest { d ->
@@ -558,7 +573,24 @@ class MainActivity : ComponentActivity() {
     private fun BoxScope.BarLayer() {
         if (WindowInsets.isImeVisible) return
         if (page.value is Page.World) WorldPills()
+        SwipeHintPill()
         NavBar()
+    }
+
+    /** "Swipe up for sessions", above the bar, the first few starts: gone after a few seconds or at the first swipe. */
+    @Composable
+    private fun BoxScope.SwipeHintPill() {
+        val p = LocalPalette.current
+        LaunchedEffect(swipeHint.value) { if (swipeHint.value) { kotlinx.coroutines.delay(SwipeHint.SHOW_MS); swipeHint.value = false } }
+        androidx.compose.animation.AnimatedVisibility(swipeHint.value && !switcherOpen.value, Modifier.align(Alignment.BottomCenter).padding(bottom = barRoom + 4.dp),
+            enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+            Row(Modifier.clip(CircleShape).background(p.card).border(1.dp, p.border, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.KeyboardArrowUp, null, Modifier.size(16.dp), tint = p.accentInk)
+                Spacer(Modifier.width(6.dp))
+                Text(SwipeHint.TEXT, style = MaterialTheme.typography.labelLarge, color = p.foreground)
+            }
+        }
     }
 
     /**
@@ -841,7 +873,7 @@ class MainActivity : ComponentActivity() {
                             ?: return@awaitEachGesture
                         var dy = start.position.y - down.position.y
                         verticalDrag(start.id) { c -> dy += c.position.y - c.previousPosition.y; c.consume() }
-                        if (dy < with(density) { -24.dp.toPx() }) switcherOpen.value = true
+                        if (dy < with(density) { -24.dp.toPx() }) openSwitcherFromBar()
                     }
                 }) {
                 // The glow: the edge drawn thick and blurred, under the bar.
@@ -856,6 +888,19 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.width(NavLayout.middle.dp))
                     Row(Modifier.weight(1f).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
                         NavTab(Tab.DESK, current, count = inbox)
+                    }
+                }
+                // The swipe-up tell (the owner, 2026-12-13): a short muted grab handle on the top edge of each half, like a
+                // sheet's handle; a tap on one opens the switcher too.
+                Row(Modifier.matchParentSize().padding(horizontal = 4.dp)) {
+                    for (i in 0..1) {
+                        if (i == 1) Spacer(Modifier.width(NavLayout.middle.dp))
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                            Box(Modifier.size(44.dp, 12.dp).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Sessions") { openSwitcherFromBar() },
+                                contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(22.dp, 3.dp).background(p.mutedForeground.copy(alpha = 0.55f), RoundedCornerShape(1.5.dp)))
+                            }
+                        }
                     }
                 }
                 // The edge itself, thin and sharp, over the bar.

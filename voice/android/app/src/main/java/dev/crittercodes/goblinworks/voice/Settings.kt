@@ -35,6 +35,14 @@ class Settings(context: Context) {
         get() = p.getString("chiefName", null)
         set(v) = p.edit().putString("chiefName", v).apply()
 
+    /** The swipe-up tell (core/SwipeHint.kt): how many starts showed its pill, and whether he has swiped up yet. */
+    var swipeHintsShown: Int
+        get() = p.getInt("swipeHintsShown", 0)
+        set(v) = p.edit().putInt("swipeHintsShown", v).apply()
+    var swipedUp: Boolean
+        get() = p.getBoolean("swipedUp", false)
+        set(v) = p.edit().putBoolean("swipedUp", v).apply()
+
     /** The last message number the app has shown; the server sends what came after. */
     var lastSeq: Long
         get() = p.getLong("lastSeq", 0)

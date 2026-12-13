@@ -42,6 +42,9 @@ code it is still `Desk`, its label the one constant `Desk.LABEL`.)
   projects, and which is current, are as in 77: the voice sessions'
   and the hub's own, one each, matched by name; the active session's unless you picked another.
 - **Switcher**: **swipe up on the bar** — from the bar itself, not the notch round Bolin or the clear strip above it.
+  Its tell (0.29.0, the owner: *"there is still no tell for swiping up"*): a short muted grab handle on the bar's top
+  edge each side of Bolin (a tap on one opens the switcher too), and for the first three starts a pill above the bar,
+  "Swipe up for sessions", gone after 5 s or for good at the first swipe (`core/SwipeHint.kt`).
   Projects with their sessions, most recent first, with status dots, then the hub's
   projects no session works in; tap a project for it on Ops, a session to talk to it; "+" for a new session in a
   project; a new project; then Settings, **Claude usage** (0.28.2, the owner: *"usage can move into the switcher like
