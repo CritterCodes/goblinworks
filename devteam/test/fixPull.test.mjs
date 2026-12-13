@@ -30,6 +30,21 @@ test('the pull request a request fixes, read from its words', () => {
   assert.equal(pullFixed('a request that fixes an open pull request (its words name it, e.g. "fixes for PR #13" / “branch from #13\'s head”)'), null)
 })
 
+test('review 1: every pull request named is counted; the fix word must be right before it, not negated; quotes of every kind passed over', () => {
+  // two named: which to fix is not known
+  assert.deepEqual(pullFixed('Fix PR #13 and PR #14'), { many: [13, 14] })
+  assert.deepEqual(pullFixed('Fixes for PR #13. Background: PR #12 did the first half'), { many: [12, 13] })
+  // a pull request named, but not as the one fixed
+  for (const w of ['Fix the crash that PR #13 introduced', 'This fixes a regression from PR #13', 'Do not branch from #13\'s head', 'Don\'t fix PR #13; build search', 'Never put fixes on PR #13']) assert.equal(pullFixed(w), null, w)
+  // single quotes, backticks and > blockquotes are quotations too
+  for (const w of ["Explain 'fixes for PR #13' in the docs", 'Explain `fixes for PR #13` in the docs', 'Add search.\n> Review fixes for PR #13\nthat was the old request', '```\nfixes for PR #13\n```']) assert.equal(pullFixed(w), null, JSON.stringify(w))
+  // an apostrophe is not a quotation mark
+  assert.deepEqual(pullFixed("The reviewer's fixes for PR #13, on #13's branch"), { pull: 13 })
+  assert.deepEqual(pullFixed('Review fixes for PR #18; don\'t open a new one'), { pull: 18 })
+  // request 12's own words: the quoted examples in them are passed over
+  assert.deepEqual(pullFixed('Review 1 fixes for PR #18 (DECISIONS 85: review fixes go onto the same pull request). Branch from #18\'s head (work/2026-12-13-request-11) and open a PR that replaces #18 (#18 isn\'t merged, so the old way applies this once). Must-fix 2: "Fix PR #13 and PR #14" picks 13 and drops 14; "Fix the crash that PR #13 introduced", "This fixes a regression from PR #13" and "Do not branch from #13\'s head" all pick #13. Fix: count every PR #N / #N\'s in unquoted text (fixes for/on/to PR #N).'), { pull: 18 })
+})
+
 test('the plan: an open pull request on this repository\'s own branch gets the fixes; anything else falls back, saying why', () => {
   const pr = { number: 13, state: 'OPEN', headRefName: 'work/2026-12-13-request-7', isCrossRepository: false, baseRefName: 'main' }
   assert.deepEqual(fixPlan({ pull: 13, pr, base: 'main' }), { on: { pull: 13, branch: 'work/2026-12-13-request-7' } })
@@ -43,6 +58,9 @@ test('the plan: an open pull request on this repository\'s own branch gets the f
   assert.match(fixPlan({ pull: 13, pr: { ...pr, headRefName: '--upload-pack=x' }, base: 'main' }).fallback, /branch name/)
   assert.match(fixPlan({ pull: 13, pr: null, base: 'main' }).fallback, /not found/)
   assert.match(fixPlan({ pull: 13, pr: { ...pr, number: 12 }, base: 'main' }).fallback, /another/)
+  // review 1 nit: GitHub's own text is cut short before it reaches the note and the prompt
+  const long = fixPlan({ pull: 13, pr: { ...pr, state: 'X'.repeat(5000) }, base: 'main' }).fallback
+  assert.ok(long.length < 120, long); assert.doesNotMatch(fixPlan({ pull: 13, pr: { ...pr, state: 'A\nB' }, base: 'main' }).fallback, /\n/)
 })
 
 const r = { id: 'req_0a1b2c3d4e5f', n: 11, byName: 'a10-filer', words: 'Review fixes for PR #13' }
@@ -66,6 +84,16 @@ test('the prompt of a fix: its own branch from the pull request\'s head, pushed 
   assert.throws(() => buildPrompt(r, { ...o, fix: { pull: 0, branch: 'work/x' } }), /fix/)
 })
 
+test('review 1: the prompt of a fix says what to do when the push is rejected, and posts the comment only once the push is seen', () => {
+  const p = buildPrompt(r, { ...o, fix: { pull: 13, branch: 'work/2026-12-13-request-7' } })
+  assert.match(p, /rejected/)
+  assert.match(p, /git fetch origin work\/2026-12-13-request-7/)
+  assert.match(p, /rebase or merge onto origin\/work\/2026-12-13-request-7/)
+  assert.match(p, /[Nn]ever force/)
+  assert.match(p, /git ls-remote origin refs\/heads\/work\/2026-12-13-request-7/)
+  assert.ok(p.indexOf('git ls-remote origin') < p.indexOf('gh pr comment 13'), 'the push seen before the comment')
+})
+
 test('the prompt of a fix that falls back: built as before, with why, said in its body', () => {
   const p = buildPrompt(r, { ...o, fixFallback: { pulls: [13], why: 'it is merged' } })
   assert.match(p, /name #13 for its fixes, but the runner could not put them there: it is merged/)
@@ -83,11 +111,17 @@ function deps(o = {}) {
     hub: { report: async (id, body) => { sent.push({ id, body }); return { status: o.status ?? 200 } } },
     tail: async () => o.tail ?? 'Done.',
     pushedSha: async () => o.sha ?? null,
+    // review 1: the session's own branch, and whether one commit is in another's history
+    localSha: async () => (o.local === undefined ? o.sha ?? null : o.local),
+    isAncestor: async (a, b) => (o.ancestor ? o.ancestor(a, b) : a === b || a === 'aaa111'),
+    pullComments: async (n) => o.comments ?? [`Fixed: x\n\nRequest: ${JOB.id}`],
+    savedComment: async () => o.savedComment ?? null,
+    postComment: async (n, body) => { opened.push({ comment: n, body }); return true },
     pullCount: async () => { throw new Error('a fix never counts its own branch\'s pull requests') },
     newestPull: async () => { throw new Error('not asked') },
     savedBody: async () => 'Request: req_0a1b2c3d4e5f',
     openPull: async (x) => { opened.push(x); return { number: 99 } },
-    pullState: async (n) => (o.pullState ? o.pullState(n) : { number: n, state: 'OPEN' }),
+    pullState: async (n) => (o.pullState ? o.pullState(n) : { number: n, state: 'OPEN', headRefOid: o.sha ?? null }),
     pause: async () => {},
     now: () => new Date('2026-12-13T18:00:00Z'),
   }
@@ -121,6 +155,49 @@ test('a fix\'s end: its pull request closed meanwhile, or not readable — a per
   assert.equal((await afterSession(JOB, 0, e)).did, 'cannot')
 })
 
+test('review 1: origin\'s head moved by someone else is never the session\'s push — handed back, never ready on another\'s commit', async () => {
+  // a stranger's commit (a second fix request, the owner): not in the session's history
+  const d = deps({ sha: 'ccc333', local: 'bbb222' })
+  const out = await afterSession(JOB, 0, d)
+  assert.equal(out.did, 'handedBack'); assert.equal(d.sent.some((x) => x.body.state === 'ready'), false)
+  // pushed back behind where it began (forced): not the session's work either
+  const b = deps({ sha: 'zzz000', local: 'bbb222', ancestor: (a, c) => a === c || (a === 'zzz000' && c === 'bbb222') })
+  assert.equal((await afterSession(JOB, 0, b)).did, 'handedBack')
+  // no local branch to compare with: not known to be its own
+  assert.equal((await afterSession(JOB, 0, deps({ sha: 'bbb222', local: null }))).did, 'handedBack')
+  // its own push, with more committed after it: ready on what it pushed
+  const m = deps({ sha: 'bbb222', local: 'ddd444', ancestor: (a, c) => a === c || a === 'aaa111' || (a === 'bbb222' && c === 'ddd444') })
+  const mo = await afterSession(JOB, 0, m)
+  assert.equal(mo.did, 'ready'); assert.equal(m.sent[0].body.commit, 'bbb222')
+})
+
+test('review 1: merged meanwhile — ready only when what it pushed is the head that merged; else a person looks', async () => {
+  const d = deps({ sha: 'bbb222', pullState: (n) => ({ number: n, state: 'MERGED', headRefOid: 'bbb222' }) })
+  assert.equal((await afterSession(JOB, 0, d)).did, 'ready')
+  // merged without it (its branch deleted, then made again by the push, with no pull request)
+  const e = deps({ sha: 'bbb222', pullState: (n) => ({ number: n, state: 'MERGED', headRefOid: 'aaa111' }) })
+  const out = await afterSession(JOB, 0, e)
+  assert.equal(out.did, 'mergedWithout'); assert.deepEqual(e.sent[0].body.stop, { for: 'owner', why: 'other' })
+  assert.match(e.sent[0].body.words, /merged/); assert.equal(e.sent.some((x) => x.body.state === 'ready'), false)
+  // the merged head not said: not known, a person looks
+  const f = deps({ sha: 'bbb222', pullState: (n) => ({ number: n, state: 'MERGED' }) })
+  assert.equal((await afterSession(JOB, 0, f)).did, 'mergedWithout')
+})
+
+test('review 1: pushed but no comment on the pull request — the runner posts it (the session\'s saved one, else its own), then ready', async () => {
+  const saved = `Fixed the race.\n\nRequest: ${JOB.id}\n`
+  const d = deps({ sha: 'bbb222', comments: ['LGTM', 'Request: req_ffffffffffff'], savedComment: saved })
+  assert.equal((await afterSession(JOB, 0, d)).did, 'ready')
+  assert.deepEqual(d.opened, [{ comment: 13, body: saved }])
+  const e = deps({ sha: 'bbb222', comments: [], savedComment: 'no request line here' })
+  assert.equal((await afterSession(JOB, 0, e)).did, 'ready')
+  assert.equal(e.opened.length, 1); assert.equal(e.opened[0].comment, 13)
+  assert.match(e.opened[0].body, /bbb222/); assert.match(e.opened[0].body, new RegExp(`^Request: ${JOB.id}$`, 'm'))
+  // its own comment there: nothing posted
+  const f = deps({ sha: 'bbb222' })
+  await afterSession(JOB, 0, f); assert.equal(f.opened.length, 0)
+})
+
 test('a fix\'s end on usage: pushed — ready on its pull request; not pushed — stopped for usage', async () => {
   const tail = "You've hit your 5-hour limit · resets 3pm (America/Chicago)"
   assert.equal((await afterSession(JOB, 1, deps({ tail, sha: 'bbb222' }))).did, 'ready')
@@ -140,7 +217,32 @@ test('GitHub reads: the pull request\'s head, and a fix\'s pushed branch is the 
   const d = sessionDeps({ repo: TOP, project: 'demo', job: JOB, log: null, stateDir: TOP, run: runOf({ 'git ls-remote': { code: 0, out: 'bbb222\trefs/heads/work/2026-12-13-request-7', err: '' }, 'gh pr view': { code: 0, out: '{"number":13,"state":"MERGED"}', err: '' } }, lsCalls) })
   assert.equal(await d.pushedSha(), 'bbb222')
   assert.deepEqual(lsCalls[0], ['git', 'ls-remote', 'origin', 'refs/heads/work/2026-12-13-request-7'])
-  assert.deepEqual(await d.pullState(13), { number: 13, state: 'MERGED' })
+  assert.deepEqual(await d.pullState(13), { number: 13, state: 'MERGED', headRefOid: null })
+})
+
+test('review 1: the reads that tell the session\'s own push — its local branch, history, comments on the pull request', async () => {
+  const calls = []
+  const answers = {
+    'git rev-parse': { code: 0, out: 'ddd444\n', err: '' },
+    'gh pr view': { code: 0, out: JSON.stringify({ number: 13, state: 'MERGED', headRefOid: 'bbb222', comments: [{ body: 'a' }, { body: 'Request: x' }] }), err: '' },
+  }
+  const anc = { code: 0 }
+  const run = (cwd, cmd, args) => { calls.push([cmd, ...args]); if (cmd === 'git' && args[0] === 'merge-base') return { code: anc.code, out: '', err: anc.err ?? '' }; if (cmd === 'git' && args[0] === 'cat-file') return { code: anc.missing === args[2] ? 128 : 0, out: '', err: '' }; return answers[`${cmd} ${args[0]} ${args[1]}`] ?? answers[`${cmd} ${args[0]}`] ?? { code: 0, out: '', err: '' } }
+  const d = sessionDeps({ repo: TOP, project: 'demo', job: JOB, log: null, stateDir: TOP, run, repository: 'owner/project' })
+  assert.equal(await d.localSha(), 'ddd444')
+  assert.deepEqual(calls.at(-1), ['git', 'rev-parse', '--verify', '-q', 'refs/heads/work/2026-12-13-request-11^{commit}'])
+  assert.equal(await d.isAncestor('bbb222', 'ddd444'), true)
+  assert.deepEqual(calls.at(-1), ['git', 'merge-base', '--is-ancestor', 'bbb222', 'ddd444'])
+  anc.code = 1; assert.equal(await d.isAncestor('ccc333', 'ddd444'), false)
+  anc.code = 128; anc.missing = 'ccc333^{commit}'; assert.equal(await d.isAncestor('ccc333', 'ddd444'), false) // a commit this checkout never had: not its own
+  anc.missing = null; anc.err = 'fatal: something else'; await assert.rejects(d.isAncestor('ccc333', 'ddd444'), /merge-base/) // not known: a throw
+  assert.deepEqual(await d.pullState(13), { number: 13, state: 'MERGED', headRefOid: 'bbb222' })
+  assert.deepEqual(await d.pullComments(13), ['a', 'Request: x'])
+  await d.postComment(13, 'hello')
+  assert.deepEqual(calls.at(-1), ['gh', 'pr', 'comment', '13', '--body', 'hello', '--repo', 'owner/project'])
+  assert.equal(await d.savedComment(), null)
+  mkdirSync(join(TOP, 'bodies', 'demo'), { recursive: true }); writeFileSync(join(TOP, 'bodies', 'demo', prCommentFile(11)), 'saved words')
+  assert.equal(await d.savedComment(), 'saved words')
 })
 
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }

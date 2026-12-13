@@ -1039,3 +1039,21 @@ test('DECISIONS 85: a request naming no pull request to fix never asks GitHub fo
   assert.equal(w.calls.some((x) => x[0] === 'pullHead'), false)
   assert.equal(w.reports().length, 0)
 })
+
+test('review 1: one fix request at a time for one pull request — a second waits, never pushed over the first', async () => {
+  const FIX12 = req(12, { words: 'More fixes for PR #13' })
+  const w = fixWorld({ queue: [FIX11, FIX12], filedReq: { 11: FIX11, 12: FIX12 }, max: 2 })
+  assert.equal((await w.runner.pass()).n, 11)
+  await w.runner.pass()
+  assert.equal(w.children.length, 1)
+  const r = w.reports().find((x) => x[2] === 'req_000000000012')[3]
+  assert.equal(r.state, 'blocked'); assert.deepEqual(r.stop, { for: 'runner', why: 'later' })
+  assert.match(r.words, /request 11/); assert.match(r.words, /#13/)
+})
+
+test('review 1 nit: GitHub\'s words are cut short before they reach the request', async () => {
+  const long = fixWorld({ pullHead: (n) => ({ ...OPEN13(n), state: 'Q'.repeat(3000) }) })
+  await long.runner.pass()
+  const note = long.reports().find((x) => x[3].state === 'working')[3]
+  assert.ok(note.words.length < 400, String(note.words.length))
+})
