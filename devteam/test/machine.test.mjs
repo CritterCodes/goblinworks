@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { sessionDeps, liveSessions, tail, logAt, bytesOf, githubToken, latestLog } from '../src/machine.mjs'
+import { sessionDeps, liveSessions, tail, logAt, bytesOf, githubToken, latestLog, bytesOfAsync, execAsync } from '../src/machine.mjs'
 
 const TOP = mkdtempSync(join(tmpdir(), 'gw-machine-'))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -61,7 +61,7 @@ test('A6: the repository from the project\'s settings: every gh call after a ses
   for (const c of calls.filter((x) => x[0] === 'gh')) assert.deepEqual(c.slice(-2), ['--repo', 'owner/project'], c.join(' '))
 })
 
-test('A6: the GitHub sign-in checked at each start — the first that works, stale ones passed over; a note when none works', () => {
+test('A6: the GitHub sign-in checked at each start — the first that works, stale ones passed over; a note when none works', async () => {
   const tried = []
   // a stand-in for gh: `gh api user` works for the token "good" only; `gh auth token` gives what gh keeps
   const run = (cmd, args, env) => {
@@ -69,14 +69,17 @@ test('A6: the GitHub sign-in checked at each start — the first that works, sta
     if (args[0] === 'auth') return { code: 0, out: 'kept\n', err: '' }
     return env.GH_TOKEN === 'good' || env.GH_TOKEN === 'kept' ? { code: 0, out: 'someone', err: '' } : { code: 1, out: '', err: 'HTTP 401: Bad credentials' }
   }
-  assert.deepEqual(githubToken({ env: { GOBLIN_RUNNER_GH_TOKEN: 'stale', GH_TOKEN: 'good', GITHUB_TOKEN: 'other' }, run }), { token: 'good', from: 'GH_TOKEN', login: 'someone' })
+  assert.deepEqual(await githubToken({ env: { GOBLIN_RUNNER_GH_TOKEN: 'stale', GH_TOKEN: 'good', GITHUB_TOKEN: 'other' }, run }), { token: 'good', from: 'GH_TOKEN', login: 'someone' })
   assert.deepEqual(tried.map((t) => t[1]), ['stale', 'good']) // in order, stopping at the first that works
   tried.length = 0
-  assert.deepEqual(githubToken({ env: { GITHUB_TOKEN: 'stale' }, run }), { token: 'kept', from: 'gh auth token', login: 'someone' })
-  const none = githubToken({ env: { GH_TOKEN: 'stale' }, run: (cmd, args, env) => (args[0] === 'auth' ? { code: 1, out: '', err: 'not logged in' } : { code: 1, out: '', err: 'HTTP 401: Bad credentials' }) })
+  assert.deepEqual(await githubToken({ env: { GITHUB_TOKEN: 'stale' }, run }), { token: 'kept', from: 'gh auth token', login: 'someone' })
+  const none = await githubToken({ env: { GH_TOKEN: 'stale' }, run: (cmd, args, env) => (args[0] === 'auth' ? { code: 1, out: '', err: 'not logged in' } : { code: 1, out: '', err: 'HTTP 401: Bad credentials' }) })
   assert.equal(none.token, undefined)
   assert.match(none.problem, /No GitHub sign-in works.*GH_TOKEN: HTTP 401: Bad credentials.*gh auth token: not logged in/s)
   assert.doesNotMatch(none.problem, /stale/) // a token's value is never said
+  assert.equal(none.kind, 'refused') // repeated alerts are keyed by this, not by the words
+  assert.equal((await githubToken({ env: {}, run: () => ({ code: 1, out: '', err: 'not logged in' }) })).kind, 'none')
+  assert.equal((await githubToken({ env: { GH_TOKEN: 't' }, run: (c, a) => (a[0] === 'auth' ? { code: 1, out: '', err: 'no' } : { code: 1, out: '', err: 'connect ETIMEDOUT' }) })).kind, 'unreachable')
 })
 
 test('review: a request\'s logs folder that cannot be listed is unknown; one not there is none', async () => {
@@ -90,4 +93,17 @@ test('review: a request\'s logs folder that cannot be listed is unknown; one not
 test('A2: a folder du cannot measure has no size (null), never 0', () => {
   assert.equal(bytesOf(TOP, runOf({ du: { code: 1, out: '', err: 'du: cannot read' } })), null)
   assert.equal(bytesOf(TOP, runOf({ du: { code: 0, out: '4096\t.', err: '' } })), 4096)
+})
+
+test('review: the disk clean-up\'s slow reads do not block the runner — du and git run without stopping its loop', async () => {
+  let ticks = 0
+  const t = setInterval(() => { ticks++ }, 1)
+  const r = await execAsync(TOP, 'sh', ['-c', 'sleep 0.2; echo done'])
+  clearInterval(t)
+  assert.deepEqual(r, { code: 0, out: 'done', err: '' })
+  assert.ok(ticks > 5, `the loop ran meanwhile (${ticks} ticks)`)
+  assert.deepEqual(await execAsync(TOP, 'sh', ['-c', 'echo no >&2; exit 3']), { code: 3, out: '', err: 'no' })
+  assert.equal((await execAsync(TOP, '/nonexistent/cmd', [])).code, null)
+  assert.ok(Number.isSafeInteger(await bytesOfAsync(TOP)))
+  assert.equal(await bytesOfAsync(join(TOP, 'not-there')), null)
 })

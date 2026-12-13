@@ -730,6 +730,16 @@ test(`${kind}: A4: the runner holding a request notes each of its sessions on it
   assert.equal(s.length, 20); assert.equal(s.at(-1).key, '2423456789abcdef')
 })
 
+test(`${kind}: review: any provider's model name is noted (Vertex's @, Bedrock's ids); a control character is not`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const runner = (await h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' })).token
+  await h.call('POST', '/projects/demo/requests', OWNER, { words: 'first' })
+  await h.call('POST', '/projects/demo/requests/1/claim', runner)
+  for (const model of ['claude-sonnet-4-5@20250929', 'us.anthropic.claude-opus-4-1-20250805-v1:0', 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/x', 'opus[1m]'])
+    assert.equal((await h.call('POST', '/projects/demo/requests/1/session', runner, { key: '0123456789abcdef', model, fallbackFrom: model })).status, 200, model)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/session', runner, { key: '0123456789abcdef', model: 'a\nb' })).status, 400)
+})
+
 test(`${kind}: A6: a runner's notice reaches the owner through the hub (no GitHub sign-in works; its state file unread); only a runner sends one`, async (t) => {
   const heard = []
   const h = await hub({ notice: (n) => { heard.push(n); return { seq: 1 } } }); t.after(h.close)

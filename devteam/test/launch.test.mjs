@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn, endMarker, copyEnvFiles, runSetup, insideRunner, hasOrigin } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn, endMarker, copyEnvFiles, runSetup, insideRunner, hasOrigin, unsavedInAsync, stopSetups } from '../src/launch.mjs'
 
 const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-launch-')))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -227,9 +227,54 @@ test('A6: the setup command runs in the worktree with its time limit; a failure 
   assert.deepEqual(ok, { ok: true, code: 0 })
   assert.match(readFileSync(log, 'utf8'), /installing\nenv-ok/)
   const bad = await runSetup({ cwd, command: 'echo nope >&2; exit 4', minutes: 1, env: { PATH: process.env.PATH }, log })
-  assert.equal(bad.ok, false); assert.equal(bad.code, 4); assert.match(bad.words, /exit 4.*nope/)
+  assert.equal(bad.ok, false); assert.equal(bad.code, 4); assert.equal(bad.words, 'exit 4') // its lines stay in its log, never in the hub's text
   const slow = await runSetup({ cwd, command: 'sleep 30 & sleep 30; wait', minutes: 1, env: { PATH: process.env.PATH }, log, limitMs: 300 })
   assert.equal(slow.ok, false); assert.equal(slow.timedOut, true); assert.match(slow.words, /did not finish in/)
+})
+
+test('review: a listed env file git does not ignore stops the job — it could be committed and pushed', () => {
+  const d = repo() // no .gitignore: .env.local is neither tracked nor ignored
+  writeFileSync(join(d, '.env.local'), 'SECRET=1\n')
+  const w = worktreeFor({ repo: d, n: 1, branch: 'work/r1', base: 'main', root: join(TOP, 'wt-r1') })
+  assert.throws(() => copyEnvFiles({ repo: d, dir: w.dir, files: ['.env.local'] }), /\.env\.local is not ignored by git/)
+  assert.equal(existsSync(join(w.dir, '.env.local')), false) // nothing copied
+})
+
+test('review: env files inside an ignored folder count as made again; another file in that folder does not', async () => {
+  const d = repo()
+  writeFileSync(join(d, '.gitignore'), 'apps/web/\n'); git(d, 'add', '-A'); git(d, 'commit', '-qm', 'ignore')
+  mkdirSync(join(d, 'apps', 'web'), { recursive: true }); writeFileSync(join(d, 'apps', 'web', '.env'), 'B=2\n')
+  const w = worktreeFor({ repo: d, n: 1, branch: 'work/r2', base: 'main', root: join(TOP, 'wt-r2') })
+  copyEnvFiles({ repo: d, dir: w.dir, files: ['apps/web/.env'] })
+  assert.equal(unsavedIn(w.dir, { remade: ['apps/web/.env'] }), '')
+  assert.equal(await unsavedInAsync(w.dir, { remade: ['apps/web/.env'] }), '')
+  writeFileSync(join(w.dir, 'apps', 'web', 'notes.txt'), 'the only copy')
+  assert.match(unsavedIn(w.dir, { remade: ['apps/web/.env'] }), /git-ignored files/)
+  assert.match(await unsavedInAsync(w.dir, { remade: ['apps/web/.env'] }), /git-ignored files/)
+  assert.match(await unsavedInAsync(join(TOP, 'not-a-worktree')), /not a worktree/)
+})
+
+test('review: a setup still running when the runner stops is stopped — its whole process group', async () => {
+  const cwd = repo(), log = join(TOP, 'setup-stop.log'), pidFile = join(TOP, 'setup-stop.pid')
+  const p = runSetup({ cwd, command: `sh -c 'echo $$ > ${pidFile}; sleep 30' & sleep 30; wait`, minutes: 1, env: { PATH: process.env.PATH }, log })
+  await new Promise((r) => setTimeout(r, 300))
+  const inner = Number(readFileSync(pidFile, 'utf8'))
+  assert.equal(stopSetups(), 1)
+  const got = await p
+  assert.equal(got.ok, false); assert.equal(got.stopped, true); assert.match(got.words, /runner stopped/)
+  await new Promise((r) => setTimeout(r, 200))
+  assert.throws(() => process.kill(inner, 0)) // the grandchild is gone too
+  assert.equal(stopSetups(), 0)
+})
+
+test('review: model names from any provider — Vertex\'s @, Bedrock\'s ids', () => {
+  const d = repo()
+  for (const m of ['claude-sonnet-4-5@20250929', 'us.anthropic.claude-opus-4-1-20250805-v1:0', 'opus[1m]']) {
+    settingsIn(d, { permissionMode: 'plan', model: m, models: { ready: m }, fallbackModel: m })
+    assert.equal(runnerSettings(d).settings.model, m, m)
+  }
+  settingsIn(d, { permissionMode: 'plan', model: 'a b' }); assert.match(runnerSettings(d).problem, /"model"/)
+  settingsIn(d, { permissionMode: 'plan', model: '-p' }); assert.match(runnerSettings(d).problem, /"model"/) // never read as an option
 })
 
 test('A6: a session or a setup in the runner\'s own checkout is refused', async () => {

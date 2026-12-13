@@ -37,7 +37,15 @@ function world(o = {}) {
     // S1e review 2: the hub checks a ready row on its own fetched main before the session starts
     rowCheck: async (p, n) => { calls.push(['rowCheck', p, n]); const a = (o.rowChecks ?? {})[n]; if (a instanceof Error) throw a; return a ?? { status: 200, go: true, file: o.ready?.file ?? 'docs/READY.md' } },
     // A4: each session noted on its request (model, tokens, exit code)
-    noteSession: async (p, id, body) => { calls.push(['note', p, id, body]); if (o.noteFails?.()) throw new Error('hub down'); return { status: 200 } },
+    // as bin/runner.mjs's call does: a refusal (401, 403) throws, carrying its status; other answers come back
+    noteSession: async (p, id, body) => {
+      calls.push(['note', p, id, body])
+      if (body.endedAt && o.noteGate) await o.noteGate
+      if (o.noteFails?.()) throw new Error('hub down')
+      const st = o.noteStatus?.() ?? 200
+      if (st === 401 || st === 403) throw Object.assign(new Error(`the hub refused this runner (${st}: not yours)`), { status: st })
+      return { status: st }
+    },
     // the owner told through the hub (a GitHub sign-in that does not work, a state file not read)
     notice: async (p, body) => { calls.push(['notice', p, body]); return { status: 200 } },
   }
@@ -68,8 +76,9 @@ function world(o = {}) {
   if (o.mem) writeFileSync(join(stateDir, 'runner-state.json'), JSON.stringify(o.mem))
   const clock = { t: Date.parse(o.now ?? NOW) }
   const logs = []
-  const runner = createRunner({ machine: 'bench', projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, runnerRoot: o.runnerRoot ?? '/opt/gw', log: (m) => logs.push(m) })
-  return { runner, calls, children, stateDir, clock, o, logs, reports: () => calls.filter((x) => x[0] === 'report') }
+  const beats = []
+  const runner = createRunner({ machine: 'bench', beat: (what) => beats.push(what), projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, runnerRoot: o.runnerRoot ?? '/opt/gw', log: (m) => logs.push(m) })
+  return { runner, calls, children, stateDir, clock, o, logs, beats, reports: () => calls.filter((x) => x[0] === 'report') }
 }
 
 test('a pass claims the oldest filed request and starts its session, with only its own token and words', async () => {
@@ -645,11 +654,12 @@ test('A6: the session gets what the project says — its env files, its setup fi
 })
 
 test('A6: a failed setup stops the job — no session, the request handed back saying why; a missing env file stops it for its user', async () => {
-  const w = world({ settings: A6, setupResult: { ok: false, code: 1, words: 'exit 1: npm ERR! network' } })
-  assert.equal((await w.runner.pass()).did, 'idle')
+  const w = world({ settings: A6, setupResult: { ok: false, code: 1, words: 'exit 1' } })
+  assert.equal((await w.runner.pass()).did, 'setup')
   assert.equal(w.children.length, 0)
   const r = w.reports()[0][3]
-  assert.match(r.words, /setup command \(npm ci\) failed: exit 1: npm ERR! network/); assert.deepEqual(r.stop, { for: 'runner', why: 'ended' })
+  assert.match(r.words, /setup command \(npm ci\) failed \(exit 1\)\. Its output is in its log on bench/);
+  assert.doesNotMatch(r.words, /\/logs\//) // the setup's lines and the log's path stay on the machine assert.deepEqual(r.stop, { for: 'runner', why: 'ended' })
   const e = world({ settings: A6, envFails: '.env.local is not in /p on this machine' })
   await e.runner.pass()
   assert.equal(e.children.length, 0); assert.equal(e.calls.filter((x) => x[0] === 'setup').length, 0)
@@ -743,4 +753,61 @@ test('review: while the state file is broken, the sessions it would record canno
   const w = world({ stateDir })
   await w.runner.pass()
   assert.match(w.logs.join('\n'), /cannot be watched/)
+})
+
+// ── review of A4–A6 (2026-12-12) ──
+
+test('review: a note the hub refuses (403: the request is no longer this runner\'s; 404; 409) is nothing to note — the end is told at once', async () => {
+  for (const st of [403, 404, 409]) {
+    const w = world({ stream: STREAM, noteStatus: () => st })
+    await w.runner.pass()
+    w.children[0].emit('close', 0); await tick()
+    assert.equal(w.reports().length, 1, String(st)) // told in the same settle, never retried for a day
+    assert.deepEqual(w.runner.mem.finishing, {}, String(st))
+  }
+})
+
+test('review: a note the hub did not take never holds up telling the end', async () => {
+  const w = world({ stream: STREAM, noteFails: () => true })
+  await w.runner.pass()
+  w.children[0].emit('close', 0); await tick()
+  assert.equal(w.reports().length, 1)
+  assert.deepEqual(w.runner.mem.finishing, {})
+  assert.match(w.logs.join('\n'), /its session was not noted on it \(hub down\)/)
+})
+
+test('review: at most one setup a pass — after one fails the pass ends, so failing setups never chain past the stall limit', async () => {
+  const w = world({ settings: A6, setupResult: { ok: false, code: null, timedOut: true, words: 'it did not finish in 20 minutes' }, queue: [req(1), req(2), req(3)] })
+  assert.deepEqual(await w.runner.pass(), { did: 'setup', project: 'demo', n: 1 })
+  assert.equal(w.calls.filter((x) => x[0] === 'setup').length, 1)
+  assert.equal(w.calls.filter((x) => x[0] === 'claim').length, 1)
+  assert.match(w.reports()[0][3].words, /setup command \(npm ci\) failed \(it did not finish in 20 minutes\)/)
+})
+
+test('review: the runner beats during a start\'s long steps — the stall timer and the watchdog count from the last beat', async () => {
+  const w = world({ settings: A6 })
+  await w.runner.pass()
+  for (const step of ['github', 'worktree', 'setup', 'session']) assert.ok(w.beats.includes(step), `${step}: ${w.beats.join(', ')}`)
+})
+
+test('review: a GitHub problem is said once for its kind, not once for each wording; told again after one worked', async () => {
+  const w = world({ queue: [req(1), req(2), req(3), req(4)] })
+  const answers = [{ problem: 'No GitHub sign-in works (GH_TOKEN: HTTP 401: Bad credentials).', kind: 'refused' }, { problem: 'No GitHub sign-in works (GH_TOKEN: HTTP 401: Bad credentials, again).', kind: 'refused' }, { token: 'ghp_good', from: 'GH_TOKEN', login: 'bot' }, { problem: 'No GitHub sign-in works (GH_TOKEN: HTTP 401).', kind: 'refused' }]
+  let i = 0
+  Object.defineProperty(w.o, 'gh', { get: () => answers[i++] })
+  for (let n = 0; n < 4; n++) { await w.runner.pass(); w.children[n].emit('close', 0); await tick() }
+  assert.equal(w.logs.filter((l) => /No GitHub sign-in works/.test(l)).length, 2)
+  assert.equal(w.calls.filter((x) => x[0] === 'notice').length, 2)
+})
+
+test('review: no fallback starts once the runner drains while the failed session\'s end was being noted', async () => {
+  let release
+  const w = world({ settings: MODELS, stream: { ...STREAM, output: false, words: 'API Error: 404 model not found' }, noteGate: new Promise((r) => { release = r }) })
+  await w.runner.pass()
+  w.children[0].emit('close', 1); await tick()
+  w.runner.drain()
+  release(); await tick()
+  assert.equal(w.children.length, 1) // drained: no fallback started
+  assert.equal(w.reports().length, 1) // its end told as usual
+  assert.deepEqual(w.runner.mem.sessions, {})
 })
