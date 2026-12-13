@@ -25,11 +25,22 @@ try {
   loadEnvFile()
   // The chief's machine (GOBLIN_VOICE_HUB_URL, DECISIONS 74): his turn's end is reported, never spoken. He speaks with
   // reply when the owner needs to hear something; a turn spent on an alert he chose to keep quiet stays quiet.
+  // Tried three times (a missed one would leave him "thinking" until the hub's quiet limit; review, 2026-12-13).
   if (hookTarget()?.remote) {
-    const res = await post('/state', { session, state: 'idle' })
-    note(`remote hub: turn ended (${res.status}), nothing spoken`)
+    let last = 'not sent'
+    for (let i = 0; i < 3; i++) {
+      if (i) await new Promise(r => setTimeout(r, 1000 * i))
+      try {
+        const res = await post('/state', { session, state: 'idle' })
+        last = String(res.status)
+        if (res.ok) break
+      } catch (e) { last = e.message }
+    }
+    note(`remote hub: turn ended (${last}), nothing spoken`)
     process.exit(0)
   }
+  // GOBLIN_VOICE_HUB_URL set but refused (no GOBLIN_CHIEF_TOKEN): nothing is posted anywhere (hubPost logs why)
+  if (String(process.env.GOBLIN_VOICE_HUB_URL ?? '').trim()) { await post('/state', { session, state: 'idle' }).catch(() => {}); process.exit(0) }
   const input = JSON.parse(readFileSync(0, 'utf8') || '{}')
   if (!input.transcript_path) { note('skip: no transcript_path'); process.exit(0) }
   // Only the end of the transcript (a long session's file is 100 MB or more), back as far as the turn's start.

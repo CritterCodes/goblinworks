@@ -39,6 +39,12 @@ export const NEW_SESSION_GRACE_MS = 90_000
 /** In a call, the followed transcript is read this often (a stat, and the new bytes only). */
 export const FOLLOW_MS = 400
 
+/**
+ * The chief's "thinking" ends when his hooks (on his machine) have posted nothing for this long: a Stop post that never
+ * arrived would leave it on for good, and the watchdog can't read his pane (review, 2026-12-13).
+ */
+export const CHIEF_QUIET_MS = 10 * 60_000
+
 /** A proposal of the chief's not answered in this long expires, and he is told (DECISIONS 66). */
 export const PROPOSAL_TTL_MS = 24 * 60 * 60_000
 /** At most this many wait at once: one more is refused (his phone's list stays readable). */
@@ -94,6 +100,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   const sessionTurn = new Set()
   let chiefHeard = null       // when the chief last answered (a reply), for the phones' chief frame
   let chiefAt = null          // when his hooks last changed his state or step (DECISIONS 74: his live line)
+  let chiefHookAt = null      // when his hooks last posted anything (the same step again too): CHIEF_QUIET_MS
 
   /** A session words may go to and a bridge may name: one in the registry, or the chief. */
   const known = name => !!registry.get(name) || (!!chief && name === chief)
@@ -236,6 +243,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (!name) return
     // The chief's step (DECISIONS 74): shown on his line only. His dialogs and pane are on his machine: no prompts here.
     if (chief && name === chief) {
+      chiefHookAt = now()
       if ((activities.get(name) ?? null) === activity) return
       if (activity) activities.set(name, activity); else activities.delete(name)
       chiefAt = now()
@@ -336,6 +344,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    */
   function setState(name, state, { found = false } = {}) {
     // (the chief's first report counts even when it is "idle": his line shows it, DECISIONS 74)
+    if (chief && name === chief) chiefHookAt = now()
     if (!name || (stateOf(name) === state && !(chief && name === chief && !states.has(name)))) return
     states.set(name, state)
     if (chief && name === chief) chiefAt = now()
@@ -752,7 +761,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // marked: a session's line, not the owner's words (the chief's bridge says so to Claude, src/delivery.mjs)
     deliver(chief, { id, text: line, kind: 'tell', from })
     toChat(chief, { id, role: 'note', text: line })
-    dayAdd(/^\[alert\]/i.test(t) ? 'alert' : 'tell', t, from)
+    // kind by where it came from: a session's line is a tell, whatever it says ("[alert] …" too; review, 2026-12-13)
+    dayAdd('tell', t, from)
     log(`${from} → ${chief}${queued ? ' (kept: he is away)' : ''}: ${t.slice(0, 80)}`)
     return { id, queued }
   }
@@ -995,6 +1005,10 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     tendOutbox()
     checkPrompts()
     tendProposals()
+    if (chief && stateOf(chief) === 'thinking' && chiefHookAt != null && now() - chiefHookAt > CHIEF_QUIET_MS) {
+      log(`${chief}: no word from his hooks in ${CHIEF_QUIET_MS / 60_000} min; his turn is taken as over`)
+      setState(chief, 'idle')
+    }
     for (const s of registry.sessions) {
       const name = s.name
       // Idle on the phone while Claude Code works (a missed turn start): thinking, after two looks (item 1, test drive).

@@ -2,18 +2,19 @@
 // and why he stayed quiet, asks, proposals, workshop builds; the owner: "yes to bolin upgrades"). One list of short entries, kept on disk in the hub's state folder: what the
 // hub sees pass through for the chief is written down by itself (src/hub.mjs), and he adds what it can't see with his
 // note_day tool. Newest first to the phones ({type:"chiefDay"}). The last 7 days, at most `max` entries.
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, chmodSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 /** What his note_day may say it is: looked into something, chose to stay quiet (and why), built something, anything else. */
 export const NOTE_KINDS = ['looked', 'quiet', 'built', 'other']
 /**
- * Every kind of entry. Written by the hub: `alert` (a "[alert] …" line that reached him), `tell` (a session's line to
- * him: often the answer to his ask), `ask`, `nudge`, `proposal`, `outcome` (approved, declined, expired, undelivered),
- * `reply` (his answer to the owner, its first line). Then his own NOTE_KINDS.
+ * Every kind of entry, by where it came from. Written by the hub: `tell` (a session's line to him, whatever it says:
+ * often the answer to his ask), `ask`, `nudge`, `proposal`, `outcome` (approved, declined, expired, undelivered), `reply`
+ * (his answer to the owner, its first line). Then his own NOTE_KINDS (his watcher's alerts among them: they reach his
+ * session on his machine, never the hub).
  */
-export const DAY_KINDS = ['alert', 'tell', 'ask', 'nudge', 'proposal', 'outcome', 'reply', ...NOTE_KINDS]
+export const DAY_KINDS = ['tell', 'ask', 'nudge', 'proposal', 'outcome', 'reply', ...NOTE_KINDS]
 export const DAY_KEEP_MS = 7 * 24 * 60 * 60_000
 export const DAY_MAX = 1000
 /** An entry's text: one line on the phone, the rest when tapped. */
@@ -22,16 +23,23 @@ export const DAY_TEXT_MAX = 1000
 export const DAY_PAGE = 500
 
 export class ChiefDay {
-  /** `file`: where it is kept (null: memory only, for tests). */
-  constructor({ file = null, now = Date.now, keepMs = DAY_KEEP_MS, max = DAY_MAX } = {}) {
+  /** `file`: where it is kept (null: memory only, for tests). `log`: said once if the file can't be read. */
+  constructor({ file = null, now = Date.now, keepMs = DAY_KEEP_MS, max = DAY_MAX, log = () => {} } = {}) {
     Object.assign(this, { file, now, keepMs, max })
-    this.entries = []           // oldest first
-    if (file) {
+    this.entries = []           // as written (oldest first, unless a clock moved)
+    if (file && existsSync(file)) {
+      let text = null
       try {
-        const j = JSON.parse(readFileSync(file, 'utf8'))
+        text = readFileSync(file, 'utf8')
+        const j = JSON.parse(text)
         this.entries = (Array.isArray(j?.entries) ? j.entries : []).filter(e => e && typeof e.id === 'string' && Number.isFinite(e.at)
           && DAY_KINDS.includes(e.kind) && typeof e.text === 'string')
-      } catch {}
+      } catch (e) {
+        // set aside, never wiped: the day starts again, and the old file stays for a look (review, 2026-12-13)
+        const aside = `${file}.corrupt-${new Date(this.now()).toISOString().replace(/[:.]/g, '-')}`
+        try { renameSync(file, aside); log(`chief's day: ${file} is corrupt (${e.message}); kept as ${aside}, starting again`) }
+        catch (e2) { log(`chief's day: ${file} is corrupt (${e.message}) and could not be set aside (${e2.message})`) }
+      }
     }
     this.prune()
   }
@@ -59,13 +67,10 @@ export class ChiefDay {
   /** Newest first; `since` (ms): only entries from then on. */
   list({ since = null } = {}) {
     if (this.prune()) this.save()
-    const out = []
-    for (let i = this.entries.length - 1; i >= 0 && out.length < DAY_PAGE; i--) {
-      const e = this.entries[i]
-      if (Number.isFinite(since) && e.at < since) break
-      out.push(e)
-    }
-    return out
+    // filtered, not cut at the first older one: a clock that moved leaves the file out of order (review, 2026-12-13)
+    // newest first; within one millisecond, the one written later first
+    return this.entries.map((e, i) => [e, i]).filter(([e]) => !Number.isFinite(since) || e.at >= since)
+      .sort((a, b) => b[0].at - a[0].at || b[1] - a[1]).slice(0, DAY_PAGE).map(([e]) => e)
   }
 
   save() {
@@ -73,16 +78,21 @@ export class ChiefDay {
     try {
       mkdirSync(dirname(this.file), { recursive: true })
       const tmp = `${this.file}.tmp`
-      writeFileSync(tmp, JSON.stringify({ entries: this.entries }))
+      writeFileSync(tmp, JSON.stringify({ entries: this.entries }), { mode: 0o600 })
+      chmodSync(tmp, 0o600)   // a leftover tmp keeps its old mode otherwise
       renameSync(tmp, this.file)
     } catch {}
   }
 }
 
-/** Newlines kept (tap to expand), other control characters gone, runs of spaces made one; capped. */
+/**
+ * Newlines kept (tap to expand); other control characters, line and paragraph separators and bidi overrides become
+ * spaces, zero-width characters go (nothing can hide or reorder text on his tab); runs of spaces made one; capped.
+ */
 function clean(text) {
   if (typeof text !== 'string') return ''
-  const t = text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').replace(/[ \t]+/g, ' ')
+  const t = text.replace(/\r\n?/g, '\n').replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, ' ').replace(/[ \t]+/g, ' ')
     .split('\n').map(l => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim()
   return t.length > DAY_TEXT_MAX ? `${t.slice(0, DAY_TEXT_MAX - 1)}…` : t
 }

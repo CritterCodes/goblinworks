@@ -92,12 +92,14 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
      in `test/chief-live.test.mjs`) — and sends `state`, `activity`, `activityAt` in the `chief` frame. This replaces job
      1's "no turn state for him". His Stop hook speaks nothing (he speaks by `reply`). App 0.25.0: "Thinking…", his step
      in plain words, or "Idle since 6:05 PM" under his name.
-   - *His day:* the hub writes down what passes through it for him (tells, alerts, asks, requests, proposals and their
+   - *His day:* the hub writes down what passes through it for him (tells, asks, requests, proposals and their
      outcomes, his replies' first lines; `src/chief-day.mjs`, 7 days, capped) and he adds the rest with `note_day`
      (looked, quiet, built, other), told to note especially alerts he chose not to raise and why; phones get it with
      `chiefDay`; the app's Bolin tab has Chat | Today. Claude's calls (overrulable): alerts from the watcher on his
-     machine don't pass through the hub, so they appear only as he notes them; the owner's own words to him are not
-     entries (they are in his chat).
+     machine don't pass through the hub, so he is told to note each one he handles; the owner's own words to him are
+     not entries (they are in his chat). After review (2026-12-13, the coordinator's): his "thinking" ends after 10
+     minutes with no word from his hooks, and his Stop post is tried three times; his hooks never send the phones'
+     token off his machine.
 2. **App: the new nav + Bolin page + Projects page** — the floating bar; Bolin's page (his conversation with the owner,
    what he watches and what fired); Projects (projects → sessions → what each is doing, tap to open).
    *Built 2026-12-12, app 0.23.0 (branch `work/2026-12-12-chief-app`, not yet reviewed or published):* the bar, Bolin's tab

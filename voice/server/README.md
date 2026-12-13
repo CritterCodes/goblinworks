@@ -344,7 +344,9 @@ address (`GOBLIN_VOICE_HOSTS`, the default).
 `bin/activity.mjs`, `bin/speak-turn.mjs`); with `GOBLIN_VOICE_HUB_URL` set they post to that hub's base address
 (`ws://h:8790/bridge` → `http://h:8790`, `wss` → `https`) with `GOBLIN_CHIEF_TOKEN` (`src/config.mjs` `hookTarget`,
 `bin/env.mjs` `hubPost`), and only `/state`: a turn's start (`thinking`), each step (`activity`, never a permission
-prompt: his dialogs are answered on his machine), and a turn's end (`idle`). His Stop hook **speaks nothing** there (no
+prompt: his dialogs are answered on his machine), and a turn's end (`idle`, tried three times). Without
+`GOBLIN_CHIEF_TOKEN` beside `GOBLIN_VOICE_HUB_URL` they post nothing (never the phones' token off the machine) and say
+why in `hooks.log` in the state folder. His Stop hook **speaks nothing** there (no
 `/notify`): he speaks with `reply`, so a turn spent on an alert he chose to keep quiet stays quiet. `note_day` is allowed
 without a prompt by default (`GOBLIN_VOICE_ALLOWED_TOOLS`; a `.env` that sets the list itself must add
 `mcp__goblin-voice__note_day`).
@@ -379,8 +381,9 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   `reply` comes back as a message with `session` his name; his chat list fills like any session's (his words and
   answers, and the lines sessions tell him, as notes). He is not a session to switch to.
 - His **turn state comes from his own hooks** (DECISIONS 74; before, 2026-12-12, the hub kept none): his words never
-  start "thinking" here and are never "Queued for …"; his bridge going away ends a turn the hub shows him in. The
-  watchdog (Claude Code's own status) does not cover him: his pane is on his machine.
+  start "thinking" here and are never "Queued for …"; his bridge going away ends a turn the hub shows him in, and so
+  do 10 minutes with no post from his hooks (`CHIEF_QUIET_MS`: a Stop post that never arrived). Claude Code's own
+  status can't be read for him: his pane is on his machine.
 - **`tell_bolin`**: with `GOBLIN_CHIEF_SESSION` set (bridges read the same `.env`), every other session's bridge offers
   the tool `tell_bolin({ text })`; the hub puts the line into his session as `[from <session>] <text>` (one line:
   newlines and control characters become spaces, so no session can fake another's line), **marked as a session's
@@ -455,19 +458,21 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   commands. The app's Bolin tab has its own mic too (app 0.24.0).
 
 - **His day** (DECISIONS 74, Claude's option 2; the owner, 2026-12-13: *"yes to bolin upgrades"*; `src/chief-day.mjs`, tests `test/chief-day.test.mjs`): the
-  hub keeps a list of short entries for him, in `chief-day.json` in its state folder (none without a chief), the last
+  hub keeps a list of short entries for him, in `chief-day.json` in its state folder (mode 0600; a file that can't be
+  read is set aside as `chief-day.json.corrupt-<time>`, said once in the log; none without a chief), the last
   7 days, at most 1000 entries, each `{id, at, kind, text, session?}` (text up to 1000 characters: the first line is
-  what shows, the rest when tapped). Written by the hub as things pass through it: a session's `tell_bolin` (`tell`;
-  `alert` when it starts `[alert]`), his `ask_session` (`ask`), `nudge_session` (`nudge`), `propose_to_session`
+  what shows, the rest when tapped). Written by the hub as things pass through it: a session's `tell_bolin` (`tell`,
+  whatever it says: kinds say where an entry came from), his `ask_session` (`ask`), `nudge_session` (`nudge`), `propose_to_session`
   (`proposal`, with its why), each outcome line he gets (`outcome`: approved, declined, expired, undelivered), and his
-  `reply` to the owner (`reply`, its first line). Alerts from the watcher on his own machine never pass through the hub:
-  he notes them himself. **`note_day({ text, kind })`**, his bridge only (kind `looked` | `quiet` | `built` | `other`),
+  `reply` to the owner (`reply`, its first line). Alerts from the watcher on his own machine (typed into his session as
+  `[alert] …`) never pass through the hub: his instructions say to note each one he handles, raised or not. Text is
+  cleaned: control characters, line and paragraph separators, bidi overrides and zero-width characters go. **`note_day({ text, kind })`**, his bridge only (kind `looked` | `quiet` | `built` | `other`),
   for what the hub can't see; his instructions: note anything worth the owner seeing later, especially alerts he chose
   not to raise and why (`quiet`: "runner alert: builders paused on purpose, stayed quiet"), what he looked into
   (`looked`) and workshop builds (`built`). Phones ask `{type:"chiefDay", since?}` (`since`: their midnight, ms) and get
   `{type:"chiefDay", entries}` newest first (at most 500; empty with no chief); each new entry is pushed as
   `{type:"chiefDay", entries:[e], added:true}`. The app's Bolin tab has Chat | Today: today's entries, newest first,
-  time, an icon per kind, one line each, tapped open (app 0.25.0).
+  time, an icon per kind, one line each, tapped open when there is more or the line is cut off (app 0.25.0).
 
 Restart needed: the hub (for the settings), and each session (for the tools).
 

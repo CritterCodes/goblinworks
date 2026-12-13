@@ -56,7 +56,7 @@ import { parseCrash } from './crashes.mjs'
 //                  {type:"chiefDay", entries:[{id, at, kind, text, session?}], since?, added?}   Bolin's day
 //                                                       (DECISIONS 74, kept 7 days): the answer to chiefDay (newest first;
 //                                                       empty with no chief), and each new entry as it is written
-//                                                       (added:true). kind: alert | tell | ask | nudge | proposal |
+//                                                       (added:true). kind: tell | ask | nudge | proposal |
 //                                                       outcome | reply (written by the hub) | looked | quiet | built |
 //                                                       other (his note_day). text: one line to show, more after a newline.
 //                                                       The phone talks to him with say, session: his name (never a

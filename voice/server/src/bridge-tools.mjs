@@ -158,7 +158,9 @@ Your day: the owner reads it later on your tab, to see what you have been doing.
 through it by itself (lines from sessions, your asks, requests, proposals and their outcomes, the first line of each
 reply). Note the rest with \`note_day\` ({text, kind}): anything worth the owner seeing later, especially alerts you
 chose not to raise and why (kind "quiet": "runner alert: builders paused on purpose, stayed quiet"), what you looked
-into and found ("looked"), and what you built in your workshop ("built"). One plain line each; no chatter.`)
+into and found ("looked"), and what you built in your workshop ("built"). Your watcher's "[alert] …" lines reach you on
+this machine and never pass through the hub, so note each [alert] line you handle, raised or not: "quiet" with why you
+stayed quiet, or "looked" with what you found and that you told the owner. One plain line each; no chatter.`)
   }
   return parts.length ? `\n\n${parts.join('\n\n')}` : ''
 }

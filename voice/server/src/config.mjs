@@ -95,8 +95,9 @@ export function loadChief(env = process.env) {
 /**
  * Where a session's hooks post (bin/turn-start.mjs, activity.mjs, speak-turn.mjs): the hub on this machine with
  * GOBLIN_VOICE_TOKEN; with GOBLIN_VOICE_HUB_URL (the chief's machine, DECISIONS 74), that hub's address over http(s)
- * with GOBLIN_CHIEF_TOKEN when set, as the bridge signs in (bridgeSettings). `remote`: the hub is elsewhere, so the
- * hooks report state only (the hub takes his token on /state alone). null: a hub URL that can't be read.
+ * with GOBLIN_CHIEF_TOKEN, and never the phones' token sent off this machine (review, 2026-12-13). `remote`: the hub is
+ * elsewhere, so the hooks report state only (the hub takes his token on /state alone). null: refused (a hub URL that
+ * can't be read, or no GOBLIN_CHIEF_TOKEN beside it); hookRefusal says why.
  */
 export function hookTarget(env = process.env) {
   const hubUrl = String(env.GOBLIN_VOICE_HUB_URL ?? '').trim()
@@ -104,7 +105,17 @@ export function hookTarget(env = process.env) {
   let u
   try { u = new URL(hubUrl) } catch { return null }
   if (u.protocol !== 'ws:' && u.protocol !== 'wss:') return null
-  return { base: `${u.protocol === 'wss:' ? 'https' : 'http'}://${u.host}`, token: env.GOBLIN_CHIEF_TOKEN || env.GOBLIN_VOICE_TOKEN, remote: true }
+  if (!env.GOBLIN_CHIEF_TOKEN) return null
+  return { base: `${u.protocol === 'wss:' ? 'https' : 'http'}://${u.host}`, token: env.GOBLIN_CHIEF_TOKEN, remote: true }
+}
+
+/** Why hookTarget refused (null when it didn't). */
+export function hookRefusal(env = process.env) {
+  if (hookTarget(env)) return null
+  const hubUrl = String(env.GOBLIN_VOICE_HUB_URL ?? '').trim()
+  return /^wss?:\/\//.test(hubUrl) && !env.GOBLIN_CHIEF_TOKEN
+    ? 'GOBLIN_VOICE_HUB_URL is set but GOBLIN_CHIEF_TOKEN is not: the hooks post nothing (the phones\' token never leaves this machine)'
+    : 'GOBLIN_VOICE_HUB_URL is not a ws:// or wss:// address: the hooks post nothing'
 }
 
 /**

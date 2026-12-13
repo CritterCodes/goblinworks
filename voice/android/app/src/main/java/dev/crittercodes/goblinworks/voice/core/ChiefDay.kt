@@ -30,8 +30,11 @@ object ChiefDay {
         return if (e.session != null && e.kind in setOf("tell", "alert", "ask", "nudge", "proposal")) "${e.session}: $line" else line
     }
 
-    /** More than its first line: the row can be tapped open. */
-    fun hasMore(e: Protocol.DayEntry): Boolean = e.text.trim().contains('\n')
+    /** A first line longer than this is likely cut off on the row (the row also opens when it is seen cut off). */
+    const val LONG_LINE = 80
+
+    /** More than the row shows: a second line, or a long first one. The row can be tapped open. */
+    fun hasMore(e: Protocol.DayEntry): Boolean = e.text.trim().contains('\n') || firstLine(e).length > LONG_LINE
 
     /** "6:05 PM", in [zone]. */
     fun time(e: Protocol.DayEntry, zone: ZoneId = ZoneId.systemDefault()): String =

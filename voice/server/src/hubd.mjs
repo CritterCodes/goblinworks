@@ -147,7 +147,7 @@ hub = createHub({
   // the chief's proposals waiting for the owner's OK (DECISIONS 66), kept across a restart
   savedProposals: new SavedPrompts({ file: join(config.stateDir, 'proposals.json') }),
   // Bolin's day (DECISIONS 74): what passes through the hub for him, and his note_day; 7 days, on disk
-  day: chiefName ? new ChiefDay({ file: join(config.stateDir, 'chief-day.json') }) : null,
+  day: chiefName ? new ChiefDay({ file: join(config.stateDir, 'chief-day.json'), log }) : null,
   // say ids already handled, kept on disk: a phone re-sending one after a restart does not run it again (2026-12-11)
   seen: new SeenIds({ file: join(config.stateDir, 'said-ids.json') }),
   // Claude Code's own word on whether the session is mid-turn, for the "thinking" watchdog (item 3)

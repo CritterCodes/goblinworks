@@ -1879,7 +1879,9 @@ class MainActivity : ComponentActivity() {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
             items(list, key = { it.id }) { e ->
                 val expanded = open[e.id] == true
-                val more = ChiefDay.hasMore(e)
+                // opens when there is more than its line, or the line is cut off on this screen (review, 2026-12-13)
+                var cut by remember(e.id) { mutableStateOf(false) }
+                val more = ChiefDay.hasMore(e) || cut
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = more) { open[e.id] = !expanded }
                     .animateContentSize().padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.Top) {
                     Text(ChiefDay.time(e), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.width(64.dp).padding(top = 2.dp))
@@ -1887,7 +1889,8 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(ChiefDay.firstLine(e), style = MaterialTheme.typography.bodyMedium, color = p.foreground,
-                            maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+                            maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded && it.hasVisualOverflow) cut = true })
                         if (expanded) {
                             val rest = e.text.trim().substringAfter('\n', "").trim()
                             if (rest.isNotEmpty()) Text(rest, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(top = 4.dp))
