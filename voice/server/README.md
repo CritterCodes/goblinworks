@@ -29,7 +29,7 @@ cd voice/server && npm install
 npm run new-token                      # writes GOBLIN_VOICE_TOKEN into the repo's .env (see ../../.env.example)
 cp systemd/goblinworks-voice.service ~/.config/systemd/user/ && systemctl --user enable --now goblinworks-voice
 npm run test-client -- "say hello"     # sends a message the way the phone does and prints the reply
-npm run pair                           # QR code that sets up the phone app (server address + token)
+npm run pair                           # at a terminal: QR code that sets up the phone app (address, token, its own key)
 ```
 
 Sessions are made, brought back from old conversations, switched and removed from the app. By hand:
@@ -269,6 +269,60 @@ and never approved by voice. How it works (`src/approvals.mjs`, `src/hub.mjs`; c
   settings at each start). Until a session restarts, its prompts are read from its pane.
 - Voice sessions run in the machine's default permission mode; with *bypass permissions* (`docs/RUN-2026-12-09.md`,
   question 2) Claude Code asks for nothing, and none of this shows.
+
+## The phone's own key (DECISIONS 80, 2026-12-13)
+
+The shared token (`GOBLIN_VOICE_TOKEN`) opens the hub for the phone **and** for every session on this machine (their
+bridges, hooks and scripts read the same `.env`), so the hub could not tell the owner's tap from a session's frame: a
+session could Approve a proposal or answer another session's permission prompt. Now the phone also holds a **key of its
+own**, and the **phone-only actions** take it: answering a proposal (Approve / Deny), answering a session's permission
+prompt or question (the app's buttons send the same `answer` frame, so both are phone-only — Claude's choice), and
+Ship's Merge and Close (`devteam/README.md`, *Ship*: the hub checks the key on those routes too), "ship it" on a
+request, taking off a hold another token put, and **stopping a session's turn while it waits on the owner** (the app's
+stop button sends Escape, which at a permission prompt is Deny). Everything else works as before with the shared token
+alone.
+
+**What it does not do** (the security review, 2026-12-13): the key stops a session from using **the hub's API** to
+act as the owner. It does not stop a session **set on getting round it**: a session runs as the same user, so it can
+read the hub's files, run the shell, and use `gh`, signed in with the repository's scope, to merge on GitHub directly.
+What stops a session merging today is the harness guard refusing merges, plus this key; real protection needs the
+sessions sealed off from the owner's files and sign-ins (DECISIONS 79 B) or GitHub's branch protection.
+
+- **Where it lives.** The hub keeps only a SHA-256 of each key, in `phone-keys.json` in its state folder (mode 0600,
+  written whole through a temp file; `src/phone-keys.mjs`), never the key. The phone keeps it beside the token, the same
+  way (the app's private settings). The hub and `npm run pair` both write the file; each reads it again when it changes,
+  so a key made or removed by the script counts at once, with no restart. A file that can't be read counts no key (said
+  in the hub's log at start) and is left as it is for a person to look at.
+- **How it is sent.** Beside the token, never instead of it: header `X-Goblin-Phone-Key: gwp_<64 hex>` on the
+  `/ws` upgrade and on the dev team's HTTP calls. The key alone opens nothing (401). After `hello` the hub says
+  `{type:"keyState", own, offered, canUpgrade}`: `own`, this connection carries a key the hub holds; `offered`, one was
+  sent (held or not: a removed key); `canUpgrade`, the one-tap upgrade would work. A key removed while its phone is
+  connected stops counting on that open socket at once.
+- **Refused without it.** `{type:"error", error, needsPhoneKey:true}`, the error saying plainly: *"Only this phone's
+  own key can do that: this connection has the shared token only. Upgrade this phone's key (Settings › Server), or pair
+  it again (npm run pair on the hub)."* Nothing reaches the session; the proposal or prompt still waits. A bridge's
+  `answer` is ignored, as before.
+- **Issued at pairing.** `npm run pair` makes a new key each time and puts it in the QR code's link (`&key=…`) beside the
+  address and token. It runs **only at a terminal** (stdin and stdout a TTY): from a script or a Claude session it
+  refuses and prints nothing, so a session that runs it by mistake never mints itself a key. That is a guard against
+  careless use, not a lock (a session runs as the same user; DECISIONS 79). `--label <name>` names the key in the list.
+- **Listed and removed.** `npm run pair -- --list` (id, name, when, how made; never a key), `npm run pair -- --unpair
+  <id>`, `npm run pair -- --unpair-all`. **Unpairing** from the app (the switcher's Disconnect) sends `{type:"unpair"}`
+  and the hub removes that phone's key (`{type:"unpaired"}`); then the app forgets the server.
+- **Migration: a phone paired before keys** keeps working for everything else and gets a **one-tap "Upgrade this
+  phone's key"** (Settings › Server, and above Needs you): it sends `{type:"phoneKey?", label}` and the hub answers that
+  socket only with `{type:"phoneKey", id, key}`; the socket counts as keyed at once and the app keeps the key. **The
+  upgrade opens once**: only while no phone key was ever made on this hub. The first key made, by either way, leaves a
+  flag in `phone-keys.json` and a marker beside it (`phone-keys.json.used`), so unpairing, `--unpair-all` or deleting
+  the keys file never opens it again (the security review, 2026-12-13); after that a key is made only by `npm run pair`
+  at the hub's terminal, and the upgrade says so. Every phone is told when the upgrade made one (a quiet
+  notice: "A phone key was made for … If that wasn't you, remove it: npm run pair -- --unpair <id>"), so a key that
+  something else took first would be seen. A phone that has its key and asks again gets `{type:"phoneKey",
+  already:true}`. **Why not upgrade on connect by itself** (Claude's choice): anything holding the shared token
+  connects to `/ws` the way the phone does — `npm run test-client`, a session's script — so an automatic upgrade would
+  give the first such connection the key; the one tap is the owner's, and it is there only until the first key.
+- **Never logged or printed.** The hub logs a key's id and name only; the key goes to the asking socket and the QR code,
+  nowhere else (tested: `test/phone-key.test.mjs`).
 
 ## The app's crash reports (2026-12-11)
 

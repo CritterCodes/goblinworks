@@ -194,7 +194,11 @@ export function parseClientFrame(raw) {
     case 'jump':
     case 'back':
     case 'projects':
+    case 'unpair':
       return { type: j.type }
+    // the one-tap upgrade to a phone key of its own (DECISIONS 80): `label` names the phone in the hub's list
+    case 'phoneKey?':
+      return { type: 'phoneKey?', label: typeof j.label === 'string' ? j.label.slice(0, 80) : 'phone' }
     case 'chiefDay': {
       // Bolin's day (DECISIONS 74): since: ms, the phone's local midnight for "Today"
       const since = Number.isSafeInteger(j.since) && j.since >= 0 ? j.since : null

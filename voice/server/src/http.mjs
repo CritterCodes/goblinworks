@@ -4,6 +4,7 @@ import { sanitizePrompt } from './approvals.mjs'
 import http from 'node:http'
 import { WebSocketServer } from 'ws'
 import { checkBearer, bridgeAccess, chiefHttpAccess } from './auth.mjs'
+import { PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { releaseRoutes } from './app-release.mjs'
 import { saveImages } from './uploads.mjs'
 import { createReadStream, existsSync } from 'node:fs'
@@ -100,7 +101,8 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
 }
 
 /** `chief`: the chief's settings (src/config.mjs loadChief), or null: his bridge alone may connect from off this machine. */
-export async function startHttp({ hub, store, token, chief = null, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null, log = () => {} }) {
+/** `phoneKeys`: the phones' own keys (src/phone-keys.mjs, DECISIONS 80); the hub's own when not given. */
+export async function startHttp({ hub, store, token, chief = null, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null, phoneKeys = hub.phoneKeys ?? null, log = () => {} }) {
   const handler = createHttpHandler({ hub, store, token, chief, appDir, sessions, uploadsDir, requestsApi, usage, crashes, watch })
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
   const servers = []
@@ -123,7 +125,10 @@ export async function startHttp({ hub, store, token, chief = null, hosts, port, 
       // x-goblin-started: when the bridge's process started, so the newer of two bridges for one session is kept
       const started = Number(req.headers['x-goblin-started']) || 0
       // `access`: which sign-in it was ('local' or 'chief'): the chief's name opens on his own only (review, 2026-12-13)
-      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts, started, access: bridge }) : hub.attachPhone(ws)))
+      // a phone's own key (DECISIONS 80), beside the token: which key, if the hub holds it; `offered`: one was sent at all
+      const offered = !bridge && typeof req.headers[PHONE_KEY_HEADER] === 'string' && req.headers[PHONE_KEY_HEADER] !== ''
+      const keyed = offered ? phoneKeys?.check(req.headers[PHONE_KEY_HEADER]) ?? null : null
+      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts, started, access: bridge }) : hub.attachPhone(ws, { phoneKey: keyed?.id ?? null, offered })))
     })
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
     servers.push(server)

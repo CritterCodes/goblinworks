@@ -13,9 +13,13 @@ import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
 import { Outbox, SavedPrompts } from '../src/outbox.mjs'
+import { PhoneKeys, PHONE_KEY_HEADER } from '../src/phone-keys.mjs'
 import { pause, until, sync, closeAfter } from './support.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
+// the phone's own key (DECISIONS 80): its answers need it
+const KEYS = new PhoneKeys()
+const { key: PHONE_KEY } = KEYS.issue({ label: 'test phone' })
 const fixture = n => readFileSync(new URL(`./fixtures/${n}.txt`, import.meta.url), 'utf8')
 const BASH = { kind: 'approval', tool: 'Bash', detail: 'ls -la /home/user/demo | head -3', match: 'ls -la /home/user/demo | head -3' }
 
@@ -23,7 +27,7 @@ async function setup({ names = ['demo', 'goblin'], dir = mkdtempSync(join(tmpdir
   const registry = new Registry(join(dir, 'sessions.json'))
   for (const name of names) if (!registry.get(name)) registry.add({ name, dir })
   const outbox = opts.outbox ?? new Outbox({ file: join(dir, 'outbox.json') })
-  const hub = createHub({ store, registry, outbox, ...opts })
+  const hub = createHub({ phoneKeys: KEYS, store, registry, outbox, ...opts })
   const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 }))
   return { dir, store, registry, hub, srv, outbox, base: `127.0.0.1:${srv.port}` }
 }
@@ -40,7 +44,7 @@ function open(url, headers) {
   ws.opened = new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject) })
   return ws
 }
-const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); return ws }
+const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}`, [PHONE_KEY_HEADER]: PHONE_KEY }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); return ws }
 const bridge = async (base, name = 'demo') => {
   const ws = open(`ws://${base}/bridge`, { authorization: `Bearer ${TOKEN}`, 'x-goblin-session': name, 'x-goblin-receipts': '1' })
   ws.delivered = []

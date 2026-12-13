@@ -146,6 +146,13 @@ object AppState {
     /** Android's "update this app?" screen, waiting: the app opens it as soon as it is on screen. */
     val pendingInstall = mutableStateOf<android.content.Intent?>(null)
     val error = mutableStateOf<String?>(null)
+    /** Ship (DECISIONS 80): open pull requests by hub project, and why one project's couldn't be read. */
+    val pulls = androidx.compose.runtime.mutableStateMapOf<String, List<dev.crittercodes.goblinworks.voice.core.Ship.Pull>>()
+    val pullsProblem = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    /** Pull requests with a Merge or Close on its way ("project#n"). */
+    val shipBusy = androidx.compose.runtime.mutableStateListOf<String>()
+    /** Whether this connection carries the phone's own key (DECISIONS 80); null while not connected. */
+    val keyState = mutableStateOf<dev.crittercodes.goblinworks.voice.core.Protocol.Frame.KeyState?>(null)
 
     /** Every message seen, by number, so an answer can be replayed after "go there". */
     val bySeq = HashMap<Long, Protocol.Message>()

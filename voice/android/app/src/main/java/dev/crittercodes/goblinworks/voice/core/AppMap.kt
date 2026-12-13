@@ -107,10 +107,7 @@ object Requests {
  * the board he hasn't answered, requests ready to ship or stopped for him, and Bolin's briefs not opened yet.
  */
 object Inbox {
-    /**
-     * [PULL]: pull requests to merge — a hook. The hub does not keep pull requests yet (only requests, whose "ready to
-     * ship" stands in for them); when it serves them, they are made into items in [items] under this kind.
-     */
+    /** [PULL]: a pull request that is safe to merge now (Ship, DECISIONS 80), with Merge on its card. */
     enum class Kind { PROMPT, PROPOSAL, ANSWER, QUESTION, REQUEST, PULL, BRIEF }
 
     /** Where a tap goes. */
@@ -121,6 +118,8 @@ object Inbox {
         data class Question(val project: String, val id: String) : Target
         data class Request(val project: String, val n: Int) : Target
         data class Brief(val id: String) : Target
+        /** Answered in place: its Ship card, with Merge. */
+        data class Pull(val project: String, val number: Int) : Target
     }
 
     /** [project]: the project's name (a folder's last part or the hub's name); null for what is about every project. [at]: its own time, if it has one. */
@@ -139,6 +138,8 @@ object Inbox {
         /** Requests by hub project name. */
         val requests: Map<String, List<Requests.Request>> = emptyMap(),
         val briefs: List<Protocol.Brief> = emptyList(),
+        /** Open pull requests by hub project name (Ship): those safe to merge need him. */
+        val pulls: Map<String, List<Ship.Pull>> = emptyMap(),
     )
 
     private fun time(ts: String?) = ts?.let { runCatching { Instant.parse(it) }.getOrNull() }
@@ -168,6 +169,11 @@ object Inbox {
             if (!Requests.needsOwner(r)) continue
             val what = if (r.state == "ready") "ready to ship" else "needs your answer"
             out += Item("request:$project:${r.n}", Kind.REQUEST, project, "Request #${r.n} · $what", Board.brief(r.words, 120), time(r.updatedAt), Target.Request(project, r.n))
+        }
+        // a pull request safe to merge now needs only his Merge (DECISIONS 80); one still waiting is on Ship, not here
+        for ((project, list) in src.pulls) for (p in list) {
+            if (!p.safe) continue
+            out += Item("pull:$project:${p.number}", Kind.PULL, project, "Safe to merge · #${p.number}", p.title, time(p.updatedAt), Target.Pull(project, p.number))
         }
         // only his newest brief, while it is unopened (as pinned on Today); older unopened ones are in his Briefs list
         Briefs.pinned(src.briefs)?.let { b -> out += Item("brief:${b.id}", Kind.BRIEF, null, Briefs.title(b), b.spoken, time(b.at), Target.Brief(b.id)) }

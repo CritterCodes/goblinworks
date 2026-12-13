@@ -8,7 +8,7 @@
 //                                     a ready-list row {row}: its words from main   runner (S1e: the row filed once)
 //   POST /requests/<ref>/claim        take a filed one; answers its session token   runner (as its own machine)
 //   POST /requests/<ref>/report       {state: working|blocked|ready, words, commit?, stop?, onlyFrom?}   owner, runner, its session
-//   POST /requests/<ref>/ship         ready → shipping              owner
+//   POST /requests/<ref>/ship         ready → shipping              owner, with the phone's own key
 //   POST /requests/<ref>/withdraw     {words?}                      owner, the filer that filed it
 //   POST /requests/<ref>/refile       {words}                       owner, runner
 //   POST /requests/<ref>/move-on      {pull, commit}                runner
@@ -18,6 +18,13 @@
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
 //   POST /runner/notice               {speak, text?}: told to the owner through the hub (A6; `notice`, the voice piece's)   runner
+//
+// Ship (DECISIONS 80, src/ship.mjs): the project's open pull requests on GitHub, each with its safe-to-merge verdict.
+//   GET  /ship                        the open pull requests, as cards        owner, runner
+//   POST /ship/<n>/hold               {reason}: a hold (label + the hub's who (the token's name) and why)   owner, runner
+//   POST /ship/<n>/unhold             the hold taken off: by the token that put it, else the phone's own key
+//   POST /ship/<n>/merge              {anyway?}: refused when not safe unless anyway   the phone's own key only
+//   POST /ship/<n>/close              {reason}                                the phone's own key only
 //
 // The projects (S1c, for the Goblinworks MCP; S1d, for the app's Questions page):
 //   GET  /projects                    the projects this token may act on, each with whether it keeps a questions board
@@ -43,6 +50,7 @@ import { recordsPrompt } from './records.mjs'
 import { RequestError } from './store.mjs'
 import { StorageError } from './storage/index.mjs'
 import { readyFromBoard, readyWords } from './readyList.mjs'
+import { ShipError } from './ship.mjs'
 
 const STATUS = { invalid: 400, missing: 404, forbidden: 403, conflict: 409, broken: 503, locked: 503, down: 503, closed: 503 }
 const BODY_LIMIT = 64 * 1024
@@ -53,7 +61,7 @@ const DEDUP_MS = 10 * 60_000, DEDUP_MAX = 2000
 // writes per caller: 120 a minute; a filer's new requests: 30 an hour (a runaway program, not a person, hits these)
 const WRITES = { per: 60_000, max: 120 }, READS = { per: 60_000, max: 600 }, FILES = { per: 3_600_000, max: 30 }
 
-class ApiError extends Error { constructor(status, message) { super(message); this.status = status } }
+class ApiError extends Error { constructor(status, message, keep = false) { super(message); this.status = status; this.keep = keep } }
 const no = (status, message) => { throw new ApiError(status, message) }
 const sha = (s) => createHash('sha256').update(String(s)).digest()
 
@@ -86,7 +94,9 @@ function readBody(req, res) {
  * (it may throw the store's errors); `owner`: { token, name }; `secret`: the hub's secret for session tokens.
  * Returns `handle(req, res, url)`: true when it answered (the path is under /projects/), false to leave it to others.
  */
-export function createRequestsApi({ book, listProjects = () => [], storeFor, boardFor = () => null, owner, secret, now = () => Date.now(), log = () => {}, notice = null }) {
+// `ship`: Ship (src/ship.mjs) or null; `phoneKey(req)`: whether the request carries the phone's own key (the voice hub's
+// phone keys, DECISIONS 80), or null: then nothing phone-only is done.
+export function createRequestsApi({ book, listProjects = () => [], storeFor, boardFor = () => null, owner, secret, now = () => Date.now(), log = () => {}, notice = null, ship = null, phoneKey = null }) {
   if (!owner?.token || !secret) throw new Error('The request API needs the owner token and the hub secret.')
   const ownerHash = sha(owner.token)
   const seen = new Map() // x-report-id → the answer given
@@ -278,6 +288,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     if (write && tooMany(`w:${who.key}`, WRITES)) no(429, 'Too many in a minute; wait a little.')
     if (!write && tooMany(`r:${who.key}`, READS)) no(429, 'Too many reads in a minute; wait a little.')
     const [a0] = rest
+    if (a0 === 'ship') return await shipRoute(req, res, project, rest, who)
     if (a0 === 'questions' || a0 === 'answers') {
       let board
       try { board = boardFor(project) } catch (e) { no(503, e.message) } // the hub's own (its settings, its storage): never the caller's ask
@@ -354,7 +365,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         }
         return answer
       }
-      if (c === 'ship') { only(who, ['owner'], 'Ship it'); const r = await store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); return [200, { request: r }] }
+      if (c === 'ship') { only(who, ['owner'], 'Ship it'); needPhoneKey(req, 'say "ship it"'); const r = await store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); return [200, { request: r }] }
       if (c === 'withdraw') {
         only(who, ['owner', 'filer'], 'Withdrawing')
         if (who.role === 'filer' && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, 'A filer withdraws only what it filed.')
@@ -388,6 +399,79 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       }
     }
     no(404, 'No such address.')
+  }
+
+  /**
+   * Ship (DECISIONS 80): read by the owner and runners; holds by them too (Claude puts one while a review is pending);
+   * Merge and Close only with the phone's own key beside the owner's token — the shared token alone is what every
+   * session on the hub's machine holds. GitHub's failures are said plainly (503), never read as "no pull requests".
+   */
+  // the phone's own key (DECISIONS 80), beside the owner's token: the shared token alone is what every session holds
+  function needPhoneKey(req, what) {
+    if (!phoneKey?.(req)) no(403, `Only the phone's own key can ${what}: the shared token is what every session on the hub holds. Upgrade this phone's key (Settings › Server), or pair it again.`)
+  }
+
+  async function shipRoute(req, res, project, rest, who) {
+    const [, b, c] = rest
+    if (!ship) no(404, 'This hub has no Ship.')
+    let dir
+    try { dir = (await listProjects()).find((p) => p?.name === project)?.dir } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
+    if (!dir) no(404, `The hub has no folder for ${project}, so it can't read its pull requests.`)
+    const step = async (fn) => {
+      try { return await fn() } catch (e) {
+        if (e instanceof ShipError) throw new ApiError({ github: 503, missing: 404, conflict: 409, broken: 503 }[e.code] ?? 500, e.message, true)
+        if (e?.code === 'broken') throw new ApiError(503, e.message, true)
+        throw e
+      }
+    }
+    if (b === undefined) {
+      if (req.method !== 'GET') no(405, 'GET.')
+      only(who, ['owner', 'runner'], 'Ship')
+      const pulls = await step(() => ship.list(project, dir))
+      // the request a builder's pull request names, with its number here (best effort: the store may be away)
+      let ns = new Map()
+      try { const store = await storeFor(project); if (store) ns = new Map((await store.list()).map((r) => [r.id, r.n])) } catch {}
+      return [200, { pulls: pulls.map((p) => ({ ...p, requestN: (p.request && ns.get(p.request)) ?? null })) }]
+    }
+    if (req.method !== 'POST' || rest.length !== 3) no(404, 'No such address.')
+    const n = /^[1-9]\d{0,8}$/.test(b) ? Number(b) : no(400, 'A pull request: its number.')
+    if (!['hold', 'unhold', 'merge', 'close'].includes(c)) no(404, 'No such address.')
+    if (c === 'hold' || c === 'unhold') only(who, ['owner', 'runner'], 'A hold')
+    else {
+      only(who, ['owner'], c === 'merge' ? 'Merging' : 'Closing')
+      needPhoneKey(req, c === 'merge' ? 'merge' : 'close')
+    }
+    const body = await readBody(req, res)
+    const line = (v, max, what) => {
+      const s = typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e]/g, ' ').replace(/\s+/g, ' ').trim() : ''
+      if (!s || s.length > max) no(400, `${what}: one line of up to ${max} characters.`)
+      return s
+    }
+    if (c === 'hold') {
+      const reason = line(body.reason, 300, 'reason (why it waits)')
+      // `by` is the token's name, never what the caller says (the security review, 2026-12-13); the reason is free text
+      const by = who.name
+      const r = await step(() => ship.hold(project, dir, n, { by, reason, token: who.name }))
+      log(`ship: ${project} #${n} held by ${by} (${who.name}): ${reason}`)
+      return [200, r]
+    }
+    if (c === 'unhold') {
+      // a hold comes off by the token that put it; anyone else's (a label put on GitHub included) needs the phone's key
+      const held = await step(async () => ship.holdOf(project, n))
+      if (!(held && held.token === who.name) && !phoneKey?.(req)) no(403, `${held ? `${held.by} put this hold` : 'This hold was not put through this hub'}: only that token or the phone's own key takes it off. Upgrade this phone's key (Settings › Server), or pair it again.`)
+      const r = await step(() => ship.unhold(project, dir, n))
+      log(`ship: ${project} #${n} hold taken off by ${who.name}`)
+      return [200, r]
+    }
+    if (c === 'merge') {
+      const r = await step(() => ship.merge(project, dir, n, { anyway: body.anyway === true }))
+      log(`ship: ${project} #${n} merged (${r.method})${r.anyway ? `, anyway: ${r.line}` : ''}`)
+      return [200, r]
+    }
+    const reason = line(body.reason, 500, 'reason (why it is closed)')
+    const r = await step(() => ship.close(project, dir, n, reason))
+    log(`ship: ${project} #${n} closed: ${reason}`)
+    return [200, r]
   }
 
   // the questions board: `board` is { read(): readBoard's view (a promise), answers: the project's AnswerStore }.
@@ -469,8 +553,9 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       const status = e instanceof ApiError ? e.status : e instanceof StorageError ? 503 : STATUS[e.code] ?? 500 // a storage's error is never the caller's
       if (status === 500) log(`request API: ${e.stack ?? e}`)
       // a storage's own words (a database's host, a file's path) are for the hub's log, never for a caller
-      if (status === 503) log(`request API: the storage cannot serve: ${e.message}`)
-      send(status, { error: status === 500 ? 'The hub failed; it is logged.' : status === 503 ? CANNOT_SERVE : e.message })
+      if (status === 503 && !e.keep) log(`request API: the storage cannot serve: ${e.message}`)
+      // `keep`: words meant for the caller (Ship's: GitHub could not be read), not a storage's
+      send(status, { error: status === 500 ? 'The hub failed; it is logged.' : status === 503 && !e.keep ? CANNOT_SERVE : e.message })
     }
     return true
   }

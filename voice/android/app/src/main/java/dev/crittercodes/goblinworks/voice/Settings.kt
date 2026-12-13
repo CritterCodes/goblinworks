@@ -12,9 +12,10 @@ class Settings(context: Context) {
         get() {
             val url = p.getString("url", "") ?: ""
             val token = p.getString("token", "") ?: ""
-            return (Pairing.check(url, token) as? Pairing.Result.Ok)?.settings
+            // this phone's own key (DECISIONS 80), kept beside the token, the same way
+            return (Pairing.check(url, token, p.getString("phoneKey", null)) as? Pairing.Result.Ok)?.settings
         }
-        set(v) { p.edit().putString("url", v?.url ?: "").putString("token", v?.token ?: "").apply() }
+        set(v) { p.edit().putString("url", v?.url ?: "").putString("token", v?.token ?: "").putString("phoneKey", v?.phoneKey).apply() }
 
     /** Replies from notifications not sent yet (core/HeldReplies.kt). */
     var heldReplies: List<dev.crittercodes.goblinworks.voice.core.HeldReplies.Held>
@@ -33,6 +34,14 @@ class Settings(context: Context) {
     var chiefName: String?
         get() = p.getString("chiefName", null)
         set(v) = p.edit().putString("chiefName", v).apply()
+
+    /** The swipe-up tell (core/SwipeHint.kt): how many starts showed its pill, and whether he has swiped up yet. */
+    var swipeHintsShown: Int
+        get() = p.getInt("swipeHintsShown", 0)
+        set(v) = p.edit().putInt("swipeHintsShown", v).apply()
+    var swipedUp: Boolean
+        get() = p.getBoolean("swipedUp", false)
+        set(v) = p.edit().putBoolean("swipedUp", v).apply()
 
     /** The last message number the app has shown; the server sends what came after. */
     var lastSeq: Long

@@ -123,6 +123,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.QuestionAnswer
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WorkOutline
@@ -194,6 +195,9 @@ import dev.crittercodes.goblinworks.voice.core.Switcher
 import dev.crittercodes.goblinworks.voice.core.Board
 import dev.crittercodes.goblinworks.voice.core.BoardClient
 import dev.crittercodes.goblinworks.voice.core.Pairing
+import dev.crittercodes.goblinworks.voice.core.PhoneKey
+import dev.crittercodes.goblinworks.voice.core.Ship
+import dev.crittercodes.goblinworks.voice.core.SwipeHint
 import dev.crittercodes.goblinworks.voice.core.SaveGuard
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
@@ -212,7 +216,7 @@ import java.time.Instant
 
 /**
  * The app (DECISIONS 78, the world is home): the workshop map ([World], WorldView.kt) is the background; the bar's
- * Chat · [Bolin] · Desk open overlay sheets over it; a swipe up on the bar (or a tap on the chat's session pill) opens
+ * Chat · [Bolin] · Desk open overlay sheets over it; a swipe up on the bar opens
  * the switcher. Where a new page goes (77's rule, kept): it asks the owner something → an Inbox item (the Desk's "Needs
  * you"); it is about one project → a Desk section ([projectSections]); global and rare → the switcher. Row numbers
  * (S1, C3, K1 …) refer to BARF's checklist (docs/parity/BARF-PARITY.md).
@@ -242,6 +246,8 @@ class MainActivity : ComponentActivity() {
 
     private val projectSections: List<Section> = listOf(
         Section(Desk.DASHBOARD, "Dashboard") { ProjectDashboard(it) },
+        // DECISIONS 80: the project's open pull requests, each safe to merge or what it waits on
+        Section(Ship.SECTION, "Ship") { ProjectShip(it) },
         Section("questions", "Questions") { ProjectQuestions(it) },
         Section("requests", "Requests") { ProjectRequests(it) },
         Section("sessions", "Sessions") { ProjectSessions(it) },
@@ -266,6 +272,14 @@ class MainActivity : ComponentActivity() {
     private val page = mutableStateOf<Page>(Page.World)
     /** The switcher (DECISIONS 77): projects and sessions, new ones, Settings and the toggles. */
     private val switcherOpen = mutableStateOf(false)
+    /** The swipe-up tell's pill, this start (core/SwipeHint.kt). */
+    private val swipeHint = mutableStateOf(false)
+    /** The switcher opened from the bar (swipe or handle): the pill goes, and never shows again. */
+    private fun openSwitcherFromBar() {
+        switcherOpen.value = true
+        swipeHint.value = false
+        if (!settings.swipedUp) settings.swipedUp = true
+    }
     /** Where back goes from a question: the Desk's Needs you, or its Questions section. */
     private var questionBack = Desk.NEEDS
     /** Where back goes from Settings, a new project or a new session: the sheet (or the world) they were opened over. */
@@ -282,6 +296,11 @@ class MainActivity : ComponentActivity() {
         AppState.themeMode.value = settings.themeMode
         // his unsent words come back after the app was closed (a new process: none in memory yet)
         if (AppState.drafts.isEmpty()) AppState.drafts.putAll(settings.drafts)
+        // the swipe-up tell's pill, the first few starts (not on a re-creation: a rotation is not a start)
+        if (savedInstanceState == null && SwipeHint.show(settings.swipeHintsShown, settings.swipedUp)) {
+            settings.swipeHintsShown = settings.swipeHintsShown + 1
+            swipeHint.value = true
+        }
         // and are written as he types (half a second after he stops), so a closed or killed app keeps them
         lifecycleScope.launch {
             androidx.compose.runtime.snapshotFlow { AppState.drafts.toMap() }.collectLatest { d ->
@@ -554,7 +573,24 @@ class MainActivity : ComponentActivity() {
     private fun BoxScope.BarLayer() {
         if (WindowInsets.isImeVisible) return
         if (page.value is Page.World) WorldPills()
+        SwipeHintPill()
         NavBar()
+    }
+
+    /** "Swipe up for sessions", above the bar, the first few starts: gone after a few seconds or at the first swipe. */
+    @Composable
+    private fun BoxScope.SwipeHintPill() {
+        val p = LocalPalette.current
+        LaunchedEffect(swipeHint.value) { if (swipeHint.value) { kotlinx.coroutines.delay(SwipeHint.SHOW_MS); swipeHint.value = false } }
+        androidx.compose.animation.AnimatedVisibility(swipeHint.value && !switcherOpen.value, Modifier.align(Alignment.BottomCenter).padding(bottom = barRoom + 4.dp),
+            enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+            Row(Modifier.clip(CircleShape).background(p.card).border(1.dp, p.border, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.KeyboardArrowUp, null, Modifier.size(16.dp), tint = p.accentInk)
+                Spacer(Modifier.width(6.dp))
+                Text(SwipeHint.TEXT, style = MaterialTheme.typography.labelLarge, color = p.foreground)
+            }
+        }
     }
 
     /**
@@ -685,7 +721,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * The chat's top (DECISIONS 29, after Dot and Muse; Bolin hidden by DECISIONS 60; the sidebar's button gone by 77):
-     * the session's name in a pill (tap: the switcher), search, quiet, call and ⋯ in one pill on the right (Open in
+     * search, quiet, call and ⋯ in one pill on the right (no session-name pill since 0.29.0; Open in
      * Claude and Remove session are in ⋯). It floats over the conversation, which fades out beneath it.
      */
     @Composable
@@ -694,15 +730,8 @@ class MainActivity : ComponentActivity() {
         val p = LocalPalette.current
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(CHAT_TOP.dp)
             .background(Brush.verticalGradient(0f to p.background, 0.86f to p.background, 1f to p.background.copy(alpha = 0f))))
-        // Bolin is hidden for now (DECISIONS 60): the session's name is the chat's title, under the buttons, so the
-        // replies get the room he took (about a quarter of the screen). Tap: the switcher (DECISIONS 77).
-        Row(Modifier.align(Alignment.TopCenter).padding(top = 64.dp).widthIn(max = 260.dp).clip(CircleShape).background(p.card)
-            .border(1.dp, p.border, CircleShape).clickable { switcherOpen.value = true }.padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(s.name, style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false))
-            Icon(Icons.Outlined.UnfoldMore, "Switch session", Modifier.padding(start = 4.dp).size(16.dp), tint = p.mutedForeground)
-        }
+        // No session-name pill under the buttons (the owner, 2026-12-13, app 0.29.0: "remove this"): sessions are switched
+        // by the swipe up on the bar; the selected one is the goblin with the white ring in the world.
         Row(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 10.dp).height(48.dp).clip(CircleShape).background(p.card)
             .border(1.dp, p.border, CircleShape), verticalAlignment = Alignment.CenterVertically) {
             // Search every session's chat (the hub's list; an older hub has none).
@@ -844,7 +873,7 @@ class MainActivity : ComponentActivity() {
                             ?: return@awaitEachGesture
                         var dy = start.position.y - down.position.y
                         verticalDrag(start.id) { c -> dy += c.position.y - c.previousPosition.y; c.consume() }
-                        if (dy < with(density) { -24.dp.toPx() }) switcherOpen.value = true
+                        if (dy < with(density) { -24.dp.toPx() }) openSwitcherFromBar()
                     }
                 }) {
                 // The glow: the edge drawn thick and blurred, under the bar.
@@ -859,6 +888,19 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.width(NavLayout.middle.dp))
                     Row(Modifier.weight(1f).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
                         NavTab(Tab.DESK, current, count = inbox)
+                    }
+                }
+                // The swipe-up tell (the owner, 2026-12-13): a short muted grab handle on the top edge of each half, like a
+                // sheet's handle; a tap on one opens the switcher too.
+                Row(Modifier.matchParentSize().padding(horizontal = 4.dp)) {
+                    for (i in 0..1) {
+                        if (i == 1) Spacer(Modifier.width(NavLayout.middle.dp))
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                            Box(Modifier.size(44.dp, 12.dp).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Sessions") { openSwitcherFromBar() },
+                                contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(22.dp, 3.dp).background(p.mutedForeground.copy(alpha = 0.55f), RoundedCornerShape(1.5.dp)))
+                            }
+                        }
                     }
                 }
                 // The edge itself, thin and sharp, over the bar.
@@ -951,7 +993,7 @@ class MainActivity : ComponentActivity() {
     }.toMap()
 
     /**
-     * The switcher (swipe up on the bar, or tap the chat's session pill): projects with their sessions, most recent first,
+     * The switcher (swipe up on the bar): projects with their sessions, most recent first,
      * each with its status dot (Switcher.groups); tap a project for its home (Project), a session to talk to it; "+" a new
      * session in that project; a new project; then Settings, notifications, theme and disconnect (the sidebar's footer).
      */
@@ -1008,8 +1050,8 @@ class MainActivity : ComponentActivity() {
                 if (confirm) AlertDialog(
                     onDismissRequest = { confirm = false },
                     title = { Text("Disconnect from the server?") },
-                    text = { Text("This phone forgets the server's address and key. Pair again to come back.") },
-                    confirmButton = { TextButton(onClick = { confirm = false; pairWith(null); stopService(Intent(this@MainActivity, VoiceService::class.java)); switcherOpen.value = false }) { Text("Disconnect") } },
+                    text = { Text("This phone forgets the server's address and key, and the hub removes this phone's own key. Pair again to come back.") },
+                    confirmButton = { TextButton(onClick = { confirm = false; service?.unpair(); pairWith(null); stopService(Intent(this@MainActivity, VoiceService::class.java)); switcherOpen.value = false }) { Text("Disconnect") } },
                     dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
                 )
             }
@@ -2485,8 +2527,113 @@ class MainActivity : ComponentActivity() {
             }
             item {
                 val done = list.count { it.state == "shipped" }
-                Text("$done shipped · pull requests: not served by the hub yet", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground,
+                Text("$done shipped · pull requests: on Ship", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground,
                     modifier = Modifier.padding(horizontal = 6.dp))
+            }
+        }
+    }
+
+    /**
+     * Ops › Ship (DECISIONS 80): the project's open pull requests, read by the hub on GitHub, each with its verdict in one
+     * line — green "Safe to merge" or amber "Waiting on …" — and Merge / Close (the phone's own key). Read with the rest
+     * of the hub's side (loadInbox): on connect, when Ops opens, on Refresh.
+     */
+    @Composable
+    private fun ColumnScope.ProjectShip(pr: ProjectRef) {
+        val p = LocalPalette.current
+        val hub = pr.hub
+        LaunchedEffect(hub) { loadInbox() }
+        if (hub == null) {
+            NotYet("No pull requests here", "The hub reads ${pr.name}'s pull requests once it knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
+            return
+        }
+        val list = AppState.pulls[hub]
+        val problem = AppState.pullsProblem[hub] ?: AppState.inboxProblem.value
+        if (list == null) {
+            if (AppState.inboxLoading.value) { NotYet("Reading the pull requests…", ""); return }
+            Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
+                KCard("The pull requests couldn't be read") {
+                    Text(problem ?: "Not read yet (a hub not updated for Ship has none).", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    LimeButton("Try again") { loadInbox() }
+                }
+            }
+            return
+        }
+        PageBody(barPad = false) {
+            item { KeyBanner() }
+            if (problem != null) item { Text(problem, style = MaterialTheme.typography.bodySmall, color = p.amber, modifier = Modifier.padding(horizontal = 6.dp)) }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${list.size} open · ${list.count { it.safe }} safe to merge", style = MaterialTheme.typography.labelLarge, color = p.foreground,
+                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp))
+                    Icon(Icons.Outlined.Refresh, "Read the pull requests again", Modifier.clip(CircleShape).clickable { loadInbox() }.padding(4.dp).size(18.dp), tint = p.mutedForeground)
+                }
+            }
+            if (list.isEmpty()) item { CardEmpty("No open pull requests") }
+            items(list.sortedWith(compareByDescending<Ship.Pull> { it.safe }.thenByDescending { it.updatedAt }), key = { "pull:${it.number}" }) { ShipCard(hub, it) }
+        }
+    }
+
+    /** One pull request: title, who built it, the verdict's one line (green or amber), and Merge / Close / GitHub. */
+    @Composable
+    private fun ShipCard(project: String, pull: Ship.Pull) {
+        val p = LocalPalette.current
+        val tone = if (Ship.tone(pull) == Ship.Tone.GREEN) p.green else p.amber
+        val busy = "$project#${pull.number}" in AppState.shipBusy
+        var confirm by remember { mutableStateOf(false) }
+        var closing by remember { mutableStateOf(false) }
+        var reason by remember { mutableStateOf("") }
+        KCard {
+            Text(pull.title, style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp))
+            Text(Ship.byline(pull), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+            Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Dot(tone, 9); Spacer(Modifier.width(8.dp))
+                Text(pull.line, style = MaterialTheme.typography.bodyMedium, color = tone)
+            }
+            if (!PhoneKey.mayAct(AppState.keyState.value)) Text("Merge and Close need this phone's own key (Settings › Server).",
+                style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+            else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { LimeButton(if (busy) "Working…" else if (pull.safe) "Merge" else "Merge anyway…", enabled = !busy) {
+                    if (pull.safe) shipAct(project, pull.number) { it.merge(project, pull.number, anyway = false) } else confirm = true } }
+                OutlinedButton(onClick = { closing = true }, enabled = !busy, modifier = Modifier.height(44.dp), shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, p.border)) { Text("Close…") }
+            }
+            pull.url?.let { u -> TextButton(onClick = { openLink(u) }) { Text("Open on GitHub") } }
+        }
+        if (confirm) AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Merge #${pull.number} anyway?") },
+            text = { Text("It is not safe to merge: ${pull.line.removePrefix("Waiting on ").let { "waiting on $it" }}. Merge it only if you mean to.") },
+            confirmButton = { TextButton(onClick = { confirm = false; shipAct(project, pull.number) { it.merge(project, pull.number, anyway = true) } }) { Text("Merge anyway") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Not yet") } },
+        )
+        if (closing) AlertDialog(
+            onDismissRequest = { closing = false },
+            title = { Text("Close #${pull.number}?") },
+            text = { Column { Text("Why? It is written on the pull request."); Spacer(Modifier.height(8.dp))
+                GwField(reason, { reason = it }, Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(10.dp), textStyle = MaterialTheme.typography.bodyMedium) } },
+            confirmButton = { TextButton(enabled = reason.isNotBlank(), onClick = { closing = false; val r = reason; reason = ""
+                shipAct(project, pull.number) { it.close(project, pull.number, r) } }) { Text("Close it") } },
+            dismissButton = { TextButton(onClick = { closing = false }) { Text("Cancel") } },
+        )
+    }
+
+    /** A Merge or Close: sent off the main thread; then the list is read again, and a refusal is said as the hub said it. */
+    private fun shipAct(project: String, number: Int, act: (BoardClient) -> BoardClient.Reply<Boolean>) {
+        val c = boardClient() ?: return
+        val key = "$project#$number"
+        if (key in AppState.shipBusy) return
+        AppState.shipBusy.add(key)
+        lifecycleScope.launch {
+            try {
+                when (val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { act(c) }) {
+                    is BoardClient.Reply.Ok -> AppState.pulls[project]?.let { l -> AppState.pulls[project] = l.filter { it.number != number } }
+                    is BoardClient.Reply.Failed -> AppState.error.value = r.problem.message
+                }
+            } finally {
+                AppState.shipBusy.remove(key)
+                refreshInbox()
             }
         }
     }
@@ -2525,7 +2672,7 @@ class MainActivity : ComponentActivity() {
         val now = System.currentTimeMillis()
         val unheard = AppState.sessions.filter { hasNews(it.name) }.mapNotNull { s -> AppState.answers[s.name]?.let { Inbox.Unheard(s.name, it.speak, it.ts) } }
         val items = Inbox.items(Inbox.Sources(AppState.sessions.toList(), AppState.chief.value?.name, unheard, AppState.proposals.toList(),
-            AppState.inboxBoards.toMap(), AppState.requests.toMap(), AppState.briefs.toList()), AppState.inboxSeen, now)
+            AppState.inboxBoards.toMap(), AppState.requests.toMap(), AppState.briefs.toList(), pulls = AppState.pulls.toMap()), AppState.inboxSeen, now)
         AppState.inboxSeen = Inbox.stamp(items, AppState.inboxSeen, now)
         return items
     }
@@ -2564,12 +2711,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val boards = HashMap<String, Board.View>(); val reqs = HashMap<String, List<Requests.Request>>(); val problems = HashMap<String, String>()
+            val pulls = HashMap<String, List<Ship.Pull>>(); val pullProblems = HashMap<String, String>()
             for (pr in projects) {
                 when (val r = kotlinx.coroutines.withContext(io) { c.requests(pr.name) }) {
                     is BoardClient.Reply.Ok -> reqs[pr.name] = r.value
                     is BoardClient.Reply.Failed -> problems[pr.name] = r.problem.message
                 }
                 if (pr.board) (kotlinx.coroutines.withContext(io) { c.board(pr.name) } as? BoardClient.Reply.Ok)?.value?.let { boards[pr.name] = it }
+                // Ship (DECISIONS 80): only a project the hub has a folder for (pr.board); an older hub without Ship: nothing
+                if (pr.board) when (val r = kotlinx.coroutines.withContext(io) { c.ship(pr.name) }) {
+                    is BoardClient.Reply.Ok -> pulls[pr.name] = r.value
+                    is BoardClient.Reply.Failed -> if (r.problem.kind != BoardClient.Kind.REFUSED) pullProblems[pr.name] = r.problem.message
+                }
             }
             if (!fresh()) return
             inboxApplied = n
@@ -2578,6 +2731,8 @@ class MainActivity : ComponentActivity() {
                 AppState.inboxBoards.clear(); AppState.inboxBoards.putAll(boards)
                 AppState.requests.clear(); AppState.requests.putAll(reqs)
                 AppState.requestsProblem.clear(); AppState.requestsProblem.putAll(problems)
+                AppState.pulls.clear(); AppState.pulls.putAll(pulls)
+                AppState.pullsProblem.clear(); AppState.pullsProblem.putAll(pullProblems)
                 AppState.inboxProblem.value = null
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2604,6 +2759,7 @@ class MainActivity : ComponentActivity() {
             }
             // a hub project with no voice session has its home too (review of 0.27.0)
             is Inbox.Target.Request -> openProject(t.project, "requests")
+            is Inbox.Target.Pull -> openProject(t.project, Ship.SECTION)
             is Inbox.Target.Brief -> {
                 AppState.chiefView.value = "briefs"; AppState.briefOpen.value = t.id; AppState.briefFrom.value = null
                 service?.openBrief(t.id)
@@ -2627,6 +2783,7 @@ class MainActivity : ComponentActivity() {
         val filter = Inbox.effectiveFilter(AppState.inboxFilter.value, chips)
         LaunchedEffect(filter) { if (filter == null) AppState.inboxFilter.value = null }
         val items = Inbox.filter(all, filter)
+        KeyBanner()
         AppState.inboxProblem.value?.let { msg ->
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 KCard("The hub's questions and requests couldn't be read") {
@@ -2651,6 +2808,8 @@ class MainActivity : ComponentActivity() {
                         style = MaterialTheme.typography.labelMedium, color = p.mutedForeground, modifier = Modifier.padding(start = 6.dp, bottom = 4.dp))
                     when (val t = item.target) {
                         is Inbox.Target.Proposal -> AppState.proposals.firstOrNull { it.id == t.id }?.let { ProposalCard(it) }
+                        // safe to merge: its Ship card, Merge right there (DECISIONS 80)
+                        is Inbox.Target.Pull -> AppState.pulls[t.project]?.firstOrNull { it.number == t.number }?.let { ShipCard(t.project, it) }
                         else -> {
                             val s = (t as? Inbox.Target.Chat)?.let { c -> AppState.sessions.firstOrNull { it.name == c.session } }
                             val pr = s?.prompt
@@ -2660,6 +2819,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * The phone's own key (DECISIONS 80): connected without it, Approve, Deny, a prompt's answer and Merge are refused by
+     * the hub; this says so above Needs you, with the one-tap upgrade when the hub would give one.
+     */
+    @Composable
+    private fun KeyBanner() {
+        val p = LocalPalette.current
+        val state = AppState.keyState.value ?: return
+        if (PhoneKey.mayAct(state)) return
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            KCard("This phone can't approve or merge yet") {
+                Text(PhoneKey.line(state), style = MaterialTheme.typography.bodySmall, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                if (PhoneKey.canUpgrade(state)) LimeButton("Upgrade this phone's key") { service?.upgradeKey() }
             }
         }
     }
@@ -3045,6 +3221,7 @@ class MainActivity : ComponentActivity() {
             boardReads++
             // the Inbox's reads of the old hub go too (DECISIONS 77)
             inboxReads++; AppState.inboxBoards.clear(); AppState.requests.clear(); AppState.requestsProblem.clear(); AppState.inboxProblem.value = null
+            AppState.pulls.clear(); AppState.pullsProblem.clear()
             AppState.boardLoading.value = false
         }
         val keep = SaveGuard.afterPairing(AppState.saves.toMap(), server?.httpBase).keys
@@ -3272,6 +3449,11 @@ class MainActivity : ComponentActivity() {
                 if (AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED)
                     Text("To pair again: on the server run  npm run pair  and scan its QR code with this phone, or put the new key below and Save.",
                         style = MaterialTheme.typography.bodyMedium, color = p.amber, modifier = Modifier.padding(horizontal = 6.dp))
+                // the phone's own key (DECISIONS 80)
+                SectionLabel("This phone's key")
+                Text(PhoneKey.line(AppState.keyState.value), style = MaterialTheme.typography.bodyMedium,
+                    color = if (PhoneKey.mayAct(AppState.keyState.value)) p.mutedForeground else p.amber, modifier = Modifier.padding(horizontal = 6.dp))
+                if (PhoneKey.canUpgrade(AppState.keyState.value)) PrimaryButton("Upgrade this phone's key") { service?.upgradeKey() }
                 var url by remember { mutableStateOf(settings.server?.url ?: "") }
                 var token by remember { mutableStateOf("") }
                 var error by remember { mutableStateOf<String?>(null) }
@@ -3282,7 +3464,8 @@ class MainActivity : ComponentActivity() {
                     singleLine = true, visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(10.dp), textStyle = MaterialTheme.typography.bodyMedium)
                 error?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
                 PrimaryButton("Save") {
-                    when (val r = Pairing.check(url, token.ifBlank { settings.server?.token ?: "" })) {
+                    // the phone's key belongs to this hub: kept while the address stays the same
+                    when (val r = Pairing.check(url, token.ifBlank { settings.server?.token ?: "" }, settings.server?.takeIf { it.url == url.trim() }?.phoneKey)) {
                         is Pairing.Result.Ok -> { pairWith(r.settings); error = null; restartService() }
                         is Pairing.Result.Bad -> error = r.reason
                     }

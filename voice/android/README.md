@@ -4,7 +4,7 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-## The map: where things are (0.28.2, DECISIONS 78)
+## The map: where things are (0.29.0, DECISIONS 78, 80)
 
 **The world is home.** The app's background is the **world**: the workshop, drawn from live data — each project a
 room (Bolin's room first, with him in it), each voice session a goblin in its project's room, coloured by its state:
@@ -23,14 +23,17 @@ global and rare → the **switcher**. (Ops was called the Desk until 0.28.2: the
 code it is still `Desk`, its label the one constant `Desk.LABEL`.)
 
 - **Chat**: the selected session's conversation — all of the old Chat page: composer, player, call, quiet, search, ⋯
-  (Open in Claude, Remove session). Tap the session's name pill at the top for the switcher.
+  (Open in Claude, Remove session). No session-name pill at the top (0.29.0, the owner, 2026-12-13: *"remove this"*):
+  switch sessions with the swipe up on the bar; the selected session is the goblin with the white ring in the world.
 - **Bolin** (the raised goblin): his Chat | Today | Briefs, as before.
 - **Ops** (an inbox tray; its badge is the count of what needs you): **Needs you** — 77's Inbox, all of it:
   one list, newest first, of everything that needs you across projects (sessions asking, answered on their cards;
   Bolin's proposals, Approve / Deny on their cards; answers you haven't heard; open questions on a board you haven't
-  answered; the runner's requests ready to ship or stopped for you; Bolin's newest brief while unopened), each tagged
+  answered; the runner's requests ready to ship or stopped for you; pull requests safe to merge, with Merge on their
+  cards (0.29.0); Bolin's newest brief while unopened), each tagged
   with its project and filtered by the project chips at its top (with one chip or none, the filter goes); a tap goes to
-  the place. Then **the current project's sections**: **Dashboard** (sessions, code, recent answers) ·
+  the place. Then **the current project's sections**: **Dashboard** (sessions, code, recent answers) · **Ship** (its
+  open pull requests, 0.29.0: see *Ship* below) ·
   **Questions** (the board) · **Requests** (the runner's) · **Sessions** · **Decisions** (not served by the hub yet: a
   placeholder). The chips are a row at the bottom of the sheet, in thumb reach: Needs you (with its count), then the
   sections; no project pill (0.28.2, the owner: *"the switcher doesn't need to be in the desk"*: projects are changed in
@@ -38,8 +41,11 @@ code it is still `Desk`, its label the one constant `Desk.LABEL`.)
   should be the default tab"*), whatever needs you; Needs you is one chip away, and the tab's badge still counts it. The
   projects, and which is current, are as in 77: the voice sessions'
   and the hub's own, one each, matched by name; the active session's unless you picked another.
-- **Switcher**: **swipe up on the bar** — from the bar itself, not the notch round Bolin or the clear strip above it
-  (or tap the chat's session pill). Projects with their sessions, most recent first, with status dots, then the hub's
+- **Switcher**: **swipe up on the bar** — from the bar itself, not the notch round Bolin or the clear strip above it.
+  Its tell (0.29.0, the owner: *"there is still no tell for swiping up"*): a short muted grab handle on the bar's top
+  edge each side of Bolin (a tap on one opens the switcher too), and for the first three starts a pill above the bar,
+  "Swipe up for sessions", gone after 5 s or for good at the first swipe (`core/SwipeHint.kt`).
+  Projects with their sessions, most recent first, with status dots, then the hub's
   projects no session works in; tap a project for it on Ops, a session to talk to it; "+" for a new session in a
   project; a new project; then Settings, **Claude usage** (0.28.2, the owner: *"usage can move into the switcher like
   settings"*; it was the Dashboard's first card), notifications on/off, theme and Disconnect (`Switcher.FOOTER`).
@@ -166,6 +172,35 @@ Only the buttons answer it, never your voice (DECISIONS 56): a misheard word cou
 the session's window only if it still shows that prompt; if it was answered at the terminal meanwhile, nothing is sent
 and the card goes. A question with several parts can't be answered from here: the card offers the chat and *Open in
 Claude*. Code: `core/Prompts.kt`, `PromptCard` in `MainActivity.kt`, `Notifications.prompt`.
+
+## Ship (0.29.0, DECISIONS 80)
+
+Ops › **Ship**: the current project's open pull requests, as the hub reads them on GitHub with its own sign-in (the
+phone never holds a GitHub token; `devteam/README.md`, *Ship*). Each card: the title; who built it (`#7 · author ·
+request #3`, from the body's `Request:` line); and **one line**, green **Safe to merge** (checks green, mergeable, no
+hold) or amber **Waiting on …** (checks running · checks red: their names · conflicts · a hold: who, why · a draft · a
+review). **Merge** on a safe one merges at once (the repository's allowed method); on one that waits, the button is
+**Merge anyway…**, which asks first and says what it waits on. **Close…** asks why and writes it on the pull request.
+**Open on GitHub** opens it there. Merge and Close need the phone's own key (below): without it the card says so
+instead of offering buttons that would fail. Pull requests safe to merge also show in **Needs you**, with the same card.
+Read with the rest of the hub's side (on connect, when Ops opens, the refresh button). Code: `core/Ship.kt`,
+`ProjectShip` / `ShipCard` in `MainActivity.kt`, `BoardClient.ship|merge|close`. Tests: `ShipTest`.
+
+## The phone's own key (0.29.0, DECISIONS 80)
+
+Approve / Deny (a permission prompt, a question's option, Bolin's proposal) and Ship's Merge and Close need a key of
+this phone's own, beside the server's shared key, which sessions on the hub hold too (`voice/server/README.md`, *The
+phone's own key*). The pairing link from `npm run pair` carries it (`&key=gwp_…`); the app keeps it beside the token,
+the same way, and sends it on the socket and the board's calls (header `X-Goblin-Phone-Key`). A phone paired before
+0.29 works as before for everything else; Settings › Server says which it has, and while the hub holds no phone key yet
+offers **Upgrade this phone's key** (one tap, only while no phone key was ever made on that hub; after that, unpairing
+included, keys come only from `npm run pair`). The key stops a session using the hub's API as the owner, not a session
+set on getting round it (same user: files, shell, `gh`; `voice/server/README.md`, *The phone's own key*).
+A prompt's or proposal's notification stays until the hub takes the answer; without the key its buttons don't send, and
+the notification comes back with **Upgrade this phone's key**.
+The same card shows above Needs you while this phone can't approve or merge. **Disconnect** (the switcher) asks the hub
+to remove this phone's key before forgetting the server. Saving a new address in Settings drops the key (it belonged to
+the old hub). Code: `core/PhoneKey.kt`, `core/Pairing.kt`, `KeyBanner` in `MainActivity.kt`. Tests: `PhoneKeyTest`.
 
 ## Round 3 (0.21.0, 2026-12-11)
 

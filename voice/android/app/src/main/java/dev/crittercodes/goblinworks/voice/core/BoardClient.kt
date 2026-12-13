@@ -31,6 +31,13 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
     fun board(project: String): Reply<Board.View> = call(url("projects", project, "questions"), null, boardRead = true) { Board.parseView(it)?.copy(project = project, hub = server.httpBase) }
     /** The runner's requests in [project] (DECISIONS 77: the Inbox and Project › Requests). */
     fun requests(project: String): Reply<List<Requests.Request>> = call(url("projects", project, "requests"), null) { Requests.parse(it) }
+    /** Ship (DECISIONS 80): the project's open pull requests with their verdicts. */
+    fun ship(project: String): Reply<List<Ship.Pull>> = call(url("projects", project, "ship"), null) { Ship.parse(it) }
+    /** Merge (the phone's own key): refused by the hub when not safe, unless [anyway]. */
+    fun merge(project: String, number: Int, anyway: Boolean): Reply<Boolean> =
+        call(url("projects", project, "ship", number.toString(), "merge"), Ship.mergeBody(anyway), save = true) { JSONObject(it).optBoolean("merged").takeIf { m -> m } }
+    fun close(project: String, number: Int, reason: String): Reply<Boolean> =
+        call(url("projects", project, "ship", number.toString(), "close"), Ship.closeBody(reason), save = true) { JSONObject(it).optBoolean("closed").takeIf { c -> c } }
     fun question(project: String, id: String): Reply<Board.Question> = call(url("projects", project, "questions", id), null) { Board.parseOneQuestion(it) }
     fun answer(project: String, id: String, stance: String, words: String): Reply<Board.Answer> =
         call(url("projects", project, "questions", id, "answers"), Board.answerBody(stance, words), save = true) { Board.parseOneAnswer(it) }
@@ -45,6 +52,7 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
     private fun <T> call(url: HttpUrl?, post: String?, projectsList: Boolean = false, save: Boolean = false, boardRead: Boolean = false, parse: (String) -> T?): Reply<T> {
         url ?: return Reply.Failed(Problem(Kind.UNREACHABLE, "The hub's address is not a valid one: pair again (Settings, Server)."))
         val req = Request.Builder().url(url).header("Authorization", server.authHeader)
+            .apply { server.phoneKeyHeader?.let { (k, v) -> header(k, v) } }
             .apply { if (post != null) post(post.toRequestBody(JSON)) }.build()
         return try {
             http.newCall(req).execute().use { res ->

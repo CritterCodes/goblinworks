@@ -580,3 +580,20 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     Merge, Approve and Ship work only with the phone's key. The owner: *"yes you can build it, it should also say when
     its safe to merge because you seem to be having me wait occasionally"*: each pull request shows plainly whether it
     is safe to merge now, and if not, what it is waiting on (checks, a review, a hold Claude or a reviewer put on it).
+    Built (2026-12-13), the phone's key first (`voice/server/README.md`, *The phone's own key*). Claude's choices, said to
+    the owner: a session's permission prompt and question are phone-key-only too (the app answers them with the same
+    frame as a proposal); a phone paired before keys gets a one-tap upgrade, given only while the hub holds no phone key
+    (not on connect by itself: anything with the shared token connects as the phone does), and every phone is told when
+    one is made; `npm run pair` makes keys only at a terminal. Then Ship (`devteam/README.md`, *Ship*; app 0.29.0,
+    `voice/android/README.md`, *Ship*): the hub reads pull requests with its own `gh` sign-in; a pull request with no
+    checks at all counts as safe (said on its card); a draft, a review asking for changes and branch protection are
+    waited on too, as each would make the merge fail; "merge anyway" goes past a hold as well; Needs you shows only
+    those safe to merge. Claude's choices, to be changed by use. **Security review** (2026-12-13), fixed: the key stops
+    a session using the hub's API as the owner, **not** a session set on getting round it (the same user: shell, files,
+    `gh` signed in with the repository's scope); what stops a session merging today is the harness guard refusing
+    merges plus this key, and real protection needs sealing (79 B) or GitHub's branch protection. The one-tap upgrade
+    opens once ever per hub (a flag and a marker file outlive unpairing and the keys file); stopping a session that
+    waits on the owner (Escape is Deny), "ship it" and taking off another's hold need the key; a hold's who is the
+    token's name; no checks is safe only from someone with write access (never a fork), and "behind main" waits; a
+    broken holds file turns off Ship only; the app's prompt notifications stay until the hub takes the answer. Board
+    answers stay unkeyed (Claude's choice: the Claude app's MCP answers with the same owner token and no phone key).

@@ -11,8 +11,12 @@ import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
 import { pause, closeAfter } from './support.mjs'
+import { PhoneKeys, PHONE_KEY_HEADER } from '../src/phone-keys.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
+// the phone's own key (DECISIONS 80): its answers need it
+const KEYS = new PhoneKeys()
+const { key: PHONE_KEY } = KEYS.issue({ label: 'test phone' })
 const fixture = n => readFileSync(new URL(`./fixtures/${n}.txt`, import.meta.url), 'utf8')
 const BASH = { kind: 'approval', tool: 'Bash', detail: 'ls -la /home/user/demo | head -3', match: 'ls -la /home/user/demo | head -3' }
 const QUESTION = { kind: 'question', tool: 'AskUserQuestion', question: 'Which colour do you like?', options: ['Red', 'Green', 'Blue'] }
@@ -28,7 +32,7 @@ async function setup({ pane = fixture('pane-bash') } = {}) {
     pane: async () => t.pane,
     keys: async (name, keys) => { sent.push([name, ...keys]); return true },
   }
-  const hub = createHub({ store, registry, control, now: () => t.now })
+  const hub = createHub({ phoneKeys: KEYS, store, registry, control, now: () => t.now })
   const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 }))
   return { hub, srv, base: `127.0.0.1:${srv.port}`, sent, t }
 }
@@ -45,7 +49,7 @@ function open(url, headers) {
   ws.opened = new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject) })
   return ws
 }
-const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); ws.frames.length = 0; return ws }  // only what comes after
+const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}`, [PHONE_KEY_HEADER]: PHONE_KEY }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); ws.frames.length = 0; return ws }  // only what comes after
 const post = (base, body) => fetch(`http://${base}/state`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
 const promptOf = (frame, name = 'demo') => frame.list.find(s => s.name === name)?.prompt ?? null
 const lastSessions = p => [...p.frames].reverse().find(f => f.type === 'sessions')

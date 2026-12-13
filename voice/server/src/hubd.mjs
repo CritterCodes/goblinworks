@@ -26,6 +26,7 @@ import { CrashStore } from './crashes.mjs'
 import { startWatch } from './watch.mjs'
 import { ChiefDay } from './chief-day.mjs'
 import { ChiefBriefs } from './chief-briefs.mjs'
+import { PhoneKeys, PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { homedir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -140,7 +141,12 @@ const projects = cachedProjects()
 
 // The app's crash reports (src/crashes.mjs): kept in the state folder, listed at GET /crashes.
 const crashes = new CrashStore({ dir: join(config.stateDir, 'crashes') })
+// The phones' own keys (DECISIONS 80): hashes only, 0600, written by bin/pair.mjs and the app's one-tap upgrade.
+const phoneKeys = new PhoneKeys({ file: join(config.stateDir, 'phone-keys.json') })
+if (phoneKeys.broken) log(`phone keys: ${phoneKeys.broken}; until it is fixed no phone can Approve or Merge`)
+else log(`phone keys: ${phoneKeys.count} held`)
 hub = createHub({
+  phoneKeys,
   store, registry, log, rcUrl, chat, usage, crashes, chief: chiefName,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
@@ -236,6 +242,7 @@ async function requestsApi() {
   const { AnswerStore } = await import('../../../devteam/src/answers.mjs')
   const { readBoard } = await import('../../../devteam/src/board.mjs')
   const { openStorage, storageFromEnv } = await import('../../../devteam/src/storage/index.mjs')
+  const { Ship, ShipHolds } = await import('../../../devteam/src/ship.mjs')
   const f = files.hubFiles()
   const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting turns the request API off (said), voice stays
   // the hub's storage (DECISIONS 47-48): GOBLIN_STORE / GOBLIN_MONGO_URI in its .env, else files beside the hub's own.
@@ -284,6 +291,11 @@ async function requestsApi() {
     },
     // a runner's notice (POST /projects/<p>/runner/notice): what a person must fix on its machine, said to the owner's phone
     notice: n => hub.notice(n),
+    // Ship (DECISIONS 80): each project's open pull requests through this machine's own gh sign-in; the holds' who and
+    // why beside the dev team's files (0600). Merge and Close take the phone's own key (src/phone-keys.mjs).
+    // A broken holds file turns off Ship only, said on each call (the security review, 2026-12-13).
+    ship: new Ship({ holds: (h => { if (h.broken) log(h.broken); return h })(new ShipHolds({ file: join(f.dir, 'ship-holds.json') })) }),
+    phoneKey: req => !!phoneKeys.check(req.headers[PHONE_KEY_HEADER]),
     log,
   })
 }
