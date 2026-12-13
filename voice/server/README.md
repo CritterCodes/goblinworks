@@ -582,6 +582,22 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
 
 Restart needed: the hub (for the settings), and each session (for the tools).
 
+## Answering with Codex (optional, DECISIONS 94, 2026-12-13)
+
+When Claude Code is out of usage, OpenAI's Codex CLI can answer a voice session instead (it runs on a ChatGPT plan;
+install it and sign in with `codex login` first):
+
+    node bin/codex-bridge.mjs --session <name> --cwd <the session's directory>
+
+It reads the same `.env` as the Claude bridge (the session name, `GOBLIN_VOICE_TOKEN` or the chief's settings, the hub
+URL) and connects as that session's bridge, so it **takes the session over**: the hub closes the Claude bridge, which
+stops for good. To hand back, stop the Codex bridge and start or restart the Claude Code session. Each message (and
+its pictures) runs one `codex exec` turn in `--cwd`, resuming one Codex conversation per session (kept in
+`~/.local/state/goblinworks-voice/codex-<name>.json`); Codex reads the directory's `AGENTS.md`. Its final message is
+the reply: the first paragraph spoken, the rest shown on the phone. "Still working on it." is said after a minute.
+Settings: `GOBLIN_CODEX_ARGS` (Codex `-c` overrides; default no approval prompts and writes inside the directory, e.g.
+add `-c sandbox_workspace_write.network_access=true` for network), `GOBLIN_CODEX_TIMEOUT_MIN` (default 15).
+
 ## Tests
 
 `npm test` — the token check, config (never listens on every interface), protocol, store, delivery, and an end-to-end
