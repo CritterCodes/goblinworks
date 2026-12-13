@@ -282,3 +282,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     with a daily cap or make drafts for the owner (each listing that goes live costs the shop a fee), the owner: *"Bolan
     has full control over Etsy. He can do whatever he wants."* Publishing is on, with a runaway cap of 100 a day that
     Claude set (on the chief's machine, not in this repository); the keys stay root's.
+92. **The chief's browser keeps logins the owner saves** (2026-12-13, by voice). The owner: *"I want to be able to save
+    logins for bolin to use in the browser"*, and then *"he should be able to prompt me in the chat to save a login. I
+    type it in, it doesnt save in the chat but on the machine for him to use"*. Built on the chief's machine that day
+    (not in this repository): the chief asks through a request file; root sends the owner a link and a one-time viewer
+    password on his phone; the owner signs in on the real page in a web viewer over the tailnet; the session is saved in
+    the chief's browser profile. Passwords are not stored, and the chief never sees one (Claude's choice of design).
