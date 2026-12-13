@@ -154,5 +154,18 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
 
   function stop() { stopped = true; clearTimeout(timer); clearTimeout(idle); ws?.terminate() }
 
-  return { connect, reply, tell, ask, nudge, propose, sessionsNow, note, brief, usage, stop, get connected() { return open() } }
+  /**
+   * The engine gate (src/engine.mjs; DECISIONS 94): pause() leaves the hub without reconnecting (another engine answers
+   * the session now; the hub keeps the words for whichever bridge is connected); resume() connects again, also after
+   * the other engine's bridge replaced this one. Never after a refusal (the chief's name without his sign-in).
+   */
+  function pause() { stopped = true; clearTimeout(timer); clearTimeout(idle); ws?.close(1000, 'other engine') }
+  function resume() {
+    if (replaced === 'refused') return
+    replaced = false; stopped = false
+    clearTimeout(timer)
+    if (!ws) connect()          // still closing: its close handler reconnects, now that it is not stopped
+  }
+
+  return { connect, reply, tell, ask, nudge, propose, sessionsNow, note, brief, usage, stop, pause, resume, get connected() { return open() } }
 }

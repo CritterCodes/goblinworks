@@ -295,3 +295,11 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     root can read it; root fills it into the chief's browser, only on the stored site. Limit, as with Muse: a password
     typed into the chief's browser could be read from the page by him; the design keeps it out of chats, transcripts
     and files. Decision 92's viewer stays for two-factor codes and captchas.
+94. **Codex chat: a voice session answered by Codex when Claude is out of usage** (2026-12-13, by voice; filed as
+    request 27). The owner: *"add codex to bolin"*, then *"codex chat"*: when Claude Code is out of usage, OpenAI's
+    Codex CLI answers a voice session, so the chief (and any user's session) keeps talking. Built in voice/server
+    (README "Answering with Codex"): `bin/codex-bridge.mjs` connects to the hub as the session's bridge and answers each
+    message with `codex exec`, resuming one Codex conversation per session; a flag file per session picks the engine
+    (claude | codex), and only that engine's bridge stays connected. The details — the flag file rather than a hub
+    setting, 15 minutes' limit, "still working" after 60 s, Codex's own sandbox setting unless one is set — came with
+    the request or are Claude's, for the owner to change. Switching the chief's machine over is done there, not here.

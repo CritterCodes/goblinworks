@@ -120,6 +120,49 @@ or "Login expires tomorrow 9am" instead of a stale number.
 or the database) and the message log, at most ~3 s, then exits; a second signal exits at once. The unit file's
 `TimeoutStopSec=15` leaves room for that.
 
+## Answering with Codex (optional, DECISIONS 94, 2026-12-13)
+
+When Claude Code is out of usage, OpenAI's [Codex CLI](https://github.com/openai/codex) can answer a voice session
+instead, so the phone (and the chief) keeps talking. Needs `codex` installed and signed in (`codex login`) on the
+machine where the session's bridge runs.
+
+```sh
+npm run codex-bridge -- --session demo [--cwd ~/my-project]   # keep it running (tmux, or a systemd unit)
+npm run codex-bridge -- --session demo --engine codex          # Codex answers demo from now on
+npm run codex-bridge -- --session demo --engine claude         # Claude Code again
+```
+
+- **The bridge** (`bin/codex-bridge.mjs`, `src/codex.mjs`) connects to the hub as the session's bridge, exactly as the
+  channel server does: the same `.env`, `GOBLIN_VOICE_TOKEN` and port, or on the chief's machine `GOBLIN_VOICE_HUB_URL`
+  with `GOBLIN_CHIEF_TOKEN` (his pictures fetched first, as his bridge does). Each message the owner sends (its text,
+  and the paths of the files he attached; pictures also go in with `-i`) is answered by `codex exec`, run in the
+  session's folder (`--cwd`, else the hub's session list, else the folder it was started in). A prompt wrapper tells
+  Codex it answers by voice: one or two plain sentences first, then the detail; its final message is the reply.
+- **One conversation per session:** the first run starts a Codex conversation; its id (from `thread.started` in
+  `--json` output) is kept in `<state>/sessions/<name>/codex-thread`, and every later message is
+  `codex exec resume <id>` (codex-cli 0.144), across restarts of the bridge. Delete the file for a fresh one.
+- **The reply** has the reply tool's shape: `speak` is the final message's first two sentences, `text` the whole, with
+  `in_reply_to` the message's id. One message at a time, in order: the rest wait. A run still going after 60 s says
+  "Still working on it." (once, not as the answer); one past 15 minutes (`GOBLIN_CODEX_TIMEOUT_MIN`) is stopped and
+  said so. A run that fails (signed out, say) is said: "Codex could not answer", the reason on the phone. The phone
+  shows the session thinking while Codex works.
+- **The chief's lines:** a question or small request from the chief (`[Bolin asks]`, `[Bolin requests]`) goes back to
+  him with tell, never to the owner; a session's line to the chief is context, passed to Codex with the next message.
+  Codex has no other bridge tools (no `brief`, `note_day`, `ask_session`).
+- **Settings** (`.env.example`): `GOBLIN_CODEX_BIN`, `GOBLIN_CODEX_SANDBOX` (`read-only`, `workspace-write` or
+  `danger-full-access`, passed as `-c sandbox_mode=…`; unset, Codex's own `~/.codex/config.toml` decides),
+  `GOBLIN_CODEX_MODEL`, `GOBLIN_CODEX_TIMEOUT_MIN`.
+
+**Handover** (`src/engine.mjs`): the flag file `<state>/sessions/<name>/engine` on the bridge's machine says `claude`
+or `codex`; missing or anything else is claude. Both bridges look at it every 2 s and stay connected to the hub only
+while their engine is chosen: Claude Code's bridge (`src/bridge.mjs`) leaves the hub when it says codex, and comes back
+when it says claude again; the Codex bridge the other way round. The hub itself is unchanged: it keeps the owner's
+words until a bridge for the session confirms them, so nothing said during the switch is lost. Were both bridges
+connected at once, the hub does what it does today with two bridges for one session: it keeps the newer process's and
+closes the other with "replaced" (4001), which does not reconnect by itself; the engine gate brings it back when its
+engine is chosen again. A reply Claude makes while its bridge is off the hub is kept and sent when it is back.
+Switching the chief's own machine over is done on that machine.
+
 ## Speak to the phone from a script
 
 ```sh

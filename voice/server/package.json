@@ -14,7 +14,8 @@
     "new-token": "node bin/new-token.mjs",
     "pair": "node bin/pair.mjs",
     "test-client": "node bin/test-client.mjs",
-    "notify": "node bin/notify.mjs"
+    "notify": "node bin/notify.mjs",
+    "codex-bridge": "node bin/codex-bridge.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -44,7 +44,7 @@ test('codex exec: a new conversation first, then that one resumed; pictures atta
   const s = codexArgs({ outFile: '/t/o', sandbox: 'workspace-write', model: 'gpt-x' })
   assert.equal(s[s.indexOf('-c') + 1], 'sandbox_mode="workspace-write"')   // resume takes no -s: the config key works for both
   assert.equal(s[s.indexOf('-m') + 1], 'gpt-x')
-  assert.throws(() => codexArgs({ outFile: '/t/o', sandbox: 'everything' }), /sandbox/)
+  assert.throws(() => codexArgs({ outFile: '/t/o', sandbox: 'everything' }), /SANDBOX/)
 })
 
 test('its JSON events: the conversation id, the last message, an error', () => {
@@ -82,7 +82,7 @@ process.stdin.on('end', () => {
     const resumed = args[1] === 'resume'
     const id = resumed ? args[args.length - 2] : 'thread-new'
     console.log(JSON.stringify({ type: 'thread.started', thread_id: id }))
-    const answer = 'Answer to: ' + input.split('\\n').filter(l => l.startsWith('MSG ')).join(' ')
+    const answer = 'Answer to: ' + input.trim().split('\\n').at(-1)
     fs.writeFileSync(args[args.indexOf('-o') + 1], answer)
     console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: answer } }))
   }, wait)
@@ -118,7 +118,7 @@ test('one message at a time, in order; the conversation is resumed; each answer 
   const threads = threadStore(join(tmp(), 'codex-thread'))
   const a = codexAnswerer({
     threads, stillMs: 10_000, timeoutMs: 10_000,
-    run: async ({ threadId, prompt }) => { runs.push({ threadId, prompt }); if (runs.length === 1) await gate; return { code: 0, threadId: threadId || 't-9', lastMessage: `ok ${runs.length}. More.` } },
+    run: async ({ threadId, prompt }) => { runs.push({ threadId, prompt }); if (runs.length === 1) await gate; return { code: 0, threadId: threadId || 't-9', lastMessage: `ok ${runs.length}. More. And more.` } },
     reply: async args => { replies.push(args) },
   })
   assert.equal(await a.deliver({ id: 'm1', text: 'one' }), true)    // taken at once: the hub's receipt
@@ -131,7 +131,7 @@ test('one message at a time, in order; the conversation is resumed; each answer 
   assert.equal(runs[1].threadId, 't-9')                               // the same Codex conversation
   assert.equal(threads.get(), 't-9')
   assert.match(runs[0].prompt, /one/); assert.match(runs[1].prompt, /two/)
-  assert.deepEqual(replies.map(r => [r.in_reply_to, r.speak, r.text]), [['m1', 'ok 1.', 'ok 1. More.'], ['m2', 'ok 2.', 'ok 2. More.']])
+  assert.deepEqual(replies.map(r => [r.in_reply_to, r.speak, r.text]), [['m1', 'ok 1. More.', 'ok 1. More. And more.'], ['m2', 'ok 2. More.', 'ok 2. More. And more.']])
   await a.idle()
 })
 
@@ -243,4 +243,60 @@ test('a paused link leaves the hub and comes back on resume, even after the othe
   assert.equal(hub.conns.length, 2)                   // replaced: stays off
   l.resume(); await until(() => hub.conns.length === 3 && l.connected, 'chosen again')
   l.stop()
+})
+
+// ---- end to end: the real hub, a phone, bin/codex-bridge.mjs with a fake codex ----
+import { spawn } from 'node:child_process'
+import WebSocket from 'ws'
+import { fileURLToPath } from 'node:url'
+import { MessageStore } from '../src/store.mjs'
+import { Registry } from '../src/sessions.mjs'
+import { createHub } from '../src/hub.mjs'
+import { startHttp } from '../src/http.mjs'
+
+const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
+const BIN = fileURLToPath(new URL('../bin/codex-bridge.mjs', import.meta.url))
+
+function phoneOn(base) {
+  const ws = new WebSocket(`ws://${base}/ws`, { headers: { authorization: `Bearer ${TOKEN}` } })
+  ws.frames = []
+  ws.on('message', d => ws.frames.push(JSON.parse(d)))
+  return new Promise((res, rej) => { ws.on('open', () => { ws.send(JSON.stringify({ type: 'hello', since: 0 })); res(ws) }); ws.on('error', rej) })
+}
+
+test('codex-bridge: the hub hands it the owner\'s words, Codex answers in the session\'s folder, the phone hears it; --engine hands it back', async () => {
+  const dir = tmp(), state = join(dir, 'state'), project = join(dir, 'project')
+  ;(await import('node:fs')).mkdirSync(project, { recursive: true })
+  const registry = new Registry(join(state, 'sessions.json'))
+  registry.add({ name: 'demo', dir: project })
+  const store = new MessageStore()
+  const hub = createHub({ store, registry, control: {} })
+  const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, uploadsDir: join(dir, 'uploads') }))
+  const env = { ...process.env, GOBLIN_VOICE_ENV: join(dir, 'no.env'), GOBLIN_VOICE_TOKEN: TOKEN, GOBLIN_VOICE_PORT: String(srv.port),
+    GOBLIN_VOICE_STATE_DIR: state, GOBLIN_CODEX_BIN: fakeCodex(dir), FAKE_CODEX_LOG: join(dir, 'codex.log'), GOBLIN_ENGINE_POLL_MS: '50',
+    GOBLIN_VOICE_HUB_URL: '', GOBLIN_CHIEF_SESSION: '', GOBLIN_CHIEF_TOKEN: '' }
+  const cli = args => new Promise(r => { const c = spawn(process.execPath, [BIN, ...args], { env }); let o = ''; c.stdout.on('data', d => { o += d }); c.on('close', code => r({ code, o })) })
+
+  assert.equal((await cli(['--session', 'Bad Name'])).code, 2)
+  const set = await cli(['--session', 'demo', '--engine', 'codex'])
+  assert.equal(set.code, 0)
+  assert.equal(readEngine(engineFile(state, 'demo')), 'codex')
+
+  const bridge = spawn(process.execPath, [BIN, '--session', 'demo'], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+  let err = ''; bridge.stderr.on('data', d => { err += d })
+  closeAfter({ close: async () => bridge.kill() })
+  const p = await phoneOn(`127.0.0.1:${srv.port}`)
+  closeAfter({ close: async () => p.terminate() })
+  await until(() => /connected to the hub/.test(err), 'the bridge up', 8000)
+  p.send(JSON.stringify({ type: 'say', id: 'p-1', text: 'is the build green', session: 'demo' }))
+  const r = await until(() => p.frames.find(f => f.type === 'message' && f.session === 'demo' && /Answer to/.test(f.text || '')), 'the answer', 8000)
+  assert.match(r.text, /is the build green/)
+  const ran = JSON.parse(readFileSync(join(dir, 'codex.log'), 'utf8').trim().split('\n')[0])
+  assert.equal(ran.cwd, project)                                     // the session's folder, from the hub's list
+  assert.match(ran.input, /by voice/)
+
+  // handed back to claude: the codex bridge leaves the hub
+  assert.equal((await cli(['--session', 'demo', '--engine', 'claude'])).code, 0)
+  await until(() => /leaving the hub/.test(err), 'the bridge to leave', 5000)
+  bridge.kill()
 })

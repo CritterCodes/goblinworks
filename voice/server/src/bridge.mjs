@@ -16,6 +16,7 @@ import { hubLink } from './link.mjs'
 import { toolsFor, extraInstructions } from './bridge-tools.mjs'
 import { fetchAttachments } from './chief-uploads.mjs'
 import { randomUUID } from 'node:crypto'
+import { engineGate, readEngine, engineFile, stateDirOf } from './engine.mjs'
 
 loadEnvFile()
 const settings = bridgeSettings()
@@ -148,6 +149,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
 // Connect to the hub only once Claude Code has finished setting this server up (and a moment more for the channel
 // to be registered): a message delivered before that is dropped. Until then the hub holds the owner's words.
-mcp.oninitialized = () => setTimeout(() => link.connect(), 3000)
+// Only while Claude answers this session (src/engine.mjs; DECISIONS 94): with the flag file saying codex, this bridge
+// stays off the hub and bin/codex-bridge.mjs answers; set back to claude, it connects again.
+mcp.oninitialized = () => setTimeout(() => engineGate({ want: 'claude', read: () => readEngine(engineFile(stateDirOf(), name)), link, log }), 3000)
 await mcp.connect(new StdioServerTransport())
 log(`ready (delivery: ${mode})`)
