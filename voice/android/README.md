@@ -23,7 +23,8 @@ global and rare → the **switcher**. (Ops was called the Desk until 0.28.2: the
 code it is still `Desk`, its label the one constant `Desk.LABEL`.)
 
 - **Chat**: the selected session's conversation — all of the old Chat page: composer, player, call, quiet, search, ⋯
-  (Open in Claude, Remove session). Tap the session's name pill at the top for the switcher.
+  (Open in Claude, Remove session). No session-name pill at the top (0.29.0, the owner, 2026-12-13: *"remove this"*):
+  switch sessions with the swipe up on the bar; the selected session is the goblin with the white ring in the world.
 - **Bolin** (the raised goblin): his Chat | Today | Briefs, as before.
 - **Ops** (an inbox tray; its badge is the count of what needs you): **Needs you** — 77's Inbox, all of it:
   one list, newest first, of everything that needs you across projects (sessions asking, answered on their cards;
@@ -40,8 +41,8 @@ code it is still `Desk`, its label the one constant `Desk.LABEL`.)
   should be the default tab"*), whatever needs you; Needs you is one chip away, and the tab's badge still counts it. The
   projects, and which is current, are as in 77: the voice sessions'
   and the hub's own, one each, matched by name; the active session's unless you picked another.
-- **Switcher**: **swipe up on the bar** — from the bar itself, not the notch round Bolin or the clear strip above it
-  (or tap the chat's session pill). Projects with their sessions, most recent first, with status dots, then the hub's
+- **Switcher**: **swipe up on the bar** — from the bar itself, not the notch round Bolin or the clear strip above it.
+  Projects with their sessions, most recent first, with status dots, then the hub's
   projects no session works in; tap a project for it on Ops, a session to talk to it; "+" for a new session in a
   project; a new project; then Settings, **Claude usage** (0.28.2, the owner: *"usage can move into the switcher like
   settings"*; it was the Dashboard's first card), notifications on/off, theme and Disconnect (`Switcher.FOOTER`).

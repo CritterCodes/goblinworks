@@ -214,7 +214,7 @@ import java.time.Instant
 
 /**
  * The app (DECISIONS 78, the world is home): the workshop map ([World], WorldView.kt) is the background; the bar's
- * Chat · [Bolin] · Desk open overlay sheets over it; a swipe up on the bar (or a tap on the chat's session pill) opens
+ * Chat · [Bolin] · Desk open overlay sheets over it; a swipe up on the bar opens
  * the switcher. Where a new page goes (77's rule, kept): it asks the owner something → an Inbox item (the Desk's "Needs
  * you"); it is about one project → a Desk section ([projectSections]); global and rare → the switcher. Row numbers
  * (S1, C3, K1 …) refer to BARF's checklist (docs/parity/BARF-PARITY.md).
@@ -689,7 +689,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * The chat's top (DECISIONS 29, after Dot and Muse; Bolin hidden by DECISIONS 60; the sidebar's button gone by 77):
-     * the session's name in a pill (tap: the switcher), search, quiet, call and ⋯ in one pill on the right (Open in
+     * search, quiet, call and ⋯ in one pill on the right (no session-name pill since 0.29.0; Open in
      * Claude and Remove session are in ⋯). It floats over the conversation, which fades out beneath it.
      */
     @Composable
@@ -698,15 +698,8 @@ class MainActivity : ComponentActivity() {
         val p = LocalPalette.current
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(CHAT_TOP.dp)
             .background(Brush.verticalGradient(0f to p.background, 0.86f to p.background, 1f to p.background.copy(alpha = 0f))))
-        // Bolin is hidden for now (DECISIONS 60): the session's name is the chat's title, under the buttons, so the
-        // replies get the room he took (about a quarter of the screen). Tap: the switcher (DECISIONS 77).
-        Row(Modifier.align(Alignment.TopCenter).padding(top = 64.dp).widthIn(max = 260.dp).clip(CircleShape).background(p.card)
-            .border(1.dp, p.border, CircleShape).clickable { switcherOpen.value = true }.padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(s.name, style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false))
-            Icon(Icons.Outlined.UnfoldMore, "Switch session", Modifier.padding(start = 4.dp).size(16.dp), tint = p.mutedForeground)
-        }
+        // No session-name pill under the buttons (the owner, 2026-12-13, app 0.29.0: "remove this"): sessions are switched
+        // by the swipe up on the bar; the selected one is the goblin with the white ring in the world.
         Row(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 10.dp).height(48.dp).clip(CircleShape).background(p.card)
             .border(1.dp, p.border, CircleShape), verticalAlignment = Alignment.CenterVertically) {
             // Search every session's chat (the hub's list; an older hub has none).
@@ -955,7 +948,7 @@ class MainActivity : ComponentActivity() {
     }.toMap()
 
     /**
-     * The switcher (swipe up on the bar, or tap the chat's session pill): projects with their sessions, most recent first,
+     * The switcher (swipe up on the bar): projects with their sessions, most recent first,
      * each with its status dot (Switcher.groups); tap a project for its home (Project), a session to talk to it; "+" a new
      * session in that project; a new project; then Settings, notifications, theme and disconnect (the sidebar's footer).
      */
