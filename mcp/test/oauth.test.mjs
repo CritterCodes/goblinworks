@@ -179,12 +179,14 @@ test('a wrong sign-in code is said on the page, never sent to the app; the whole
   const tk = await t.json()
   assert.equal(tk.token_type, 'Bearer'); assert.ok(tk.expires_in > 0)
   assert.equal((await callMcp(tk.access_token)).status, 200)
-  // a refresh: a new pair; the old refresh token refused
+  // a refresh: a new pair; the old refresh token, within the hub's grace window, taken twice more (R8 review 3: a
+  // refresh racing another, or retried, keeps the app signed in), then refused
   const r = await tokenCall({ grant_type: 'refresh_token', refresh_token: tk.refresh_token, client_id: c.client_id })
   assert.equal(r.status, 200)
   const r2 = await r.json()
   assert.equal((await callMcp(r2.access_token)).status, 200)
-  assert.equal((await tokenCall({ grant_type: 'refresh_token', refresh_token: tk.refresh_token, client_id: c.client_id })).status, 400)
+  for (const want of [200, 200, 400]) assert.equal((await tokenCall({ grant_type: 'refresh_token', refresh_token: tk.refresh_token, client_id: c.client_id })).status, want)
+  assert.equal((await callMcp(r2.access_token)).status, 200, 'still signed in')
 })
 
 test('refused at the token endpoint: a wrong verifier, a reused code, an expired code, another app\'s code', async () => {
