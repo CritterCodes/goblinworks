@@ -251,3 +251,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     stuck, tells him to carry on from his notes; when every account is out, the owner is told once and Bolin is woken
     at the earliest reset; the "belongs to another account" dialog is turned off so a switch keeps the conversation.
     The owner: *"Build it."* Built that day; it lives on Bolin's machine only, not in this repository yet.
+87. **Bolin acts, not only asks** (2026-12-13, by voice). The owner: *"what needs to happen to give bolin more
+    abilities? ot feels like he cant act on much."* On his own machine Bolin could already do nearly anything; every
+    change outside it went through a session. Claude proposed, most useful first: (1) Bolin files work to the runner
+    as proposals the owner approves with one tap in the app; (2) a GitHub repository of his own he can push to (a
+    token for that repository only; others stay read-only, 67); (3) a short sudo list on his machine (installing
+    packages, restarting his own services); (4) his money project, Goblin Goods, as a Goblinworks project the runner
+    builds in. The owner: *"I want all of it"*.
