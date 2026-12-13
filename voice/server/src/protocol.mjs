@@ -129,6 +129,8 @@ import { parseCrash } from './crashes.mjs'
 // brief (the chief's bridge only; DECISIONS 76): {type:"brief", call, replyId, kind, spoken, text} → {type:"briefed",
 // call, id, seq, phones | error}; kind morning | evening | other; the same replyId again is kept once. Phones get it as
 // his reply (a message, spoken) and a briefs frame (added:true).
+// usage (the chief's bridge only; 2026-12-13): {type:"usage?", call} → {type:"usageNow", call, usage | error}; usage is
+// the phones' usage frame (src/usage.mjs; available:false with no source).
 // The chief's hooks (DECISIONS 74) post POST /state from his machine with his token, naming his session only
 // (src/auth.mjs chiefHttpAccess); every other HTTP route refuses his token.
 // The chief's bridge may come from another machine (src/auth.mjs bridgeAccess); every other bridge, this machine only.
