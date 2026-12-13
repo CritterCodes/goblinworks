@@ -536,3 +536,17 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     owner the same day (2026-12-13, through the build's coordinator): the Project tab is labelled with the current
     project's name (e.g. "Goblinworks"), cut to fit, "Project" when there is none. Built in app 0.27.0
     (`voice/android/README.md`, *The map*).
+78. **The world is home; three buttons float over it** (2026-12-13, by voice). Still not happy with 77's bar (*"the
+    lopsided, inbox kinda doesnt feel like that important to be in bottom nav. I feel dashboard is bottom nav material,
+    but its not really per project yet … I kinda like how chat has like 3 buttons, but they are more like product
+    buttons … were also going to have the pixel world eventually … insta just introduced this overlay nav. im playing
+    with this idea of the like the pixel workspace map being the background and then like chat on the left, chatting in
+    the session for that proj3ct and session that you have selected, and its like an overlay bubble? then the same
+    concept for bolin and whatever the last button is on the right?"*), the owner was shown Claude's tap-through mock-up
+    (private artifact, 2026-12-13): the workshop map as the background (rooms = projects, goblins = sessions with their
+    state; tap one to select it); a floating pill of three buttons, **Chat** (the selected session, as an overlay sheet
+    over the world) · **Bolin** (centre; his Chat | Today | Briefs) · **Desk** (what needs you first, then the
+    project's day: the Dashboard and Inbox of 77 together); projects are places on the map, not a tab. The owner: *"that
+    feels right. BTW bolin has been working on the world"* (Bolin's pixel compound mock-up in his workshop, which the
+    owner said he loved on 2026-12-12). Replaces 77's bar; 77's rule (asks you → Desk's "needs you"; about one project →
+    a Desk section; global and rare → the switcher) stands.
