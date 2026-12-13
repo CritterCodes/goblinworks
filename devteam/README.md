@@ -22,6 +22,7 @@ dev team's routes are on at `/projects/<name>/…`.
 cd devteam && npm install                    # only needed for the MongoDB storage
 node bin/hub.mjs project add <name> <folder> # a project the hub takes requests for, and reads questions from
 node bin/hub.mjs token issue <name> --filer  # a token for someone who files requests
+node bin/hub.mjs token issue <name> --proposer [--projects a,b]  # one that only proposes; you approve each (see below)
 ```
 
 ### Storage: a database, or none
@@ -471,6 +472,53 @@ branch (2026-12-10) its store and API were moved onto the storage, following the
 - Tests: the S1e store and API tests run on every storage kind (memory and files; MongoDB when a test database is
   named), with tests of their own for two hubs filing one row at once, a filing cut off midway, and a replacement
   that cannot be written.
+
+## Requests: their states and who may do what
+
+A request moves `proposed → filed → working → blocked / ready → shipping → shipped`, or ends `withdrawn`:
+
+| State | What it means |
+|---|---|
+| `proposed` | A proposer's request, waiting for your yes. No runner ever picks it up. You approve it (→ `filed`) or decline it (→ `withdrawn`, with a word why if you like). |
+| `filed` | Waiting to be picked up; runners take filed requests oldest first, by number. |
+| `working` | A runner claimed it; its build session is running. |
+| `blocked` | Stuck: it needs an answer, another job, or the runner's retry. |
+| `ready` | Its pull request is open. |
+| `shipping` | You said "ship it". |
+| `shipped` | Merged or closed as done. |
+| `withdrawn` | Withdrawn or declined. It never runs. |
+
+Each caller has a token (`node bin/hub.mjs token issue …`). The owner's is the hub's own:
+
+| Role | May | May not |
+|---|---|---|
+| owner | everything below; the only one who says "ship it", approves or declines a proposal, and answers questions | — |
+| filer (`--filer`) | file requests (filed at once, as itself), read the list and any request, withdraw its own | claim, report, ship, approve |
+| proposer (`--proposer`) | propose requests (always `proposed`, as itself, whatever it asks), read its own and their states (declined ones too), withdraw its own while still `proposed` | file directly, approve or decline, claim, report, ship, refile, read the queue, the questions board or anyone else's requests |
+| runner (`--runner <machine>`) | read the list and queue, claim filed requests as its own machine, report, tidy | file anything but ready-list rows, ship, approve |
+| session (made by a claim) | report on its own request while its claim lasts | anything else |
+
+Every role but the session's can be kept to some projects (`--project p`, repeated, or `--projects a,b`).
+
+A proposer is for an assistant that should suggest work but not start it (DECISIONS 87, 2026-12-13: the chief of staff
+files work as proposals the owner approves with one tap). Its proposals count toward the same cap as a filer's (30 an
+hour).
+
+### The proposal routes (for an app)
+
+| Route | What | Who |
+|---|---|---|
+| `POST /projects/<p>/requests` `{ words }` | From a proposer: answers `201 { request }` with `state: "proposed"` and `proposedBy` (its token's name) | proposer (owner and filer: filed as before) |
+| `GET /projects/<p>/requests?state=proposed` | `{ requests, count }`: the proposals, newest first, each with `proposedBy` | owner, filer, runner; a proposer sees only its own |
+| `GET /projects/<p>/requests` | The list as before, plus `proposals`: how many wait for you (a badge) | owner, filer, runner; a proposer gets only its own, in every state |
+| `POST /projects/<p>/requests/<n>/approve` | `proposed → filed`: it joins the queue by its number. `409` if it is no longer proposed | owner |
+| `POST /projects/<p>/requests/<n>/decline` `{ words? }` | `proposed → withdrawn`, the words kept on it ("Declined by …"). `409` if it is no longer proposed | owner |
+| `POST /projects/<p>/requests/<n>/withdraw` `{ words? }` | A proposer takes back its own while it is still proposed (`409` once approved, `403` for another's) | owner, filer (its own), proposer (its own) |
+
+A request approved or declined has `approvedBy` or `declinedBy` on it. When the hub keeps an event history, it records
+`request.proposed`, `request.approved` and `request.declined` (project, number, id, who). Recording never holds up the
+request, and a history that fails is only logged. (The app's approve and decline buttons are built separately, on the
+voice branch.)
 
 ## The questions board's routes
 

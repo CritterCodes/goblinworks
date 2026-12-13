@@ -1,15 +1,22 @@
 // The hub's request API (job 2c): each project's requests over HTTP, under /projects/<name>/. Who may do what
 // (DECISIONS 40, 2026-12-10; "ship it" is the owner's alone):
 //
-//   GET  /requests                    the list                      owner, filer, runner
+//   GET  /requests                    the list, with `proposals`: how many wait for the owner   owner, filer, runner
+//                                     a proposer: only its own, in every state (declined too)   proposer
+//   GET  /requests?state=proposed     the proposals, newest first, each with `proposedBy`, and their `count`
+//                                     owner, filer, runner; a proposer: its own
 //   GET  /requests/queue              filed and shipping, oldest first   owner, runner
-//   GET  /requests/<id or n>          one                           owner, filer, runner, its session
+//   GET  /requests/<id or n>          one                           owner, filer, runner, its session; a proposer: its own
 //   POST /requests                    file one {words, byName?, via?}    owner, filer (a filer files as itself)
+//                                     a proposer's is always proposed, as itself, whatever it asks   proposer
 //                                     a ready-list row {row}: its words from main   runner (S1e: the row filed once)
 //   POST /requests/<ref>/claim        take a filed one; answers its session token   runner (as its own machine)
 //   POST /requests/<ref>/report       {state: working|blocked|ready, words, commit?, stop?, onlyFrom?}   owner, runner, its session
 //   POST /requests/<ref>/ship         ready → shipping              owner
-//   POST /requests/<ref>/withdraw     {words?}                      owner, the filer that filed it
+//   POST /requests/<ref>/approve      proposed → filed (DECISIONS 87): it joins the queue by its number   owner
+//   POST /requests/<ref>/decline      {words?}: proposed → withdrawn, never run   owner
+//   POST /requests/<ref>/withdraw     {words?}                      owner, the filer that filed it, the proposer that
+//                                                                   proposed it while it is still proposed
 //   POST /requests/<ref>/refile       {words}                       owner, runner
 //   POST /requests/<ref>/move-on      {pull, commit}                runner
 //   POST /requests/<ref>/row-check    a ready row, on main again, before its session    runner (its holder)
@@ -18,6 +25,10 @@
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
 //   POST /runner/notice               {speak, text?}: told to the owner through the hub (A6; `notice`, the voice piece's)   runner
+//
+// A proposer (DECISIONS 87, the chief of staff) does nothing else here: no queue, report, claim, ship, refile, questions
+// board or answers. Proposed, approved and declined go to the hub's event history when it has one (`events`), asked for
+// and never waited for: a history that fails never stops a request.
 //
 // The projects (S1c, for the Goblinworks MCP; S1d, for the app's Questions page):
 //   GET  /projects                    the projects this token may act on, each with whether it keeps a questions board
@@ -84,9 +95,10 @@ function readBody(req, res) {
  * `book`: the TokenBook; `listProjects()`: the hub's projects, [{ name, dir }] (the folder is never sent);
  * `storeFor(project)`: that project's RequestStore (or a promise of it), or null when the hub has no such project
  * (it may throw the store's errors); `owner`: { token, name }; `secret`: the hub's secret for session tokens.
+ * `events`: the hub's event history ({ record(type, { project, data }) }), or null for none.
  * Returns `handle(req, res, url)`: true when it answered (the path is under /projects/), false to leave it to others.
  */
-export function createRequestsApi({ book, listProjects = () => [], storeFor, boardFor = () => null, owner, secret, now = () => Date.now(), log = () => {}, notice = null }) {
+export function createRequestsApi({ book, listProjects = () => [], storeFor, boardFor = () => null, owner, secret, now = () => Date.now(), log = () => {}, notice = null, events = null }) {
   if (!owner?.token || !secret) throw new Error('The request API needs the owner token and the hub secret.')
   const ownerHash = sha(owner.token)
   const seen = new Map() // x-report-id → the answer given
@@ -112,6 +124,12 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     return () => { const ys = counts.get(key) ?? [], i = ys.lastIndexOf(t); if (i >= 0) ys.splice(i, 1) }
   }
   const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x))
+  // DECISIONS 87: an event for the hub's history, if it keeps one — never awaited, and its failure only logged
+  const ev = (type, project, data) => {
+    if (!events) return
+    const said = (e) => log(`event history: ${type} not recorded: ${e?.message ?? e}`)
+    try { const p = events.record(type, { project, data: Object.fromEntries(Object.entries(data).filter(([, v]) => v !== null && v !== undefined)) }); if (p && typeof p.catch === 'function') p.catch(said) } catch (e) { said(e) }
+  }
 
   async function caller(req, project) {
     const h = req.headers.authorization
@@ -292,16 +310,31 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
 
     if (a === 'requests' && b === undefined) {
       if (req.method === 'GET') {
-        only(who, ['owner', 'filer', 'runner'], 'The list')
+        only(who, ['owner', 'filer', 'runner', 'proposer'], 'The list')
+        const state = url.searchParams.get('state')
+        if (state !== null && state !== 'proposed') no(400, 'state: proposed (the proposals), or none for the list.')
+        if (who.role === 'proposer') { // DECISIONS 87: its own only — never another's words
+          const mine = await store.filedVia(`token:${who.tokenId}`)
+          const shown = state ? mine.filter((r) => r.state === 'proposed') : mine
+          return [200, { requests: shown, ...(state ? { count: shown.length } : {}) }]
+        }
+        if (state) { const ps = await store.proposals(); return [200, { requests: ps, count: ps.length }] }
         // the owner also hears of an old requests file left unimported (its note), until an import succeeds
         const note = who.role === 'owner' && typeof store.importNote === 'function' ? await store.importNote() : null
-        return [200, { requests: await store.list(), ...(note ? { note } : {}) }]
+        const all = await store.list()
+        return [200, { requests: all, proposals: all.filter((r) => r.state === 'proposed').length, ...(note ? { note } : {}) }]
       }
       if (write) {
-        only(who, ['owner', 'filer', 'runner'], 'Filing')
+        only(who, ['owner', 'filer', 'runner', 'proposer'], 'Filing')
         if (who.role !== 'runner' && ['key', 'openKey', 'row', 'waiting'].some((k) => body[k] !== undefined)) no(400, 'A ready-list row is filed only by a runner.')
         if (who.role === 'runner') return await fileRow(project, store, who, body)
-        if (who.role === 'filer' && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
+        if ((who.role === 'filer' || who.role === 'proposer') && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
+        if (who.role === 'proposer') { // DECISIONS 87: always a proposal, as itself, whatever it asks
+          const r = await store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}`, proposed: true })
+          log(`request #${r.n} proposed in ${project} by ${r.byName}`)
+          ev('request.proposed', project, { n: r.n, id: r.id, by: r.byName })
+          return [201, { request: r }]
+        }
         const r = who.role === 'owner'
           ? await store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null })
           : await store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}` })
@@ -327,7 +360,14 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       }
       const own = async () => ownRule(await store.get(ref))
       const check = who.role === 'session' || who.role === 'runner' ? ownRule : null
-      if (c === undefined && req.method === 'GET') { only(who, ['owner', 'filer', 'runner', 'session'], 'Reading it'); await own(); return [200, { request: await store.get(ref) }] }
+      const proposerOwn = (r) => { if (r.via !== `token:${who.tokenId}`) no(403, 'A proposer reads and withdraws only what it proposed.') }
+      if (c === undefined && req.method === 'GET') {
+        only(who, ['owner', 'filer', 'runner', 'session', 'proposer'], 'Reading it')
+        await own()
+        const r = await store.get(ref)
+        if (who.role === 'proposer') proposerOwn(r)
+        return [200, { request: r }]
+      }
       if (!write || rest.length !== 3) no(404, 'No such address.')
       if (c === 'claim') {
         only(who, ['runner'], 'Claiming')
@@ -355,9 +395,26 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         return answer
       }
       if (c === 'ship') { only(who, ['owner'], 'Ship it'); const r = await store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); return [200, { request: r }] }
+      if (c === 'approve' || c === 'decline') { // DECISIONS 87: the owner's alone
+        only(who, ['owner'], c === 'approve' ? 'Approving' : 'Declining')
+        if (c === 'approve') {
+          const r = await store.approve(ref, { by: owner.name })
+          log(`request #${r.n} in ${project}: approved`)
+          ev('request.approved', project, { n: r.n, id: r.id, by: owner.name, proposedBy: r.proposedBy })
+          return [200, { request: r }]
+        }
+        const r = await store.decline(ref, { by: owner.name, words: body.words ?? null })
+        log(`request #${r.n} in ${project}: declined`)
+        ev('request.declined', project, { n: r.n, id: r.id, by: owner.name, proposedBy: r.proposedBy, why: typeof body.words === 'string' && body.words.trim() ? body.words.trim().slice(0, 300) : null })
+        return [200, { request: r }]
+      }
       if (c === 'withdraw') {
-        only(who, ['owner', 'filer'], 'Withdrawing')
+        only(who, ['owner', 'filer', 'proposer'], 'Withdrawing')
         if (who.role === 'filer' && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, 'A filer withdraws only what it filed.')
+        if (who.role === 'proposer') { // its own, and only while it is still proposed: both checked inside the compare-and-set
+          proposerOwn(await store.get(ref))
+          return [200, { request: await store.withdraw(ref, { by: who.name, words: body.words ?? null, onlyFrom: ['proposed'], check: proposerOwn }) }]
+        }
         return [200, { request: await store.withdraw(ref, { by: who.name, words: body.words ?? null }) }]
       }
       if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); await own(); return [200, { request: await store.refile(ref, { words: body.words, check }) }] }

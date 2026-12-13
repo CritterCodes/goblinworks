@@ -3,14 +3,16 @@
 // Generalised from the build system this port comes from, with its tests: each rule records a failure it had.
 //
 // A request: filed → working → blocked/ready → shipping → shipped, or withdrawn.
+// - `proposed` comes before filed (DECISIONS 87, 2026-12-13): a proposer's request, never picked up; the owner approves it
+//   (→ filed) or declines it (→ withdrawn). No report moves it: approve and decline are the owner's, through the hub.
 // - `ready → shipping` is the owner's "ship it", never the runner's.
 // - `ready → shipped` is the merge queue's, once it merged a change that needed no "ship it".
 // - `blocked → ready` is the queue's too: a check green again after a red one (else nothing is left for anyone to press).
 
-export const STATES = Object.freeze(['filed', 'working', 'blocked', 'ready', 'shipping', 'shipped', 'withdrawn'])
+export const STATES = Object.freeze(['proposed', 'filed', 'working', 'blocked', 'ready', 'shipping', 'shipped', 'withdrawn'])
 /** Each state as said — on a screen and out loud. */
-export const STATE_WORD = Object.freeze({ filed: 'waiting to be picked up', working: 'being built', blocked: 'stuck — it needs an answer', ready: 'ready to ship', shipping: 'shipping', shipped: 'shipped', withdrawn: 'withdrawn' })
-const NEXT = Object.freeze({ filed: ['working'], working: ['working', 'blocked', 'ready'], blocked: ['working', 'blocked', 'ready'], ready: ['working', 'blocked', 'ready', 'shipped'], shipping: ['shipping', 'shipped', 'blocked'], shipped: [], withdrawn: [] })
+export const STATE_WORD = Object.freeze({ proposed: 'proposed — waiting for the owner\'s yes', filed: 'waiting to be picked up', working: 'being built', blocked: 'stuck — it needs an answer', ready: 'ready to ship', shipping: 'shipping', shipped: 'shipped', withdrawn: 'withdrawn' })
+const NEXT = Object.freeze({ proposed: [], filed: ['working'], working: ['working', 'blocked', 'ready'], blocked: ['working', 'blocked', 'ready'], ready: ['working', 'blocked', 'ready', 'shipped'], shipping: ['shipping', 'shipped', 'blocked'], shipped: [], withdrawn: [] })
 const isState = (s) => typeof s === 'string' && Object.hasOwn(NEXT, s)
 
 /** Why a request may not be reported moving from `from` to `to` — null when it may. */
@@ -21,6 +23,7 @@ export function reportProblem(from, to) {
   if (NEXT[from].includes(to)) return null
   if (from === 'withdrawn') return 'That request was withdrawn.'
   if (from === 'shipped') return 'That request has shipped; file a new one.'
+  if (from === 'proposed') return 'It is a proposal: only the owner\'s approval files it.'
   if (to === 'shipped' || to === 'shipping') return 'Only the owner\'s "ship it" sends a change; it is not shipping yet.'
   if (from === 'filed') return 'It has not been picked up yet: report working first.'
   return `A request ${STATE_WORD[from]} cannot be reported ${STATE_WORD[to]}.`

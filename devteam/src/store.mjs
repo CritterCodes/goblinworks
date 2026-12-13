@@ -84,6 +84,7 @@ function entryProblem(r) {
   if (r.startedAt !== undefined && r.startedAt !== null && (typeof r.startedAt !== 'string' || !Number.isFinite(Date.parse(r.startedAt)))) return 'bad startedAt'
   if (r.editedOnMain !== undefined && r.editedOnMain !== null && (typeof r.editedOnMain !== 'string' || !KEY.test(r.editedOnMain))) return 'bad editedOnMain'
   if (r.sessions !== undefined && (!Array.isArray(r.sessions) || r.sessions.some((s) => sessionNoteProblem(s)))) return 'bad sessions'
+  for (const k of ['proposedBy', 'approvedBy', 'declinedBy']) if (r[k] !== undefined && r[k] !== null && typeof r[k] !== 'string') return `bad ${k}`
   return null
 }
 
@@ -202,6 +203,21 @@ export class RequestStore {
     return [...open, ...shipped].sort((a, b) => b.n - a.n).map(strip)
   }
 
+  /** DECISIONS 87: the proposals waiting for the owner, newest first. */
+  async proposals() {
+    return (await this.#inStates(['proposed'], { sort: [['n', -1]] })).map(strip)
+  }
+
+  /**
+   * DECISIONS 87: what one caller filed or proposed (`via`, its token: `token:<id>`), in every state — a proposer reads
+   * its own and their states, declined ones too; the last `limit`, newest first.
+   */
+  async filedVia(via, { limit = 50 } = {}) {
+    if (typeof via !== 'string' || !via) fail('invalid', 'via: whose requests.')
+    const { c } = await this.#parts()
+    return (await guard(() => c.find({ where: { project: this.project, via }, sort: [['n', -1]], limit }))).map((d) => strip(this.#checked(d)))
+  }
+
   /** What a runner acts on: filed (to build) and shipping (the owner said ship it), oldest first. */
   async queue() {
     return (await this.#inStates(['filed', 'shipping'], { sort: [['n', 1]] })).map(strip)
@@ -222,7 +238,8 @@ export class RequestStore {
    * runners never file one row twice — conflict names the request that has it). Both hold across hubs through the
    * reservations (see the header). `waiting` and `waitsOn` (the hub's, S1e): filed already stopped for the owner, with
    * those words, on those open questions — no runner can claim it until the hub sends it back once main has them closed.
-   * `waitsOn` is the hub's mark: no report sets or clears it.
+   * `waitsOn` is the hub's mark: no report sets or clears it. `proposed` (DECISIONS 87): filed as a proposal, `byName`
+   * its proposer — never picked up until the owner approves it.
    */
   async file(args) {
     return this.#add(this.#checkNew(args))
@@ -252,7 +269,7 @@ export class RequestStore {
     return this.#add(a, { replacing: { id: first.id, rule, why: said, check } })
   }
 
-  #checkNew({ words, byName, via = null, key = null, openKey = null, waiting = null, waitsOn = null } = {}) {
+  #checkNew({ words, byName, via = null, key = null, openKey = null, waiting = null, waitsOn = null, proposed = false } = {}) {
     const by = text(byName, MAX_NAME, 'Who asked')
     const said = text(words, MAX_WORDS, 'What to build')
     const how = via === null || via === undefined || via === '' ? null : text(via, MAX_NAME, 'How it came')
@@ -260,7 +277,9 @@ export class RequestStore {
     const wait = waiting === null || waiting === undefined ? null : text(waiting, MAX_UPDATE_WORDS, 'What it waits on')
     const marks = waitsOn === null || waitsOn === undefined ? null : questionsIn(waitsOn)
     if (marks && !wait) fail('invalid', 'waitsOn goes with the words of its stop (waiting).')
-    return { by, said, how, key, openKey, wait, marks }
+    if (proposed !== false && proposed !== true) fail('invalid', 'proposed: true or false.')
+    if (proposed && (key !== null || openKey !== null || wait)) fail('invalid', 'A proposal is not a ready-list row.')
+    return { by, said, how, key, openKey, wait, marks, proposed }
   }
 
   /**
@@ -269,7 +288,7 @@ export class RequestStore {
    * then its reservations marked stored. A failure before the request is written undoes what was done (the old request
    * put back, the reservations given back), by compare-and-set: what another hub moved meanwhile is left as it is.
    */
-  async #add({ by, said, how, key, openKey, wait, marks }, { replacing = null } = {}) {
+  async #add({ by, said, how, key, openKey, wait, marks, proposed = false }, { replacing = null } = {}) {
     const { storage, c } = await this.#parts()
     const id = `req_${randomBytes(6).toString('hex')}`
     const now = () => this.now().getTime()
@@ -299,7 +318,8 @@ export class RequestStore {
       }
       if (n === null) fail('broken', `No free number for a request of ${this.project}; look at its request_numbers.`)
       const at = iso(this.now())
-      r = { id, project: this.project, n, byName: by, words: said, via: how, key, openKey, waitsOn: null, startedAt: null, editedOnMain: null, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, createdAt: at, updatedAt: at }
+      r = { id, project: this.project, n, byName: by, words: said, via: how, key, openKey, waitsOn: null, startedAt: null, editedOnMain: null, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, proposedBy: null, createdAt: at, updatedAt: at }
+      if (proposed) { r.state = 'proposed'; r.proposedBy = by; r.updates.push({ at, state: 'proposed', words: `Proposed by ${by}; it waits for the owner's yes.` }) }
       if (wait) { r.stop = stopWhen(null, { for: 'owner', why: 'waiting' }, wait, at); r.state = 'blocked'; r.updates.push({ at, state: 'blocked', words: wait }); r.waitsOn = marks }
       r = await guard(() => c.insert(r))
     } catch (e) {
@@ -444,14 +464,42 @@ export class RequestStore {
     })
   }
 
-  /** A person withdraws a request: any not yet shipping, shipped or withdrawn (once "ship it" is said, it goes). */
-  async withdraw(ref, { by, words = null } = {}) {
-    const name = text(by, MAX_NAME, 'Who withdrew it')
+  /**
+   * DECISIONS 87: the owner's yes to a proposal — proposed → filed, where it joins the queue by its number. Whether the
+   * caller is the owner is the API's to check.
+   */
+  async approve(ref, { by } = {}) {
+    const name = text(by, MAX_NAME, 'Who approved it')
+    return this.#change(ref, (r) => {
+      if (r.state !== 'proposed') fail('conflict', `It is ${word(r.state)}: only a proposal is approved.`)
+      this.#move(r, 'filed', `Approved by ${name}; it waits to be picked up.`, { approvedBy: name })
+    })
+  }
+
+  /** DECISIONS 87: the owner's no to a proposal — proposed → withdrawn, with an optional word why. Never run. */
+  async decline(ref, { by, words = null } = {}) {
+    const name = text(by, MAX_NAME, 'Who declined it')
     const why = words === null || words === undefined || words === '' ? '' : ` ${text(words, MAX_UPDATE_WORDS, 'Why')}`
     return this.#change(ref, (r) => {
+      if (r.state !== 'proposed') fail('conflict', `It is ${word(r.state)}: only a proposal is declined.`)
+      this.#move(r, 'withdrawn', `Declined by ${name}.${why}`, { withdrawnBy: name, declinedBy: name })
+    })
+  }
+
+  /**
+   * A person withdraws a request: any not yet shipping, shipped or withdrawn (once "ship it" is said, it goes). `onlyFrom`:
+   * the states the caller may withdraw it from (a proposer: proposed), checked inside the compare-and-set. `check`: the
+   * caller's own rule on the request as it is (whose it is).
+   */
+  async withdraw(ref, { by, words = null, onlyFrom = null, check = null } = {}) {
+    const name = text(by, MAX_NAME, 'Who withdrew it')
+    const why = words === null || words === undefined || words === '' ? '' : ` ${text(words, MAX_UPDATE_WORDS, 'Why')}`
+    if (onlyFrom !== null && (!Array.isArray(onlyFrom) || !onlyFrom.length || !onlyFrom.every(isState))) fail('invalid', `onlyFrom: a list of states (${STATES.join(', ')}).`)
+    return this.#change(ref, (r) => {
+      if (onlyFrom && !onlyFrom.includes(r.state)) fail('conflict', `It is ${word(r.state)}: it can no longer be withdrawn by this caller.`)
       if (r.state === 'shipping' || r.state === 'shipped' || r.state === 'withdrawn') fail('conflict', `It is ${word(r.state)}${r.state === 'shipping' ? ': ship it was said' : ' already'}.`)
       this.#move(r, 'withdrawn', `Withdrawn by ${name}.${why}`, { withdrawnBy: name })
-    })
+    }, check)
   }
 
   /**

@@ -983,3 +983,10 @@ test('A10: the project\'s "deny" reaches its session with the rest of its settin
   assert.deepEqual(await w.runner.pass(), { did: 'started', project: 'demo', n: 1 })
   assert.deepEqual(w.children[0].args.settings.deny, ['Edit(~/.config/goblinworks/**)'])
 })
+
+test('DECISIONS 87: a proposed request in the queue is never claimed — only the owner\'s approval makes it filed', async () => {
+  const w = world({ queue: [req(1, { state: 'proposed', proposedBy: 'Bolin' })] })
+  assert.deepEqual(await w.runner.pass(), { did: 'idle' })
+  assert.equal(w.calls.filter((x) => x[0] === 'claim').length, 0)
+  assert.equal(w.children.length, 0)
+})

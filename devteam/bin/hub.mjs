@@ -4,6 +4,8 @@
 //   node bin/hub.mjs project list
 //   node bin/hub.mjs token issue <name> --filer [--project <p>]...           a teammate or a program that files
 //   node bin/hub.mjs token issue <name> --runner <machine> [--project <p>]... one machine's runner
+//   node bin/hub.mjs token issue <name> --proposer [--projects a,b]           one that only proposes (DECISIONS 87)
+//   (--projects a,b and --project a --project b are the same, for every role)
 //   node bin/hub.mjs token list
 //   node bin/hub.mjs token withdraw <name or id>
 // A token is printed once; the hub keeps only its hash. Tokens are kept in the hub's storage (S1f), opened from the same
@@ -31,7 +33,7 @@ const f = hubFiles()
 const [what, verb, ...rest] = process.argv.slice(2)
 const say = (s) => console.log(s)
 const fail = (s, code = 1) => { console.error(`hub: ${s}`); process.exit(code) }
-const usage = () => fail('usage: hub.mjs project add <name> [<folder>] | project list | token issue <name> (--filer | --runner <machine>) [--project <p>]... | token list | token withdraw <name>', 2)
+const usage = () => fail('usage: hub.mjs project add <name> [<folder>] | project list | token issue <name> (--filer | --runner <machine> | --proposer) [--project <p>]... [--projects a,b] | token list | token withdraw <name>', 2)
 
 // the token book on the hub's storage, the old token file imported first if it is still there
 async function withBook(fn) {
@@ -62,6 +64,8 @@ try {
     let role = null, machine = null; const projects = []
     for (let i = 0; i < flags.length; i++) {
       if (flags[i] === '--filer' && !role) role = 'filer'
+      else if (flags[i] === '--proposer' && !role) role = 'proposer'
+      else if (flags[i] === '--projects' && flags[i + 1]) projects.push(...flags[++i].split(',').map((p) => p.trim()).filter(Boolean))
       else if (flags[i] === '--runner' && !role && flags[i + 1]) { role = 'runner'; machine = flags[++i] }
       else if (flags[i] === '--project' && flags[i + 1]) projects.push(flags[++i])
       else usage()
