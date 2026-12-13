@@ -59,12 +59,32 @@ class BriefsTest {
         assertEquals(list, Briefs.markOpened(list, "nope"))
     }
 
-    @Test fun `pinned on Today - the newest unopened, until opened`() {
+    @Test fun `pinned on Today - only the newest brief, while it is unopened (never an older one)`() {
         val list = Briefs.merge(emptyList(), listOf(b("old", eight.minusSeconds(86_400)), b("new", eight), b("mid", eight.minusSeconds(3600), opened = true)))
         assertEquals("new", Briefs.pinned(list)?.id)
-        assertEquals("old", Briefs.pinned(Briefs.markOpened(list, "new"))?.id)
-        assertNull(Briefs.pinned(Briefs.markOpened(Briefs.markOpened(list, "new"), "old")))
+        // the newest opened: nothing pinned, not the older unopened one (review, 2026-12-13)
+        assertNull(Briefs.pinned(Briefs.markOpened(list, "new")))
         assertNull(Briefs.pinned(emptyList()))
+    }
+
+    @Test fun `the list comes without text - fetched on open, one brief in full`() {
+        val f = Protocol.parse("""{"type":"briefs","list":[{"id":"b-1","at":${eight.toEpochMilli()},"kind":"morning","spoken":"Morning.","opened":false}]}""") as Protocol.Frame.Briefs
+        assertNull(f.list[0].text)
+        val one = Protocol.parse("""{"type":"brief","id":"b-1","brief":{"id":"b-1","at":${eight.toEpochMilli()},"kind":"morning","spoken":"Morning.","text":"# All quiet","opened":true}}""") as Protocol.Frame.BriefFull
+        assertEquals("# All quiet", one.brief?.text)
+        assertNull((Protocol.parse("""{"type":"brief","id":"b-9","brief":null}""") as Protocol.Frame.BriefFull).brief)
+        val ask = JSONObject(Protocol.brief("b-1"))
+        assertEquals("brief", ask.getString("type")); assertEquals("b-1", ask.getString("id"))
+        // its text joins the list; a list answer later keeps the text already fetched
+        val withText = Briefs.merge(f.list, listOf(one.brief!!))
+        assertEquals("# All quiet", withText[0].text)
+        assertEquals("# All quiet", Briefs.merge(withText, f.list)[0].text)
+    }
+
+    @Test fun `back from a brief - to Today when opened from its card, else to the list`() {
+        assertEquals("today", Briefs.backTo("today"))
+        assertEquals("briefs", Briefs.backTo(null))
+        assertEquals("briefs", Briefs.backTo("briefs"))
     }
 
     @Test fun `his day names a brief`() {
