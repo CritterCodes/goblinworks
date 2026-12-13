@@ -26,6 +26,18 @@ object CrashCapture {
         }
     }
 
+    /** Told after [note] wrote one (VoiceService sends it at once when connected). */
+    @Volatile var noted: (() -> Unit)? = null
+
+    /** Not a crash: a report the app wants on the hub's crash list (the village's check), sent the same way. */
+    fun note(context: Context, thread: String, text: String) {
+        val app = context.applicationContext
+        val version = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull() ?: "?"
+        val now = System.currentTimeMillis()
+        runCatching { write(app, CrashReport("n-$now", version, java.time.Instant.ofEpochMilli(now).toString(), thread, text.take(CrashReport.MAX_TRACE))) }
+        noted?.invoke()
+    }
+
     /** Written synchronously, small: the process is about to die. */
     private fun write(context: Context, r: CrashReport) {
         val d = dir(context)

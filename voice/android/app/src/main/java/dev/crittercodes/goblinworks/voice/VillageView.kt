@@ -79,6 +79,11 @@ private class Bridge(private val onTap: (String) -> Unit) {
  * The village, filling [modifier]. [onTap]: a tap's card (Village.tap reads it); [onFailed]: it can't show here — the
  * caller shows the drawn world instead (and need not try again this run).
  */
+/** The page's console errors this run, and whether its one check was sent (CrashCapture.note → the hub's crash list). */
+private val console = java.util.Collections.synchronizedList(mutableListOf<String>())
+private var diagSent = false
+private fun note(ctx: android.content.Context, text: String) = CrashCapture.note(ctx, "village", text)
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun VillageWorld(host: VillageHost, onTap: (String) -> Unit, onFailed: () -> Unit, modifier: Modifier = Modifier) {
@@ -111,11 +116,20 @@ fun VillageWorld(host: VillageHost, onTap: (String) -> Unit, onFailed: () -> Uni
             safeBrowsingEnabled = false   // nothing to check: no address but the app's own page is ever loaded
         }
         w.addJavascriptInterface(Bridge { tap(it) }, Village.BRIDGE)
+        w.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR && console.size < 10)
+                    console.add("${m.message().take(300)} @${m.sourceId().substringAfterLast('/')}:${m.lineNumber()}")
+                return true
+            }
+        }
         w.webViewClient = object : WebViewClient() {
             // never navigate away from the village: a link or a redirect is refused
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
             override fun onPageFinished(view: WebView, url: String?) {
-                view.evaluateJavascript(Village.READY_CHECK) { ok -> if (ok == "true") host.loaded() else failed() }
+                view.evaluateJavascript(Village.READY_CHECK) { ok -> if (ok == "true") host.loaded() else { note(ctx, "ready check: $ok; console: $console"); failed() } }
+                // once a run, 6 s on: what the page sees (sizes, frames drawn, errors), on the hub's crash list
+                if (!diagSent) { diagSent = true; view.postDelayed({ view.evaluateJavascript(Village.DIAG) { d -> note(ctx, "village check: $d; console: $console") } }, 6_000) }
             }
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) failed()

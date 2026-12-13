@@ -496,9 +496,16 @@ function start(){
   if(!running())return;
   frameId=requestAnimationFrame(loop);
   if(ms>drawnAt&&ms-drawnAt<frameMs-4)return;
-  drawnAt=ms;render(ms);
+  drawnAt=ms;
+  // a WebView can lay the page out before it has its size, with no resize event after: follow the canvas's own size
+  if(canvas.clientWidth!==w||canvas.clientHeight!==h)resize();
+  render(ms);api.frames=(api.frames||0)+1;
  }
  function wake(){if(running()&&!frameId)frameId=requestAnimationFrame(loop)}
+ // What the host asks when the village looks wrong (the app's one-time check, Village.DIAG): sizes, frames, errors.
+ api.errors=[];window.addEventListener?.('error',e=>{if(api.errors.length<10)api.errors.push(String(e.message).slice(0,300)+' @'+(e.filename||'').split('/').pop()+':'+e.lineno)});
+ api.diag=()=>JSON.stringify({cw:canvas.clientWidth,ch:canvas.clientHeight,w,h,iw:window.innerWidth,ih:window.innerHeight,dpr:window.devicePixelRatio,
+  frames:api.frames||0,hostRunning,hidden:document.hidden,frameId,errors:api.errors,ua:String(navigator.userAgent).slice(0,160)});
  api.setRunning=on=>{hostRunning=!!on;wake()};
  Object.defineProperty(api,'running',{get:running,configurable:true});
  document.addEventListener?.('visibilitychange',wake);

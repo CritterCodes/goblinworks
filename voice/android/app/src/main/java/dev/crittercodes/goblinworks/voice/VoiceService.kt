@@ -216,6 +216,8 @@ class VoiceService : Service() {
         super.onCreate()
         instance = this
         settings = Settings(this)
+        // a report written while connected (the village's check) goes now, not at the next connect
+        CrashCapture.noted = { android.os.Handler(android.os.Looper.getMainLooper()).post { runCatching { sendCrashes() } } }
         AppState.hubLine.value = "Connecting…"
         machine = TurnMachine()
         Notifications.channels(this)

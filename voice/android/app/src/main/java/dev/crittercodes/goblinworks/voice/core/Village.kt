@@ -79,6 +79,8 @@ object Village {
     private fun jsString(s: String) = org.json.JSONObject.quote(s).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     fun runningCall(on: Boolean): String = "window.GoblinTown&&GoblinTown.setRunning&&GoblinTown.setRunning($on)"
     /** Asked once the page has loaded: "true" when the village started (else the drawn world is shown instead). */
+    /** The page's own account of itself (engine.js api.diag): asked once a run, a few seconds after it loaded. */
+    const val DIAG = "window.GoblinTown&&GoblinTown.diag?GoblinTown.diag():'no diag'"
     const val READY_CHECK = "typeof window.GoblinTown==='object'&&typeof GoblinTown.hub==='function'&&typeof GoblinTown.setRunning==='function'"
     // ---- the event history -------------------------------------------------------------------------------------
 
