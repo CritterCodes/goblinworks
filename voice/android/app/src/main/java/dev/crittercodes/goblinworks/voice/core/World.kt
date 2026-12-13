@@ -40,8 +40,11 @@ object Workshop {
         val hubConnected: Boolean = true,
     )
 
-    fun animates(g: Goblin, sheetOpen: Boolean): Boolean = TODO()
-    fun needsHint(rooms: List<Room>): Boolean = TODO()
+    /** Only a working goblin moves (its glow breathes), and none while a sheet covers the world. */
+    fun animates(g: Goblin, sheetOpen: Boolean): Boolean = g.state == State.WORKING && !sheetOpen
+
+    /** The new user's hint (start a session in a project) shows while there is no project's room, Bolin's or not. */
+    fun needsHint(rooms: List<Room>): Boolean = rooms.none { !it.chief }
 
     /**
      * A session's state: waiting on you while it asks (a prompt) or Bolin's proposal for it waits; working while it works;
@@ -70,12 +73,13 @@ object Workshop {
     fun rooms(src: Sources): List<Room> {
         val chiefName = src.chief?.name
         val asked = src.proposals.map { it.session }.toSet()
-        fun goblin(s: Protocol.Session) = Goblin(s.name, state(s, s.name in src.unheard, s.name in asked), s.connected, s.name == src.active)
+        val up = src.hubConnected
+        fun goblin(s: Protocol.Session) = Goblin(s.name, if (up) state(s, s.name in src.unheard, s.name in asked) else State.IDLE, up && s.connected, s.name == src.active)
         val mine = src.sessions.filter { it.name != chiefName }
         val out = mutableListOf<Room>()
         src.chief?.let { c ->
             out += Room(ProjectKey.of(c.name), c.name.replaceFirstChar { it.uppercase() },
-                listOf(Goblin(c.name, chiefState(c, src.chiefUnread), c.connected, false, chief = true)), current = false, chief = true)
+                listOf(Goblin(c.name, if (up) chiefState(c, src.chiefUnread) else State.IDLE, up && c.connected, false, chief = true)), current = false, chief = true)
         }
         val listed = src.projects.map { it.key }.toSet()
         for (p in src.projects) out += Room(p.key, p.name, mine.filter { ProjectKey.of(it.dir) == p.key }.map(::goblin), p.key == src.current)
@@ -94,8 +98,12 @@ object Home {
     /** A pill over the world, above the bar: the hub not connected (tap: retry), a call on (tap: Chat; End). */
     enum class Pill { OFFLINE, CALL }
 
-    fun lightBars(paired: Boolean, themeDark: Boolean): Boolean = TODO()
-    fun pills(connected: Boolean, calling: Boolean): List<Pill> = TODO()
+    /** The system bars' icons: light whenever paired (the dark world is always behind the app), else as the theme. */
+    fun lightBars(paired: Boolean, themeDark: Boolean): Boolean = paired || themeDark
+
+    /** The pills over the world: not connected first, then a call on. */
+    fun pills(connected: Boolean, calling: Boolean): List<Pill> =
+        listOfNotNull(Pill.OFFLINE.takeIf { !connected }, Pill.CALL.takeIf { calling })
 
     /** A tab tapped: its sheet; the open one's tab tapped again closes it to the world (null). */
     fun tap(open: Sheet?, tapped: Sheet): Sheet? = if (open == tapped) null else tapped
@@ -129,8 +137,9 @@ object Home {
 
 /** What he typed and didn't send, per session (and Bolin), kept while its sheet is closed. */
 object Drafts {
-    fun keep(drafts: Map<String, String>, key: String, text: String): Map<String, String> = TODO()
-    fun of(drafts: Map<String, String>, key: String): String = TODO()
+    fun keep(drafts: Map<String, String>, key: String, text: String): Map<String, String> =
+        if (text.isEmpty()) drafts - key else drafts + (key to text)
+    fun of(drafts: Map<String, String>, key: String): String = drafts[key].orEmpty()
 }
 
 /** The Desk: "Needs you" first, then the current project's sections. */

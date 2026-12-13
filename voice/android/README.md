@@ -57,7 +57,16 @@ with its name, whether it is the current project, and its goblins; a goblin is a
 out through `onPick(Workshop.Pick)`: a session, Bolin, or a room. The rooms are made from live data by
 `Workshop.rooms` (`core/World.kt`); what a pick does is `MainActivity.pick`. **Today's drawing is a placeholder**
 (rooms as cards on a faint grid, goblins as coloured blocks); the pixel compound replaces the inside of `World()`,
-keeps that signature, and nothing else changes. It is always dark green-black, whatever the app's theme.
+keeps that signature, and nothing else changes. It is always dark green-black, whatever the app's theme (so once paired
+the system bars' icons are always light). `still` says a sheet covers it: nothing moves then; otherwise only working
+goblins do (`Workshop.animates`), animated in the draw phase, never by recomposing; it keeps clear of the system bars
+itself and never reads the keyboard. With the hub not connected every goblin is grey and dimmed.
+
+**0.28.1** (review of 0.28.0): over the world, pills above the bar say *Not connected · Tap to retry* and, during a call,
+*On a call* (tap: Chat; End). The new-user hint shows while there is no project's room, even beside Bolin's. The
+composer's draft and the chat's search (open, with its words) are kept per session while the sheet is closed. Settings
+opened from a question goes back to it. The dim layer reaches the screen's edges; the sheet's tap-blocker is not
+announced by TalkBack; a closing sheet's inner backs are off; the drag offset resets once the sheet has gone.
 
 ## How it works
 

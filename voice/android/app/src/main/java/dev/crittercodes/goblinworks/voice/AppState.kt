@@ -23,6 +23,10 @@ object AppState {
     val pickedProject = mutableStateOf<dev.crittercodes.goblinworks.voice.core.ProjectHome.Picked?>(null)
     /** The Desk's section shown (DECISIONS 78): "needs" (Desk.NEEDS, first), or a project section ("dashboard", "questions", …: MainActivity.projectSections). */
     val projectSection = mutableStateOf(dev.crittercodes.goblinworks.voice.core.Desk.NEEDS)
+    /** What he typed and didn't send, by session (Bolin's under his name): kept while the sheet is closed (Drafts). */
+    var drafts: Map<String, String> = emptyMap()
+    /** The chat's search, open with its words, by session: kept while the sheet is closed. */
+    val chatSearch = mutableStateMapOf<String, String>()
     /** The Inbox (DECISIONS 77): each hub project's board and requests, read for it; the project chip picked (null: all). */
     val inboxBoards = mutableStateMapOf<String, dev.crittercodes.goblinworks.voice.core.Board.View>()
     val requests = mutableStateMapOf<String, List<dev.crittercodes.goblinworks.voice.core.Requests.Request>>()

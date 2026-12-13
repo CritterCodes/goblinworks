@@ -197,6 +197,7 @@ import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
 import dev.crittercodes.goblinworks.voice.core.Usage
 import dev.crittercodes.goblinworks.voice.core.Desk
+import dev.crittercodes.goblinworks.voice.core.Drafts
 import dev.crittercodes.goblinworks.voice.core.Home
 import dev.crittercodes.goblinworks.voice.core.Workshop
 import androidx.compose.material.icons.outlined.Inbox as InboxTray
@@ -214,6 +215,9 @@ import java.time.Instant
  * you"); it is about one project → a Desk section ([projectSections]); global and rare → the switcher. Row numbers
  * (S1, C3, K1 …) refer to BARF's checklist (docs/parity/BARF-PARITY.md).
  */
+/** Whether the sheet the page is in is open: off while it slides away, so the backs inside it give way (review of 0.28.0). */
+private val LocalSheetLive = androidx.compose.runtime.compositionLocalOf { true }
+
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 class MainActivity : ComponentActivity() {
     /**
@@ -297,9 +301,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val mode = AppState.themeMode.value
             val themeDark = when (mode) { "light" -> false; "dark" -> true; else -> androidx.compose.foundation.isSystemInDarkTheme() }
-            // The status bar's icons follow the app's light/dark choice, not just the phone's; over the world (always
-            // dark, DECISIONS 78) they are light.
-            val dark = themeDark || (page.value is Page.World && settings.server != null)
+            // The system bars' icons follow the app's light/dark choice, not just the phone's; once paired they are light
+            // (the always-dark world is behind every sheet, DECISIONS 78; review of 0.28.0).
+            val dark = Home.lightBars(paired = settings.server != null || pendingPair.value != null, themeDark = themeDark)
             LaunchedEffect(dark) {
                 val t = android.graphics.Color.TRANSPARENT
                 enableEdgeToEdge(
@@ -407,8 +411,8 @@ class MainActivity : ComponentActivity() {
     private val service get() = VoiceService.instance
     private fun go(p: Page) {
         val cur = page.value
-        // Settings, a new project or session: back returns to the sheet (or the world) they were opened over
-        if ((p is Page.Settings || p is Page.NewProject || p is Page.NewSession) && (cur is Page.Main || cur is Page.World)) backTo = cur
+        // Settings, a new project or session: back returns to the sheet (or the world, or the question) they were opened over
+        if ((p is Page.Settings || p is Page.NewProject || p is Page.NewSession) && (cur is Page.Main || cur is Page.World || cur is Page.Question)) backTo = cur
         page.value = p; switcherOpen.value = false
     }
     private fun goTab(t: Tab) = go(Page.Main(t))
@@ -443,7 +447,7 @@ class MainActivity : ComponentActivity() {
         val all = allProjects()
         return Workshop.rooms(Workshop.Sources(AppState.sessions.toList(), AppState.chief.value, AppState.chiefUnread(), all,
             AppState.active.value, ProjectHome.current(AppState.pickedProject.value, activeSession(), all)?.key,
-            AppState.sessions.filter { hasNews(it.name) }.map { it.name }.toSet(), AppState.proposals.toList()))
+            AppState.sessions.filter { hasNews(it.name) }.map { it.name }.toSet(), AppState.proposals.toList(), hubConnected = AppState.connected.value))
     }
 
     private fun activeSession() = AppState.sessions.firstOrNull { it.name == AppState.active.value }
@@ -480,17 +484,16 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.safeDrawingPadding()) { Header("Goblinworks"); PairScreen() }
                 return@Surface
             }
-            // DECISIONS 78: the world behind everything, edge to edge; the sheets over it; the bar floating over both
-            // (hidden while the keyboard is up).
+            // DECISIONS 78: the world behind everything, edge to edge; the sheets over it (their dim layer to the screen's
+            // edges); the bar floating over both (hidden while the keyboard is up). The keyboard is read only in the
+            // layers that move with it (the sheet, the bar), never the world's.
             Box(Modifier.fillMaxSize()) {
-                val insets = WindowInsets.safeDrawing.asPaddingValues()
-                World(worldRooms(), onPick = ::pick, modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = insets.calculateTopPadding(), bottom = insets.calculateBottomPadding() + navPad()),
-                    empty = if (AppState.connected.value) "No projects yet.\nSwipe up on the bar to start a session in a project." else "Not connected to the hub.")
+                WorldLayer()
+                SheetScrim()
                 Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                     SheetHost()
                     Toast()
-                    if (!WindowInsets.isImeVisible) NavBar()
+                    BarLayer()
                 }
             }
         }
@@ -515,6 +518,70 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Room the world keeps clear below for the bar (a constant: the keyboard is never read for the world). */
+    private val barRoom = (NavLayout.BOTTOM + NavLayout.total + 6).dp
+
+    /** The world (WorldView.kt) from the live data, still while a sheet covers it; in its own scope, so nothing else recomposes it. */
+    @Composable
+    private fun WorldLayer() {
+        World(worldRooms(), onPick = ::pick, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = barRoom),
+            empty = "No projects yet.\nSwipe up on the bar to start a session in a project.", still = page.value !is Page.World)
+    }
+
+    /** The dim layer under an open sheet, to the screen's edges; a tap on it (the world outside the sheet) closes the sheet. */
+    @Composable
+    private fun SheetScrim() {
+        androidx.compose.animation.AnimatedVisibility(page.value !is Page.World, enter = androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.fadeOut()) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { closeSheet() } })
+        }
+    }
+
+    /** The bar (hidden while the keyboard is up), and over the world the pills above it: not connected, a call on. */
+    @Composable
+    private fun BoxScope.BarLayer() {
+        if (WindowInsets.isImeVisible) return
+        if (page.value is Page.World) WorldPills()
+        NavBar()
+    }
+
+    /**
+     * Pills over the world, above the bar (review of 0.28.0; Home.pills): the hub not connected ("Not connected · Tap to
+     * retry"), and a call on (tap: Chat; End ends it).
+     */
+    @Composable
+    private fun BoxScope.WorldPills() {
+        val p = LocalPalette.current
+        val pills = Home.pills(AppState.connected.value, AppState.conversation.value)
+        if (pills.isEmpty()) return
+        Column(Modifier.align(Alignment.BottomCenter).padding(bottom = barRoom + 4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (pill in pills) when (pill) {
+                Home.Pill.OFFLINE -> Row(Modifier.clip(CircleShape).background(p.card).border(1.dp, p.amber, CircleShape)
+                    .clickable { service?.reconnectNow() ?: startIfReady() }.padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Dot(p.amber)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Not connected · Tap to retry", style = MaterialTheme.typography.labelLarge, color = p.foreground)
+                }
+                Home.Pill.CALL -> Row(Modifier.clip(CircleShape).background(p.card).border(1.dp, p.accent, CircleShape)
+                    .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clip(CircleShape).clickable { goTab(Tab.CHAT) }.padding(start = 12.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Call, null, Modifier.size(16.dp), tint = p.accentInk)
+                        Spacer(Modifier.width(8.dp))
+                        Text("On a call" + (AppState.active.value?.let { " · $it" } ?: ""), style = MaterialTheme.typography.labelLarge,
+                            color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+                    }
+                    Box(Modifier.height(32.dp).clip(CircleShape).background(p.red).clickable { service?.setConversation(false) }
+                        .padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                        Text("End", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+
     /** The page the sheet shows while it slides away to the world (the last one that was not the world). */
     private var sheetShown: Page = Page.Main(Tab.CHAT)
 
@@ -533,12 +600,10 @@ class MainActivity : ComponentActivity() {
         // back on one of the three: to the world. Composed before the sheet's content, so a back of its own wins.
         val sheet = (pg as? Page.Main)?.tab?.sheet
         BackHandler(enabled = Home.handlesBack(sheet)) { Home.back(sheet)?.let { goTab(Tab.of(it)) } ?: closeSheet() }
-        androidx.compose.animation.AnimatedVisibility(open, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(interactionSource = null, indication = null) { closeSheet() })
-        }
         var drag by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
         var height by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
-        LaunchedEffect(open) { if (open) drag = 0f }
+        // the drag offset goes back to nothing once the sheet has slid away (and on opening), never mid-slide
+        LaunchedEffect(open) { if (!open) kotlinx.coroutines.delay(400); drag = 0f }
         val shape = RoundedCornerShape(28.dp)
         androidx.compose.animation.AnimatedVisibility(open, modifier = Modifier.fillMaxSize(),
             enter = androidx.compose.animation.slideInVertically { it / 3 } + androidx.compose.animation.fadeIn(),
@@ -549,8 +614,9 @@ class MainActivity : ComponentActivity() {
                 .onSizeChanged { height = it.height.toFloat().coerceAtLeast(1f) }
                 .graphicsLayer { translationY = drag }
                 .shadow(18.dp, shape).clip(shape).background(p.background).border(1.dp, p.border, shape)
-                // the sheet itself takes taps, so a tap on it never reaches the world beneath
-                .clickable(interactionSource = null, indication = null) {}) {
+                // the sheet itself takes taps, so a tap on it never reaches the dim layer beneath (no semantics: TalkBack
+                // never announces it as a button)
+                .pointerInput(Unit) { detectTapGestures { } }) {
                 // the handle: drag it down to close
                 Box(Modifier.fillMaxWidth().height(18.dp).draggable(
                     androidx.compose.foundation.gestures.rememberDraggableState { d -> drag = (drag + d).coerceAtLeast(0f) },
@@ -561,7 +627,9 @@ class MainActivity : ComponentActivity() {
                     }), contentAlignment = Alignment.Center) {
                     Box(Modifier.size(36.dp, 4.dp).background(p.mutedForeground.copy(alpha = 0.5f), CircleShape))
                 }
+                // while it slides away, the backs of the pages inside are off (back is the world's again at once)
                 Column(Modifier.weight(1f).fillMaxWidth()) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalSheetLive provides (page.value !is Page.World)) {
                     when (shown) {
                         is Page.Main -> when (shown.tab) {
                             Tab.CHAT -> ChatPage()
@@ -573,6 +641,7 @@ class MainActivity : ComponentActivity() {
                         Page.NewProject -> ProjectsPage()
                         Page.Settings -> SettingsPage()
                         Page.World -> {}
+                    }
                     }
                 }
             }
@@ -999,7 +1068,8 @@ class MainActivity : ComponentActivity() {
         val s = AppState.sessions.firstOrNull { it.name == (viewing ?: AppState.active.value) }
         var menu by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf(false) }
-        var searching by remember { mutableStateOf(false) }
+        // the search stays open, with its words, across the sheet closing (per session: AppState.chatSearch)
+        val searching = s?.name?.let { it in AppState.chatSearch } == true
         // A session just asked for: say so until the hub makes it active, instead of showing the one before.
         AppState.starting.value?.takeIf { it != s?.name }?.let { name ->
             Header(name, onBack = null)
@@ -1039,8 +1109,8 @@ class MainActivity : ComponentActivity() {
         )
         ChatThread(s.name, s.working, s.activity, Tab.CHAT, CHAT_TOP, empty = { Greeting(s.name) }) {
             ChatTop(s, onMenu = { menu = true }, menu = menu, onMenuClose = { menu = false }, onRemove = { confirm = true },
-                onSearch = { searching = true })
-            if (searching) ChatSearch(onClose = { searching = false })
+                onSearch = { AppState.chatSearch[s.name] = "" })
+            if (searching) ChatSearch(s.name, onClose = { AppState.chatSearch.remove(s.name) })
         }
         s.prompt?.let { PromptCard(s, it) }
         PlayerBar()
@@ -1244,9 +1314,9 @@ class MainActivity : ComponentActivity() {
      * words, any order), newest first. A result opens its session and scrolls to the item.
      */
     @Composable
-    private fun BoxScope.ChatSearch(onClose: () -> Unit) {
+    private fun BoxScope.ChatSearch(session: String, onClose: () -> Unit) {
         val p = LocalPalette.current
-        var q by remember { mutableStateOf("") }
+        val q = AppState.chatSearch[session].orEmpty()
         val focus = remember { androidx.compose.ui.focus.FocusRequester() }
         LaunchedEffect(Unit) { AppState.searchResults.clear(); focus.requestFocus() }
         LaunchedEffect(q) { kotlinx.coroutines.delay(350); service?.search(q) }
@@ -1259,7 +1329,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.weight(1f)) {
                     if (q.isEmpty()) Text("Search the chat", style = MaterialTheme.typography.bodyLarge, color = p.mutedForeground)
-                    BasicTextField(q, { q = it }, Modifier.fillMaxWidth().focusRequester(focus), singleLine = true,
+                    BasicTextField(q, { AppState.chatSearch[session] = it }, Modifier.fillMaxWidth().focusRequester(focus), singleLine = true,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.foreground), cursorBrush = SolidColor(p.accentInk))
                 }
                 IconButton(onClick = { AppState.searchResults.clear(); onClose() }) { Icon(Icons.Outlined.Close, "Close the search", Modifier.size(20.dp), tint = p.foreground) }
@@ -1527,7 +1597,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Composer(to: String? = null) {
         val p = LocalPalette.current
-        var text by remember { mutableStateOf("") }
+        // the draft is kept per session (and Bolin) while its sheet is closed (Drafts, AppState.drafts)
+        val draftKey = to ?: AppState.active.value.orEmpty()
+        var text by remember(draftKey) { mutableStateOf(Drafts.of(AppState.drafts, draftKey)) }
+        androidx.compose.runtime.SideEffect { AppState.drafts = Drafts.keep(AppState.drafts, draftKey, text) }
         val picked = AppState.picked
         var sending by remember { mutableStateOf(false) }
         val pick = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
@@ -1616,7 +1689,7 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pictures.send(this@MainActivity, words, uris) } }
                                 sending = false
-                                r.onSuccess { text = ""; picked.clear(); AppState.lastSendMs.longValue = System.currentTimeMillis() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
+                                r.onSuccess { text = ""; AppState.drafts = Drafts.keep(AppState.drafts, draftKey, ""); picked.clear(); AppState.lastSendMs.longValue = System.currentTimeMillis() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
                             }
                         }
                     }, contentAlignment = Alignment.Center) {
@@ -1981,7 +2054,7 @@ class MainActivity : ComponentActivity() {
         val p = LocalPalette.current
         var query by remember { mutableStateOf("") }
         LaunchedEffect(Unit) { service?.loadProjects() }
-        BackHandler { go(backTo) }
+        BackHandler(enabled = LocalSheetLive.current) { go(backTo) }
         Header("New project", "Start one, bring one in from GitHub, or pick a folder", onBack = { go(backTo) })
         // A project made or imported: its session is active; go and talk to it.
         val ready = AppState.projectReady.value
@@ -2240,7 +2313,7 @@ class MainActivity : ComponentActivity() {
         if (shown != null) {
             // back: to Today when opened from its card there, else to the list
             val back = { AppState.chiefView.value = Briefs.backTo(AppState.briefFrom.value); AppState.briefOpen.value = null; AppState.briefFrom.value = null }
-            BackHandler { back() }
+            BackHandler(enabled = LocalSheetLive.current) { back() }
             Column(Modifier.weight(1f).fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { back() }) {
@@ -2740,7 +2813,7 @@ class MainActivity : ComponentActivity() {
         val p = LocalPalette.current
         // back to where it was opened: the Inbox, or the question's own project's Questions (review of 0.27.0)
         val back = { if (questionBack == Desk.NEEDS) { AppState.projectSection.value = Desk.NEEDS; goTab(Tab.DESK) } else openProject(project, questionBack) }
-        BackHandler { back() }
+        BackHandler(enabled = LocalSheetLive.current) { back() }
         val view = shownBoard(project).takeIf { AppState.boardProject.value == project }
         val q = view?.questions?.firstOrNull { it.id == id }
         val flagged = view?.flagged?.filter { it.question == id }.orEmpty()
@@ -3013,7 +3086,7 @@ class MainActivity : ComponentActivity() {
         var fresh by remember { mutableStateOf(false) }
         var name by remember { mutableStateOf(suggestName(dir)) }
         val back = { if (from != null || fresh) { from = null; fresh = false } else go(backTo) }
-        BackHandler { back() }
+        BackHandler(enabled = LocalSheetLive.current) { back() }
         Header("New session", projectName(dir), onBack = back)
         if (from == null && !fresh) {
             PageBody {
@@ -3094,7 +3167,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.SettingsPage() {
         val p = LocalPalette.current
-        BackHandler { go(backTo) }
+        BackHandler(enabled = LocalSheetLive.current) { go(backTo) }
         Header("Settings", "Updates, listening & server", onBack = { go(backTo) })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             // The battery test is for testing only: a long press on the version line shows it (round 3).
