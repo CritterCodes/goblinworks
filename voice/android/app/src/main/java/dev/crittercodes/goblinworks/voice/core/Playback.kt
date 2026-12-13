@@ -15,9 +15,15 @@ class Playback(val text: String) {
     fun remaining(): String = sentences.drop(at).joinToString(" ")
 
     companion object {
+        /**
+         * Sentences, each spoken as its own piece (a pause between). A sentence ends at . ! ? followed by a space and
+         * not a lower-case word, so "1.5 s", "0.19.2" and "e.g. this" are not cut apart (2026-12-11: "0.19.2" was read
+         * as three sentences). The hub's `voice/server/src/ear.mjs` splits the same way.
+         */
         fun split(text: String): List<String> =
-            Regex("[^.!?]+[.!?]+[\"')\\]]*|[^.!?]+$").findAll(text).map { it.value.trim() }.filter { it.isNotEmpty() }.toList()
-                .ifEmpty { listOf(text.trim()) }
+            text.trim().split(SENTENCE_END).map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf(text.trim()) }
+
+        private val SENTENCE_END = Regex("(?<=[.!?…][\"')\\]]{0,3})\\s+(?=[^a-z\\s])")
 
         private fun norm(t: String) = t.lowercase().replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim()
 

@@ -35,17 +35,57 @@ export function linkState(records, start = { state: 'unknown' }) {
   return state
 }
 
+const CHUNK = 256 * 1024
+/** How far back from its end a transcript is searched for its last link event, the first time it is looked at. */
+export const FIRST_READ_MAX = 8 * 1024 * 1024
+
 /**
- * Follows transcripts as they grow: each call reads only what was added since the last (the whole file the first
- * time), so a disconnect never scrolls out of reach however long the session talks before it is idle again.
+ * The first look at a transcript: from its end backwards, a chunk at a time, until the last link event (or
+ * FIRST_READ_MAX). Long sessions' transcripts are tens of megabytes; reading them whole stalled the hub (item 4,
+ * 2026-12-11). Returns the state, the unfinished last line (carried into the next read), and the bytes read.
+ */
+function readBack(file, size) {
+  const fd = openSync(file, 'r')
+  let state = null, rest = '', bytes = 0, end = size, carry = Buffer.alloc(0), first = true
+  try {
+    while (end > 0 && size - end < FIRST_READ_MAX && !state) {
+      const start = Math.max(0, end - CHUNK)
+      const b = Buffer.alloc(end - start); readSync(fd, b, 0, b.length, start); bytes += b.length
+      let buf = Buffer.concat([b, carry])
+      if (first) {                                                     // the last line may still be being written
+        first = false
+        const nl = buf.lastIndexOf(10)
+        rest = buf.subarray(nl + 1).toString('utf8'); buf = buf.subarray(0, nl + 1)
+      }
+      let from = 0
+      if (start > 0) {                                                 // the chunk's first line is cut: carried back
+        const nl = buf.indexOf(10)
+        if (nl < 0) { carry = buf; end = start; continue }
+        carry = buf.subarray(0, nl); from = nl + 1
+      }
+      const lines = buf.subarray(from).toString('utf8').split('\n')
+      for (let i = lines.length - 1; i >= 0 && !state; i--) if (lines[i].includes('"type":"system"')) { try { state = linkEvent(JSON.parse(lines[i])) } catch {} }
+      end = start
+    }
+  } finally { closeSync(fd) }
+  return { state: state ?? { state: 'unknown' }, rest, bytes }
+}
+
+/**
+ * Follows transcripts as they grow: each call reads only what was added since the last (the first time, from the end
+ * back to the last link event), so a disconnect never scrolls out of reach however long the session talks.
  */
 export class LinkWatch {
-  constructor() { this.files = new Map() }   // file → { offset, rest, state }
+  constructor() { this.files = new Map(); this.bytesRead = 0 }   // file → { offset, rest, state }
   state(file) {
     let st
     try { st = statSync(file) } catch { this.files.delete(file); return { state: 'unknown' } }
     let f = this.files.get(file)
-    if (!f || st.size < f.offset || st.ino !== f.ino) f = { offset: 0, rest: '', ino: st.ino, dec: new StringDecoder('utf8'), state: { state: 'unknown' } }   // new, or rewritten
+    if (!f || st.size < f.offset || st.ino !== f.ino) {                // new, or rewritten
+      const r = readBack(file, st.size)
+      this.bytesRead += r.bytes
+      f = { offset: st.size, rest: r.rest, ino: st.ino, dec: new StringDecoder('utf8'), state: r.state }
+    }
     if (st.size > f.offset) {
       const fd = openSync(file, 'r')
       try {

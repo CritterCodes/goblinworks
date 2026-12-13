@@ -1,0 +1,18 @@
+{"note":"A made-up sample of the hub's GET /events answer (devteam/README.md, The event history).","events":[
+{"id":101,"at":"2026-12-13T14:05:00Z","type":"request.filed","project":"Example","data":{"n":9,"by":"Founder"}},
+{"id":102,"at":"2026-12-13T14:06:00Z","type":"request.claimed","project":"Example","data":{"n":9,"machine":"laptop"}},
+{"id":103,"at":"2026-12-13T14:06:30Z","type":"session.start","project":"Example","data":{"n":9,"machine":"laptop","model":"sonnet"}},
+{"id":104,"at":"2026-12-13T14:20:00Z","type":"session.end","project":"Example","data":{"n":9,"machine":"laptop","costUsd":1.25,"exitCode":0}},
+{"id":105,"at":"2026-12-13T14:21:00Z","type":"request.ready","project":"Example","data":{"n":9,"machine":"laptop","pull":21}},
+{"id":106,"at":"2026-12-13T14:22:00Z","type":"pr.opened","project":"Example","data":{"number":21,"machine":"laptop"}},
+{"id":107,"at":"2026-12-13T14:30:00Z","type":"pr.held","project":"Goblinworks","data":{"number":8,"by":"reviewer","reason":"a review is pending"}},
+{"id":108,"at":"2026-12-13T14:40:00Z","type":"pr.merged","project":"Example","data":{"number":21}},
+{"id":109,"at":"2026-12-13T14:41:00Z","type":"request.shipped","project":"Example","data":{"n":9,"state":"shipped"}},
+{"id":110,"at":"2026-12-13T15:00:00Z","type":"runner.updated","data":{"machine":"server","commit":"abcdef1","from":"1234567"}},
+{"id":111,"at":"2026-12-13T15:01:00Z","type":"runner.up","data":{"machine":"server","projects":["Goblinworks"]}},
+{"id":112,"at":"2026-12-13T15:10:00Z","type":"request.stopped","project":"Goblinworks","data":{"n":4,"for":"owner","why":"question"}},
+{"id":113,"at":"2026-12-13T15:20:00Z","type":"memory.alert","data":{"machine":"server","availableMb":900}},
+{"id":114,"at":"2026-12-13T15:30:00Z","type":"notice","project":"Goblinworks","data":{"machine":"server","speak":"The runner on server needs a sign-in."}},
+{"id":115,"at":"2026-12-13T15:40:00Z","type":"runner.down","data":{"machine":"server","why":"stopped"}},
+{"id":116,"at":"2026-12-13T15:41:00Z","type":"some.future.type","data":{}}],
+"last":116,"more":false}
