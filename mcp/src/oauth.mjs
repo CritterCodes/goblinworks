@@ -68,8 +68,8 @@ function readBody(req) {
 
 /**
  * The OAuth routes. `publicUrl`: a URL (its origin is the issuer); `hub`: a hubClient; `secret`: this install's secret
- * (a Buffer); `mcpPath`: where the MCP is; `addressOf(req)`: who a caller counts as for the limits; `forget(token)`: a
- * token given back is no longer kept as signed in; `now`; `log`.
+ * (a Buffer); `mcpPath`: where the MCP is; `addressOf(req)`: who a caller counts as for the limits; `forget(token, name)`:
+ * a token given back, and the sign-in the hub withdrew for it (`name`), no longer kept as signed in; `now`; `log`.
  * Returns { handle(req, res, url): true when it answered, challenge: the WWW-Authenticate value for a 401 }.
  */
 export function createOAuth({ publicUrl, hub, secret, mcpPath = '/mcp', addressOf = (req) => req.socket.remoteAddress, forget = () => {}, now = Date.now, log = () => {} }) {
@@ -229,7 +229,7 @@ ${hidden}
   }
 
   // RFC 7009: the app gives back its token. 200 whatever the hub knows of it (a token it does not know too), so nothing
-  // is learnt from the answer; the access token is no longer kept as signed in here (`forget`)
+  // is learnt from the answer; a sign-in the hub withdrew is no longer kept as signed in here (`forget`; junk drops nothing)
   async function revoke(req, res) {
     if (req.method !== 'POST') return json(res, 405, { error: 'POST.' }, { allow: 'POST' })
     const q = await readBody(req)
@@ -243,7 +243,7 @@ ${hidden}
       return oauthError(res, 503, 'temporarily_unavailable', 'The hub can\'t serve just now; try again in a minute.', { 'retry-after': '60' })
     }
     if (r.status !== 200) { log(`oauth: the hub answered ${r.status} to a revocation`); return oauthError(res, 503, 'temporarily_unavailable', 'The hub can\'t serve just now; try again in a minute.', { 'retry-after': '60' }) }
-    forget(q.token)
+    if (r.data?.revoked === true) forget(q.token, r.data.name)
     return json(res, 200, {})
   }
 

@@ -150,9 +150,14 @@ export function createMcpHandler({ hub = null, hubUrl, path = '/mcp', publicUrl 
   if (publicUrl) { try { pub = new URL(publicUrl) } catch { throw new Error(`GOBLIN_MCP_PUBLIC_URL is not a URL: ${publicUrl}`) } }
   const signedIn = new Map()   // known.keyOf(token) → { until, me }: checked good in the last few seconds
   const known = new KnownTokens({ file: knownFile, now, log })
-  // a token given back (RFC 7009): its sign-in withdrawn at the hub. Given the refresh token, this server cannot tell
-  // which access token went with it, so every sign-in kept for the few seconds is checked again (revocations are rare)
-  const forget = (token) => { signedIn.clear(); if (typeof token === 'string' && TOKEN.test(token)) known.delete(known.keyOf(token)) }
+  // a token given back (RFC 7009) and its sign-in withdrawn at the hub (`name`: the entry the hub withdrew). Given the
+  // refresh token, this server cannot tell which access token went with it, so the sign-ins kept for the few seconds
+  // under that name are dropped (R8 review 2: only those, and only after the hub withdrew one — junk drops nothing)
+  const forget = (token, name) => {
+    if (typeof name !== 'string' || !name) return
+    for (const [k, v] of signedIn) if (v.me?.you?.name === name) signedIn.delete(k)
+    if (typeof token === 'string' && TOKEN.test(token)) known.delete(known.keyOf(token))
+  }
   const oauth = pub ? createOAuth({ publicUrl: pub, hub, secret: known.secret, mcpPath: path, addressOf: (req) => addressKey(clientAddress(req, trustProxy)), forget, now, log }) : null
   const OAUTH_PATH = /^\/(?:\.well-known\/oauth-[a-z-]+(?:\/.*)?|register|authorize|token|revoke)\/?$/
   const signInHeader = (error) => (oauth ? oauth.challenge(error) : `Bearer realm="goblinworks"${error ? `, error="${error}"` : ''}`)

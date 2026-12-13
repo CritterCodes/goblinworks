@@ -189,14 +189,20 @@ describes it. Built in R8 (2026-12-12; the design was Claude's proposal on R3, b
    and each step is a compare-and-set there, so a code works once whichever hub is asked. An authorization code is
    spent by any try, right or wrong; presented again, it may have been stolen, and the app's entry is withdrawn (RFC
    6749 §4.1.2: Claude's choice to do so). The same for a refresh token rotated out and presented again (RFC 9700
-   §4.14.2; the hash of the one before is kept for it): the entry is withdrawn, said in the hub's log and told to the
-   owner (the hub's notice). The access token is checked at this MCP like any hub token. The hub's sign-in steps have a
-   budget of 120 a minute per calling address — all of it this MCP's — but a refresh of an app signed in there counts
-   against that app's own 30 a minute instead, so junk sent to `/token` cannot starve real refreshes (review 1; the
-   numbers are Claude's choice).
+   §4.14.2; the hash of the one before is kept for it, with when it was rotated out): the entry is withdrawn, said in
+   the hub's log and told to the owner (the hub's notice) — but within a grace window after that rotation (60 seconds,
+   `GOBLIN_OAUTH_REFRESH_GRACE_SECONDS`, 0 to 3600; review 2's suggestion) it is only refused (`invalid_grant`), the
+   sign-in kept: two refreshes at once with one token, or an app retrying a refresh whose answer was lost, are not a
+   copy. The access token is checked at this MCP like any hub token. The hub's sign-in steps have a budget of 120 a
+   minute per calling address — all of it this MCP's. A refresh whose token matched counts against that app's own 30 a
+   minute instead; one that did not (junk, even shaped like a real app's token: ids can be read) counts against the
+   address, so junk sent to `/token` cannot starve real refreshes. The address's budget applies before the hub reads
+   its storage, except for an app it has seen sign in or refresh (in its memory: after a restart, an app's first
+   refresh waits while the address is full) (reviews 1 and 2; the numbers are Claude's choice).
 6. **Giving a token back** (`POST /revoke`, RFC 7009; in the metadata as `revocation_endpoint`): the app, signing in as
    at `/token`, gives back its access or refresh token, and its sign-in is withdrawn at the hub (`POST /oauth/revoke`);
-   the answer is 200 whatever the token was, so nothing is learnt from it.
+   the answer is 200 whatever the token was, so nothing is learnt from it. This MCP then drops from its 5-second cache
+   only the sign-in the hub withdrew (review 2: junk drops nothing).
 7. **Roles are not scopes** (no `scopes_supported`; a `scope` asked for is ignored): what an app may do is chosen by the
    owner when the code is made — `--app` for the owner's app, `--filer` for a teammate's, `--project` for which
    projects — never by what the app asks for. An answer from the owner's app records which app gave it (`via`:
@@ -263,9 +269,9 @@ refused); the sign-in page (the redirect's host said first, the app's name escap
 foreign redirect (never followed), no or a plain PKCE challenge (said on a page, never redirected), a form from another
 site or `Origin: null`, a wrong sign-in code, one made for another host, a wrong verifier, a reused or expired sign-in
 or authorization code (a reused one withdrawing the app), a refresh token rotated out and used again (withdrawing the
-app, logged and told), a refresh past the sign-in's lifetime, another app's code, a wrong client secret, a withdrawn
-token (at the MCP within seconds, its refresh at once); junk at `/token` not starving a known app's refresh; revocation
-(RFC 7009); the whole flow signing in to the MCP and refreshing; the owner's app role (board, answers with `via` from
+app, logged and told; within the grace window only refused — two refreshes at once leave it signed in), a refresh past the sign-in's lifetime, another app's code, a wrong client secret, a withdrawn
+token (at the MCP within seconds, its refresh at once); junk at `/token` not starving a known app's refresh, even junk shaped like
+its token, and no storage read for junk once the address is full; revocation (RFC 7009), junk leaving the sign-in cache; the whole flow signing in to the MCP and refreshing; the owner's app role (board, answers with `via` from
 the entry, filing; never "ship it") and a teammate's (a filer's); `hub.mjs token issue --app [--host]`.
 
 They run the hub's real API in the same process, with memory storage and a throwaway project repository. They cover

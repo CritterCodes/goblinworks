@@ -70,8 +70,11 @@ const DEDUP_MS = 10 * 60_000, DEDUP_MAX = 2000
 const WRITES = { per: 60_000, max: 120 }, READS = { per: 60_000, max: 600 }, FILES = { per: 3_600_000, max: 30 }
 // the sign-in steps, per calling address (the MCP's, usually: it caps each of its own callers first)
 const SIGN_INS = { per: 60_000, max: 120 }
-// one signed-in app's refreshes (R8 review 1): its own budget, not the address's
+// one signed-in app's refreshes (R8 review 1): its own budget, not the address's — charged only once the token's hash
+// matched (R8 review 2); a try that did not match is charged to the address
 const REFRESHES = { per: 60_000, max: 30 }
+// the apps seen to sign in or refresh here (R8 review 2): their refreshes pass while the address's budget is full
+const PROVEN_MAX = 5000
 
 class ApiError extends Error { constructor(status, message) { super(message); this.status = status } }
 const no = (status, message) => { throw new ApiError(status, message) }
@@ -111,6 +114,11 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
   const ownerHash = sha(owner.token)
   const seen = new Map() // x-report-id → the answer given
   const counts = new Map() // caller → times of its writes / files
+  const proven = new Map() // an app's entry id → when it last signed in or refreshed here (in this process's memory)
+  const prove = (id) => {
+    proven.delete(id); proven.set(id, now())
+    if (proven.size > PROVEN_MAX) proven.delete(proven.keys().next().value)
+  }
 
   const tooMany = (key, rule, { count = true } = {}) => {
     const t = now(), xs = (counts.get(key) ?? []).filter((x) => t - x < rule.per)
@@ -480,34 +488,61 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
   async function oauthRoute(req, res, step) {
     if (req.method !== 'POST') no(405, 'POST.')
     const body = await readBody(req, res)
-    // a refresh of an app signed in here: its entry's own budget; anything else (junk too): the address's
+    // R8 review 2: a refresh is charged to its app's own budget only once its token matched; a try that did not match
+    // (junk shaped like a real app's token too) to the address's. Every other step: the address's, before anything.
+    // The address's budget applies before the storage is read, except for an app seen to refresh here (its own budget
+    // holds it), so junk cannot stop a real app's refreshes, nor make the hub read its storage without a limit.
+    const address = `o:${req.socket.remoteAddress}`
     const r = step === 'token' && body.grant_type === 'refresh_token' && typeof body.refresh_token === 'string' ? /^gwr_([0-9a-f]{12})_/.exec(body.refresh_token) : null
-    if (r && tooMany(`o:r:${r[1]}`, REFRESHES, { count: false })) no(429, 'Too many refreshes of this sign-in in a minute; wait a little.')
-    const own = r ? await book.signedIn(r[1]) : false
-    if (own) tooMany(`o:r:${r[1]}`, REFRESHES)
-    else if (tooMany(`o:${req.socket.remoteAddress}`, SIGN_INS)) no(429, 'Too many sign-in steps in a minute; wait a little.')
+    if (r) {
+      if (tooMany(`o:r:${r[1]}`, REFRESHES, { count: false })) no(429, 'Too many refreshes of this sign-in in a minute; wait a little.')
+      if (!proven.has(r[1]) && tooMany(address, SIGN_INS, { count: false })) no(429, 'Too many sign-in steps in a minute; wait a little.')
+      try {
+        const out = await book.refresh({ token: body.refresh_token, client: body.client })
+        tooMany(`o:r:${r[1]}`, REFRESHES); prove(r[1])
+        return [200, out]
+      } catch (e) {
+        if (e instanceof OAuthError) {
+          if (e.matched) tooMany(`o:r:${r[1]}`, REFRESHES); else tooMany(address, SIGN_INS)
+          return oauthRefused(e)
+        }
+        throw e
+      }
+    }
+    if (tooMany(address, SIGN_INS)) no(429, 'Too many sign-in steps in a minute; wait a little.')
     try {
       if (step === 'revoke') {
-        await book.giveBack({ token: body.token, client: body.client })
-        return [200, {}]
+        // to the MCP only (it answers the app a bare 200): whether a sign-in ended, and whose, so it drops just that one
+        const name = await book.giveBack({ token: body.token, client: body.client })
+        return [200, name ? { revoked: true, name } : { revoked: false }]
       }
       if (step === 'authorize') {
         const out = await book.authorize({ code: body.code, client: body.client, redirect: body.redirect, challenge: body.challenge })
         log(`an app signed in: ${out.name} (${out.app}, ${out.role})`)
         return [200, out]
       }
-      if (body.grant_type === 'authorization_code') return [200, await book.exchange({ code: body.code, verifier: body.verifier, client: body.client, redirect: body.redirect })]
-      if (body.grant_type === 'refresh_token') return [200, await book.refresh({ token: body.refresh_token, client: body.client })]
+      if (body.grant_type === 'authorization_code') {
+        const out = await book.exchange({ code: body.code, verifier: body.verifier, client: body.client, redirect: body.redirect })
+        const id = /^gwg_([0-9a-f]{12})_/.exec(body.code)?.[1]
+        if (id) prove(id)
+        return [200, out]
+      }
+      if (body.grant_type === 'refresh_token') return oauthRefused(new OAuthError('invalid_grant', 'That is not a code this hub gave.'))
       return [400, { error: 'unsupported_grant_type', error_description: 'authorization_code or refresh_token.' }]
     } catch (e) {
       if (!(e instanceof OAuthError)) throw e
-      if (e.withdrawn) {
-        const w = e.withdrawn
-        log(`an app's sign-in was withdrawn: ${w.name} (${w.app ?? 'an app'}, ${w.id}) — ${e.message}`)
-        try { notice?.({ speak: `The app sign-in ${w.name} was withdrawn: a used code or token of it came back, so it may have been copied. Make a new sign-in code if it was you.`, text: `${w.name} (${w.app ?? 'an app'}, token ${w.id}): ${e.message} If you did not just sign in again yourself, someone may hold a copy; it no longer works.`, from: 'hub' }) } catch (x) { log(`telling the owner failed: ${x.message}`) }
-      }
-      return [400, { error: e.error, error_description: e.message }]
+      return oauthRefused(e)
     }
+  }
+
+  // a refusal in OAuth's words; one that withdrew an app's sign-in is logged and told to the owner
+  function oauthRefused(e) {
+    if (e.withdrawn) {
+      const w = e.withdrawn
+      log(`an app's sign-in was withdrawn: ${w.name} (${w.app ?? 'an app'}, ${w.id}) — ${e.message}`)
+      try { notice?.({ speak: `The app sign-in ${w.name} was withdrawn: a used code or token of it came back, so it may have been copied. Make a new sign-in code if it was you.`, text: `${w.name} (${w.app ?? 'an app'}, token ${w.id}): ${e.message} If you did not just sign in again yourself, someone may hold a copy; it no longer works.`, from: 'hub' }) } catch (x) { log(`telling the owner failed: ${x.message}`) }
+    }
+    return [400, { error: e.error, error_description: e.message }]
   }
 
   return async function handle(req, res, url) {

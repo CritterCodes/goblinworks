@@ -46,6 +46,10 @@
 // §4.1.2); so is one whose refresh token, rotated out, is presented again (RFC 9700 §4.14.2: the hash of the one before
 // is kept for that), said in the log and to the owner. Withdrawing the entry (`revoke`, by its name; or the app giving
 // its token back, `giveBack`, RFC 7009) ends the codes and both tokens at once.
+// R8 review 2 (2026-12-13): two refreshes at once with one token, or an app retrying a refresh whose answer was lost,
+// present the token just rotated out: within the grace window after that rotation (GOBLIN_OAUTH_REFRESH_GRACE_SECONDS,
+// 60 by default) it is refused (invalid_grant) without withdrawing; only after it does it withdraw. A refusal whose token
+// matched (that one, or a sign-in too old) carries `matched`, so the API charges that app's budget, not the address's.
 // R8 review 1 (2026-12-13): the app's name is its own to choose, so a code may be made for the host the app sends access
 // to (`host`, `--host`): the sign-in page's step refuses it for a redirect elsewhere. Either way the entry keeps the host
 // it signed in to (`token list` shows it).
@@ -72,6 +76,16 @@ export function refreshLifetimeFromEnv(env = process.env) {
   const d = /^\d{1,4}$/.test(v.trim()) ? Number(v.trim()) : NaN
   if (!(d >= 1 && d <= 3650)) throw Object.assign(new Error(`GOBLIN_OAUTH_REFRESH_DAYS: whole days from 1 to 3650 (not ${JSON.stringify(v)}); fix it in the hub's .env.`), { code: 'settings' })
   return d * DAY
+}
+export const REFRESH_GRACE_MS = 60_000
+/** The grace window (ms) from GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: whole seconds from 0 to 3600, else 60. A bad value
+ *  throws (code settings). */
+export function refreshGraceFromEnv(env = process.env) {
+  const v = env.GOBLIN_OAUTH_REFRESH_GRACE_SECONDS
+  if (v === undefined || v === '') return REFRESH_GRACE_MS
+  const n = /^\d{1,4}$/.test(v.trim()) ? Number(v.trim()) : NaN
+  if (!(n >= 0 && n <= 3600)) throw Object.assign(new Error(`GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: whole seconds from 0 to 3600 (not ${JSON.stringify(v)}); fix it in the hub's .env.`), { code: 'settings' })
+  return n * 1000
 }
 // a host an app sends access to: a DNS name or an address, lower-cased, an optional port; never a URL
 const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/
@@ -177,11 +191,12 @@ async function reserveName(tokens, names, name, id, now, { imported = false, hol
 export class TokenBook {
   /** `storage`: an open storage (storage/index.mjs), or a function giving one (opened when first needed); `now`: the clock;
    *  `log`: where a clean-up that failed is said (the hub's log: its standard error). */
-  constructor({ storage, now = () => new Date(), log = (m) => process.stderr.write(`[goblinworks tokens] ${m}\n`), refreshMs = REFRESH_MS }) {
+  constructor({ storage, now = () => new Date(), log = (m) => process.stderr.write(`[goblinworks tokens] ${m}\n`), refreshMs = REFRESH_MS, graceMs = REFRESH_GRACE_MS }) {
     this.open = typeof storage === 'function' ? storage : () => storage
     this.now = now
     this.log = log
     this.refreshMs = refreshMs
+    this.graceMs = graceMs
   }
 
   async #parts() { const s = await this.open(); return { s, tokens: s.collection('tokens'), names: s.collection('token_names') } }
@@ -446,32 +461,39 @@ export class TokenBook {
   }
 
   /** A refresh: the app's refresh `token`, from the same `client`, within the refresh lifetime from the sign-in. A new
-   *  access and refresh token; the old ones end, the old refresh token's hash kept (`previous`). That one presented again
-   *  by the same app was copied (RFC 9700 §4.14.2): the entry is withdrawn, said in the log, and the refusal carries
-   *  `withdrawn` (the entry) for the API to tell the owner. */
+   *  access and refresh token; the old ones end, the old refresh token's hash kept (`previous`, with when). That one
+   *  presented again by the same app within the grace window is a refresh racing another or retried (refused, nothing
+   *  withdrawn); after it, it was copied (RFC 9700 §4.14.2): the entry is withdrawn, said in the log, and the refusal
+   *  carries `withdrawn` (the entry) for the API to tell the owner. A refusal for a token that matched carries
+   *  `matched`. */
   async refresh({ token, client } = {}) {
     const s = await this.open(), tokens = s.collection('tokens')
     const t = await appEntry(tokens, /^gwr_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/, token)
     const bad = (m = 'That refresh token is not one the hub gave, or it was used or withdrawn: sign in again.') => oauthFail('invalid_grant', m)
     const now = this.now().getTime()
-    let pair = null, reused = false
+    const matched = (m) => { throw Object.assign(new OAuthError('invalid_grant', m), { matched: true }) }
+    let pair = null, reused = false, racing = false
     const out = await mutate(tokens, t.id, (x) => {
       const o = x.oauth
+      reused = racing = false
       if (x.revokedAt || !o?.refresh || client !== o.client) bad()
       if (!sameHash(o.refresh.hash, token)) {
-        if (sameHash(o.previous?.hash, token)) { reused = true; return x }
-        bad()
+        if (!sameHash(o.previous?.hash, token)) bad()
+        // rotated out: by a refresh just now (two at once, or a retry whose answer was lost), or long ago (a copy)
+        if (Number.isFinite(o.previous.at) && now < o.previous.at + this.graceMs) racing = true; else reused = true
+        return x
       }
       // signed in before this lifetime was kept: counted from its first refresh now
       const since = Number.isFinite(o.signedInAt) ? o.signedInAt : now
-      if (!(now < since + this.refreshMs)) bad(`This sign-in is ${Math.round(this.refreshMs / DAY)} days old, as long as a sign-in lasts: sign in again with a new sign-in code.`)
+      if (!(now < since + this.refreshMs)) matched(`This sign-in is ${Math.round(this.refreshMs / DAY)} days old, as long as a sign-in lasts: sign in again with a new sign-in code.`)
       pair = newPair(x.id, now)
-      return { ...x, oauth: { ...o, ...pair.stored, previous: { hash: o.refresh.hash }, signedInAt: since } }
+      return { ...x, oauth: { ...o, ...pair.stored, previous: { hash: o.refresh.hash, at: now }, signedInAt: since } }
     })
     if (!out) bad()
+    if (racing) matched('That refresh token was just replaced by another refresh (two at once, or a retry): use the newest one; the sign-in still stands.')
     if (reused) {
       await this.#withdrawCopied(out, 'a refresh token it had already used was presented again (copied?)')
-      throw Object.assign(new OAuthError('invalid_grant', 'That refresh token was used already, so it may have been copied: the app\'s sign-in is withdrawn. Make a new sign-in code at the hub.'), { withdrawn: { id: out.id, name: out.name, app: out.app } })
+      throw Object.assign(new OAuthError('invalid_grant', 'That refresh token was used already, so it may have been copied: the app\'s sign-in is withdrawn. Make a new sign-in code at the hub.'), { matched: true, withdrawn: { id: out.id, name: out.name, app: out.app } })
     }
     return pairOut(pair)
   }
@@ -487,25 +509,17 @@ export class TokenBook {
 
   /** RFC 7009: an app gives back its access or refresh `token` (the current ones), from the same `client`: its sign-in
    *  is withdrawn. Anything else — a token it does not know, another app's, the hub's key — changes nothing; true when it
-   *  withdrew one. */
+   *  withdrew one: the withdrawn entry's name (R8 review 2: so the MCP drops only that sign-in from its cache), else null. */
   async giveBack({ token, client } = {}) {
     const m = typeof token === 'string' ? /^gw([ar])_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/.exec(token) : null
-    if (!m) return false
+    if (!m) return null
     const s = await this.open(), tokens = s.collection('tokens')
     const t = await tokens.get(m[2])
     const o = t?.oauth
-    if (!t || t.revokedAt || !o || client !== o.client || !sameHash((m[1] === 'a' ? o.access : o.refresh)?.hash, token)) return false
-    try { await this.revoke(t.id) } catch (e) { if (e instanceof TokenError) return false; throw e }
+    if (!t || t.revokedAt || !o || client !== o.client || !sameHash((m[1] === 'a' ? o.access : o.refresh)?.hash, token)) return null
+    try { await this.revoke(t.id) } catch (e) { if (e instanceof TokenError) return null; throw e }
     this.log(`${t.name} (${t.app ?? 'an app'}, ${t.id}): the app gave its token back; its sign-in is withdrawn`)
-    return true
-  }
-
-  /** Whether `id` is an app's entry signed in and in force (its refreshes have their own budget at the API). */
-  async signedIn(id) {
-    if (typeof id !== 'string' || !TOKEN_ID.test(id)) return false
-    const { tokens, names } = await this.#parts()
-    const t = await tokens.get(id)
-    return !!t?.oauth?.refresh && (await inForce(names, t))
+    return t.name
   }
 }
 

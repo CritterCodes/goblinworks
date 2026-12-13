@@ -164,6 +164,7 @@ async function requestsApi() {
   const f = files.hubFiles()
   const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting turns the request API off (said), voice stays
   const refreshMs = tokens.refreshLifetimeFromEnv(process.env) // R8 review 1: how long an app's sign-in lasts (the same)
+  const graceMs = tokens.refreshGraceFromEnv(process.env) // R8 review 2: a refresh token just rotated out, refused unwithdrawn (the same)
   // the hub's storage (DECISIONS 47-48): GOBLIN_STORE / GOBLIN_MONGO_URI in its .env, else files beside the hub's own.
   // Opened when first needed, and again after a failure: a database that is down leaves the rest of the hub working.
   let opening = null
@@ -193,7 +194,7 @@ async function requestsApi() {
     return open.get(p)
   }
   return api.createRequestsApi({
-    book: new tokens.TokenBook({ storage: bookStorage, refreshMs }),
+    book: new tokens.TokenBook({ storage: bookStorage, refreshMs, graceMs }),
     secret: tokens.hubSecret(f.secret),
     // GET /projects (the MCP's list_projects, S1c; the app's Questions page, S1d): which projects there are, and which
     // keep a board here (added with a folder; the folder itself is never sent)
