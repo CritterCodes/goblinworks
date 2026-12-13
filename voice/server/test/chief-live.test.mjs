@@ -1,4 +1,4 @@
-// Bolin's live line (DECISIONS 74, 2026-12-13: "a live line under his name"). His hooks run on his machine and post to
+// Bolin's live line (DECISIONS 74, 2026-12-13: Claude's option 1; the owner: "yes to bolin upgrades"). His hooks run on his machine and post to
 // the hub's /state with his own token, like a local session's with the phones'. The hub takes his token there only:
 // on the routes the hooks use, naming his own session, from his listed address. Tests first (sign-in and tokens).
 //

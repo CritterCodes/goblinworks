@@ -1,5 +1,5 @@
-// Bolin's day (DECISIONS 74, 2026-12-13: "Bolin's day on his tab: what he looked at, alerts handled and why he stayed
-// quiet, asks, proposals, workshop builds"). One list of short entries, kept on disk in the hub's state folder: what the
+// Bolin's day (DECISIONS 74, 2026-12-13: Claude's option 2, "Bolin's day" on his tab — what he looked at, alerts handled
+// and why he stayed quiet, asks, proposals, workshop builds; the owner: "yes to bolin upgrades"). One list of short entries, kept on disk in the hub's state folder: what the
 // hub sees pass through for the chief is written down by itself (src/hub.mjs), and he adds what it can't see with his
 // note_day tool. Newest first to the phones ({type:"chiefDay"}). The last 7 days, at most `max` entries.
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'

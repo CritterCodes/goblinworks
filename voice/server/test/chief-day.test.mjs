@@ -1,4 +1,4 @@
-// Bolin's day (DECISIONS 74, 2026-12-13: "Bolin's day on his tab"): what passes through the hub for him is written
+// Bolin's day (DECISIONS 74, 2026-12-13: Claude's option 2; the owner: "yes to bolin upgrades"): what passes through the hub for him is written
 // down by itself (alerts, asks, requests, proposals and their outcomes, his replies' first lines), and he notes the
 // rest with note_day (what he looked at, alerts he chose not to raise and why, workshop builds). Kept 7 days, capped.
 import { test } from 'node:test'
