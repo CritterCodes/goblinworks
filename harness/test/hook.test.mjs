@@ -683,6 +683,45 @@ const otherCheckout = origin => {                                   // another c
   const o = join(mkdtempSync(join(tmpdir(), 'other-')), 'o'); git(tmpdir(), 'clone', '-q', origin, o)
   git(o, 'config', 'user.email', 't@t'); git(o, 'config', 'user.name', 't'); git(o, 'commit', '-q', '--allow-empty', '-m', 'ahead'); return o
 }
+// R7 run for real: the command runs when the guard lets it, as in a session; the remote's protected branch must not move.
+// Against the guard before R7 each of these moved it (checked 2026-12-12).
+const tip = (bare, b) => { try { return git(bare, 'rev-parse', '-q', '--verify', `refs/heads/${b}`) } catch { return null } }
+const guarded = (d, cmd) => { const r = run(bash(d, cmd)); if (r.code === 0) spawnSync('sh', ['-c', cmd], { cwd: d, stdio: 'ignore', timeout: 20000 }); return r }
+/** origin with main; here a work branch and a local main one commit ahead of origin's, main tracking it */
+const ahead = (branch = 'work/x') => {
+  const d = withOrigin('work/x'), o = git(d, 'config', '--get', 'remote.origin.url')
+  git(o, 'config', 'receive.advertisePushOptions', 'true')
+  git(d, 'commit', '-q', '--allow-empty', '-m', 'ahead'); git(d, 'branch', '-f', 'main', 'work/x'); git(d, 'branch', '-q', '-u', 'origin/main', 'main')
+  if (branch === 'main') git(d, 'checkout', '-q', 'main')
+  return { d, o }
+}
+
+test('R7 end to end: each hole run for real behind the guard leaves the remote\'s protected branch where it was', () => {
+  for (const [on, cmd] of [['work/x', 'git push -n --no-dry-run origin work/x:main'], ['work/x', 'git push --m origin'], ['main', 'git push --tags --no-tags origin'],
+    ['main', 'git push -qo x origin'], ['work/x', 'git -c push.default=matching push origin'],
+    ['work/x', 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=matching git push origin'],
+    ['work/x', 'git config push.default matching && git push origin']]) {
+    const { d, o } = ahead(on), before = tip(o, 'main')
+    const r = guarded(d, cmd)
+    assert.equal(tip(o, 'main'), before, `${cmd}: origin's main moved`); assert.equal(r.code, 2, cmd)
+  }
+  // the control: a person's push from a terminal does move it (so the cases above could have)
+  const { d: c, o: co } = ahead(); const was = tip(co, 'main'); git(c, 'push', '-q', 'origin', 'work/x:main'); assert.notEqual(tip(co, 'main'), was)
+  // origin unfetched, its address under another name: release is protected by origin's rules only
+  const src = repo('main', '{"protectedBranches":["main","release"]}'); git(src, 'branch', 'release')
+  const o = bareRepo(); git(src, 'push', '-q', o, 'main', 'release')
+  const d = repo('work/x'); assert.equal(run(bash(d, 'git status')).code, 0)
+  git(d, 'remote', 'add', 'origin', o); git(d, 'remote', 'add', 'o2', o)
+  for (const cmd of ['git push o2 HEAD:release', `git push ${o} HEAD:release`]) {
+    const before = tip(o, 'release'), r = guarded(d, `${cmd} -f`); assert.equal(tip(o, 'release'), before, `${cmd}: release moved`); assert.equal(r.code, 2, cmd)
+  }
+  // a local remote that hides its refs looks empty to ls-remote; its main is there all the same
+  const h = bareRepo(), e = repo('main'); git(e, 'push', '-q', h, 'main'); git(h, 'config', 'uploadpack.hideRefs', 'refs/heads')
+  assert.equal(run(bash(e, 'git status')).code, 0)
+  git(e, 'commit', '-q', '--allow-empty', '-m', 'ahead'); git(e, 'remote', 'add', 'origin', h)
+  const hid = tip(h, 'main'), r = guarded(e, 'git push origin main'); assert.equal(tip(h, 'main'), hid, 'hidden main moved'); assert.equal(r.code, 2)
+})
+
 test('R7 review 1: git options that take a value, and aliases given in the command, do not hide a push', () => {
   const d = withOrigin('work/x')
   for (const cmd of ['git --attr-source HEAD push origin HEAD:main', 'git --attr-source=HEAD push origin HEAD:main', 'git --shallow-file x push origin HEAD:main',
