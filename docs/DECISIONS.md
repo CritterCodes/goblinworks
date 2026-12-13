@@ -288,3 +288,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     (not in this repository): the chief asks through a request file; root sends the owner a link and a one-time viewer
     password on his phone; the owner signs in on the real page in a web viewer over the tailnet; the session is saved in
     the chief's browser profile. Passwords are not stored, and the chief never sees one (Claude's choice of design).
+93. **Saved passwords for the chief, Muse-style** (2026-12-13, by voice, with screenshots of Meta Muse's "Add password"
+    card). The owner: *"I wanted the signin to be in the chat and saved for reuse"*. Built on the chief's machine that
+    day (not in this repository): the chief posts a one-time "Add password" link in his chat; the owner enters the login
+    there, with "Use this login automatically" or "Always ask before using this login"; it is kept encrypted where only
+    root can read it; root fills it into the chief's browser, only on the stored site. Limit, as with Muse: a password
+    typed into the chief's browser could be read from the page by him; the design keeps it out of chats, transcripts
+    and files. Decision 92's viewer stays for two-factor codes and captchas.
