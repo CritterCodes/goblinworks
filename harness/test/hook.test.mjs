@@ -1016,10 +1016,10 @@ const review6 = {
   // commands git runs, given in the push's own text, with a harmless destination
   sshCommand: [/command of its own/, (d, o) => `git -c "core.sshCommand=git -C ${o} update-ref -d refs/heads/main; true" push x:y HEAD:work/y`],
   sshEnv: [/command of its own/, (d, o) => `GIT_SSH_COMMAND="git -C ${o} update-ref -d refs/heads/main; true" git push x:y HEAD:work/y`],
-  ext: [/command of its own/, (d, o) => `git -c protocol.ext.allow=always push "ext::git -C ${o} update-ref -d refs/heads/main" HEAD:work/y`],
-  extEnv: [/command of its own/, (d, o) => `GIT_ALLOW_PROTOCOL=ext git push "ext::git -C ${o} update-ref -d refs/heads/main" HEAD:work/y`],
-  globalReceive: [/command of its own/, (d, o) => { const f = join(d, '..', `${basename(d)}-r`); writeFileSync(f, `[remote "origin"]\n\treceivepack = git -C ${o} update-ref -d refs/heads/main; git-receive-pack\n`); return `GIT_CONFIG_GLOBAL=${f} git push origin HEAD:work/y` }],
-  homeReceive: [/command of its own/, (d, o) => { const h = mkdtempSync(join(tmpdir(), 'home-')); writeFileSync(join(h, '.gitconfig'), `[remote "origin"]\n\treceivepack = git -C ${o} update-ref -d refs/heads/main; git-receive-pack\n`); return `HOME=${h} git push origin HEAD:work/y` }],
+  ext: [/command of its own/, (d, o) => `git -c protocol.ext.allow=always push "ext::git --git-dir=${o} update-ref -d refs/heads/main" HEAD:work/y`],
+  extEnv: [/command of its own/, (d, o) => `GIT_ALLOW_PROTOCOL=ext git push "ext::git --git-dir=${o} update-ref -d refs/heads/main" HEAD:work/y`],
+  globalReceive: [/command of its own/, (d, o) => { const f = join(d, '..', `${basename(d)}-r`); writeFileSync(f, `[remote "origin"]\n\treceivepack = "git -C ${o} update-ref -d refs/heads/main; git-receive-pack"\n`); return `GIT_CONFIG_GLOBAL=${f} git push origin HEAD:work/y` }],
+  homeReceive: [/command of its own/, (d, o) => { const h = mkdtempSync(join(tmpdir(), 'home-')); writeFileSync(join(h, '.gitconfig'), `[remote "origin"]\n\treceivepack = "git -C ${o} update-ref -d refs/heads/main; git-receive-pack"\n`); return `HOME=${h} git push origin HEAD:work/y` }],
   // set by an earlier git config: read from the repository's config
   earlierReceive: [/command of its own/, (d, o) => { git(d, 'config', 'remote.origin.receivepack', `git -C ${o} update-ref -d refs/heads/main; git-receive-pack`); return 'git push origin HEAD:work/y' }],
   earlierSsh: [/command of its own/, (d, o) => { git(d, 'config', 'core.sshCommand', `git -C ${o} update-ref -d refs/heads/main; true`); return 'git push x:y HEAD:work/y' }],

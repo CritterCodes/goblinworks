@@ -170,7 +170,58 @@ function decideIn(input, { runDetached = null } = {}) {
     }
     return aliases.get(name)
   }
-  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs, root: repo?.root ?? null, deadline, gitAlias })
+  // whether git has a command of this name (a built-in, or a git-<name> on the PATH): asked under config the command
+  // moves (GIT_CONFIG_GLOBAL=f …), where a name it has none for may be an alias the hook cannot read (R7 review 6)
+  const gitCommand = name => {
+    if (!commands) {
+      try { commands = new Set(execFileSync('git', ['--list-cmds=main,others,nohelpers'], { cwd: repo?.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: process.env }).split('\n')) }
+      catch (e) { if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' }); return false }   // cannot tell: not one
+    }
+    return commands.has(name)
+  }
+  // a command git runs for a push, set in this repository's own config by an earlier command (git config
+  // remote.origin.receivepack …, core.sshCommand), or in git config the session's environment carries (R7 review 6)
+  let runsSet = null
+  const pushRuns = () => {
+    if (runsSet !== null) return runsSet
+    const KEY = /^(remote\..+\.(receivepack|uploadpack)|core\.sshcommand)$/i
+    const n = Number(process.env.GIT_CONFIG_COUNT || 0)
+    for (let k = 0; k < n; k++) if (KEY.test(process.env[`GIT_CONFIG_KEY_${k}`] ?? '')) return (runsSet = true)
+    if (/receivepack|uploadpack|sshcommand/i.test(process.env.GIT_CONFIG_PARAMETERS ?? '')) return (runsSet = true)
+    if (!repo) return (runsSet = false)
+    try {
+      execFileSync('git', ['config', '--local', '--includes', '--get-regexp', '^(remote\\..*\\.(receivepack|uploadpack)|core\\.sshcommand)$'], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: cleanGitEnv() })
+      runsSet = true
+    } catch (e) {
+      if (e.status === 1) runsSet = false
+      else if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })
+      else runsSet = true                                                 // cannot tell: as if it were
+    }
+    return runsSet
+  }
+  // gh's aliases (gh alias set p '…'): what each stands for, asked of gh once; no gh here: none (R7 review 6)
+  let ghAliases = null
+  const ghAlias = name => {
+    if (!ghAliases) {
+      ghAliases = new Map()
+      let out = ''
+      try { out = execFileSync('gh', ['alias', 'list'], { cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } }) }
+      catch (e) {
+        if (e.code === 'ENOENT') out = ''
+        else if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })
+        else throw new Error('gh could not list its aliases')                // cannot tell: refused
+      }
+      for (const line of out.split('\n')) {
+        const m = /^([^:\s]+):\s?(.*)$/.exec(line); if (!m) continue
+        let v = m[2]
+        if (v.startsWith("'") && v.endsWith("'") && v.length > 1) v = v.slice(1, -1).replaceAll("''", "'")
+        else if (v.startsWith('"')) { try { v = JSON.parse(v) } catch { /* as written */ } }
+        ghAliases.set(m[1], v)
+      }
+    }
+    return ghAliases.get(name) ?? null
+  }
+  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs, root: repo?.root ?? null, deadline, gitAlias, gitCommand, pushRuns, ghAlias })
   if (problem) return refuse(problem)
   // DECISIONS 39: with no remote the rules come from the local main itself; a session committing a settings change
   // there would change its own guard's rules at once. Only a person does that.

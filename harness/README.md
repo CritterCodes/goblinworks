@@ -23,8 +23,10 @@ It needs Node 20 or later, git, and Claude Code 2.1.295 or later. It has no depe
 - **The heavy turn** makes heavy jobs, such as a full check or a walk of every page, run one at a time per machine.
   Two at once can run a machine out of memory.
 
-The guard reads commands the way a careless but cooperative session writes them. It is a speed bump, not a sandbox: a
-session that runs as the same user and is set on getting round it can.
+The guard reads commands the way a careless but cooperative session writes them. It is a seatbelt against a shell run
+by the same user, not a lock: a session set on getting round it can (a script file is enough). What actually stops a
+push to `main` is the server: turn on branch protection for `main` on GitHub (a ruleset or a protected branch that
+requires a pull request and blocks force pushes and deletions), so a push that gets past the guard is refused there.
 
 ## Install
 
@@ -141,12 +143,23 @@ user and could change the machine's git setup by routes the guard does not see. 
 file, `eval`, a variable holding a command; aliases and functions the shell has from elsewhere (`shopt -s
 expand_aliases` with an `alias` defined earlier in the command, a profile); process substitution into a shell (`tee
 >(sh)`); positional parameters in a `-c` string (`bash -c 'git push origin HEAD:$0' main`); a command printed and piped
-to a shell; git run under another name (a copy or link not called `git`), or commands git runs through its config
-(`core.sshCommand`, `core.pager`, `sequence.editor`, hooks) or `git difftool -x`/`mergetool`; a `case` pattern's `)` inside
-`$( … )`; a git alias set only in another checkout's own config (one in this project's or the user's is read); a
-receive-pack set in a config file by an earlier command (`git config remote.<name>.receivepack`); `gh api` writes whose
-branch is in a field other than those named above, or in a body read from standard input; an interpreter's inline code (`node -e`, `python -c`, `perl -e`) and `make -f
-/dev/stdin`; a checkout inside a function or loop whose push the command runs earlier in its text. The guard stopped by
+to a shell; git run under another name (a copy or link not called `git`), or commands git runs through config
+set in the user's or the system's files (`core.pager`, `sequence.editor`, a global `core.sshCommand` or
+`credential.helper`, hooks) or `git difftool -x`/`mergetool`; commands git runs for a fetch or `ls-remote` (only a push
+is checked for them); a `case` pattern's `)` inside `$( … )`; a git alias set only in another checkout's own config (one
+in this project's or the user's is read); a `git-<name>` program on a `PATH` the command sets; `gh api` writes whose
+branch is in a field other than those named above, or in a body read from standard input; a gh extension; GraphQL
+mutations that write to a branch without naming it in their text or variables (an id looked up earlier); an
+interpreter's inline code (`node -e`, `python -c`, `perl -e`) and `make -f /dev/stdin`; a checkout inside a function or
+loop whose push the command runs earlier in its text. A push that has git run a command of its own is refused whatever
+its destination: `git -c` (or `--config-env`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_PARAMETERS`, a `git config` write beside
+it) of `core.sshCommand`, `core.gitProxy`, `core.hooksPath`, `core.askPass`, `core.fsmonitor`,
+`remote.<name>.receivepack`/`uploadpack`/`vcs`, `protocol.*.allow` or `credential.*helper`; `GIT_SSH`,
+`GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_EXEC_PATH`, `GIT_ALLOW_PROTOCOL`, `GIT_ASKPASS`, `SSH_ASKPASS`, or config
+moved (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG`, `HOME`, `XDG_CONFIG_HOME`) set by the command; an `ext::`
+address; and `remote.<name>.receivepack`, `uploadpack` or `core.sshCommand` in this repository's own config (set by an
+earlier command). Under moved config a git or gh subcommand neither has a command for is refused, since it may be an
+alias there; aliases set earlier (git's and gh's) are read as what they run, through xargs and wrappers too. The guard stopped by
 SIGTERM, SIGINT or SIGHUP kills what it started and refuses. The empty-repository check runs `git ls-remote` in a process group the
 hook kills when its time is up or it exits; if the hook is killed outright (by Claude Code's own timeout), only a GNU
 `timeout(1)` on the machine still ends it.
