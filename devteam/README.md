@@ -243,7 +243,11 @@ The steps the first end-to-end run took (A10, 2026-12-13, on a throwaway reposit
    end); the session as words, live, with `node bin/session-log.mjs <log> --follow`; and `GET
    /projects/<p>/requests/<n>`: its state (`ready` once its pull request is open) and `sessions` (model, tokens, cost).
    `systemctl --user show goblinworks-runner -p WatchdogTimestamp -p NRestarts` shows the keepalives arriving (every
-   200 seconds) and that it has not been restarted.
+   200 seconds) and that it has not been restarted. A session that reported ready itself ends in the log as
+   `session ended (exit code 0, <model>, … tokens) — left`: the runner's own report was refused because the session had
+   already said where it got to (its pull request open, the request ready), so it left it as it was. In A10 each
+   tiny request took one session of about 25 seconds and $0.16–0.18 on Sonnet, with the unit's memory peaking near
+   550 MB.
 
 ### What it does each pass (once a minute)
 
