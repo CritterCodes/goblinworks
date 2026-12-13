@@ -229,3 +229,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     pull requests opened, held, merged; the runner up, down, updated; costs; memory alerts. Read-only
     `GET /events?since=` and Bolin's `window run events`; the goblin village (78) reads the same feed live and can
     replay a day. The owner: *"yes"*, as the runner's next job after R8.
+83. **Bolin's village becomes the app's world** (2026-12-13, by voice). Bolin's goblin compound (his workshop on his
+    own machine: a canvas page fed by snapshots and a live event stream) replaces the drawn world behind Chat · Bolin ·
+    Ops (78), once the event history (82) gives it read-only data. Claude proposed a web view in the app, the page
+    served by the hub, taps on a building opening the matching card, today's world kept as the fallback; or first a
+    private link to see it alone. The owner: *"I'm fine with just integrating it."* Coming into this repository, its
+    names and fixtures are made general (no other project's names or data), under MIT.
