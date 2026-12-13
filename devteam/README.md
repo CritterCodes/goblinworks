@@ -122,19 +122,24 @@ The service starts `bin/runner-start.mjs` from that copy, a small launcher that 
   it and exits; `Restart=always` starts it on the new code. The copy it ran from is kept as the way back; older ones are
   removed. A stop that comes while it installs leaves `current` as it was (the next runner tries again).
 - **A drain that takes over 20 minutes** (a long session still running) is said once to the owner, through the hub.
-- **An install that fails** (npm, the self-test) is said; the runner goes on building on the code it has, and that
-  commit is not tried again, nor later commits whose runner code is still the same. The next change to the runner's
-  code on main is.
+- **An install that fails** (npm, the self-test) is said; the runner goes on building on the code it has. The same
+  code is tried once more six hours later (npm or a full disk may have been the trouble), then not again, nor later
+  commits whose runner code is still the same; the next change to the runner's code on main is. A failed commit that
+  is no longer on main (main rewritten) holds nothing back.
 - **Three crashes on start** (the runner exiting before its first pass, not stopped and not cleanly) on a new copy:
-  the launcher points `current` back at the previous copy, and that commit is never installed again. The owner is told
+  the launcher points `current` back at the previous copy, and that commit is never installed again (nor later
+  commits with the same runner code). The owner is told
   by the runner once it is back on the previous copy. A settings mistake in `.env` that stops the runner at start
   counts as a crash too (the previous copy then fails the same way, and the log says why). The counting is done by the
   launcher in the copy itself, so a new copy whose launcher does not load is not caught by it: the install's
   `--self-test` runs that launcher before any switch.
 - **systemd's watchdog** names the launcher (the service's main process), but it is the runner that sends the
   keepalives (`NotifyAccess=all`); the launcher tells it the watchdog is its own. A hung runner sends none: systemd sends
-  the launcher SIGABRT, which kills the runner and its process group at once (its sessions run in groups of their own
-  and are adopted by the next runner) and exits non-zero, and the service starts again.
+  the launcher SIGABRT, which kills the runner and its process group at once, and exits non-zero, and the service
+  starts again. Its setups and git fetches run in groups of their own: each is recorded in `<state>/groups/` while it
+  runs, and the launcher kills those too; a runner that starts after one that died kills any left there before it takes
+  up worktrees. Its build sessions are left running (groups of their own, not recorded) and are adopted by the next
+  runner, as after any restart.
 - **Local edits in the runner's copy** (changed or new files, or commits made there) are kept before an update: as a
   commit on a new branch, `kept/runner-<machine>-<time>`, in the repository the copies come from (your checkout's, so
   `git branch` there shows it), and said to the owner. The new copy does not have them; put them in a pull request.

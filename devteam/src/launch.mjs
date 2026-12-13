@@ -19,6 +19,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { harnessOf } from '../../harness/src/installed.mjs'
 import { STREAM_ARGS } from './stream.mjs'
+import { recordGroup } from './groups.mjs'
 import { RESERVED_ENV } from './session.mjs'
 import { MAIN_REFS } from '../../harness/src/config.mjs'
 
@@ -177,10 +178,12 @@ export function runSetup({ cwd, command, minutes, env, log, runnerRoot = null, l
       killer = setTimeout(() => group('SIGKILL'), 10_000)
     }, limit)
     setups.set(child, () => { stopped = true; group('SIGKILL') })
-    child.on('error', (e) => { clearTimeout(timer); setups.delete(child); resolve({ ok: false, code: null, words: `it did not start (${e.message})` }) })
+    const unrecord = recordGroup(child.pid, 'setup') // A9 re-review: a watchdog kill of a hung runner stops it too (groups.mjs)
+    child.on('error', (e) => { clearTimeout(timer); setups.delete(child); unrecord(); resolve({ ok: false, code: null, words: `it did not start (${e.message})` }) })
     child.on('close', (code, signal) => {
       clearTimeout(timer); clearTimeout(killer); setups.delete(child)
       if (timedOut || stopped) group('SIGKILL') // what it left running in its group, too
+      unrecord()
       if (!timedOut && !stopped && code === 0) { resolve({ ok: true, code: 0 }); return }
       // its own lines stay in its log, on this machine: they may hold what it printed of the project's secrets (review)
       const words = stopped ? 'the runner stopped while it ran' : timedOut ? `it did not finish in ${minutes} minute${minutes === 1 ? '' : 's'}` : `exit ${code ?? signal}`

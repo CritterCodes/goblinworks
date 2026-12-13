@@ -12,14 +12,16 @@ import { realpathSync } from 'node:fs'
 import { constants, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { stateDirOf, codeDirOf, pinnedOf, afterRunnerExit, markHealthy, installCopy, switchCurrent, readCopies, run } from '../src/selfUpdate.mjs'
+import { stateDirOf, codeDirOf, pinnedOf, afterRunnerExit, markHealthy, installCopy, switchCurrent, readCopies, installedAlready, run } from '../src/selfUpdate.mjs'
+import { killRecordedGroups, groupsDirOf } from '../src/groups.mjs'
 
 const say = (m) => process.stderr.write(`[goblinworks runner] ${m}\n`)
 const HERE = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..'))
 const RUNNER = join(HERE, 'devteam', 'bin', 'runner.mjs')
 const args = process.argv.slice(2)
 const env = process.env
-const codeDir = codeDirOf(stateDirOf(env))
+const stateDir = stateDirOf(env)
+const codeDir = codeDirOf(stateDir)
 const machine = env.GOBLIN_RUNNER_MACHINE || hostname().split('.')[0]
 
 if (args[0] === '--self-test') {
@@ -40,7 +42,7 @@ if (args[0] === '--install') {
   const ref = origin ? 'refs/remotes/origin/main' : 'refs/heads/main'
   const t = await run(HERE, 'git', ['rev-parse', '--verify', '-q', `${ref}^{commit}`])
   if (t.code !== 0) { say(`${ref} cannot be read in ${HERE}`); process.exit(1) }
-  try { if (readCopies(codeDir).current === t.out) { say(`the runner's code at ${t.out.slice(0, 8)} is installed already (${join(codeDir, 'current')}); it updates itself from main`); process.exit(0) } } catch (e) { say(`${e.message}`); process.exit(1) }
+  try { readCopies(codeDir); if (installedAlready(codeDir, t.out)) { say(`the runner's code at ${t.out.slice(0, 8)} is installed already (${join(codeDir, 'current')}); it updates itself from main`); process.exit(0) } } catch (e) { say(`${e.message}`); process.exit(1) }
   say(`installing the runner's code at ${t.out.slice(0, 8)} (${origin ? 'origin\'s' : 'the local'} main) in ${join(codeDir, t.out)} …`)
   try { await installCopy({ from: HERE, codeDir, sha: t.out }) } catch (e) { say(`the install failed: ${e.message}`); process.exit(1) }
   switchCurrent(codeDir, t.out)
@@ -78,6 +80,8 @@ const end = (code, signal) => {
 for (const sig of ['SIGABRT', 'SIGQUIT']) process.on(sig, () => {
   say(`${sig}: the runner is hung (no keepalive for systemd's watchdog): killing it`)
   try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* gone already */ } }
+  // and the groups it started of its own — setups, git fetches (src/groups.mjs): not in its group
+  try { const n = killRecordedGroups(groupsDirOf(stateDir)); if (n) say(`killed ${n} setup or fetch group(s) it had started`) } catch (e) { say(`its setups and fetches: ${e.message}`) }
   setTimeout(() => process.exit(134), 5000).unref() // its exit is waited for, but not for ever
 })
 child.on('error', (e) => { say(`the runner could not be started: ${e.message}`); end(1, null) })

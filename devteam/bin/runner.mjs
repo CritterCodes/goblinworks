@@ -31,6 +31,7 @@ import { stopTree, startOf } from '../src/procTree.mjs'
 import { takeRunnerTurn, runnerTurnFile } from '../src/runnerLock.mjs'
 import { watchdogEveryMs, keepAlive } from '../src/watchdog.mjs'
 import { createSelfUpdater, stateDirOf, codeDirOf } from '../src/selfUpdate.mjs'
+import { setGroupsDir, killRecordedGroups, groupsDirOf } from '../src/groups.mjs'
 
 if (process.argv.includes('--self-test')) { process.stdout.write('ok\n'); process.exit(0) } // the imports above loaded
 
@@ -169,6 +170,11 @@ if (process.connected) process.on('disconnect', () => { if (!runner) { say('its 
 const watchdogMs = watchdogEveryMs()
 if (watchdogMs) { const t = setInterval(() => { keepAlive({ loopAt: runner ? loopAt : null, log: say }) }, watchdogMs); t.unref(); keepAlive({ loopAt: null, log: say }) }
 const giveTurn = await takeRunnerTurn({ file: runnerTurnFile(stateDir), say })
+// A9 re-review: setups and git fetches run in groups of their own, recorded while they run (src/groups.mjs), so a
+// watchdog kill of a hung runner stops them too; any a runner that died left behind are stopped now, with the turn
+// held, before a worktree is taken up again
+{ const n = killRecordedGroups(groupsDirOf(stateDir)); if (n) say(`stopped ${n} setup or fetch group(s) a runner before this one left running`) }
+setGroupsDir(groupsDirOf(stateDir))
 // a long step begins (the GitHub sign-in, a worktree's fetch, a setup up to 40 minutes): the loop is alive — the stall
 // timer counts from here, and the watchdog hears it now, before a step that may hold the loop (review)
 const beat = () => { loopAt = Date.now(); if (watchdogMs) keepAlive({ loopAt, log: say }) }

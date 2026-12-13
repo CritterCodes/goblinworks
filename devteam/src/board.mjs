@@ -16,6 +16,7 @@ import { parseRegister, parseClosed, parseDocsSettings, proseOf, globTest, GIT_E
 import { MAIN_REFS } from '../../harness/src/config.mjs'
 import { RequestError } from './store.mjs'
 import { hasOrigin } from './launch.mjs'
+import { recordGroup } from './groups.mjs'
 
 const fail = (code, message) => { throw new RequestError(code, message) }
 const MARK = /<!-- answer:(ans_[0-9a-f]{12}) -->/g
@@ -90,10 +91,11 @@ const gitRun = (dir, args, timeout, env) => new Promise((resolve) => {
   let err = '', done = false, exited = false, grace = null
   const child = spawn('git', [...FETCH_CONFIG, ...args], { cwd: dir, env: env ?? fetchEnv(process.env.GIT_SSH_COMMAND), detached: true, stdio: ['ignore', 'ignore', 'pipe'] })
   const signal = (sig) => { try { process.kill(-child.pid, sig) } catch {} }
+  const unrecord = recordGroup(child.pid, 'fetch') // A9 re-review: in the runner, a watchdog kill stops it too (groups.mjs)
   const stopGroup = () => signal('SIGKILL') // after git's exit: what the transport left
   // a timeout: SIGTERM first, so git removes its lock files; SIGKILL to what is left after a grace (S1e review 6)
   const stopGit = () => { signal('SIGTERM'); setTimeout(() => signal('SIGKILL'), KILL_GRACE_MS).unref?.() }
-  const end = (v) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(grace); child.stderr.destroy(); resolve(v) }
+  const end = (v) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(grace); child.stderr.destroy(); unrecord(); resolve(v) }
   // S1e review 4: settled by git's own exit (or the timer), never by its output closing — a transport's leftover that
   // holds stderr open cannot keep the fetch, or the project's next one, waiting
   const timer = setTimeout(() => { if (exited) { stopGroup(); end(said(err, 'failed')) } else { stopGit(); end(`timed out after ${timeout / 1000} s`) } }, timeout)

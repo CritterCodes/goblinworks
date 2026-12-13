@@ -42,6 +42,8 @@ export const DRAIN_SAY_MIN = 20
 /** Whether a hold that began at `sinceMs` (null: none) has gone on past DRAIN_SAY_MIN. */
 export const drainTooLong = (sinceMs, nowMs) => sinceMs !== null && nowMs - sinceMs > DRAIN_SAY_MIN * 60_000
 export const CRASHES_TO_SWITCH_BACK = 3
+/** A failed install (npm, the disk: often passing) is tried once more this long after, with the same code. */
+export const INSTALL_RETRY_MS = 6 * 3_600_000
 const INSTALL_MS = 10 * 60_000
 
 /** The branch local edits in a runner's copy are kept on. */
@@ -68,7 +70,7 @@ export function readCopies(codeDir) {
   if (r.state === 'broken') throw new Error(r.why)
   const v = r.state === 'ok' && r.value && typeof r.value === 'object' ? r.value : {}
   const shaOr = (x) => (typeof x === 'string' && SHA.test(x) ? x : null)
-  const mark = (x) => (x && typeof x === 'object' && shaOr(x.sha) ? { sha: x.sha, why: String(x.why ?? '') } : null)
+  const mark = (x) => (x && typeof x === 'object' && shaOr(x.sha) ? { sha: x.sha, why: String(x.why ?? ''), at: Number.isFinite(x.at) ? x.at : 0, retried: x.retried === true } : null)
   const crashes = {}
   for (const [k, n] of Object.entries(v.crashes && typeof v.crashes === 'object' ? v.crashes : {})) if (SHA.test(k) && Number.isSafeInteger(n) && n > 0) crashes[k] = n
   const toTell = Array.isArray(v.toTell) ? v.toTell.filter((x) => x && typeof x.speak === 'string') : []
@@ -82,6 +84,11 @@ function pointCurrent(codeDir, sha) {
   const tmp = join(codeDir, `.current-${process.pid}-${Math.random().toString(36).slice(2)}`)
   symlinkSync(sha, tmp)
   try { renameSync(tmp, join(codeDir, 'current')) } catch (e) { rmSync(tmp, { force: true }); throw e }
+}
+
+/** Whether `sha` is the copy `current` points at — the link, which is what runs, not what copies.json says. */
+export function installedAlready(codeDir, sha) {
+  try { return basename(realpathSync(join(codeDir, 'current'))) === sha } catch { return false }
 }
 
 /** Switches to the copy `sha`: `current` points at it; the copy it pointed at (or `previous`) becomes the way back. */
@@ -115,7 +122,7 @@ export function afterRunnerExit({ codeDir, sha, code, signal, healthy, stopped, 
   c.crashes[sha] = n
   const how = signal ? `signal ${signal}` : `exit ${code}`
   const prev = c.previous
-  if (n >= CRASHES_TO_SWITCH_BACK && c.current === sha && prev && prev !== sha && existsSync(join(codeDir, prev))) {
+  if (n >= CRASHES_TO_SWITCH_BACK && prev && prev !== sha && existsSync(join(codeDir, prev))) { // `sha`: what the link named at start (re-review)
     const words = `the runner's code at ${short(sha)} crashed on start ${n} times (last: ${how}): switched back to the previous copy, ${short(prev)}; ${short(sha)} is not installed again`
     delete c.crashes[sha]
     c.bad = { sha, why: `it crashed on start ${n} times (last: ${how})` }
@@ -271,9 +278,12 @@ export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, log = ()
     if (!checked.changed) { release(); return { did: 'current' } }
     // review: a commit that failed or crashed stays skipped while main's runner code is still its (later commits that
     // change other things leave it so); main's runner code changed since it is tried
+    let retrying = false
     for (const x of [copies.failed, copies.bad]) {
       if (!x) continue
       let same = x.sha === target
+      // re-review: a commit no longer there (main rewritten) tells nothing about main's code now: tried
+      if (!same && (await runner(runnerRoot, 'git', ['cat-file', '-e', `${x.sha}^{commit}`])).code !== 0) continue
       if (!same) {
         const k = `${x.sha}..${target}`
         if (!sameCode.has(k)) {
@@ -284,6 +294,9 @@ export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, log = ()
         }
         same = sameCode.get(k)
       }
+      // re-review: a failed install (not a crash) is tried once more after INSTALL_RETRY_MS — npm or the disk may have
+      // been the trouble; then held until main's runner code changes
+      if (same && x === copies.failed && !x.retried && t - x.at >= INSTALL_RETRY_MS) { retrying = true; continue }
       if (same) { release(); sayOnce(`skip:${x.sha}`, `main's runner code at ${short(x.sha)} is not installed: ${x.why}`); return { did: 'skipped', why: x.why } }
     }
     if (!holding) {
@@ -310,9 +323,9 @@ export function createSelfUpdater({ runnerRoot, codeDir, machine, tell, log = ()
       await installCopy({ from: runnerRoot, codeDir, sha: target, install, selfTest, runner })
     } catch (e) {
       const why = `its install failed at ${short(target)} (${e.message})`
-      try { const c = readCopies(codeDir); c.failed = { sha: target, why }; writeCopies(codeDir, c) } catch (w) { log(`could not keep ${copiesFile(codeDir)}: ${w.message}`) }
+      try { const c = readCopies(codeDir); c.failed = { sha: target, why, at: t, retried: retrying }; writeCopies(codeDir, c) } catch (w) { log(`could not keep ${copiesFile(codeDir)}: ${w.message}`) }
       log(`the runner cannot update itself: ${why}; it goes on on its current code (${short(pinned)})`)
-      notify(`The runner on ${machine} could not install its new code; it goes on building on its current code.`, `${why}. It goes on on ${short(pinned)}, and tries again when main's runner code changes again.`)
+      notify(`The runner on ${machine} could not install its new code; it goes on building on its current code.`, `${why}. It goes on on ${short(pinned)}${retrying ? '' : ', tries once more in 6 hours'}, and tries again when main's runner code changes again.`)
       release()
       return { did: 'failed', why }
     }
