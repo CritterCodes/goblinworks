@@ -13,7 +13,7 @@ import { validProject } from './tokens.mjs'
 
 export const EVENT_TYPES = [
   'session.start', 'session.end',
-  'request.filed', 'request.claimed', 'request.ready', 'request.shipped', 'request.stopped', 'request.handedBack', 'request.refiled', 'request.withdrawn',
+  'request.filed', 'request.claimed', 'request.ready', 'request.shipping', 'request.shipped', 'request.stopped', 'request.handedBack', 'request.refiled', 'request.withdrawn',
   'pr.opened', 'pr.held', 'pr.unheld', 'pr.merged', 'pr.closed',
   'runner.up', 'runner.down', 'runner.updated', 'runner.rolledBack', 'runner.watchdog',
   'notice', 'memory.alert',
@@ -34,11 +34,17 @@ export function sinceTime(s) {
 }
 const DAY = 24 * 3600_000
 const READ_DEFAULT = 100, READ_MAX = 1000
+// the files storage reads every event in when first asked, and a prune rewrites the file (event review 2, measured on
+// BenchGoblin: 200 000 events took 820 ms to load and held the event loop 193 ms a prune; 50 000 about a quarter of that)
+export const FILES_EVENTS_MAX = 50_000
 
 class EventError extends Error { constructor(message) { super(message); this.code = 'invalid' } }
 const fail = (m) => { throw new EventError(m) }
 
-/** The bounds from the hub's settings: GOBLIN_EVENTS_DAYS (1 to 3650; 90) and GOBLIN_EVENTS_MAX (100 to 10 000 000; 20 000). */
+/**
+ * The bounds from the hub's settings: GOBLIN_EVENTS_DAYS (1 to 3650; 90) and GOBLIN_EVENTS_MAX (100 to 10 000 000 on
+ * MongoDB, to FILES_EVENTS_MAX on the files storage; 20 000). The storage is told as storageFromEnv tells it.
+ */
 export function eventSettingsFromEnv(env = process.env) {
   const whole = (name, lo, hi, dflt) => {
     const v = env[name]
@@ -46,6 +52,11 @@ export function eventSettingsFromEnv(env = process.env) {
     const n = /^\d{1,8}$/.test(String(v).trim()) ? Number(String(v).trim()) : NaN
     if (!(n >= lo && n <= hi)) throw Object.assign(new Error(`${name}: a whole number from ${lo} to ${hi} (not ${JSON.stringify(v)}); fix it in the hub's .env.`), { code: 'settings' })
     return n
+  }
+  const files = (env.GOBLIN_STORE || (env.GOBLIN_MONGO_URI ? 'mongo' : 'files')) === 'files'
+  if (files) {
+    const v = String(env.GOBLIN_EVENTS_MAX ?? '').trim()
+    if (/^\d{1,8}$/.test(v) && Number(v) > FILES_EVENTS_MAX) throw Object.assign(new Error(`GOBLIN_EVENTS_MAX: up to ${FILES_EVENTS_MAX} on the files storage (not ${v}): every event is read into memory when the hub starts, and each prune rewrites the file. More needs MongoDB (GOBLIN_MONGO_URI); fix it in the hub's .env.`), { code: 'settings' })
   }
   return { maxDays: whole('GOBLIN_EVENTS_DAYS', 1, 3650, 90), maxEvents: whole('GOBLIN_EVENTS_MAX', 100, 10_000_000, 20_000) }
 }
@@ -109,11 +120,17 @@ export class EventLog {
    * `maxWaiting`: events waiting their turn at most (a storage that does not answer must not grow the hub without end):
    * past it, an event is said in the log and let go.
    */
-  constructor({ storage, now = () => new Date(), maxEvents = 20_000, maxDays = 90, pruneEvery = 50, maxWaiting = 1000, log = (m) => process.stderr.write(`[goblinworks events] ${m}\n`) }) {
+  /**
+   * `tell({ speak, text })`: what the owner sees (the voice hub's notice) — once, when the history's own file is broken
+   * and nothing is recorded or read until a person fixes it (event review 2).
+   */
+  constructor({ storage, now = () => new Date(), maxEvents = 20_000, maxDays = 90, pruneEvery = 50, maxWaiting = 1000, log = (m) => process.stderr.write(`[goblinworks events] ${m}\n`), tell = null }) {
     this.open = typeof storage === 'function' ? storage : () => storage
-    Object.assign(this, { now, maxEvents, maxDays, pruneEvery, maxWaiting, log })
+    Object.assign(this, { now, maxEvents, maxDays, pruneEvery, maxWaiting, log, tell })
     this.chain = Promise.resolve()
     this.waiting = 0
+    this.dropped = 0 // events let go in this stall
+    this.toldBroken = false
     this.pruning = null
   }
 
@@ -127,12 +144,30 @@ export class EventLog {
   record(type, { project = null, data = {} } = {}) {
     if (!validType(type)) { this.log(`an event not kept: its type ${JSON.stringify(type)} is not one (a.b, letters and digits)`); return Promise.resolve(null) }
     if (project !== null && !validProject(project)) { this.log(`an event not kept: its project ${JSON.stringify(project)} is not one`); return Promise.resolve(null) }
-    if (this.waiting >= this.maxWaiting) { this.log(`a ${type} event not kept: ${this.waiting} are already waiting for the storage`); return Promise.resolve(null) }
+    if (this.waiting >= this.maxWaiting) { // said once for the stall, and its count when it is over (event review 2)
+      if (this.dropped++ === 0) this.log(`the storage is not keeping up: ${this.waiting} events are waiting for it, and more are let go until it does (a ${type} event first)`)
+      return Promise.resolve(null)
+    }
     const clean = cleanData(data, { said: (m) => this.log(`a ${type} event: ${m}`) })
     this.waiting++
     const run = this.chain.then(() => this.#append(type, project, clean))
-    this.chain = run.catch(() => {}).finally(() => { this.waiting-- })
-    return run.catch((e) => { this.log(`a ${type} event was not kept: ${e.message}`); return null })
+    this.chain = run.catch(() => {}).finally(() => {
+      this.waiting--
+      if (this.dropped) { this.log(`the storage is answering again: ${this.dropped} event${this.dropped === 1 ? ' was' : 's were'} let go while it stalled`); this.dropped = 0 }
+    })
+    return run.catch((e) => { this.log(`a ${type} event was not kept: ${e.message}`); this.#broken(e); return null })
+  }
+
+  /** A storage error naming a broken file (the files adapter's `file`): told to the owner once in this hub's life. */
+  #broken(e) {
+    if (e?.code !== 'broken' || !e.file || this.toldBroken || !this.tell) return
+    this.toldBroken = true
+    try {
+      this.tell({
+        speak: 'The hub\'s event history cannot use its file, so events are not being kept. The notice says why.',
+        text: `${e.message} While it lasts, GET /events answers 503 and every event is let go (each said in the hub's log). How to fix it: devteam/README.md, "The event history", "A broken events file".`,
+      })
+    } catch (x) { this.log(`the owner could not be told the history is broken: ${x.message}`) }
   }
 
   /** When every event asked for is kept or let go, and any prune running is done (tests; a reader that must see them). */
@@ -200,9 +235,9 @@ export class EventLog {
     }
     // what this hub was asked to record before this read, if the storage takes it soon (never held up long)
     await Promise.race([this.chain, new Promise((r) => setTimeout(r, 200).unref())])
-    const c = await this.#events()
     const newest = since === undefined || since === null || since === ''
-    let got = await c.find({ where, sort: [['n', newest ? -1 : 1]], limit: n + 1 })
+    let got
+    try { got = await (await this.#events()).find({ where, sort: [['n', newest ? -1 : 1]], limit: n + 1 }) } catch (e) { this.#broken(e); throw e }
     const more = got.length > n
     got = got.slice(0, n)
     if (newest) got.reverse()

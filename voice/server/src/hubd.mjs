@@ -212,7 +212,8 @@ async function requestsApi() {
     // a runner's notice (POST /projects/<p>/runner/notice): what a person must fix on its machine, said to the owner's phone
     notice: n => hub.notice(n),
     // the event history (DECISIONS 82): what the request API sees and the runners tell it, in the same storage
-    events: new EventLog({ storage, ...eventBounds, log: m => log(`events: ${m}`) }),
+    // a history file that is broken is told to the owner once (event review 2), beside the hub's log line per event
+    events: new EventLog({ storage, ...eventBounds, log: m => log(`events: ${m}`), tell: n => hub.notice({ ...n, from: 'hub' }) }),
     log,
   })
 }

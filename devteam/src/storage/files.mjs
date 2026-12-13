@@ -6,8 +6,9 @@
 // one line (never a rewrite of the whole), and only an update, a remove or a removeMany writes it again — once, off the
 // event loop's back (event review 1, 2026-12-13: a whole-file rewrite per event held the hub ~20 ms each, and a prune of
 // 2000 up to 2.8 s, with a voice call on the same process). A last line cut short by a kill was never answered, and is
-// let go when the file is read; a broken line anywhere else is broken.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, truncateSync, writeSync } from 'node:fs'
+// let go when the file is read; a broken line anywhere else is broken (its error names the file, so the hub tells the
+// owner: devteam/README.md, "A broken events file"). A rewrite's temp file a crash left is removed when it is first read.
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, truncateSync, writeSync } from 'node:fs'
 import { appendFile, open as openFile, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { readState, writeState } from '../../../harness/src/state.mjs'
@@ -30,6 +31,8 @@ async function writeWhole(file, text) {
 }
 
 const fail = (code, message) => { throw new StorageError(code, message) }
+// a file that is broken, or cannot be read or written: the error names it (`file`), so the hub can tell the owner (events.mjs)
+const failFile = (file, message) => { throw Object.assign(new StorageError('broken', message), { file }) }
 
 function privateFile(file, value) {
   if (existsSync(file)) return
@@ -68,24 +71,29 @@ export function open({ dir }) {
     const load = () => {
       if (!open) fail('broken', 'The storage is closed.')
       if (map) return map
+      // a rewrite cut off by a crash leaves its temp file (writeWhole): nobody else's, as this process holds the folder
+      // (event review 2) — removed now, before the file is read
+      try {
+        for (const f of readdirSync(dir)) if (f.startsWith(`${name}.jsonl.`) && f.endsWith('.tmp')) rmSync(join(dir, f), { force: true })
+      } catch { /* a temp file left is only space; the history reads the same */ }
       let text = ''
-      try { text = readFileSync(file, 'utf8') } catch (e) { if (e.code !== 'ENOENT') fail('broken', `${file} cannot be read (${e.code ?? e.message}).`) }
+      try { text = readFileSync(file, 'utf8') } catch (e) { if (e.code !== 'ENOENT') failFile(file, `${file} cannot be read (${e.code ?? e.message}).`) }
       const lines = text.split('\n'), torn = lines.pop() // '' when it ends with a newline; else a line cut short
       const m = new Map()
       lines.forEach((l, i) => {
         if (!l) return
         let d
         try { d = JSON.parse(l) } catch { d = null }
-        if (!d || typeof d !== 'object' || typeof d.id !== 'string') fail('broken', `${file} line ${i + 1} cannot be read whole; look at it.`)
+        if (!d || typeof d !== 'object' || typeof d.id !== 'string') failFile(file, `${file} line ${i + 1} cannot be read whole; look at it.`)
         m.set(d.id, { t: l, d })
       })
-      if (torn) { try { truncateSync(file, Buffer.byteLength(text) - Buffer.byteLength(torn)) } catch (e) { fail('broken', `${file} ends in a line cut short, and cannot be trimmed (${e.code ?? e.message}).`) } }
+      if (torn) { try { truncateSync(file, Buffer.byteLength(text) - Buffer.byteLength(torn)) } catch (e) { failFile(file, `${file} ends in a line cut short, and cannot be trimmed (${e.code ?? e.message}).`) } }
       map = m
       return map
     }
     const writeAll = async (m) => {
       const ts = [...m.values()].map((x) => x.t)
-      try { await writeWhole(file, ts.length ? `${ts.join('\n')}\n` : '') } catch (e) { fail('broken', `${file} could not be written (${e.code ?? e.message}); nothing was changed.`) }
+      try { await writeWhole(file, ts.length ? `${ts.join('\n')}\n` : '') } catch (e) { failFile(file, `${file} could not be written (${e.code ?? e.message}); nothing was changed.`) }
       dirty = false
       map = m
     }
@@ -106,7 +114,7 @@ export function open({ dir }) {
         if (m.has(doc.id)) fail('duplicate', `${doc.id} is already there.`)
         const x = entry({ ...doc, v: 1 })
         if (dirty) { const next = new Map(m); next.set(doc.id, x); await writeAll(next) } else {
-          try { await appendFile(file, `${x.t}\n`, { mode: 0o600 }) } catch (e) { dirty = true; fail('broken', `${file} could not be added to (${e.code ?? e.message}); nothing was kept.`) }
+          try { await appendFile(file, `${x.t}\n`, { mode: 0o600 }) } catch (e) { dirty = true; failFile(file, `${file} could not be added to (${e.code ?? e.message}); nothing was kept.`) }
           m.set(doc.id, x)
         }
         return JSON.parse(x.t)

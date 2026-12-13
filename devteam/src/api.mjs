@@ -421,7 +421,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         }
         return answer
       }
-      if (c === 'ship') { only(who, ['owner'], 'Ship it'); const r = await store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); ev('request.shipped', project, { n: r.n, by: owner.name, state: r.state }); return [200, { request: r }] }
+      if (c === 'ship') { only(who, ['owner'], 'Ship it'); const r = await store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); ev('request.shipping', project, { n: r.n, by: owner.name }); return [200, { request: r }] } // shipped only once it is (event review 2)
       if (c === 'withdraw') {
         only(who, ['owner', 'filer'], 'Withdrawing')
         if (who.role === 'filer' && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, 'A filer withdraws only what it filed.')
