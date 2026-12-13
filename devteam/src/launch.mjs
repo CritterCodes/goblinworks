@@ -15,7 +15,7 @@
 // A session runs detached, in its own process group, writing straight to its log: it outlives a restart of the runner,
 // which adopts it again (runnerRules.mjs `sessionsOnRestart`) — nothing pipes into a runner that is gone.
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs'
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { harnessOf } from '../../harness/src/installed.mjs'
 import { STREAM_ARGS } from './stream.mjs'
@@ -34,18 +34,19 @@ const BRANCH = /^(?!.*\.\.)(?!.*\/\/)(?!\/)(?!.*\/$)(?!.*\.lock$)[\w./-]{1,100}$
  */
 export function fromMain(repo, path) {
   let listed
-  try { listed = git(repo, 'for-each-ref', '--format=%(refname) %(objectname)', ...MAIN_REFS) } catch (e) { return { problem: `git could not read ${repo} (${String(e.stderr || e.message).trim().split('\n')[0]})` } }
+  try { listed = git(repo, 'for-each-ref', '--format=%(refname) %(objectname)', ...MAIN_REFS) } catch (e) { return { problem: `git could not read ${repo} (${String(e.stderr || e.message).trim().split('\n')[0]})`, unread: true } }
   const refs = new Map(listed.split('\n').filter(Boolean).map((l) => l.split(' ')))
   const ref = MAIN_REFS.find((r) => refs.get(r))
   if (!ref) return { problem: `${repo} has no main branch yet (${MAIN_REFS.join(', ')}).` }
   let origin
-  try { origin = hasOrigin(repo) } catch (e) { return { problem: e.message } }
-  if (ref.startsWith('refs/heads/') && origin) return { problem: `${repo} has a remote (origin) whose main is not fetched here: run \`git fetch origin && git remote set-head origin -a\` in it.` }
+  try { origin = hasOrigin(repo) } catch (e) { return { problem: e.message, unread: true } }
+  // the runner fetches origin itself (bin/runner.mjs fetchSoon): not fetched yet is a read to try again (A7 review)
+  if (ref.startsWith('refs/heads/') && origin) return { problem: `${repo} has a remote (origin) whose main is not fetched here: run \`git fetch origin && git remote set-head origin -a\` in it.`, unread: true }
   // listed or not: a read that worked (A2: `cat-file -e` failing for any reason had read as "no such file")
   let entry
-  try { entry = git(repo, 'ls-tree', '--name-only', ref, '--', path) } catch (e) { return { problem: `${path} on ${ref} could not be read (${String(e.stderr || e.message).trim().split('\n')[0]})` } }
+  try { entry = git(repo, 'ls-tree', '--name-only', ref, '--', path) } catch (e) { return { problem: `${path} on ${ref} could not be read (${String(e.stderr || e.message).trim().split('\n')[0]})`, unread: true } }
   if (entry === '') return { missing: true, ref }
-  try { return { text: git(repo, 'cat-file', 'blob', `${ref}:${path}`), ref } } catch (e) { return { problem: `${path} on ${ref} could not be read (${String(e.stderr || e.message).trim().split('\n')[0]})` } }
+  try { return { text: git(repo, 'cat-file', 'blob', `${ref}:${path}`), ref } } catch (e) { return { problem: `${path} on ${ref} could not be read (${String(e.stderr || e.message).trim().split('\n')[0]})`, unread: true } }
 }
 
 /**
@@ -55,7 +56,7 @@ export function fromMain(repo, path) {
 export function runnerSettings(repo) {
   const file = '.goblinworks/runner.json'
   const got = fromMain(repo, file)
-  if (got.problem) return { problem: got.problem }
+  if (got.problem) return { problem: got.problem, ...(got.unread ? { unread: true } : {}) }
   if (got.missing) return { problem: `There is no ${file} on main (${got.ref}): the project's user picks how its build sessions run (at least "permissionMode": one of ${PERMISSION_MODES.join(', ')}), and commits it.` }
   let v
   try { v = JSON.parse(got.text.replace(/^\ufeff/, '')) } catch (e) { return { problem: `${file} on main is not valid JSON (${e.message}).` } }
@@ -267,6 +268,21 @@ const gitOk = (cwd, ...a) => { try { git(cwd, ...a); return true } catch { retur
  * lost; otherwise this throws and a person looks. A project under the harness gets it in the worktree too, or no worktree.
  * Returns { dir, branch, from, guarded }.
  */
+/**
+ * A7 review: a process whose working folder is `dir` or under it (/proc), or null — the first found. Processes that
+ * cannot be read are passed over (another user's); /proc not listed throws (not known is not none).
+ */
+export function processIn(dir, proc = '/proc') {
+  let real; try { real = realpathSync(dir) } catch { return null }
+  let pids
+  try { pids = readdirSync(proc).filter((x) => /^\d+$/.test(x)) } catch (e) { throw new Error(`${proc} cannot be listed (${e.code ?? e.message}): whether a process works in ${dir} is not known`) }
+  for (const pid of pids) {
+    let cwd; try { cwd = readlinkSync(join(proc, pid, 'cwd')) } catch { continue }
+    if (cwd === real || cwd.startsWith(`${real}/`)) return Number(pid)
+  }
+  return null
+}
+
 export function worktreeFor({ repo, n, branch, base, root, envFiles = [] }) {
   if (!Number.isSafeInteger(n) || n < 1) throw new Error('Which request: its number.')
   if (!BRANCH.test(branch) || !BRANCH.test(base)) throw new Error('A branch name.')
@@ -275,6 +291,8 @@ export function worktreeFor({ repo, n, branch, base, root, envFiles = [] }) {
   mkdirSync(root, { recursive: true })
   gitOk(repo, 'worktree', 'prune')
   if (existsSync(dir)) {
+    const busy = processIn(dir)
+    if (busy) throw new Error(`${dir} is left from before and a process still works in it (pid ${busy}): it may be the request's earlier session; nothing was removed, and it is tried again once that has ended.`)
     let dirty = 'it is not a worktree of this project'
     try { if (realpathSync(git(dir, 'rev-parse', '--show-toplevel')) === realpathSync(dir)) dirty = unsavedIn(dir, { remade: envFiles }) } catch { /* not a worktree */ }
     if (dirty) throw new Error(`${dir} is left from before and ${dirty}; a person looks at it (nothing was removed).`)

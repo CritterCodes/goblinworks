@@ -12,15 +12,14 @@
 // again. Stopped once (SIGTERM or SIGINT), it drains: nothing more is claimed, the pass under way finishes, and it exits
 // with its sessions running — the next runner adopts them. Stopped twice, it hands back: its sessions are stopped and
 // their requests told, then it exits. A third stop exits at once.
-import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, statSync, statfsSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
-import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
-import { bootMsOf, liveSessions, logAt, bytesOfAsync, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
 import { readStream } from '../src/stream.mjs'
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
@@ -108,13 +107,16 @@ async function folders(root) {
 const sys = {
   freeBytes: (root) => { mkdirSync(root, { recursive: true }); const s = statfsSync(root); return s.bavail * s.bsize },
   folders,
-  removeFolder: (project, f) => {
+  // A7 review: without blocking the loop (git status over node_modules, and the removal, can take minutes)
+  removeFolder: async (project, f) => {
     const repo = projects.find((p) => p.name === project).dir
-    if (unsavedIn(f.dir, { pushed: true, remade: envFilesOf(repo) }) !== '' || live(join(stateDir, 'worktrees')).some((s) => s.project === project && `${project}/request-${s.n}` === f.name)) return // looked again: never unsaved work, never one in use
-    execFileSync('git', ['worktree', 'remove', '--force', f.dir], { cwd: repo, timeout: 120_000, stdio: 'ignore' })
+    if ((await unsavedInAsync(f.dir, { pushed: true, remade: envFilesOf(repo) })) !== '' || live(join(stateDir, 'worktrees')).some((s) => s.project === project && `${project}/request-${s.n}` === f.name)) return // looked again: never unsaved work, never one in use
+    const r = await execAsync(repo, 'git', ['worktree', 'remove', '--force', f.dir], 120_000)
+    if (r.code !== 0) throw new Error(`git worktree remove ${f.name}: ${r.err.split('\n')[0] || `exit ${r.code}`}`)
     say(`cleared ${f.name} for disk`)
   },
   // a project's folder not there: no worktrees; one that cannot be listed is unknown (A2), and the adoption waits
+  busy: (root) => live(root), // A7 review: processes working in each worktree, records aside (src/machine.mjs liveSessions)
   trees: (root) => projects.flatMap((p) => { let xs; try { xs = readdirSync(join(root, p.name)) } catch (e) { if (e.code === 'ENOENT') return []; throw new Error(`${join(root, p.name)} cannot be listed (${e.code ?? e.message})`) } return xs.map((x) => /^request-(\d+)$/.exec(x)).filter(Boolean).map((m) => ({ project: p.name, n: Number(m[1]) })) }),
   runnerSettings: (dir) => { fetchSoon(dir); return runnerSettings(dir) }, // from origin's main: fetched now and then
   worktreeFor,
@@ -142,7 +144,12 @@ process.on('exit', () => { const n = stopSetups(); if (n) say(`stopped ${n} setu
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   stops++
   if (!runner || stops >= 3) { say(stops >= 3 ? 'stopped a third time: exiting now' : 'stopped before it began: exiting'); process.exit(0) }
-  if (stops === 1) { say('stopping gently: nothing more is claimed; the pass under way finishes, and running sessions are left for the next runner (stop again to hand them back)'); runner.drain(); return }
+  if (stops === 1) {
+    say('stopping gently: nothing more is claimed; the pass under way finishes, and running sessions are left for the next runner (stop again to hand them back)')
+    // A7 review: a setup may run 40 minutes, past systemd's stop timeout: stopped now, its request handed back by the pass
+    const n = stopSetups(); if (n) say(`stopped ${n} setup command(s); their requests go back to be built`)
+    runner.drain(); return
+  }
   say('stopped again: stopping its sessions and handing their requests back')
   runner.handBack().then((ns) => { say(`handed back ${ns.join(', ') || 'nothing'}`); process.exit(0) }, (e) => { say(`handing back: ${e.message}`); process.exit(1) })
 })

@@ -164,7 +164,9 @@ export function sessionDeps({ repo, project, job, log, stateDir, run = exec, rep
     },
     openPull: async ({ branch, base, title, body }) => {
       const url = gh(['pr', 'create', '--head', branch, '--base', base, '--title', title, '--body', body], `gh pr create --head ${branch} --base ${base}`).split('\n').at(-1)
-      return { number: Number(/\/pull\/(\d+)/.exec(url)?.[1]), url }
+      const number = Number(/\/pull\/(\d+)/.exec(url)?.[1])
+      if (!Number.isSafeInteger(number)) throw new Error(`gh pr create --head ${branch} did not say which pull request it opened (${String(url).slice(0, 120)}); a person looks before another is opened`)
+      return { number, url }
     },
   }
 }

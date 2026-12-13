@@ -187,7 +187,13 @@ DECISIONS 52, 2026-12-10, not the owner's ruling.)
 
 A session it starts is recorded in its state file (pid and the process's start time). A restarted runner adopts those
 that still run and are under eight hours old, stops older ones, and takes up requests whose session is gone. It never
-adopts another process that happens to work in the worktree.
+adopts another process that happens to work in the worktree. But a working request it has no record of (its state file
+removed or lost) whose worktree some process under eight hours old still works in is neither handed back nor taken up as
+an orphan — it may be the session itself — and a leftover worktree with a process in it is never cleared for a new
+session (A7 review, 2026-12-12). A request's branch is named for the day it was claimed, so every later look finds it.
+A session that ran out of usage after opening its pull request is made ready on it (the usage pause still kept), never
+built again into a second one. A project's settings that could not be read (git failed, origin not fetched yet) stop
+the request for later, not for its user.
 
 **Session logs, the model and tokens, the end marker.** Sessions run `claude -p … --output-format stream-json
 --verbose`, so a session's log (`<state>/logs/<project>/request-<n>-<time>.log`, named in the runner's own log when the
@@ -197,7 +203,8 @@ the last 20, by the runner that holds it: `POST /projects/<p>/requests/<n>/sessi
 (`null` when the project names none: Claude Code's own default, named from the stream at the end), and at its end the
 model that ran, its tokens (input, output, cache read and written, the session's own count from its last event), its
 cost as Claude Code reckons it, its turns and its exit code. A note the hub did not take at the end is tried again each
-pass before the session's end is reported. Each session runs under a small shell that, when it ends, writes its exit
+pass with the session's end, never holding the end up (a refusal — the request no longer this runner's — is nothing
+to note). Each session runs under a small shell that, when it ends, writes its exit
 code and a random word the runner keeps to `<log>.end`. A session that ended while no runner was running reports its
 real exit code when the runner starts again (a marker with another word is someone else's and is not read). A session
 stopped with its whole process group leaves no marker; its end is said as not known.
@@ -207,7 +214,8 @@ file `runner-turn.json` in its state folder, so two runners sharing one folder c
 minute. A second runner on the machine waits, saying so once, for as long as it takes. A holder that has gone away is
 taken over at once; one still running but silent for 50 minutes (hung so hard its own 45-minute stall exit never came)
 is sent SIGTERM, then SIGKILL 15 seconds later, and taken over. Stopped once (SIGTERM, as `systemctl --user stop` sends,
-or Ctrl-C), the runner drains: it claims nothing more, finishes the pass under way (a request it has just claimed is
+or Ctrl-C), the runner drains: it claims nothing more, stops a setup command under way (one may run 40 minutes, past
+systemd's stop timeout; its request is handed back), finishes the pass under way (a request it has just claimed is
 started, never left working with nobody), tells the hub what it still owes, and exits with its sessions still running;
 the next runner adopts them. Stopped twice, it hands back: the pass under way settles first (for up to 20 seconds), then each
 of its sessions is stopped and its request handed back saying so; a claim that comes back meanwhile starts nothing and

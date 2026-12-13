@@ -24,7 +24,7 @@ import { join } from 'node:path'
 import { readState, writeState } from '../../harness/src/state.mjs'
 import { branchOf, pickedUpOn } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
-import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
+import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, ADOPT_MAX_MIN, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
 import { afterSession } from './afterSession.mjs'
 import { insideRunner, jobEnvOf } from './launch.mjs'
 
@@ -124,9 +124,14 @@ export function createRunner(o) {
   }
 
   /** Tells the hub how a session ended; kept and tried again every pass until it is told. */
+  const settling = new Set() // A7 review: an end being settled is not settled again by a pass meanwhile
   async function settle(id) {
     const f = mem.finishing[id]
-    if (!f) return
+    if (!f || settling.has(id)) return
+    settling.add(id)
+    try { await settleOnce(id, f) } finally { settling.delete(id) }
+  }
+  async function settleOnce(id, f) {
     try {
       if (f.key && !f.noted) { // review: never holds up the end — a note the hub did not take is said and tried again with it
         try { f.said = await noteEnd(f); f.noted = true; save() } catch (e) { log(`request ${f.job.n} in ${f.project}: its session was not noted on it (${e.message})`) }
@@ -172,6 +177,19 @@ export function createRunner(o) {
     }
   }
   const swept = new Set() // A7: the projects swept since this runner started
+
+  /**
+   * A7 review: whether a process works in request `n`'s worktree of `project` and started under eight hours ago (no
+   * session runs longer) — `busy`: sys.busy(root), read once by the caller. With no record of a session (a state file
+   * removed or lost), such a request is neither handed back nor taken up as an orphan: it may be its session still
+   * running, and a second one would start beside it. Said once.
+   */
+  const workedIn = (busy, project, n, how) => {
+    const b = busy.find((x) => x.project === project && x.n === n && !(x.ageMin > ADOPT_MAX_MIN))
+    if (b) sayOnce(`busy:${project}:${n}`, `request ${n} in ${project}: no session of it is recorded, but a process works in its worktree (pid ${b.pid}) — ${how} until it has ended (or is eight hours old)`)
+    return !!b
+  }
+  const busyNow = () => { try { return sys.busy ? sys.busy(root) : [] } catch (e) { sayOnce(`busy:${e.message}`, `which processes work in the worktrees is not known (${e.message}); no request whose session is not recorded is handed back until it is`); return null } }
 
   async function finish(project, job, code, logFile, extra = {}) {
     if (handed.has(job.id) && !extra.handBack) return // told already, when it was handed back
@@ -220,14 +238,15 @@ export function createRunner(o) {
         // A5: failed before any output — not read counts as output, so nothing is started again on a guess
         const fb = fallbackModelFor({ code, output: st ? st.output : true, words: st?.words ?? '', model: m.model ?? st?.model ?? null, fallback: ctx.settings.fallbackModel, fellBack: m.fellBack === true, stopped: !!s?.stopping || handed.has(job.id) || handingBack })
         if (fb) {
-          live.delete(job.id); delete mem.sessions[job.id]; save()
+          // A7 review: the record kept while its end is noted — it still counts (nothing else claimed), and a stop meanwhile hands it back
           try { await noteEnd({ project, job, code, log: m.log, key: marker.nonce }) } catch (e) { log(`request ${job.n} in ${project}: its failed session was not noted (${e.message})`) }
           // review: the note took a while — a runner stopped meanwhile, or full, starts nothing more; the end goes to finish()
-          if (draining || handingBack || handed.has(job.id) || live.size >= max) {
+          if (draining || handingBack || handed.has(job.id) || live.size - (live.has(job.id) ? 1 : 0) >= max) {
             log(`request ${job.n} in ${project}: its session failed before any output; not started again on ${fb} (${draining || handingBack ? 'the runner is stopping' : 'no room for another session'})`)
             finish(project, job, code, m.log)
             return
           }
+          live.delete(job.id); delete mem.sessions[job.id]; save()
           log(`request ${job.n} in ${project}: its session on ${m.model ?? st?.model ?? 'Claude Code\'s default model'} failed before any output (exit code ${code}${st?.words ? `: ${st.words.slice(0, 160)}` : ''}) — started again on ${fb} (runner.json fallbackModel)`)
           const at = now()
           await runSession(project, job, ctx, { model: fb, from: 'runner.json fallbackModel', fellBack: true, fallbackFrom: m.model ?? st?.model ?? null, log: m.log.replace(/\.log$/, `-fallback-${at.toISOString().replace(/[:.]/g, '-')}.log`), at })
@@ -263,7 +282,7 @@ export function createRunner(o) {
       if (handingBack) { await notNow(); return false }
       beat('start')
       const got = sys.runnerSettings(p.dir)
-      if (got.problem) { await block(`The runner cannot build it: ${got.problem}`, { for: 'owner', why: 'other' }); return false }
+      if (got.problem) { await block(got.unread ? `The runner could not read the project's settings (${got.problem}); it tries again in a few minutes.` : `The runner cannot build it: ${got.problem}`, got.unread ? { for: 'runner', why: 'later' } : { for: 'owner', why: 'other' }); return false }
       const who = sys.identity(p.dir, got.settings)
       if (who.problem) { await block(`The runner cannot build it: ${who.problem}`, { for: 'owner', why: 'other' }); return false }
       let ready = null
@@ -291,7 +310,8 @@ export function createRunner(o) {
       else for (const k of [...said]) if (k.startsWith('github:')) { said.delete(k); ownerTold.delete(k) }
       const ghToken = gh?.token ?? null
       const today = now()
-      const job = { id: r.id, n: r.n, branch: branchOf(r.n, today), base: s.base, words: r.words }
+      const claimedAt = Date.parse(r.claim?.at ?? '') // A7 review: the claim's day, as adopt and the orphan check read it
+      const job = { id: r.id, n: r.n, branch: branchOf(r.n, Number.isFinite(claimedAt) ? new Date(claimedAt) : today), base: s.base, words: r.words }
       const envFiles = s.envFiles ?? []
       let wt
       beat('worktree')
@@ -314,7 +334,7 @@ export function createRunner(o) {
         if (!done.ok) {
           log(`request ${r.n} in ${project}: its setup command failed (${done.words}); no session — its output is in ${logFile}`)
           // its lines and the log's path stay on this machine (review); and the pass ends here: one setup a pass
-          await block(`The project's setup command (${s.setup.command}) failed (${done.words}). Its output is in its log on ${machine}. No session was started; the runner tries once more.`, { for: 'runner', why: 'ended' }); return 'setup'
+          await block(done.stopped ? `The runner was stopped while the project's setup command ran; no session was started, and the request goes back to be built.` : `The project's setup command (${s.setup.command}) failed (${done.words}). Its output is in its log on ${machine}. No session was started; the runner tries once more.`, { for: 'runner', why: 'ended' }); return 'setup'
         }
       }
       const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today, ready, identity, check: s.check ?? null })
@@ -362,11 +382,15 @@ export function createRunner(o) {
       if (!list) continue
       const working = list.filter((r) => r.state === 'working').map((r) => ({ ...r, host: r.claim?.machine ?? pickedUpOn(r.updates), since: r.updatedAt }))
       const watched = new Set([...live.keys(), ...Object.keys(mem.finishing)])
+      let busy
       for (const w of workingOrphans(working, { host: machine, live: [...live.values()].filter((s) => s.project === p.name).map((s) => s.n), watched, now: now() })) {
         const base = sys.runnerSettings(p.dir).settings?.base ?? null // not known: filled in when it is (settle), never guessed (A2)
         const job = { id: w.id, n: w.n, branch: branchOf(w.n, new Date(w.claim?.at ?? w.updatedAt)), base, words: w.words }
         const rec = mem.sessions[w.id]
-        if (rec && rec.start && sys.procStart(rec.pid) === rec.start) { watch(p.name, rec.job ?? job, rec); log(`request ${w.n} in ${p.name}: its session still runs — watched again`); continue }
+        let runs = false
+        try { runs = !!(rec && rec.start && sys.procStart(rec.pid) === rec.start) } catch (e) { sayOnce(`watch:${w.id}`, `request ${w.n} in ${p.name}: whether its session still runs is not known (${e.message}); looked at again`); continue } // N1: never the whole pass
+        if (runs) { watch(p.name, rec.job ?? job, rec); log(`request ${w.n} in ${p.name}: its session still runs — watched again`); continue }
+        if (!rec) { busy ??= busyNow(); if (busy === null || workedIn(busy, p.name, w.n, 'not taken up')) continue }
         log(`request ${w.n} in ${p.name}: working with no session here and silent two hours — taken up`)
         mem.finishing[w.id] = { project: p.name, job, code: null, log: null, words: 'Its build session was gone and nothing was heard from it for two hours.' }
         save()
@@ -413,7 +437,9 @@ export function createRunner(o) {
       const c = await hub.claim(p.name, f.request.n)
       if (c.status === 409) continue // another runner took it
       if (c.status !== 200) { log(`${p.name}: claiming request ${f.request.n} answered ${c.status}`); return null }
-      if (await launch(p.name, c.request, c.sessionToken)) return { did: 'started', project: p.name, n: f.request.n, row: row.id }
+      const l = await launch(p.name, c.request, c.sessionToken)
+      if (l === 'setup') return { did: 'setup', project: p.name, n: f.request.n, row: row.id }
+      if (l) return { did: 'started', project: p.name, n: f.request.n, row: row.id }
     }
     return null
   }
@@ -472,7 +498,8 @@ export function createRunner(o) {
       const plan = diskPlan(free, folders)
       for (const name of plan.remove) {
         const f = folders.find((x) => x.name === name)
-        try { if (f) sys.removeFolder(f.project, f) } catch (e) { log(`could not clear ${name}: ${e.message}`) }
+        try { if (f) await sys.removeFolder(f.project, f) } catch (e) { log(`could not clear ${name}: ${e.message}`) }
+        await new Promise((r) => setImmediate(r)) // the loop's turn between folders (the watchdog)
       }
       if (!plan.start) {
         if (t - lastDiskWords > 3_600_000) { log(plan.words); lastDiskWords = t }
@@ -535,7 +562,10 @@ export function createRunner(o) {
         if (s.id && !s.again) { mem.finishing[s.id] = { project: p.name, job: rec?.job ?? jobOf(s), code: null, log: rec?.log ?? null, stopped: 'it ran past eight hours from before the runner restarted' }; await settle(s.id) }
         done.stopped.push(s.n)
       }
+      const busy = plan.ended.length ? busyNow() : []
+      if (busy === null) complete = false
       for (const e of plan.ended) {
+        if (busy === null || workedIn(busy, p.name, e.n, 'not handed back')) continue
         // A4: one this runner recorded ended while no runner was running — its end marker says how, and its log is read
         const rec = gone.get(e.id), code = markerCode(e, rec)
         const words = code === null ? 'Its build session was gone when the runner restarted.' : `The build session ended (exit code ${code}) while the runner was not running, without saying it was done or stuck.`

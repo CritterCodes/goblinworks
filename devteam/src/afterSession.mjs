@@ -36,13 +36,15 @@ export async function afterSession(job, code, deps, o = {}) {
   const said = o.said ?? (o.stopped ? `The runner stopped its build session: ${o.stopped}.` : `The build session ${ended} without saying it was done or stuck.`)
 
   const line = usageLimitLine(plainLines(await deps.tail()).join('\n')) // A4: the log is streamed JSON; its words are read
-  if (line) {
-    const w = usageWait(deps.now(), line)
-    await deps.pause(w.until)
-    await deps.hub.report(job.id, { state: 'blocked', words: `The build session stopped: Claude's usage ran out ("${line.slice(0, 160)}"). ${w.words}`, stop: { for: 'runner', why: 'usage' }, onlyFrom: ['working'] })
-    return { did: 'usage', until: w.until }
+  let usage = null
+  if (line) { usage = usageWait(deps.now(), line); await deps.pause(usage.until) } // every session waits, whatever this one left
+  const usageStop = async () => {
+    await deps.hub.report(job.id, { state: 'blocked', words: `The build session stopped: Claude's usage ran out ("${line.slice(0, 160)}"). ${usage.words}`, stop: { for: 'runner', why: 'usage' }, onlyFrom: ['working'] })
+    return { did: 'usage', until: usage.until }
   }
 
+  // A7 review: what it pushed and opened is read first, usage or not — a request whose pull request is open is ready on
+  // it; stopped for usage, it was built again (on another day's branch) into a second pull request
   const sha = await deps.pushedSha(job.branch)
   if (sha) {
     const pulls = await deps.pullCount(job.branch)
@@ -66,12 +68,14 @@ export async function afterSession(job, code, deps, o = {}) {
       const r = await deps.hub.report(job.id, { state: 'blocked', words: `The build session ${ended}; ${why}. A person looks at the branch ${job.branch} — it is not rebuilt over it.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] })
       return { did: r.status === 409 ? 'left' : pr ? 'closedPull' : 'cannot', why }
     }
+    if (usage) return usageStop() // its pull request not opened or not readable: built again once usage is back
     if (plan.do === 'cannot') {
       const r = await deps.hub.report(job.id, { state: 'blocked', words: `The build session ${ended} with its branch pushed but no pull request, and the runner could not open one: ${plan.why}. A person opens it from the branch ${job.branch}.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] })
       return { did: r.status === 409 ? 'left' : 'cannot', why: plan.why }
     }
   }
 
+  if (usage) return usageStop()
   const r = await deps.hub.report(job.id, { state: 'blocked', words: `${said} The runner tries it once more; its log is on the runner.`, stop: { for: 'runner', why: 'ended' }, onlyFrom: ['working'] })
   return { did: r.status === 409 ? 'left' : 'handedBack' } // 409: it had said where it got to
 }
