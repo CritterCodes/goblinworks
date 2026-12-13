@@ -24,12 +24,23 @@ class PlaybackTest {
         assertEquals("", p.remaining())
     }
 
+    @Test fun `numbers, versions and abbreviations are not cut into sentences`() {
+        assertEquals(listOf("It took 1.5 s.", "Then 0.19.2 shipped!", "Did it? yes, e.g. this one."),
+            Playback.split("It took 1.5 s. Then 0.19.2 shipped! Did it? yes, e.g. this one."))
+        assertEquals(listOf("Version 0.21.1 is out."), Playback.split("Version 0.21.1 is out."))
+        assertEquals(listOf("\"Done.\"", "Next."), Playback.split("\"Done.\" Next."))
+        assertEquals(listOf("no stop at the end"), Playback.split("  no stop at the end "))
+        assertEquals(listOf(""), Playback.split(""))
+    }
+
     @Test fun `stopping the voice without listening`() {
         val m = TurnMachine().also { it.on(Input.Connection(true)) }
         m.on(Input.Incoming("one")); m.on(Input.Incoming("two"))
         assertEquals(listOf(Action.StopSpeaking), m.on(Input.StopSpeech))
         assertEquals(State.IDLE, m.state)
-        assertEquals(0, m.waitingToSpeak)
         assertEquals(emptyList<Action>(), m.on(Input.StopSpeech))
+        // nothing was left waiting: his next message is followed by nothing
+        m.on(Input.Tap)
+        assertEquals(listOf(Action.StopListening, Action.Send("hi")), m.on(Input.Heard("hi")))
     }
 }

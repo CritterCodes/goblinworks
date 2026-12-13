@@ -1,0 +1,9 @@
+{"note":"A made-up sample of what the Goblinworks app hands the page (core/Village.kt): plain, reduced fields only.",
+"founder":{"name":"Founder"},"chief":{"name":"chief"},
+"projects":[{"name":"Example"},{"name":"Goblinworks"}],
+"sessions":[{"name":"example-dev","project":"Example"},{"name":"goblinworks","project":"Goblinworks"}],
+"requests":{
+ "Example":[{"n":7,"state":"working","machine":"laptop","updatedAt":"2026-12-13T10:00:00Z"},{"n":8,"state":"filed","machine":null},{"n":9,"state":"working","machine":"laptop"}],
+ "Goblinworks":[{"n":3,"state":"working","machine":"server"},{"n":4,"state":"ready","machine":"server"}]},
+"pulls":{"Example":[{"number":21,"safe":true,"red":false,"held":false}],"Goblinworks":[{"number":6,"safe":false,"red":true,"held":false},{"number":8,"safe":false,"red":false,"held":true}]},
+"usage":{"accounts":[{"number":1,"active":true,"fiveHour":{"pct":12,"resetsAt":"2026-12-13T14:00:00Z"},"sevenDay":{"pct":40,"resetsAt":"2026-12-18T10:00:00Z"}}],"autoSwitch":{"threshold":90}}}

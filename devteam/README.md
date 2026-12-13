@@ -1,17 +1,28 @@
 # Goblinworks dev team
 
 The hub that sits between you and your build sessions. It is one of Goblinworks' optional pieces and is usable without
-the voice piece: anything that can make an HTTP request can use it. Today it does two things, and more is being built
-(see [../docs/GOAL-DEVTEAM.md](../docs/GOAL-DEVTEAM.md)):
+the voice piece: anything that can make an HTTP request can use it. Today (2026-12-13) it does four things; more is
+planned (see [../docs/GOAL-DEVTEAM.md](../docs/GOAL-DEVTEAM.md)):
 
-- **Requests**: build requests filed by you, your teammates or your programs, each with its own token. A runner claims a
-  request, builds it in a fresh worktree, and reports back.
+- **Requests**: build requests filed by you, your teammates or your programs, each with its own token (or a project's
+  decided jobs from its ready list, when the project turns that on).
+- **The runner** ([below](#the-runner)): one per building machine. It claims a request, builds it in a fresh worktree
+  with a headless Claude Code session under the harness's guard, and reports back; the session ends in a pull request.
+  It runs from a pinned copy of main and updates itself; systemd's watchdog restarts it if it hangs. Goblinworks has
+  built itself with it since 2026-12-13 (DECISIONS 79).
 - **The questions board**: each project's open questions, read from the register on its main branch (the
   [docs kit](../harness/README.md#the-docs-kit) keeps that register). You answer from your phone or an AI app. The
   hub keeps the answer until a records session writes it into the project's docs with a marker, and counts it as
   recorded once that marker is on main. Until then you can take it back.
+- **Ship** ([below](#ship-pull-requests-safe-to-merge-decisions-80-2026-12-13)): each project's open pull requests with
+  a plain verdict, safe to merge or what it waits on, holds, and Merge from the phone (with the phone's own key).
 
 The docs stay the truth: the hub never edits a project's documents itself.
+
+**Not built yet** (GOAL-DEVTEAM sections 2 to 4): the merge queue, releases, the night shift, critics and proposals.
+**Being built** (2026-12-13, [../docs/READY.md](../docs/READY.md)): OAuth sign-in for the MCP (R8) and one event
+history on the hub (R9, DECISIONS 82). Build sessions run as your own user: a deny list and the guard keep them off
+your settings and secrets, but they are not sealed (DECISIONS 79); branch protection on main is what stops a push there.
 
 ## Set up
 
@@ -472,6 +483,66 @@ branch (2026-12-10) its store and API were moved onto the storage, following the
 - Tests: the S1e store and API tests run on every storage kind (memory and files; MongoDB when a test database is
   named), with tests of their own for two hubs filing one row at once, a filing cut off midway, and a replacement
   that cannot be written.
+
+## Ship: pull requests, safe to merge (DECISIONS 80, 2026-12-13)
+
+Each project's open pull requests, read on GitHub by the hub with **its own `gh` sign-in** (`gh auth login` as the
+hub's user, or `GH_TOKEN` in the hub's environment; run in the project's folder, so its `origin` names the repository).
+Nothing of that sign-in is ever sent on: callers get only the fields read ([src/ship.mjs](src/ship.mjs)). Each pull
+request comes with a **verdict**: **safe to merge** = checks green (or none at all, said: "Safe to merge (no checks run
+on it)") **and** mergeable **and** no hold; otherwise "Waiting on …": `checks running`, `checks red: <names>`,
+`conflicts`, `GitHub working out whether it merges`, `a hold: <who>, <why>`, and, since each would make the merge fail,
+`it being a draft`, `changes asked for in a review`, `a review`, `the branch's protection rules`. No checks at all is
+safe only from someone with write access to the repository (read with `gh api …/collaborators`; not readable: nobody),
+never from a fork: otherwise `checks not run (outside contributor)` (an outside contributor's checks may not have been
+let run). `behind main (the repository wants branches up to date)`: GitHub says BEHIND only when the repository
+requires it, so it waits (the security review, 2026-12-13).
+GitHub's mergeable UNKNOWN (`GitHub working out whether it merges`) is transient: still not safe, but its line is
+**"Checking…"** (the card's `checking: true`) when it is all, and left out of the "Waiting on …" line beside anything
+else. The hub reads such a pull request again **once**, 10 s later, into its cached list (once per pull request head,
+never a loop; a failed re-read changes nothing), so the card settles (app 0.29.1, 2026-12-13).
+
+**Holds.** A hold is the label `hold` on the pull request **and** the hub's own record of who put it and why
+(`ship-holds.json` beside the dev team's files, 0600). An owner or runner token puts one with a reason (Claude puts
+one while a review is pending: `POST …/ship/<n>/hold {reason}`); **who** is the token's name, never what the caller
+says; the hub's record is written
+first (it stops the app's Merge by itself), then the label (made in the repository the first time, `D93F0B`); a label
+that could not be put on is said in the answer (`problem`). A bare `hold` label put on GitHub by hand counts too ("the
+hold label on GitHub (no reason given on the hub)"). `unhold` takes both off: by the token that put the hold, else only
+with the phone's own key (a bare label included). A broken `ship-holds.json` turns off Ship only (503, naming the file);
+the rest of the API serves.
+
+**Merge and Close are the phone's**: they need the phone's own key (`X-Goblin-Phone-Key`, checked by the voice hub's
+phone keys: `voice/server/README.md`, *The phone's own key*) beside the owner's token; the owner's token alone — which
+every session on the hub's machine holds — is refused (403), as is any other token. Merge reads the pull request
+afresh and judges it; **not safe → 409** with what it waits on, unless `{anyway: true}` (the app's "Merge anyway",
+asked first). It merges with the repository's allowed method (a merge commit if allowed, else squash, else rebase) and
+only the head that was judged (`--match-head-commit`: a push meanwhile makes GitHub refuse it). The hold, if any, is
+forgotten. The runner is told nothing: it sees main move. Close needs a reason, written on the pull request as a
+comment ("Closed from the Goblinworks app: …"). **"Ship it"** on a request (`POST …/requests/<ref>/ship`) takes the
+phone's key too.
+
+**What it does not do** (the security review, 2026-12-13): the key stops a session from using **the hub's API** (Merge, Close, ship it) to
+act as the owner. It does not stop a session **set on getting round it**: a session runs as the same user, so it can
+read the hub's files, run the shell, and use `gh`, signed in with the repository's scope, to merge on GitHub directly.
+What stops a session merging today is the harness guard refusing merges, plus this key; real protection needs the
+sessions sealed off from the owner's files and sign-ins (DECISIONS 79 B) or GitHub's branch protection.
+
+**Board answers are not keyed** (Claude's choice, said to the owner): the Claude app's MCP answers questions with the
+same owner token, through the MCP server, which holds no phone key and can't be told apart from a session by the hub;
+keying them would end answering from the Claude app. A session could post an answer as the owner; the answers are
+listed with how they came (`via`) before a session records them.
+
+| Route | What | Who |
+|---|---|---|
+| `GET /projects/<p>/ship` | `{ pulls: [{ number, title, url, author, request, requestN, branch, head, draft, checks: { state, failing, running, total }, review, mergeable, hold, safe, line, waitingOn, updatedAt }] }`; a project without a folder: 404; GitHub not readable: 503, said | owner, runner |
+| `POST /projects/<p>/ship/<n>/hold` | `{ reason }`: a hold (label + who (the token's name) and why) | owner, runner |
+| `POST /projects/<p>/ship/<n>/unhold` | the hold taken off | the token that put it; else owner or runner with the phone's own key |
+| `POST /projects/<p>/ship/<n>/merge` | `{ anyway? }`: `{ merged, method, anyway }`; not safe and not anyway: 409 | the owner, with the phone's own key |
+| `POST /projects/<p>/ship/<n>/close` | `{ reason }` | the owner, with the phone's own key |
+
+The list is kept ten seconds per project (a merge, close or hold reads it again). Tests: `test/ship.test.mjs` (GitHub
+faked: no real pull request is read, labelled, merged or closed).
 
 ## The questions board's routes
 

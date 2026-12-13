@@ -17,6 +17,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +48,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -50,25 +58,46 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.NotificationImportant
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.Gavel
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.Call
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
@@ -78,7 +107,10 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DoNotDisturbOn
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -91,8 +123,9 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.UnfoldMore
-import androidx.compose.material.icons.outlined.ViewSidebar
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.QuestionAnswer
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WorkOutline
@@ -117,10 +150,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,6 +164,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ParagraphStyle
@@ -146,43 +183,110 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.crittercodes.goblinworks.voice.core.ChatText
+import dev.crittercodes.goblinworks.voice.core.Briefs
+import dev.crittercodes.goblinworks.voice.core.ChiefDay
+import dev.crittercodes.goblinworks.voice.core.NavLayout
+import dev.crittercodes.goblinworks.voice.core.Overview
+import dev.crittercodes.goblinworks.voice.core.Inbox
+import dev.crittercodes.goblinworks.voice.core.ProjectHome
+import dev.crittercodes.goblinworks.voice.core.ProjectKey
+import dev.crittercodes.goblinworks.voice.core.ProjectRef
+import dev.crittercodes.goblinworks.voice.core.Requests
+import dev.crittercodes.goblinworks.voice.core.Switcher
 import dev.crittercodes.goblinworks.voice.core.Board
 import dev.crittercodes.goblinworks.voice.core.BoardClient
 import dev.crittercodes.goblinworks.voice.core.Pairing
+import dev.crittercodes.goblinworks.voice.core.PhoneKey
+import dev.crittercodes.goblinworks.voice.core.Ship
+import dev.crittercodes.goblinworks.voice.core.SwipeHint
 import dev.crittercodes.goblinworks.voice.core.SaveGuard
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
+import dev.crittercodes.goblinworks.voice.core.Usage
+import dev.crittercodes.goblinworks.voice.core.Desk
+import dev.crittercodes.goblinworks.voice.core.Drafts
+import dev.crittercodes.goblinworks.voice.core.Home
+import dev.crittercodes.goblinworks.voice.core.Workshop
+import dev.crittercodes.goblinworks.voice.core.Village
+import androidx.compose.material.icons.outlined.Inbox as InboxTray
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.ui.layout.onSizeChanged
 import java.time.Duration
 import java.time.Instant
 
 /**
- * The app, in BARF's shell (docs/parity/BARF-PARITY.md): a header with the panel icon, the sidebar as a bottom sheet
- * (project switcher, OPERATE, SESSIONS, TOOLS, a footer of toggles), a bottom tab bar, and BARF's pages mapped to voice
- * sessions — Dashboard, Chat (the active session), Sessions, Projects, Waiting for You. Row numbers (S1, C3, K1 …)
- * refer to the checklist.
+ * The app (DECISIONS 78, the world is home): the workshop map ([World], WorldView.kt) is the background; the bar's
+ * Chat · [Bolin] · Desk open overlay sheets over it; a swipe up on the bar opens
+ * the switcher. Where a new page goes (77's rule, kept): it asks the owner something → an Inbox item (the Desk's "Needs
+ * you"); it is about one project → a Desk section ([projectSections]); global and rare → the switcher. Row numbers
+ * (S1, C3, K1 …) refer to BARF's checklist (docs/parity/BARF-PARITY.md).
  */
+/** Whether the sheet the page is in is open: off while it slides away, so the backs inside it give way (review of 0.28.0). */
+private val LocalSheetLive = androidx.compose.runtime.compositionLocalOf { true }
+
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 class MainActivity : ComponentActivity() {
-    /** The bottom bar: the conversation and the overviews; the dev team's pages join here (DECISIONS 17): Questions (S1d). */
-    private enum class Tab(val label: String, val icon: ImageVector) {
-        CHAT("Chat", Icons.Outlined.ChatBubbleOutline),
-        DASHBOARD("Dashboard", Icons.Outlined.GridView),
-        QUESTIONS("Questions", Icons.Outlined.QuestionAnswer),
-        WAITING("Waiting", Icons.Outlined.Info),
+    /**
+     * The bottom bar (DECISIONS 78, replacing 77's): Chat · [Bolin] · Desk, each opening its sheet over the world. Bolin,
+     * the Chief of Staff, is the raised goblin in the middle (drawn by [NavBar], not as a tab). Keep it to these: new
+     * pages go into the Desk ("Needs you" or a section) or the switcher.
+     */
+    private enum class Tab(val label: String, val icon: ImageVector, val sheet: Home.Sheet) {
+        CHAT("Chat", Icons.Outlined.ChatBubbleOutline, Home.Sheet.CHAT),
+        BOLIN("Bolin", Icons.Outlined.AutoAwesome, Home.Sheet.BOLIN),
+        DESK(Desk.LABEL, Icons.Outlined.InboxTray, Home.Sheet.DESK);
+        companion object { fun of(s: Home.Sheet) = entries.first { it.sheet == s } }
     }
 
+    /**
+     * A section of the Desk (DECISIONS 77, 78): its chip's label and its page, given the project (ProjectRef: its folder when known, its hub name when the hub keeps it). **A new
+     * per-project page is one entry in [projectSections]** — nothing else to change; the chip row shows them in order.
+     */
+    private class Section(val id: String, val label: String, val content: @Composable ColumnScope.(project: ProjectRef) -> Unit)
+
+    private val projectSections: List<Section> = listOf(
+        Section(Desk.DASHBOARD, "Dashboard") { ProjectDashboard(it) },
+        // DECISIONS 80: the project's open pull requests, each safe to merge or what it waits on
+        Section(Ship.SECTION, "Ship") { ProjectShip(it) },
+        Section("questions", "Questions") { ProjectQuestions(it) },
+        Section("requests", "Requests") { ProjectRequests(it) },
+        Section("sessions", "Sessions") { ProjectSessions(it) },
+        Section("decisions", "Decisions") { ProjectDecisions(it) },
+    )
+
+    /** What shows: the world alone, or a sheet over it — one of the three ([Main]) or a page opened from one. */
     private sealed interface Page {
+        data object World : Page
         data class Main(val tab: Tab) : Page
         data class NewSession(val dir: String) : Page
         data object NewProject : Page
         data object Settings : Page
+        /** Claude usage (moved from the Dashboard into the switcher, beside Settings; the owner, 2026-12-13). */
+        data object Usage : Page
         /** One question on the board: its detail, its answers, and answering it. */
         data class Question(val project: String, val id: String) : Page
     }
 
     private lateinit var settings: Settings
-    private val page = mutableStateOf<Page>(Page.Main(Tab.CHAT))
-    private val sidebarOpen = mutableStateOf(false)
+    /** App start: the world (DECISIONS 78); a notification's session opens its sheet (handleLink). */
+    private val page = mutableStateOf<Page>(Page.World)
+    /** The switcher (DECISIONS 77): projects and sessions, new ones, Settings and the toggles. */
+    private val switcherOpen = mutableStateOf(false)
+    /** The swipe-up tell's pill, this start (core/SwipeHint.kt). */
+    private val swipeHint = mutableStateOf(false)
+    /** The switcher opened from the bar (swipe or handle): the pill goes, and never shows again. */
+    private fun openSwitcherFromBar() {
+        switcherOpen.value = true
+        swipeHint.value = false
+        if (!settings.swipedUp) settings.swipedUp = true
+    }
+    /** Where back goes from a question: the Desk's Needs you, or its Questions section. */
+    private var questionBack = Desk.NEEDS
+    /** Where back goes from Settings, a new project or a new session: the sheet (or the world) they were opened over. */
+    private var backTo: Page = Page.World
     private val pendingPair = mutableStateOf<ServerSettings?>(null)
     private val pairError = mutableStateOf<String?>(null)
 
@@ -193,25 +297,49 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         AppState.themeMode.value = settings.themeMode
+        AppState.villageOn.value = settings.village
+        founderName.value = settings.founderName
+        // his unsent words come back after the app was closed (a new process: none in memory yet)
+        if (AppState.drafts.isEmpty()) AppState.drafts.putAll(settings.drafts)
+        // the swipe-up tell's pill, the first few starts (not on a re-creation: a rotation is not a start)
+        if (savedInstanceState == null && SwipeHint.show(settings.swipeHintsShown, settings.swipedUp)) {
+            settings.swipeHintsShown = settings.swipeHintsShown + 1
+            swipeHint.value = true
+        }
+        // and are written as he types (half a second after he stops), so a closed or killed app keeps them
+        lifecycleScope.launch {
+            androidx.compose.runtime.snapshotFlow { AppState.drafts.toMap() }.collectLatest { d ->
+                kotlinx.coroutines.delay(500); settings.drafts = d
+            }
+        }
         // a question being answered comes back with its draft when Android makes the activity again
         val qp = savedInstanceState?.getString("questionProject"); val qi = savedInstanceState?.getString("questionId")
         if (qp != null && qi != null) page.value = Page.Question(qp, qi)
+        // the sheet that was open comes back when Android makes the activity again (rotation, theme)
+        else Home.restore(savedInstanceState?.getString("sheet"))?.let { page.value = Page.Main(Tab.of(it)) }
         // saves not yet applied outlive the process too: his words, the ids before, the outcome (one under way comes
         // back to be judged, never resent); only when this process has none of its own (it is a new one)
         if (AppState.saves.isEmpty()) AppState.saves.putAll(SaveGuard.decode(savedInstanceState?.getString("saves")))
         if (AppState.unsure.isEmpty()) AppState.unsure.putAll(SaveGuard.decodeSent(savedInstanceState?.getString("unsure")))
-        handleLink(intent)
+        // Only a fresh start reads the intent: a rebuild (rotation, theme) has the same, already handled one.
+        if (savedInstanceState == null) handleLink(intent)
         CatchUpWorker.schedule(this)
         // the board read again only while the app is in front: on each return to it, then every 15 minutes
         lifecycleScope.launch {
             repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-                while (true) { if (settings.server != null && !AppState.boardLoading.value) refreshBoard(); kotlinx.coroutines.delay(15 * 60_000L) }
+                while (true) {
+                    if (settings.server != null && !AppState.boardLoading.value) refreshBoard()
+                    if (settings.server != null) refreshInbox()
+                    kotlinx.coroutines.delay(15 * 60_000L)
+                }
             }
         }
         setContent {
             val mode = AppState.themeMode.value
-            val dark = when (mode) { "light" -> false; "dark" -> true; else -> androidx.compose.foundation.isSystemInDarkTheme() }
-            // The status bar's icons follow the app's light/dark choice, not just the phone's.
+            val themeDark = when (mode) { "light" -> false; "dark" -> true; else -> androidx.compose.foundation.isSystemInDarkTheme() }
+            // The system bars' icons follow the app's light/dark choice, not just the phone's; once paired they are light
+            // (the always-dark world is behind every sheet, DECISIONS 78; review of 0.28.0).
+            val dark = Home.lightBars(paired = settings.server != null || pendingPair.value != null, themeDark = themeDark)
             LaunchedEffect(dark) {
                 val t = android.graphics.Color.TRANSPARENT
                 enableEdgeToEdge(
@@ -227,6 +355,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         (page.value as? Page.Question)?.let { outState.putString("questionProject", it.project); outState.putString("questionId", it.id) }
+        (page.value as? Page.Main)?.let { outState.putString("sheet", it.tab.sheet.name) }
         if (AppState.saves.isNotEmpty()) outState.putString("saves", SaveGuard.encode(AppState.saves.toMap()))
         if (AppState.unsure.isNotEmpty()) outState.putString("unsure", SaveGuard.encodeSent(AppState.unsure.toMap()))
     }
@@ -237,6 +366,32 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleLink(intent: Intent?) {
+        // An answer's notification: open Goblinworks on that session (DECISIONS 56). Once only: never again from
+        // recents (the old intent comes back), and on a cold start once the service and hub are up.
+        val fromHistory = intent != null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        intent?.getStringExtra(Notifications.EXTRA_SESSION)?.let { s ->
+            intent.removeExtra(Notifications.EXTRA_SESSION)
+            if (!fromHistory) {
+                // Bolin's answer: his tab (he is never the active session). Before the hub has named him (a cold start), the
+                // name it last gave; failing that, kept as pending: his chief frame opens his tab (VoiceService).
+                val sheet = Home.start(s, AppState.chief.value?.name ?: settings.chiefName)
+                if (sheet != Home.Sheet.BOLIN) {
+                    AppState.pendingSession.value = s
+                    VoiceService.instance?.openPendingSession()
+                }
+                sheet?.let { goTab(Tab.of(it)) }
+            }
+        }
+        // Pair (the hub refused this phone's key): Settings, where a new QR code or key goes in.
+        if (intent?.getStringExtra(Notifications.EXTRA_OPEN) == "settings") {
+            intent.removeExtra(Notifications.EXTRA_OPEN)
+            if (!fromHistory) go(Page.Settings)
+        }
+        // Bolin's proposal (DECISIONS 66): the Desk's Needs you (the Inbox of 77, DECISIONS 78), with its Approve / Deny.
+        if (intent?.getStringExtra(Notifications.EXTRA_OPEN) == "waiting") {
+            intent.removeExtra(Notifications.EXTRA_OPEN)
+            if (!fromHistory) { AppState.projectSection.value = Desk.NEEDS; goTab(Tab.DESK) }
+        }
         val data = intent?.data?.toString() ?: return
         when (val r = Pairing.parseLink(data)) {
             is Pairing.Result.Ok -> pendingPair.value = r.settings
@@ -250,8 +405,30 @@ class MainActivity : ComponentActivity() {
         if (want.isEmpty()) startIfReady() else permissions.launch(want.toTypedArray())
     }
 
+    /** On screen (between onResume and onPause): an answer in the open chat counts as seen. */
+    private val resumed = mutableStateOf(false)
+
+    override fun onResume() {
+        super.onResume()
+        resumed.value = true
+        // Into view: try the hub at once instead of waiting out the back-off (not a key it refused).
+        service?.kickNow()
+        // Back from the app's settings page with the microphone allowed: start.
+        if (AppState.micDenied.value && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startIfReady()
+    }
+
+    override fun onPause() { resumed.value = false; settings.drafts = AppState.drafts.toMap(); super.onPause() }
+
+    /** The microphone was refused: ask again, or (Android won't ask twice) open this app's settings page. */
+    private fun askMicAgain() {
+        if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        else runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
+    }
+
     private fun startIfReady() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        AppState.micDenied.value = !micOk
+        if (!micOk) {
             AppState.status.value = "The microphone permission is needed"
             return
         }
@@ -268,13 +445,64 @@ class MainActivity : ComponentActivity() {
     private fun openLink(url: String) = runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
 
     private val service get() = VoiceService.instance
-    private fun go(p: Page) { page.value = p; sidebarOpen.value = false }
+    private fun go(p: Page) {
+        val cur = page.value
+        // Settings, a new project or session: back returns to the sheet (or the world, or the question) they were opened over
+        if ((p is Page.Settings || p is Page.Usage || p is Page.NewProject || p is Page.NewSession) && (cur is Page.Main || cur is Page.World || cur is Page.Question)) backTo = cur
+        page.value = p; switcherOpen.value = false
+    }
     private fun goTab(t: Tab) = go(Page.Main(t))
+    /** Back to the world: every sheet closed (DECISIONS 78). */
+    private fun closeSheet() = go(Page.World)
+
+    /** The sheet a page belongs to, for the bar's lit tab: a question is the Desk's; Settings and the new pages none. */
+    private fun openTab(p: Page): Tab? = when (p) {
+        is Page.Main -> p.tab
+        is Page.Question -> Tab.DESK
+        else -> null
+    }
+
+    /** A tab (or Bolin) tapped on the bar: its sheet; the open one's again: the world (Home.tap). Ops (the Desk) opens on its Dashboard. */
+    private fun toggle(t: Tab) {
+        val next = Home.tap(openTab(page.value)?.sheet, t.sheet) ?: return closeSheet()
+        if (next == Home.Sheet.DESK) AppState.projectSection.value = Desk.sectionOnOpen()
+        goTab(Tab.of(next))
+    }
+
+    /** A tap in the world (World's onPick): a session is selected and Chat opens, Bolin his sheet, a room its project's Desk. */
+    private fun pick(p: Workshop.Pick) {
+        when (p) {
+            is Workshop.Pick.Session -> openSession(p.name)
+            Workshop.Pick.Chief -> goTab(Tab.of(Home.opens(p)))
+            is Workshop.Pick.Room -> openProject(p.key)
+        }
+    }
+
+    /** The world's rooms and goblins, from the live sessions and projects (Workshop.rooms). */
+    private fun worldRooms(): List<Workshop.Room> {
+        val all = allProjects()
+        return Workshop.rooms(Workshop.Sources(AppState.sessions.toList(), AppState.chief.value, AppState.chiefUnread(), all,
+            AppState.active.value, ProjectHome.current(AppState.pickedProject.value, activeSession(), all)?.key,
+            AppState.sessions.filter { hasNews(it.name) }.map { it.name }.toSet(), AppState.proposals.toList(), hubConnected = AppState.connected.value))
+    }
 
     private fun activeSession() = AppState.sessions.firstOrNull { it.name == AppState.active.value }
-    private fun currentProject(): String? {
-        val dirs = AppState.sessions.map { it.dir }.distinct()
-        return AppState.selectedProject.value?.takeIf { it in dirs } ?: activeSession()?.dir ?: dirs.firstOrNull()
+    /** The Project tab's project (DECISIONS 77): the active session's, or the one picked in the switcher (ProjectHome.current). */
+    private fun currentProject(): ProjectRef? = ProjectHome.current(AppState.pickedProject.value, activeSession(), allProjects())
+    /** Every project: the voice sessions' and the hub's (ProjectHome.projects), folders from the server's list. */
+    private fun allProjects(): List<ProjectRef> = ProjectHome.projects(AppState.sessions.toList(), AppState.chief.value?.name,
+        AppState.boardProjects.toList(), AppState.projects.map { it.dir })
+    /** Project [nameOrDir] on the Desk, at [section] (else the project section it was last on). */
+    private fun openProject(nameOrDir: String, section: String? = null) {
+        AppState.pickedProject.value = ProjectHome.Picked(ProjectKey.of(nameOrDir), AppState.active.value)
+        AppState.projectSection.value = section ?: AppState.projectSection.value.takeIf { it != Desk.NEEDS } ?: projectSections.first().id
+        goTab(Tab.DESK)
+    }
+    /** A session switched to from the screen: the chat, and the project follows it. */
+    private fun openSession(name: String) {
+        // Bolin is never the active session: his own prompt's "open the chat" goes to his tab
+        if (name == AppState.chief.value?.name) { goTab(Tab.BOLIN); return }
+        service?.switchTo(name); AppState.pickedProject.value = null; goTab(Tab.CHAT)
     }
     private fun hasNews(name: String) = name != AppState.active.value && AppState.answers[name]?.heard == false
 
@@ -286,43 +514,39 @@ class MainActivity : ComponentActivity() {
         AppState.pendingInstall.value?.let { confirm ->
             LaunchedEffect(confirm) { AppState.pendingInstall.value = null; runCatching { startActivity(confirm) } }
         }
-        Surface(Modifier.fillMaxSize(), color = p.background) {
-            Column(Modifier.safeDrawingPadding()) {
-                if (settings.server == null && pendingPair.value == null && page.value !is Page.Settings) {
-                    Header("Goblinworks", onPanel = null)
-                    PairScreen()
-                    return@Column
-                }
-                Box(Modifier.weight(1f)) {
-                    Column {
-                        when (val pg = page.value) {
-                            is Page.Main -> when (pg.tab) {
-                                Tab.DASHBOARD -> DashboardPage()
-                                Tab.CHAT -> ChatPage()
-                                Tab.QUESTIONS -> QuestionsPage()
-                                Tab.WAITING -> WaitingPage()
-                            }
-                            is Page.Question -> QuestionPage(pg.project, pg.id)
-                            is Page.NewSession -> NewSessionPage(pg.dir)
-                            Page.NewProject -> ProjectsPage()
-                            Page.Settings -> SettingsPage()
-                        }
-                    }
+        val unpaired = settings.server == null && pendingPair.value == null && page.value !is Page.Settings
+        Surface(Modifier.fillMaxSize(), color = if (unpaired) p.background else WorldLook.ground) {
+            if (unpaired) {
+                Column(Modifier.safeDrawingPadding()) { Header("Goblinworks"); PairScreen() }
+                return@Surface
+            }
+            // DECISIONS 78: the world behind everything, edge to edge; the sheets over it (their dim layer to the screen's
+            // edges); the bar floating over both (hidden while the keyboard is up). The keyboard is read only in the
+            // layers that move with it (the sheet, the bar), never the world's.
+            Box(Modifier.fillMaxSize()) {
+                WorldLayer()
+                SheetScrim()
+                Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    SheetHost()
                     Toast()
+                    BarLayer()
                 }
-                if (!WindowInsets.isImeVisible) TabBar()
             }
         }
-        if (sidebarOpen.value) Sidebar()
+        if (switcherOpen.value) SwitcherSheet()
         Dialogs()
+        // His notification tapped before the hub named him: his tab, once his chief frame came.
+        if (AppState.openChief.value) LaunchedEffect(Unit) { AppState.openChief.value = false; goTab(Tab.BOLIN) }
         // Whether there is a board (the Questions tab) and its dot: read when the hub is reached, on each visit to the
         // page, and while the app is in front (onCreate: on each return, then every 15 minutes), so the tab appears once
         // a board does.
         // on connect, always a fresh read (an older one still loading is dropped by boardReads when it lands)
-        LaunchedEffect(AppState.connected.value) { if (AppState.connected.value) refreshBoard() }
+        LaunchedEffect(AppState.connected.value) { if (AppState.connected.value) { service?.loadProjects(); refreshBoard(); loadInbox() } }
         // a board read: an "it may have been saved" warning clears once his answer shows in the list
         LaunchedEffect(AppState.boardView.value) {
             val v = AppState.boardView.value ?: return@LaunchedEffect
+            // the Inbox counts from the newest read of each board (a question just answered leaves it)
+            if (Board.showable(v, settings.server?.httpBase, v.project)) AppState.inboxBoards[v.project] = v
             // the board says whose it is (hub and project): a warning is never cleared against another's board, and one
             // for a question no longer on its own project's board goes
             val left = SaveGuard.stillUnsure(AppState.unsure.toMap(), v).keys
@@ -330,18 +554,246 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** S1: 56 dp, the panel icon, the title (14 sp medium, 80 %) and a muted subtitle; nothing else. */
+    /** Room the world keeps clear below for the bar (a constant: the keyboard is never read for the world). */
+    private val barRoom = (NavLayout.BOTTOM + NavLayout.total + 6).dp
+
+    /**
+     * The world: the goblin village (DECISIONS 83, VillageView.kt) while it is wanted and could start on this phone,
+     * else the drawn world (WorldView.kt) from the live data; still while a sheet covers it, the app is away or the
+     * screen is off. In its own scope, so nothing else recomposes it.
+     */
     @Composable
-    private fun Header(title: String, subtitle: String? = null, onPanel: (() -> Unit)? = { sidebarOpen.value = true },
-                       onBack: (() -> Unit)? = null, companion: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
+    private fun WorldLayer() {
+        val still = page.value !is Page.World
+        if (AppState.villageOn.value && !AppState.villageFailed.value) {
+            VillageWorld(village, onTap = ::villageTap, onFailed = { AppState.villageFailed.value = true }, modifier = Modifier.fillMaxSize())
+            VillageFeed(running = !still && resumed.value)
+        } else World(worldRooms(), onPick = ::pick, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = barRoom),
+            empty = "No projects yet.\nSwipe up on the bar to start a session in a project.", still = still)
+    }
+
+    /** The village's page and what it was handed (VillageView.kt). */
+    private val village = VillageHost()
+    /** His name on the founder's hall (Settings › World), as state so the village follows an edit. */
+    private val founderName = mutableStateOf("")
+    /** The last time a hub event asked for a fresh read of the hub's side (requests, pull requests): at most every 15 s. */
+    private var villageReadAt = 0L
+
+    /**
+     * What feeds the village: the bundle from what the app already reads (its own scope: a change of sessions, requests,
+     * pull requests or usage hands a new one in); while [running], the hub's side read again every few minutes and its
+     * event history polled every few seconds from the moment the world showed (a hub without one, 404: quietly, now and
+     * then). Nothing is read while the world is still.
+     */
+    @Composable
+    private fun VillageFeed(running: Boolean) {
+        val bundle = Village.bundle(founderName.value, AppState.chief.value?.name, allProjects(), AppState.sessions.toList(),
+            AppState.requests.toMap(), AppState.pulls.toMap(), AppState.usage.value)
+        LaunchedEffect(bundle) { village.bundle(bundle) }
+        LaunchedEffect(running) {
+            village.running(running)
+            if (!running) return@LaunchedEffect
+            launch { while (true) { kotlinx.coroutines.delay(Village.SNAPSHOT_MS); if (AppState.connected.value) refreshInbox() } }
+            val io = kotlinx.coroutines.Dispatchers.IO
+            // From the hub's newest event: what happened while the world was still is in the bundle, not replayed.
+            var last: Long? = null
+            var started = false
+            var hubOf: String? = null
+            while (true) {
+                val c = boardClient()
+                // disconnected, or another hub: start again from that hub's newest id (its ids may not be these)
+                if (c == null || !AppState.connected.value) { started = false; last = null; kotlinx.coroutines.delay(Village.EVENTS_MS); continue }
+                if (c.server.httpBase != hubOf) { started = false; last = null; hubOf = c.server.httpBase }
+                if (!started) {
+                    when (val h = kotlinx.coroutines.withContext(io) { c.events(null, 1) }) {
+                        is BoardClient.Reply.Ok -> { last = h.value.last ?: 0L; started = true }
+                        is BoardClient.Reply.Failed -> {
+                            kotlinx.coroutines.delay(if (h.problem.kind == BoardClient.Kind.NO_EVENTS) Village.NO_EVENTS_MS else 30_000L); continue
+                        }
+                    }
+                }
+                val r = kotlinx.coroutines.withContext(io) { c.events(Village.since(last)) }
+                val wait = when (r) {
+                    is BoardClient.Reply.Ok -> {
+                        val before = last
+                        last = Village.next(last, r.value)
+                        if (r.value.count > 0) village.events(r.value.events)
+                        if (r.value.touchesWork && System.currentTimeMillis() - villageReadAt > 15_000L) {
+                            villageReadAt = System.currentTimeMillis(); launch { refreshInbox() }
+                        }
+                        // straight on only while the cursor moves: a "more" that doesn't move it would spin
+                        if (r.value.more && last != before) 0L else Village.EVENTS_MS
+                    }
+                    // no event history on this hub yet (its piece not merged or not installed): snapshots alone
+                    is BoardClient.Reply.Failed -> if (r.problem.kind == BoardClient.Kind.NO_EVENTS) Village.NO_EVENTS_MS else 30_000L
+                }
+                kotlinx.coroutines.delay(wait)
+            }
+        }
+    }
+
+    /** A tap in the village (Village.tap): a project's hall, the chief's tower, the dock, the granary, a builder. */
+    private fun villageTap(json: String) {
+        when (val g = Village.tap(json, allProjects())) {
+            is Village.Go.World -> pick(g.pick)
+            is Village.Go.Project -> openProject(g.name, g.section)
+            Village.Go.Dock -> currentProject()?.let { openProject(it.name, Ship.SECTION) } ?: goTab(Tab.DESK)
+            Village.Go.Usage -> { service?.loadUsage(); go(Page.Usage) }
+            null -> {}
+        }
+    }
+
+    /** The dim layer under an open sheet, to the screen's edges; a tap on it (the world outside the sheet) closes the sheet. */
+    @Composable
+    private fun SheetScrim() {
+        androidx.compose.animation.AnimatedVisibility(page.value !is Page.World, enter = androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.fadeOut()) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { closeSheet() } })
+        }
+    }
+
+    /** The bar (hidden while the keyboard is up), and over the world the pills above it: not connected, a call on. */
+    @Composable
+    private fun BoxScope.BarLayer() {
+        if (WindowInsets.isImeVisible) return
+        if (page.value is Page.World) WorldPills()
+        SwipeHintPill()
+        NavBar()
+    }
+
+    /** "Swipe up for sessions", above the bar, the first few starts: gone after a few seconds or at the first swipe. */
+    @Composable
+    private fun BoxScope.SwipeHintPill() {
+        val p = LocalPalette.current
+        LaunchedEffect(swipeHint.value) { if (swipeHint.value) { kotlinx.coroutines.delay(SwipeHint.SHOW_MS); swipeHint.value = false } }
+        androidx.compose.animation.AnimatedVisibility(swipeHint.value && !switcherOpen.value, Modifier.align(Alignment.BottomCenter).padding(bottom = barRoom + 4.dp),
+            enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+            Row(Modifier.clip(CircleShape).background(p.card).border(1.dp, p.border, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.KeyboardArrowUp, null, Modifier.size(16.dp), tint = p.accentInk)
+                Spacer(Modifier.width(6.dp))
+                Text(SwipeHint.TEXT, style = MaterialTheme.typography.labelLarge, color = p.foreground)
+            }
+        }
+    }
+
+    /**
+     * Pills over the world, above the bar (review of 0.28.0; Home.pills): the hub not connected ("Not connected · Tap to
+     * retry"), and a call on (tap: Chat; End ends it).
+     */
+    @Composable
+    private fun BoxScope.WorldPills() {
+        val p = LocalPalette.current
+        val pills = Home.pills(AppState.connected.value, AppState.conversation.value)
+        if (pills.isEmpty()) return
+        Column(Modifier.align(Alignment.BottomCenter).padding(bottom = barRoom + 4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (pill in pills) when (pill) {
+                Home.Pill.OFFLINE -> Row(Modifier.clip(CircleShape).background(p.card).border(1.dp, p.amber, CircleShape)
+                    .clickable { service?.reconnectNow() ?: startIfReady() }.padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Dot(p.amber)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Not connected · Tap to retry", style = MaterialTheme.typography.labelLarge, color = p.foreground)
+                }
+                Home.Pill.CALL -> Row(Modifier.clip(CircleShape).background(p.card).border(1.dp, p.accent, CircleShape)
+                    .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clip(CircleShape).clickable { goTab(Tab.CHAT) }.padding(start = 12.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Call, null, Modifier.size(16.dp), tint = p.accentInk)
+                        Spacer(Modifier.width(8.dp))
+                        Text("On a call" + (AppState.active.value?.let { " · $it" } ?: ""), style = MaterialTheme.typography.labelLarge,
+                            color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+                    }
+                    Box(Modifier.height(32.dp).clip(CircleShape).background(p.red).clickable { service?.setConversation(false) }
+                        .padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                        Text("End", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+
+    /** The page the sheet shows while it slides away to the world (the last one that was not the world). */
+    private var sheetShown: Page = Page.Main(Tab.CHAT)
+
+    /**
+     * The overlay sheet (DECISIONS 78): Chat, Bolin, the Desk, or a page opened from one, over the world — rounded, ending
+     * above the bar, a strip of the world left above it. It closes to the world by a tap on the world outside it, a drag
+     * down on its handle (Home.dragCloses), back (Home.back; a page inside with its own back, a brief or a question, goes
+     * first), or its tab tapped again (toggle).
+     */
+    @Composable
+    private fun BoxScope.SheetHost() {
+        val p = LocalPalette.current
+        val pg = page.value
+        val open = pg !is Page.World
+        if (open) sheetShown = pg
+        // back on one of the three: to the world. Composed before the sheet's content, so a back of its own wins.
+        val sheet = (pg as? Page.Main)?.tab?.sheet
+        BackHandler(enabled = Home.handlesBack(sheet)) { Home.back(sheet)?.let { goTab(Tab.of(it)) } ?: closeSheet() }
+        var drag by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+        var height by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+        // the drag offset goes back to nothing once the sheet has slid away (and on opening), never mid-slide
+        LaunchedEffect(open) { if (!open) kotlinx.coroutines.delay(400); drag = 0f }
+        val shape = RoundedCornerShape(28.dp)
+        androidx.compose.animation.AnimatedVisibility(open, modifier = Modifier.fillMaxSize(),
+            enter = androidx.compose.animation.slideInVertically { it / 3 } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutVertically { it / 3 } + androidx.compose.animation.fadeOut()) {
+            // read from the state here, so a sheet swapped for another (Chat → Desk) recomposes; the world: the last one, sliding away
+            val shown = page.value.takeIf { it !is Page.World } ?: sheetShown
+            Column(Modifier.fillMaxSize().padding(top = 36.dp, start = 6.dp, end = 6.dp, bottom = navPad())
+                .onSizeChanged { height = it.height.toFloat().coerceAtLeast(1f) }
+                .graphicsLayer { translationY = drag }
+                .shadow(18.dp, shape).clip(shape).background(p.background).border(1.dp, p.border, shape)
+                // the sheet itself takes taps, so a tap on it never reaches the dim layer beneath (no semantics: TalkBack
+                // never announces it as a button)
+                .pointerInput(Unit) { detectTapGestures { } }) {
+                // the handle: drag it down to close
+                Box(Modifier.fillMaxWidth().height(18.dp).draggable(
+                    androidx.compose.foundation.gestures.rememberDraggableState { d -> drag = (drag + d).coerceAtLeast(0f) },
+                    androidx.compose.foundation.gestures.Orientation.Vertical,
+                    onDragStopped = { v ->
+                        if (Home.dragCloses(drag, height, v)) closeSheet()
+                        else androidx.compose.animation.core.animate(drag, 0f) { x, _ -> drag = x }
+                    }), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(36.dp, 4.dp).background(p.mutedForeground.copy(alpha = 0.5f), CircleShape))
+                }
+                // while it slides away, the backs of the pages inside are off (back is the world's again at once)
+                Column(Modifier.weight(1f).fillMaxWidth()) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalSheetLive provides (page.value !is Page.World)) {
+                    when (shown) {
+                        is Page.Main -> when (shown.tab) {
+                            Tab.CHAT -> ChatPage()
+                            Tab.BOLIN -> BolinPage()
+                            Tab.DESK -> DeskPage()
+                        }
+                        is Page.Question -> QuestionPage(shown.project, shown.id)
+                        is Page.NewSession -> NewSessionPage(shown.dir)
+                        Page.NewProject -> ProjectsPage()
+                        Page.Settings -> SettingsPage()
+                        Page.Usage -> UsagePage()
+                        Page.World -> {}
+                    }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A page's top: a back button when there is somewhere to go back to (the sidebar's button is gone, DECISIONS 77), the
+     * title and a muted subtitle; [onTitle]: the title is tappable (Project's opens the switcher).
+     */
+    @Composable
+    private fun Header(title: String, subtitle: String? = null, onBack: (() -> Unit)? = null, onTitle: (() -> Unit)? = null,
+                       companion: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
         val p = LocalPalette.current
         // Every page's top matches the chat's (DECISIONS 27, 29): round buttons, a clear title.
         Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            when {
-                onBack != null -> RoundAction(Icons.AutoMirrored.Outlined.ArrowBack, "Back", p.foreground, onClick = onBack)
-                onPanel != null -> RoundAction(Icons.Outlined.ViewSidebar, "Open the sidebar", p.foreground, flip = true, onClick = onPanel)
-            }
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            if (onBack != null) RoundAction(Icons.AutoMirrored.Outlined.ArrowBack, "Back", p.foreground, onClick = onBack)
+            Column(Modifier.weight(1f).padding(start = if (onBack != null) 12.dp else 4.dp)
+                .then(if (onTitle != null) Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onTitle) else Modifier)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -352,35 +804,34 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * The chat's top, made for the goblin (DECISIONS 29, after Dot and Muse): a round menu button on the left, his head
-     * in the middle with the session's name in a pill under it (tap: the sidebar), call and ⋯ in one pill on the right
-     * (Open in Claude and Remove session are in ⋯). It floats over the conversation, which fades out beneath it.
+     * The chat's top (DECISIONS 29, after Dot and Muse; Bolin hidden by DECISIONS 60; the sidebar's button gone by 77):
+     * search, quiet, call and ⋯ in one pill on the right (no session-name pill since 0.29.0; Open in
+     * Claude and Remove session are in ⋯). It floats over the conversation, which fades out beneath it.
      */
     @Composable
-    private fun BoxScope.ChatTop(s: Protocol.Session, onMenu: () -> Unit, menu: Boolean, onMenuClose: () -> Unit, onRemove: () -> Unit) {
+    private fun BoxScope.ChatTop(s: Protocol.Session, onMenu: () -> Unit, menu: Boolean, onMenuClose: () -> Unit, onRemove: () -> Unit,
+                                 onSearch: (() -> Unit)? = null) {
         val p = LocalPalette.current
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(CHAT_TOP.dp)
             .background(Brush.verticalGradient(0f to p.background, 0.86f to p.background, 1f to p.background.copy(alpha = 0f))))
-        Box(Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 10.dp).size(48.dp).clip(CircleShape).background(p.card)
-            .border(1.dp, p.border, CircleShape).clickable { sidebarOpen.value = true }, contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.ViewSidebar, "Open the sidebar", Modifier.size(20.dp).graphicsLayer(scaleX = -1f), tint = p.foreground)
-        }
-        Column(Modifier.align(Alignment.TopCenter).padding(top = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            HeaderGoblin(s)
-            // His name tag, a little below him (DECISIONS 31), and the session under it.
-            Text("Bolin", style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1,
-                modifier = Modifier.padding(top = 6.dp).clip(CircleShape).background(p.card).border(1.dp, p.border, CircleShape)
-                    .padding(horizontal = 14.dp, vertical = 5.dp))
-            Text(s.name, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 3.dp).widthIn(max = 180.dp).clip(CircleShape).clickable { sidebarOpen.value = true }
-                    .padding(horizontal = 8.dp, vertical = 2.dp))
-        }
+        // No session-name pill under the buttons (the owner, 2026-12-13, app 0.29.0: "remove this"): sessions are switched
+        // by the swipe up on the bar; the selected one is the goblin with the white ring in the world.
         Row(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 10.dp).height(48.dp).clip(CircleShape).background(p.card)
             .border(1.dp, p.border, CircleShape), verticalAlignment = Alignment.CenterVertically) {
+            // Search every session's chat (the hub's list; an older hub has none).
+            if (onSearch != null) Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSearch), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Search, "Search the chat", Modifier.size(20.dp), tint = p.foreground)
+            }
+            val quiet = AppState.quiet.value
+            Box(Modifier.size(48.dp).clip(CircleShape).background(if (quiet) p.amber else Color.Transparent)
+                .clickable { service?.setQuiet(!quiet) }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.DoNotDisturbOn, if (quiet) "Quiet is on: tap to hear answers again" else "Quiet: hold answers without a sound",
+                    Modifier.size(20.dp), tint = if (quiet) p.onAccent else p.foreground)
+            }
             val calling = AppState.conversation.value
             Box(Modifier.size(48.dp).clip(CircleShape).background(if (calling) p.accent else Color.Transparent)
                 .clickable { service?.setConversation(!calling) ?: startIfReady() }, contentAlignment = Alignment.Center) {
-                Icon(if (calling) Icons.Outlined.CallEnd else Icons.Outlined.Call, if (calling) "End the conversation" else "Talk like a phone call",
+                Icon(if (calling) Icons.Outlined.CallEnd else Icons.Outlined.Call, if (calling) "End the call" else "Start a call",
                     Modifier.size(20.dp), tint = if (calling) p.onAccent else p.accentInk)
             }
             Box {
@@ -397,6 +848,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * Not shown for now (DECISIONS 60); kept for when his animations are redone.
      * The header companion (concept A, his home): thinking while the session works, talking while Claude speaks, a
      * happy hop when an answer lands, asleep after three quiet minutes, otherwise idle. Tap him and he hops.
      */
@@ -439,29 +891,166 @@ class MainActivity : ComponentActivity() {
             contentAlignment = Alignment.Center) { Icon(icon, description, Modifier.size(20.dp).graphicsLayer(scaleX = if (flip) -1f else 1f), tint = tint) }
     }
 
-    /** S11: the tabs, 20 dp icon + 10 sp label, the active one in the foreground colour, a top border. */
+    /** Room the tabs' pages leave at their bottom for the floating bar (none while the keyboard hides it). */
     @Composable
-    private fun TabBar() {
+    private fun navPad() = if (WindowInsets.isImeVisible) 0.dp else (NavLayout.BOTTOM + NavLayout.total + 6).dp
+
+    /** The bar's outline: a pill with Bolin's round notch cut out of its middle (core/NavLayout), so it is two pieces. */
+    private fun navPath(size: androidx.compose.ui.geometry.Size, density: androidx.compose.ui.unit.Density): androidx.compose.ui.graphics.Path = with(density) {
+        val h = size.height
+        val bar = androidx.compose.ui.graphics.Path().apply {
+            addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, h, androidx.compose.ui.geometry.CornerRadius(h / 2, h / 2)))
+        }
+        val notch = androidx.compose.ui.graphics.Path().apply {
+            addOval(androidx.compose.ui.geometry.Rect(androidx.compose.ui.geometry.Offset(size.width / 2, NavLayout.centreY.dp.toPx()), NavLayout.notchRadius.dp.toPx()))
+        }
+        androidx.compose.ui.graphics.Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, bar, notch)
+    }
+
+    private val navShape = object : androidx.compose.ui.graphics.Shape {
+        override fun createOutline(size: androidx.compose.ui.geometry.Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+                                   density: androidx.compose.ui.unit.Density) = androidx.compose.ui.graphics.Outline.Generic(navPath(size, density))
+    }
+
+    /**
+     * The bar's lime edge: the outline stroked in the accent, brightest by Bolin and fading toward the bar's ends, and
+     * from its top edge down (the top and the notch carry it; the bottom barely). [width] in px.
+     */
+    private fun androidx.compose.ui.draw.CacheDrawScope.navEdge(accent: Color, width: Float, strength: Float) = run {
+        val path = navPath(size, this)
+        val along = Brush.horizontalGradient(0f to accent.copy(alpha = 0.22f * strength), 0.5f to accent.copy(alpha = strength),
+            1f to accent.copy(alpha = 0.22f * strength))
+        val down = Brush.verticalGradient(0f to Color.Black, 0.5f to Color.Black.copy(alpha = 0.55f), 1f to Color.Black.copy(alpha = 0.1f))
+        onDrawBehind {
+            drawPath(path, along, style = androidx.compose.ui.graphics.drawscope.Stroke(width))
+            drawRect(down, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+        }
+    }
+
+    /**
+     * The bottom bar (DECISIONS 64, after the owner's picture; restyled 2026-12-12 when he compared it on his phone): a
+     * floating bar in two pieces, split by a round notch that keeps 8 dp clear all round Bolin's circle; near-black (the
+     * card colour in the light theme), its edge a thin lime line with a soft lime glow, brightest by Bolin. 12 dp in from
+     * the sides and 10 dp above the bottom (the system bar's inset is kept by the shell). DECISIONS 78 (the owner,
+     * 2026-12-13: the bar looks as it did, only its tabs change): Chat left of Bolin, Desk right, balanced round him,
+     * icon + small label, the open sheet's lime with a glowing underline; the Desk's badge counts what needs him. A tab
+     * opens its sheet over the world; tapped again, it closes it. A swipe up anywhere on the bar opens the switcher.
+     */
+    @Composable
+    private fun BoxScope.NavBar() {
         val p = LocalPalette.current
-        val current = (page.value as? Page.Main)?.tab
-        HorizontalDivider(color = p.border)
-        Row(Modifier.fillMaxWidth().background(p.background.copy(alpha = 0.95f))) {
-            // Questions only while the hub keeps a board: Claude's reading of DECISIONS 0 (the owner, 2026-12-09: "all of
-            // it optional").
-            val offered = Board.offered(AppState.boardProjects)
-            for (t in Tab.entries.filter { it != Tab.QUESTIONS || offered || it == current }) {
-                val on = t == current
-                val badge = (t == Tab.WAITING && AppState.sessions.any { hasNews(it.name) }) ||
-                    (t == Tab.QUESTIONS && (shownBoard(AppState.boardProject.value)?.waiting ?: 0) > 0)
-                Column(Modifier.weight(1f).clickable { goTab(t) }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box {
-                        Icon(t.icon, null, Modifier.size(22.dp), tint = if (on) p.accentInk else p.mutedForeground)
-                        if (badge) Box(Modifier.size(7.dp).background(p.accent, CircleShape).align(Alignment.TopEnd))
+        val current = openTab(page.value)
+        val fill = if (p == DarkPalette) Color(0xFF080908) else p.card
+        val inbox = Inbox.count(inboxItems())
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = NavLayout.BOTTOM.dp)
+            .height(NavLayout.total.dp)) {
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(NavLayout.BAR.dp)
+                // swipe up on the bar: the switcher. Only a drag that starts on the bar's visible shape (NavLayout.onBar:
+                // not the notch, not the clear strip above it) and passes the touch slop; taps still reach the tabs.
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val (x, y) = with(density) { down.position.x.toDp().value to down.position.y.toDp().value }
+                        if (!NavLayout.onBar(x, y, with(density) { size.width.toDp().value })) return@awaitEachGesture
+                        val start = awaitVerticalTouchSlopOrCancellation(down.id) { c, _ -> c.consume() }
+                            ?: return@awaitEachGesture
+                        var dy = start.position.y - down.position.y
+                        verticalDrag(start.id) { c -> dy += c.position.y - c.previousPosition.y; c.consume() }
+                        if (dy < with(density) { -24.dp.toPx() }) openSwitcherFromBar()
                     }
-                    Spacer(Modifier.height(2.dp))
-                    Text(t.label, style = MaterialTheme.typography.labelSmall, color = if (on) p.accentInk else p.mutedForeground)
+                }) {
+                // The glow: the edge drawn thick and blurred, under the bar.
+                Spacer(Modifier.matchParentSize().blur(7.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
+                    .graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen)
+                    .drawWithCache { navEdge(p.accent, 4.dp.toPx(), 0.9f) })
+                Row(Modifier.matchParentSize().clip(navShape).background(fill).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // each side its own half, so the notch stays in the middle: Chat left, Desk right (DECISIONS 78)
+                    Row(Modifier.weight(1f).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+                        NavTab(Tab.CHAT, current)
+                    }
+                    Spacer(Modifier.width(NavLayout.middle.dp))
+                    Row(Modifier.weight(1f).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+                        NavTab(Tab.DESK, current, count = inbox)
+                    }
                 }
+                // The swipe-up tell (the owner, 2026-12-13): a short muted grab handle on the top edge of each half, like a
+                // sheet's handle; a tap on one opens the switcher too.
+                Row(Modifier.matchParentSize().padding(horizontal = 4.dp)) {
+                    for (i in 0..1) {
+                        if (i == 1) Spacer(Modifier.width(NavLayout.middle.dp))
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                            Box(Modifier.size(44.dp, 12.dp).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Sessions") { openSwitcherFromBar() },
+                                contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(22.dp, 3.dp).background(p.mutedForeground.copy(alpha = 0.55f), RoundedCornerShape(1.5.dp)))
+                            }
+                        }
+                    }
+                }
+                // The edge itself, thin and sharp, over the bar.
+                Spacer(Modifier.matchParentSize().graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen)
+                    .drawWithCache { navEdge(p.accent, 1.5.dp.toPx(), 1f) })
             }
+            NavGoblin(current == Tab.BOLIN, Modifier.align(Alignment.TopCenter))
+        }
+    }
+
+    /**
+     * One tab: a 22 dp icon over an 11 sp label (cut with an ellipsis when long: Project's is the project's name), grey;
+     * the page shown lime, with a short glowing lime bar under it. [count]: a number badge (the Inbox's).
+     */
+    @Composable
+    private fun RowScope.NavTab(t: Tab, current: Tab?, count: Int = 0, label: String = t.label) {
+        val p = LocalPalette.current
+        val on = t == current
+        val tint = if (on) p.accentInk else p.mutedForeground
+        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(22.dp)).clickable { toggle(t) }) {
+            Column(Modifier.align(Alignment.Center).padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box {
+                    Icon(t.icon, if (count > 0) "$label, $count" else label, Modifier.size(22.dp), tint = tint)
+                    if (count > 0) Text(if (count > 99) "99+" else "$count", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
+                        color = p.onAccent, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.TopEnd).offset(x = 9.dp, y = (-5).dp).defaultMinSize(minWidth = 15.dp)
+                            .background(p.accent, CircleShape).padding(horizontal = 3.dp, vertical = 1.dp))
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
+            }
+            if (on) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(34.dp, 9.dp).blur(5.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
+                    .background(p.accent.copy(alpha = 0.75f), RoundedCornerShape(4.dp)))
+                Box(Modifier.size(24.dp, 3.dp).background(p.accent, RoundedCornerShape(1.5.dp)))
+            }
+        }
+    }
+
+    /**
+     * Bolin in the bar's notch: a 72 dp circle rising 10 dp above the bar, the goblin's head (the still art; his
+     * animation stays parked, DECISIONS 60) scaled up so his face fills it, on a dark green tint, inside a 3 dp lime
+     * ring with a strong lime glow (stronger while his page is open). A dot when he has said something not seen yet.
+     */
+    @Composable
+    private fun NavGoblin(on: Boolean, modifier: Modifier) {
+        val p = LocalPalette.current
+        val size = NavLayout.GOBLIN.dp
+        val base = if (p == DarkPalette) Color(0xFF080908) else p.card
+        Box(modifier.size(size).clickable(interactionSource = null, indication = null) { toggle(Tab.BOLIN) }, contentAlignment = Alignment.Center) {
+            // The glow: a wide soft halo, and the ring itself blurred.
+            Box(Modifier.requiredSize(size + 60.dp).background(Brush.radialGradient(
+                0.45f to p.accent.copy(alpha = if (on) 0.6f else 0.42f), 0.62f to p.accent.copy(alpha = if (on) 0.26f else 0.16f),
+                1f to Color.Transparent), CircleShape))
+            Box(Modifier.requiredSize(size).blur(9.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
+                .border(6.dp, p.accent.copy(alpha = if (on) 1f else 0.85f), CircleShape))
+            Box(Modifier.size(size).clip(CircleShape).background(p.accent.copy(alpha = if (on) 0.3f else 0.2f).compositeOver(base)),
+                contentAlignment = Alignment.Center) {
+                // goblin_head is 256 px with the ears at its edges: at 108 dp his face fills ~85 % of the circle, the ears cropped.
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.goblin_head), "Bolin, Chief of Staff",
+                    Modifier.requiredSize(108.dp))
+            }
+            Box(Modifier.size(size).border(3.dp, p.accent, CircleShape))
+            if (AppState.chiefUnread()) Box(Modifier.align(Alignment.Center).offset(x = 26.dp, y = (-26).dp).size(15.dp)
+                .background(p.background, CircleShape).padding(2.5.dp).background(p.accent, CircleShape))
         }
     }
 
@@ -478,105 +1067,119 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ================================================================ sidebar: projects own sessions (DECISIONS 17)
+    // ================================================================ the switcher (DECISIONS 77; the sidebar it replaces: 17)
 
+    /** When each session was last heard from (ms): working now, else its last answer, else when it was started here. */
+    private fun lastAt(now: Long): Map<String, Long> = AppState.sessions.mapNotNull { s ->
+        val answer = AppState.answers[s.name]?.ts?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+        val t = if (s.working) now else listOfNotNull(answer, AppState.startedAt[s.name]).maxOrNull()
+        t?.let { s.name to it }
+    }.toMap()
+
+    /**
+     * The switcher (swipe up on the bar): projects with their sessions, most recent first,
+     * each with its status dot (Switcher.groups); tap a project for its home (Project), a session to talk to it; "+" a new
+     * session in that project; a new project; then Settings, notifications, theme and disconnect (the sidebar's footer).
+     */
     @Composable
-    private fun Sidebar() {
+    private fun SwitcherSheet() {
         val p = LocalPalette.current
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { sidebarOpen.value = false }, sheetState = sheet, containerColor = p.sidebar,
+            onDismissRequest = { switcherOpen.value = false }, sheetState = sheet, containerColor = p.sidebar,
             shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
             dragHandle = { BottomSheetDefaults.DragHandle(color = p.mutedForeground.copy(alpha = 0.5f)) },
         ) {
-            val projects = AppState.sessions.map { it.dir }.distinct()
+            val now = remember { System.currentTimeMillis() }
+            val groups = Switcher.groups(AppState.sessions.toList(), AppState.chief.value?.name, lastAt(now))
+            val current = currentProject()
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.goblin_head), "Goblinworks", Modifier.size(30.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text("Goblinworks", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = p.foreground, modifier = Modifier.weight(1f))
+                    Text("Projects and sessions", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = p.foreground, modifier = Modifier.weight(1f))
                     Dot(if (AppState.connected.value) p.green else p.red)
-                    IconButton(onClick = { sidebarOpen.value = false }) { Icon(Icons.Outlined.ViewSidebar, "Close the sidebar", Modifier.size(18.dp).graphicsLayer(scaleX = -1f), tint = p.mutedForeground) }
-                }
-                HorizontalDivider(color = p.border)
-
-                // PROJECTS, with "+" for a new project.
-                Row(Modifier.padding(start = 20.dp, end = 8.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("PROJECTS", style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.4.sp, fontSize = 11.sp), color = p.mutedForeground, modifier = Modifier.weight(1f))
                     IconButton(onClick = { service?.loadProjects(); go(Page.NewProject) }) { Icon(Icons.Outlined.CreateNewFolder, "New project", Modifier.size(18.dp), tint = p.mutedForeground) }
                 }
-                if (projects.isEmpty()) Text("No projects yet.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                for (dir in projects) ProjectGroup(dir)
-                SidebarItem(Icons.Outlined.Add, "New project", muted = true) { service?.loadProjects(); go(Page.NewProject) }
+                HorizontalDivider(color = p.border)
+                if (groups.isEmpty() && AppState.boardProjects.isEmpty()) Text("No projects yet.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                // the sessions' projects, most recent first; then the hub's projects with no voice session (review of 0.27.0)
+                val all = allProjects()
+                for (g in groups) SwitcherProject(ProjectHome.find(all, g.dir) ?: ProjectRef(ProjectKey.of(g.dir), projectName(g.dir), g.dir, null), g.sessions, ProjectKey.of(g.dir) == current?.key)
+                for (r in all.filter { r -> groups.none { ProjectKey.of(it.dir) == r.key } }) SwitcherProject(r, emptyList(), r.key == current?.key)
+                SheetItem(Icons.Outlined.Add, "New project", muted = true) { service?.loadProjects(); go(Page.NewProject) }
 
                 // The footer: settings and the toggles.
                 HorizontalDivider(color = p.border, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
-                SidebarItem(Icons.Outlined.Settings, "Settings", selected = page.value == Page.Settings) { go(Page.Settings) }
                 var notify by remember { mutableStateOf(settings.notifyAnswers) }
-                SidebarItem(if (notify) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, if (notify) "Notifications on" else "Notifications off") {
-                    notify = !notify; settings.notifyAnswers = notify
-                }
-                val dark = when (AppState.themeMode.value) { "light" -> false; "dark" -> true; else -> androidx.compose.foundation.isSystemInDarkTheme() }
-                SidebarItem(if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, if (dark) "Light mode" else "Dark mode") {
-                    val mode = if (dark) "light" else "dark"
-                    settings.themeMode = mode; AppState.themeMode.value = mode
-                }
                 var confirm by remember { mutableStateOf(false) }
-                SidebarItem(Icons.AutoMirrored.Outlined.Logout, "Disconnect") { confirm = true }
+                // the order is Switcher.FOOTER's (core/AppMap.kt): Usage beside Settings (the owner, 2026-12-13)
+                for (f in Switcher.FOOTER) when (f) {
+                    Switcher.Footer.SETTINGS -> SheetItem(Icons.Outlined.Settings, "Settings", selected = page.value == Page.Settings) { go(Page.Settings) }
+                    Switcher.Footer.USAGE -> SheetItem(Icons.Outlined.Speed, "Claude usage", selected = page.value == Page.Usage) { service?.loadUsage(); go(Page.Usage) }
+                    Switcher.Footer.NOTIFICATIONS -> SheetItem(if (notify) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, if (notify) "Notifications on" else "Notifications off") {
+                        notify = !notify; settings.notifyAnswers = notify
+                    }
+                    // Three ways round: follow the phone → light → dark → follow the phone.
+                    Switcher.Footer.THEME -> {
+                        val theme = AppState.themeMode.value
+                        SheetItem(when (theme) { "light" -> Icons.Outlined.LightMode; "dark" -> Icons.Outlined.DarkMode; else -> Icons.Outlined.BrightnessAuto },
+                            when (theme) { "light" -> "Theme: light"; "dark" -> "Theme: dark"; else -> "Theme: follows the phone" }) {
+                            val mode = when (theme) { "light" -> "dark"; "dark" -> "system"; else -> "light" }
+                            settings.themeMode = mode; AppState.themeMode.value = mode
+                        }
+                    }
+                    Switcher.Footer.DISCONNECT -> SheetItem(Icons.AutoMirrored.Outlined.Logout, "Disconnect") { confirm = true }
+                }
                 if (confirm) AlertDialog(
                     onDismissRequest = { confirm = false },
                     title = { Text("Disconnect from the server?") },
-                    text = { Text("This phone forgets the server's address and key. Pair again to come back.") },
-                    confirmButton = { TextButton(onClick = { confirm = false; pairWith(null); stopService(Intent(this@MainActivity, VoiceService::class.java)); sidebarOpen.value = false }) { Text("Disconnect") } },
+                    text = { Text("This phone forgets the server's address and key, and the hub removes this phone's own key. Pair again to come back.") },
+                    confirmButton = { TextButton(onClick = { confirm = false; service?.unpair(); pairWith(null); stopService(Intent(this@MainActivity, VoiceService::class.java)); switcherOpen.value = false }) { Text("Disconnect") } },
                     dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
                 )
             }
         }
     }
 
-    /** A project: its row (open/closed, "+" for a new session), then its sessions. */
+    /**
+     * A project in the switcher: its row (tap: its home, Project; "+": a new session in it, when its folder is known),
+     * then its sessions (none for a hub project no voice session works in).
+     */
     @Composable
-    private fun ProjectGroup(dir: String) {
+    private fun SwitcherProject(r: ProjectRef, sessions: List<Protocol.Session>, isCurrent: Boolean) {
         val p = LocalPalette.current
-        val sessions = AppState.sessions.filter { it.dir == dir }
-        val hasActive = sessions.any { it.name == AppState.active.value }
-        var open by remember(dir) { mutableStateOf(true) }
         Row(
-            Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(44.dp).clickable { open = !open }.padding(start = 12.dp),
+            Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(44.dp)
+                .then(if (isCurrent) Modifier.background(p.accent.copy(alpha = 0.08f), RoundedCornerShape(22.dp)) else Modifier)
+                .clip(RoundedCornerShape(22.dp))
+                .clickable { openProject(r.key) }.padding(start = 12.dp, end = if (r.dir == null) 12.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(if (open) Icons.Outlined.FolderOpen else Icons.Outlined.Folder, null, Modifier.size(18.dp), tint = p.foreground.copy(alpha = 0.85f))
+            Icon(if (isCurrent) Icons.Outlined.FolderOpen else Icons.Outlined.Folder, null, Modifier.size(18.dp), tint = p.foreground.copy(alpha = 0.85f))
             Spacer(Modifier.width(14.dp))
-            Text(projectName(dir), style = MaterialTheme.typography.labelLarge, color = p.foreground, fontWeight = if (hasActive) FontWeight.SemiBold else FontWeight.Medium,
+            Text(r.name, style = MaterialTheme.typography.labelLarge, color = p.foreground, fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!open && sessions.any { hasNews(it.name) }) Dot(p.accent)
-            IconButton(onClick = { service?.loadConversations(dir); go(Page.NewSession(dir)) }) {
-                Icon(Icons.Outlined.Add, "New session in ${projectName(dir)}", Modifier.size(18.dp), tint = p.mutedForeground)
+            if (sessions.isEmpty()) Text("no session", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(end = 4.dp))
+            val dir = sessions.firstOrNull()?.dir ?: r.dir
+            if (dir != null) IconButton(onClick = { service?.loadConversations(dir); go(Page.NewSession(dir)) }) {
+                Icon(Icons.Outlined.Add, "New session in ${r.name}", Modifier.size(18.dp), tint = p.mutedForeground)
             }
         }
-        if (open) for (s in sessions) Row(Modifier.padding(start = 22.dp)) {
-            SidebarItem(Icons.Outlined.ChatBubbleOutline, s.name, selected = s.name == AppState.active.value, trailing = { StatusDot(s) }) {
-                service?.switchTo(s.name); goTab(Tab.CHAT)
-            }
+        for (s in sessions) Row(Modifier.padding(start = 22.dp)) {
+            SheetItem(Icons.Outlined.ChatBubbleOutline, s.name, selected = s.name == AppState.active.value, trailing = { StatusDot(s) }) { openSession(s.name) }
         }
     }
 
-    /** S5: small, spaced capitals. */
-    @Composable
-    private fun GroupLabel(text: String) = Text(
-        text.uppercase(), style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.4.sp, fontSize = 11.sp),
-        color = LocalPalette.current.mutedForeground, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp),
-    )
-
     /** S6: icon + label, no fill unless current. */
     @Composable
-    private fun SidebarItem(icon: ImageVector, label: String, selected: Boolean = false, muted: Boolean = false,
-                            trailing: @Composable () -> Unit = {}, onClick: () -> Unit) {
+    private fun SheetItem(icon: ImageVector, label: String, selected: Boolean = false, muted: Boolean = false,
+                          trailing: @Composable () -> Unit = {}, onClick: () -> Unit) {
         val p = LocalPalette.current
         Row(
             Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(44.dp)
                 .then(if (selected) Modifier.background(p.accent.copy(alpha = 0.14f), RoundedCornerShape(22.dp)) else Modifier)
-                .clickable(onClick = onClick).padding(horizontal = 12.dp),
+                .clip(RoundedCornerShape(22.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, null, Modifier.size(18.dp), tint = if (muted) p.mutedForeground else p.foreground.copy(alpha = if (selected) 1f else 0.85f))
@@ -605,11 +1208,43 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.ChatPage() {
         val p = LocalPalette.current
-        val s = activeSession()
+        // The chat shows the active session, or (round 3) another one opened from a search for reading.
+        val viewing = AppState.viewing.value
+        val s = AppState.sessions.firstOrNull { it.name == (viewing ?: AppState.active.value) }
         var menu by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf(false) }
+        // the search stays open, with its words, across the sheet closing (per session: AppState.chatSearch)
+        val searching = s?.name?.let { it in AppState.chatSearch } == true
+        // A session just asked for: say so until the hub makes it active, instead of showing the one before.
+        AppState.starting.value?.takeIf { it != s?.name }?.let { name ->
+            Header(name, onBack = null)
+            Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Starting $name…", style = MaterialTheme.typography.headlineSmall, color = p.foreground, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                Text("Claude Code is starting in its own window. This takes a few seconds.", style = MaterialTheme.typography.bodyLarge,
+                    color = p.mutedForeground, textAlign = TextAlign.Center)
+            }
+            return
+        }
         if (s == null) Header("Goblinworks")
-        if (s == null) { EmptyPage("No voice session yet", "Open the sidebar and start one in a project.") { service?.loadProjects(); go(Page.NewProject) }; return }
+        if (s == null) {
+            // Offline with no sessions shown: the hub is the problem, not a missing session (critic, 2026-12-11).
+            val up = AppState.connected.value
+            val refused = AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED
+            EmptyPage(dev.crittercodes.goblinworks.voice.core.LinkState.noSessionsTitle(up), when {
+                up -> "Swipe up on the bar to start one in a project."
+                refused -> "The hub refused this phone's key · tap to pair again"
+                AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.OFFLINE -> "This phone has no network · tap to retry"
+                else -> "Tap to retry"
+            }) {
+                when {
+                    up -> { service?.loadProjects(); go(Page.NewProject) }
+                    refused -> go(Page.Settings)
+                    else -> service?.reconnectNow() ?: startIfReady()
+                }
+            }
+            return
+        }
         if (confirm) AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Remove ${s.name}?") },
@@ -617,50 +1252,169 @@ class MainActivity : ComponentActivity() {
             confirmButton = { TextButton(onClick = { confirm = false; service?.remove(s.name) }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
         )
-        LaunchedEffect(s.name) { if (AppState.historyOf.value != s.name) service?.loadHistory(s.name) }
-        // The real conversation (Claude's record of it), then anything said through Goblinworks since it was read.
-        val tick = AppState.tick.intValue
-        val history = AppState.history.toList()
-        val since = history.lastOrNull()?.ts ?: ""
-        val live = remember(tick, s.name, since, history.size) {
-            // Only what the history doesn't hold yet: an answer the Stop hook relayed is also in the transcript, by text.
-            val known = history.map { it.text.trim() }.toSet()
-            AppState.bySeq.values.filter { it.session == s.name && (it.from == "you" || it.fromClaude) && it.ts > since && since.isNotEmpty() }
-                .sortedBy { it.seq }
-                .map { Protocol.HistoryItem(if (it.from == "you") "you" else "claude", it.text.ifBlank { it.speak }, it.ts, it.from == "you", it.images) }
-                .filter { it.text.trim() !in known && (it.role == "claude" || it.images.isNotEmpty() || it.text.isNotBlank()) }
-                .distinctBy { it.role + it.text.trim() }
+        ChatThread(s.name, s.working, s.activity, Tab.CHAT, CHAT_TOP, empty = { Greeting(s.name) }) {
+            ChatTop(s, onMenu = { menu = true }, menu = menu, onMenuClose = { menu = false }, onRemove = { confirm = true },
+                onSearch = { AppState.chatSearch[s.name] = "" })
+            if (searching) ChatSearch(s.name, onClose = { AppState.chatSearch.remove(s.name) })
         }
-        val thread = if (AppState.historyOf.value == s.name) history + live else emptyList()
+        s.prompt?.let { PromptCard(s, it) }
+        PlayerBar()
+        if (viewing != null) ViewingBar(viewing) else Composer()
+    }
+
+    /**
+     * A session's conversation (the hub's chat list): the Chat tab's, and Bolin's on his (DECISIONS 64). [top]: room left
+     * at the top for what floats there; [overlay]: drawn over the list (the chat's top, its search).
+     */
+    @Composable
+    private fun ColumnScope.ChatThread(name: String, working: Boolean, activity: String?, tab: Tab, top: Int,
+                                       empty: @Composable () -> Unit, overlay: @Composable BoxScope.() -> Unit) {
+        val p = LocalPalette.current
+        LaunchedEffect(name) { if (AppState.historyOf.value != name) service?.loadHistory(name) }
+        // The hub's chat list (2026-12-11), shown as it is. Worked out again only when the list changes (round 3: every
+        // message the hub sent redrew it).
+        val thread by remember(name) { androidx.compose.runtime.derivedStateOf {
+            if (AppState.historyOf.value != name) emptyList() else AppState.history.toList()
+        } }
         val list = rememberLazyListState()
-        LaunchedEffect(thread.size, s.working) { if (thread.isNotEmpty()) list.scrollToItem(thread.size - 1 + if (s.working) 1 else 0) }
+        // Follow new messages only while he is at the bottom; scrolled up to read, a button offers them instead.
+        var follow by remember(name) { mutableStateOf(true) }
+        var unseen by remember(name) { mutableStateOf(false) }
+        // Only his own scrolling changes that: after a drag (and its fling) settles, is the list at the bottom?
+        val dragged by list.interactionSource.collectIsDraggedAsState()
+        LaunchedEffect(list) {
+            var touched = false
+            androidx.compose.runtime.snapshotFlow { list.isScrollInProgress to dragged }.collect { (moving, drag) ->
+                if (drag) touched = true
+                else if (!moving && touched) { touched = false; follow = !list.canScrollForward; if (follow) unseen = false }
+            }
+        }
+        // Keyed on the newest item, not the count: older items loaded above ("load earlier") are not new messages.
+        // The bottom is worked out when it runs, from the list then (never -1: scrollToItem throws on it).
+        LaunchedEffect(thread.lastOrNull(), working) {
+            val current = thread
+            if (current.isEmpty()) return@LaunchedEffect
+            if (follow) list.scrollToItem(dev.crittercodes.goblinworks.voice.core.Chat.bottomIndex(current.size, working)) else unseen = true
+        }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val zone = remember { java.time.ZoneId.systemDefault() }
+        val h24 = remember { android.text.format.DateFormat.is24HourFormat(this@MainActivity) }
+        // "Today" / "Yesterday" move on at midnight: the date is checked every minute.
+        var today by remember { mutableStateOf(java.time.LocalDate.now(zone)) }
+        LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(60_000); today = java.time.LocalDate.now(zone) } }
+        val now = remember(today, thread.size) { java.time.Instant.now() }
+        // The answer in the open chat counts as seen, so its badge doesn't come back when he leaves.
+        val onScreen = resumed.value && page.value == Page.Main(tab)
+        LaunchedEffect(name, AppState.answers[name]?.seq, onScreen) {
+            // Seen here: its answers' notification goes too (IDEAS 8).
+            if (onScreen) { AppState.markSessionHeard(name); Notifications.seen(this@MainActivity, name) }
+        }
+        // "Read up to here", on this phone (the hub's list only): where he had read to when the chat opened stays marked
+        // while he reads; what he has seen at the bottom moves it on for next time.
+        val listReady = AppState.historyOf.value == name && thread.isNotEmpty()
+        var readMark by remember(name) { mutableStateOf<Long?>(null) }
+        LaunchedEffect(name, listReady) {
+            if (!listReady || readMark != null) return@LaunchedEffect
+            val saved = service?.readUpTo(name) ?: return@LaunchedEffect
+            // the list may have changed since this was launched (another session's page came in): never last() of nothing
+            val newest = thread.lastOrNull()?.seq ?: return@LaunchedEffect
+            // A list newer than the mark (the session was made again, the hub's list started anew): its numbers restart.
+            readMark = if (saved > newest) { service?.markRead(name, newest, reset = true); newest } else saved
+        }
+        // One copy of the list for this composition: the rows' count, keys and unread line come from it together (the
+        // 0.22.3 crash: the live list was read for the count and a remembered copy for the keys).
+        val rows = remember(thread, readMark) { dev.crittercodes.goblinworks.voice.core.Chat.Rows(thread, readMark ?: 0) }
+        LaunchedEffect(thread.lastOrNull()?.seq, follow, onScreen) {
+            if (follow && onScreen && readMark != null) thread.lastOrNull()?.seq?.takeIf { it > 0 }?.let { service?.markRead(name, it) }
+        }
+        // A search result: scroll to its item once it is loaded (VoiceService loads down to it), and light it briefly.
+        var lit by remember(name) { mutableStateOf<String?>(null) }
+        val jump = AppState.jumpTo.value
+        LaunchedEffect(thread, jump) {
+            if (jump == null || jump.session != name) return@LaunchedEffect
+            val i = thread.indexOfFirst { it.key == jump.item.key }
+            if (i < 0) return@LaunchedEffect
+            AppState.jumpTo.value = null
+            follow = false
+            list.scrollToItem(i)
+            lit = jump.item.key
+        }
+        LaunchedEffect(lit) { if (lit != null) { kotlinx.coroutines.delay(2500); lit = null } }
+        // Load earlier: scrolled up to the top, the page before. The items' stable keys keep his place as it goes above.
+        val atTop by remember { androidx.compose.runtime.derivedStateOf { list.firstVisibleItemIndex == 0 && list.lastScrolledBackward } }
+        LaunchedEffect(atTop, AppState.historyMore.value) { if (atTop && AppState.historyMore.value) service?.loadEarlier(name) }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                AppState.historyLoading.value && thread.isEmpty() -> Text("Loading the conversation…", style = MaterialTheme.typography.bodyMedium,
+                AppState.historyLoading.value && rows.size == 0 -> Text("Loading the conversation…", style = MaterialTheme.typography.bodyMedium,
                     color = p.mutedForeground, modifier = Modifier.align(Alignment.Center))
-                thread.isEmpty() -> Greeting(s.name)
-                else -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = CHAT_TOP.dp, bottom = 16.dp),
+                rows.size == 0 -> empty()
+                else -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = top.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                    items(thread.size) { i ->
-                        val it = thread[i]
-                        when (it.role) {
-                            "you" -> OwnerBubble(it)
-                            "claude" -> ClaudeMessage(it)
-                            else -> Note(it.text)
+                    // `rows` is a plain value captured here, never the live list: the lazy list asks for keys outside
+                    // composition, and the live list can grow in between (the 0.22.3 crash: key 60 of a 60-item copy).
+                    val shown = rows.items
+                    val rowKeys = rows.keys
+                    val unreadAt = rows.unreadAt
+                    items(shown.size, key = { rowKeys[it] }) { i ->
+                        val it = shown[i]
+                        Column(if (it.key != null && it.key == lit) Modifier.background(p.accent.copy(alpha = 0.14f), RoundedCornerShape(12.dp)) else Modifier) {
+                            if (i == unreadAt) { UnreadLine(); Spacer(Modifier.height(16.dp)) }
+                            if (dev.crittercodes.goblinworks.voice.core.Chat.startsDay(shown, i, zone))
+                                dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(it.ts, now, zone)?.let { d -> Note(d); Spacer(Modifier.height(16.dp)) }
+                            val time = dev.crittercodes.goblinworks.voice.core.Chat.timeLabel(it.ts, zone, h24 = h24)
+                            when (it.role) {
+                                "you" -> OwnerBubble(it, time)
+                                "claude" -> ClaudeMessage(it, time)
+                                "tools" -> ToolLine(it, time)
+                                else -> Note(it.text)
+                            }
                         }
                     }
-                    if (s.working) item { Working() }
+                    if (working) item { Working(activity) }
                 }
             }
-            ChatTop(s, onMenu = { menu = true }, menu = menu, onMenuClose = { menu = false }, onRemove = { confirm = true })
+            if (unseen && !follow) Row(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(CircleShape).background(p.card)
+                    .border(1.dp, p.border, CircleShape)
+                    .clickable { follow = true; unseen = false
+                        scope.launch { list.animateScrollToItem(dev.crittercodes.goblinworks.voice.core.Chat.bottomIndex(thread.size, working)) } }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("New messages \u2193", style = MaterialTheme.typography.labelLarge, color = p.foreground)
+            }
+            if (AppState.historyEarlierLoading.value) Text("Loading earlier…", style = MaterialTheme.typography.labelMedium, color = p.mutedForeground,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = (top - 8).dp)
+                    .background(p.card, CircleShape).border(1.dp, p.border, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp))
+            overlay()
         }
-        PlayerBar()
-        Composer()
+    }
+
+    /**
+     * Reading another session's chat (a search result, round 3): the voice stays with the active session. Switch moves
+     * it here; Back returns to the active session's chat.
+     */
+    @Composable
+    private fun ViewingBar(name: String) {
+        val p = LocalPalette.current
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(p.card)
+            .border(1.dp, p.border, RoundedCornerShape(26.dp)).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Viewing $name", style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                AppState.active.value?.let { Text("Your voice stays with $it", style = MaterialTheme.typography.labelSmall, color = p.mutedForeground, maxLines = 1) }
+            }
+            TextButton(onClick = { AppState.viewing.value = null }) { Text("Back") }
+            Box(Modifier.height(40.dp).clip(CircleShape).background(p.accent).clickable { service?.switchTo(name) }
+                .padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+                Text("Switch", style = MaterialTheme.typography.labelLarge, color = p.onAccent)
+            }
+        }
     }
 
     /** What the pet is doing; each is a loop rendered in Blender from the owner's goblin (art/rig/animate.py). */
     /** The height of the chat's floating top (the goblin, his name, the buttons). */
-    private val CHAT_TOP = 246
+    private val CHAT_TOP = 104
 
     enum class Mood(val clip: Int, val head: Int) {
         IDLE(R.raw.pet_idle, R.raw.pet_head_idle), THINKING(R.raw.pet_thinking, R.raw.pet_head_thinking),
@@ -698,6 +1452,90 @@ class MainActivity : ComponentActivity() {
             },
             modifier = (if (head) Modifier.size(width = (size * 2).dp, height = size.dp) else Modifier.size(size.dp)).clickable(interactionSource = null, indication = null) { shown = if (head && pokes % 2 == 1) Mood.WINK else Mood.HAPPY; pokes++; onTap() },
         )
+    }
+
+    /**
+     * The chat's search (DECISIONS 56): a field over the chat's top, every session's list searched as he types (all his
+     * words, any order), newest first. A result opens its session and scrolls to the item.
+     */
+    @Composable
+    private fun BoxScope.ChatSearch(session: String, onClose: () -> Unit) {
+        val p = LocalPalette.current
+        val q = AppState.chatSearch[session].orEmpty()
+        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+        LaunchedEffect(Unit) { AppState.searchResults.clear(); focus.requestFocus() }
+        LaunchedEffect(q) { kotlinx.coroutines.delay(350); service?.search(q) }
+        val zone = remember { java.time.ZoneId.systemDefault() }
+        val now = remember { java.time.Instant.now() }
+        Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(p.background).padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(p.card).border(1.dp, p.border, CircleShape)
+                .padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = p.mutedForeground)
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.weight(1f)) {
+                    if (q.isEmpty()) Text("Search the chat", style = MaterialTheme.typography.bodyLarge, color = p.mutedForeground)
+                    BasicTextField(q, { AppState.chatSearch[session] = it }, Modifier.fillMaxWidth().focusRequester(focus), singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.foreground), cursorBrush = SolidColor(p.accentInk))
+                }
+                IconButton(onClick = { AppState.searchResults.clear(); onClose() }) { Icon(Icons.Outlined.Close, "Close the search", Modifier.size(20.dp), tint = p.foreground) }
+            }
+            val results = AppState.searchResults.toList()
+            if (q.isNotBlank()) Column(Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(14.dp)).background(p.card)
+                .border(1.dp, p.border, RoundedCornerShape(14.dp))) {
+                when {
+                    results.isEmpty() && AppState.searching.value -> Text("Searching…", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(16.dp))
+                    results.isEmpty() -> Text("Nothing found", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(16.dp))
+                    else -> LazyColumn {
+                        items(results) { hit ->
+                            Column(Modifier.fillMaxWidth().clickable {
+                                onClose()
+                                service?.jumpTo(hit)
+                                // Bolin's chat is on his tab (he is not a session the chat can show).
+                                if (Overview.searchOpens(hit.session, AppState.active.value, AppState.chief.value?.name) == Overview.Opens.CHIEF) goTab(Tab.BOLIN)
+                            }.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                val who = when (hit.item.role) { "you" -> "You"; "tools" -> "Tools"; "note" -> "Note"; else -> "Claude" }
+                                val day = dev.crittercodes.goblinworks.voice.core.Chat.dayLabel(hit.item.ts, now, zone)
+                                Text(listOfNotNull(hit.session, who, day).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = p.mutedForeground)
+                                Text(if (hit.item.role == "tools") dev.crittercodes.goblinworks.voice.core.Chat.toolTitle(hit.item) else hit.item.text,
+                                    style = MaterialTheme.typography.bodyMedium, color = p.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** "Read up to here": a thin line with a word, above the first item he hasn't seen on this phone. */
+    @Composable
+    private fun UnreadLine() {
+        val p = LocalPalette.current
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).height(1.dp).background(p.amber.copy(alpha = 0.6f)))
+            Text("New", style = MaterialTheme.typography.labelSmall, color = p.amber, modifier = Modifier.padding(horizontal = 8.dp))
+            Box(Modifier.weight(1f).height(1.dp).background(p.amber.copy(alpha = 0.6f)))
+        }
+    }
+
+    /** A turn's tool activity, folded to one line ("Ran 6 commands, edited 2 files"); a tap shows each tool. */
+    @Composable
+    private fun ToolLine(m: Protocol.HistoryItem, time: String = "") {
+        val p = LocalPalette.current
+        var open by remember(m.key) { mutableStateOf(false) }
+        Column(Modifier.fillMaxWidth().padding(start = 48.dp).animateContentSize()) {
+            Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { open = !open }.padding(vertical = 4.dp, horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Code, null, Modifier.size(14.dp), tint = p.mutedForeground)
+                Spacer(Modifier.width(6.dp))
+                Text(dev.crittercodes.goblinworks.voice.core.Chat.toolTitle(m), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                Text(if (open) "  ▴" else "  ▾", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                if (time.isNotEmpty()) Text("  · $time", style = MaterialTheme.typography.labelSmall, color = p.mutedForeground)
+            }
+            if (open) Column(Modifier.padding(start = 26.dp, top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (t in m.tools) Text(if (t.detail != null) "${t.name}  ${t.detail}" else t.name, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 
     /** "Continued from an earlier conversation": a quiet centred pill. */
@@ -747,7 +1585,7 @@ class MainActivity : ComponentActivity() {
 
     /** C3: right, up to 80 %, rounded 16 (bottom-right 8), thin border, gradient secondary → muted. */
     @Composable
-    private fun OwnerBubble(m: Protocol.HistoryItem) {
+    private fun OwnerBubble(m: Protocol.HistoryItem, time: String = "") {
         val p = LocalPalette.current
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             if (m.images.isNotEmpty()) Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -759,15 +1597,26 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.width(4.dp))
                 Text(if (m.pasted == 1) "1 picture" else "${m.pasted} pictures", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
             }
-            if (m.text.isNotBlank()) Text(m.text, style = MaterialTheme.typography.bodyLarge, color = p.foreground,
-                modifier = Modifier.widthIn(max = 300.dp)
-                    .background(Brush.linearGradient(listOf(p.secondary, p.muted)), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
-                    .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp))
+            // Long-press selects the words (and offers Copy).
+            if (m.text.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(m.text, style = MaterialTheme.typography.bodyLarge, color = p.foreground,
+                    modifier = Modifier.widthIn(max = 300.dp)
+                        .background(Brush.linearGradient(listOf(p.secondary, p.muted)), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
+                        .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp, 16.dp, 8.dp, 16.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp))
+            }
+            if (time.isNotEmpty() && !m.viaVoice && !m.viaBolin) Text(time, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground,
+                modifier = Modifier.padding(top = 4.dp, end = 4.dp))
+            // His Approve on Bolin's proposal (DECISIONS 66): his word, that came through Bolin.
+            if (m.viaBolin) Row(Modifier.padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.goblin_head), null, Modifier.size(12.dp))
+                Spacer(Modifier.width(3.dp))
+                Text(if (time.isNotEmpty()) "you approved, via Bolin · $time" else "you approved, via Bolin", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+            }
             if (m.viaVoice) Row(Modifier.padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Mic, null, Modifier.size(12.dp), tint = p.mutedForeground)
                 Spacer(Modifier.width(3.dp))
-                Text("via Goblinworks", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+                Text(if (time.isNotEmpty()) "via Goblinworks \u00b7 $time" else "via Goblinworks", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
             }
         }
     }
@@ -799,16 +1648,56 @@ class MainActivity : ComponentActivity() {
 
     /** C4: the avatar, then the answer full width, markdown rendered. */
     @Composable
-    private fun ClaudeMessage(m: Protocol.HistoryItem) {
+    private fun ClaudeMessage(m: Protocol.HistoryItem, time: String = "") {
         val p = LocalPalette.current
         Row(Modifier.fillMaxWidth().animateContentSize()) {
             Avatar()
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(markdownLite(m.text, p), style = MaterialTheme.typography.bodyLarge, color = p.foreground)
-                Row(Modifier.padding(top = 2.dp)) {
+                // Long-press selects the words, code blocks included (and offers Copy).
+                androidx.compose.foundation.text.selection.SelectionContainer { MessageBody(m.text) }
+                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.VolumeUp, "Read this aloud", Modifier.size(32.dp).clip(CircleShape).clickable { service?.playText(m.text) }.padding(7.dp),
                         tint = p.mutedForeground)
+                    if (time.isNotEmpty()) Text(time, style = MaterialTheme.typography.labelSmall, color = p.mutedForeground)
+                }
+            }
+        }
+    }
+
+    /**
+     * An answer: its prose as markdown, its ``` code blocks as monospace boxes that scroll sideways, lines and
+     * indentation exactly as written.
+     */
+    @Composable
+    private fun MessageBody(text: String) {
+        val p = LocalPalette.current
+        val blocks = remember(text) { dev.crittercodes.goblinworks.voice.core.ChatText.blocks(text) }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (b in blocks) when (b) {
+                is dev.crittercodes.goblinworks.voice.core.ChatText.Block.Prose ->
+                    Text(markdown(b.text, p), style = MaterialTheme.typography.bodyLarge, color = p.foreground)
+                is dev.crittercodes.goblinworks.voice.core.ChatText.Block.Code -> {
+                    // A copy button on every code block (the owner, 2026-12-13: "code blocks need a copy button").
+                    val ctx = LocalContext.current
+                    var copied by remember(b.code) { mutableStateOf(false) }
+                    LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1500); copied = false } }
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.secondary)
+                        .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))) {
+                        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            .padding(start = 12.dp, end = 44.dp, top = 10.dp, bottom = 10.dp)) {
+                            Text(b.code, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
+                                color = p.foreground, softWrap = false)
+                        }
+                        IconButton(onClick = {
+                            val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("code", b.code)); copied = true
+                        }, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(32.dp).background(p.secondary, CircleShape)) {
+                            Icon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                if (copied) "Copied" else "Copy code", Modifier.size(16.dp),
+                                tint = if (copied) p.accentInk else p.mutedForeground)
+                        }
+                    }
                 }
             }
         }
@@ -839,9 +1728,11 @@ class MainActivity : ComponentActivity() {
 
     /** C5 */
     @Composable
-    private fun Working() {
+    private fun Working(activity: String?) {
         val p = LocalPalette.current
-        // A new word every couple of seconds and a light sweeping across it: it's alive, not hung.
+        // What Claude is doing when the session's hooks say ("Running tests…"); else a new fun word every couple of
+        // seconds. A light sweeps across it either way: it's alive, not hung.
+        val doing = dev.crittercodes.goblinworks.voice.core.ChatText.doing(activity)
         var i by remember { mutableStateOf((THINKING.indices).random()) }
         LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(2200); i = (i + 1 + (0 until THINKING.size - 1).random()) % THINKING.size } }
         val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "shimmer")
@@ -851,7 +1742,7 @@ class MainActivity : ComponentActivity() {
             start = androidx.compose.ui.geometry.Offset(x, 0f), end = androidx.compose.ui.geometry.Offset(x + 200f, 0f))
         Row(verticalAlignment = Alignment.CenterVertically) {
             GoblinPet(30, Mood.THINKING, head = true); Spacer(Modifier.width(8.dp))
-            androidx.compose.animation.AnimatedContent(THINKING[i], label = "word",
+            androidx.compose.animation.AnimatedContent(doing ?: THINKING[i], label = "word",
                 transitionSpec = { (androidx.compose.animation.fadeIn() togetherWith androidx.compose.animation.fadeOut()) }) { word ->
                 Text("$word…", style = MaterialTheme.typography.bodyLarge.copy(brush = shine))
             }
@@ -861,12 +1752,17 @@ class MainActivity : ComponentActivity() {
     /**
      * The owner's mockup (DECISIONS 26): a round + (pictures) on the left, a one-line pill with the mic inside, a round
      * lime send on the right. What is happening (listening, sending, in a call, speaking) shows in a line above it.
+     * [to]: Bolin's tab (DECISIONS 64): words, the mic and pictures go to him (pictures: the owner, 2026-12-13), his own
+     * picked list so Chat's and his never mix.
      */
     @Composable
-    private fun Composer() {
+    private fun Composer(to: String? = null) {
         val p = LocalPalette.current
-        var text by remember { mutableStateOf("") }
-        val picked = AppState.picked
+        // his words live in AppState.drafts itself, by session (and Bolin), never a copy: switching, closing, another
+        // page, all keep each box its own; kept across restarts (Drafts; the owner, 2026-12-13)
+        val draftKey = to ?: AppState.active.value.orEmpty()
+        var text by Drafts.Field(AppState.drafts, draftKey)
+        val picked = if (to != null) AppState.pickedChief else AppState.picked
         var sending by remember { mutableStateOf(false) }
         val pick = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
             picked.addAll(uris.filter { it !in picked }.take(6 - picked.size))
@@ -890,15 +1786,35 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            val session = if (to == null) activeSession() else null
+            // A session whose Claude isn't up: "Starting session…" just after he started it, else "Session not running".
+            var now by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+            LaunchedEffect(session?.name, session?.connected) {
+                while (session?.connected == false) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(5_000) }
+            }
+            val sessionLine = session?.let { ChatText.sessionLine(it.connected, AppState.startedAt[it.name], now) }
             val status = when {
                 sending -> "Sending…" to p.mutedForeground
+                AppState.micDenied.value -> "The microphone isn't allowed · tap to allow it" to p.amber
+                !AppState.connected.value -> dev.crittercodes.goblinworks.voice.core.LinkState.chatLine(AppState.link.value) to p.amber
+                to != null && AppState.chief.value?.connected == false -> "Bolin is offline" to p.amber
+                to != null && listening -> "Listening · to Bolin" to p.amber
+                to != null -> null
+                sessionLine != null -> sessionLine to (if (sessionLine.startsWith("Starting")) p.mutedForeground else p.amber)
                 listening -> "Listening" to p.amber
                 AppState.speaking.value -> "Speaking · tap the mic to stop" to p.mutedForeground
-                calling -> "In conversation" to p.accentInk
+                calling -> "In a call" to p.accentInk
                 else -> null
             }
             if (status != null) Text(status.first, style = MaterialTheme.typography.labelMedium, color = status.second,
-                modifier = Modifier.padding(start = 64.dp, bottom = 6.dp))
+                modifier = Modifier.padding(start = 64.dp, bottom = 6.dp).clickable(enabled = !sending) {
+                    when {
+                        AppState.micDenied.value -> askMicAgain()
+                        AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED ||
+                            AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.NOT_SET_UP -> go(Page.Settings)
+                        !AppState.connected.value -> service?.reconnectNow() ?: startIfReady()
+                    }
+                })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).clip(CircleShape).border(1.dp, p.border, CircleShape)
                     .clickable(enabled = picked.size < 6 && !sending) { pick.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -907,31 +1823,39 @@ class MainActivity : ComponentActivity() {
                 Row(Modifier.weight(1f).heightIn(min = 52.dp).background(p.card, RoundedCornerShape(26.dp)).border(1.dp, p.border, RoundedCornerShape(26.dp))
                     .padding(start = 18.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).padding(vertical = 12.dp)) {
-                        if (text.isEmpty()) Text(if (listening) "Listening…" else "Ask GoblinWorks anything…", style = MaterialTheme.typography.bodyLarge,
+                        if (text.isEmpty()) Text(if (to != null) "Message Bolin…" else if (listening) "Listening…" else "Ask GoblinWorks anything…", style = MaterialTheme.typography.bodyLarge,
                             color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         BasicTextField(text, { text = it }, Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.foreground),
                             cursorBrush = SolidColor(p.accentInk), maxLines = 6)
                     }
-                    IconButton(onClick = { if (service != null) VoiceService.tap(this@MainActivity) else startIfReady() }) {
+                    // Round 3: in a call this cancels only the turn it listens for; the call button ends the call.
+                    // On Bolin's tab the mic sends to him (DECISIONS 66): the same path, his name on the words.
+                    IconButton(onClick = { if (service != null) VoiceService.mic(this@MainActivity, to) else startIfReady() }) {
                         Icon(Icons.Outlined.Mic, if (listening) "Stop listening" else "Talk", Modifier.size(22.dp), tint = if (listening) p.amber else p.foreground)
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                val can = (text.isNotBlank() || picked.isNotEmpty()) && !sending
+                // While Claude works and nothing is typed, the send button stops the turn (■).
+                val stop = session?.working == true && text.isBlank() && picked.isEmpty() && !sending
+                val can = stop || (text.isNotBlank() || picked.isNotEmpty()) && !sending
                 Box(Modifier.size(52.dp).clip(CircleShape).background(p.accent)
                     .clickable(enabled = can) {
-                        if (picked.isEmpty()) { service?.sendText(text); text = "" }
+                        // A quick second tap after Send was meant for Send: it never stops the turn just started.
+                        if (stop) { if (ChatText.canStop(System.currentTimeMillis(), AppState.lastSendMs.longValue)) session?.let { service?.interrupt(it.name) } }
+                        // The words stay in the box unless they went (offline: the toast says so).
+                        else if (picked.isEmpty()) { if (service?.sendText(text, to) == true) text = "" else if (service == null) AppState.error.value = "Not connected to the server" }
                         else {
                             val words = text; val uris = picked.toList()
                             sending = true
                             scope.launch {
-                                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pictures.send(this@MainActivity, words, uris) } }
+                                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pictures.send(this@MainActivity, words, uris, to) } }
                                 sending = false
-                                r.onSuccess { text = ""; picked.clear() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
+                                r.onSuccess { id -> if (to != null) service?.askedChief(id); Drafts.sent(AppState.drafts, draftKey); picked.clear(); AppState.lastSendMs.longValue = System.currentTimeMillis() }.onFailure { AppState.error.value = it.message ?: "Sending failed" }
                             }
                         }
                     }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Outlined.Send, "Send", Modifier.size(22.dp), tint = p.onAccent.copy(alpha = if (can) 1f else 0.45f))
+                    if (stop) Icon(Icons.Filled.Stop, "Stop Claude", Modifier.size(24.dp), tint = p.onAccent)
+                    else Icon(Icons.AutoMirrored.Outlined.Send, "Send", Modifier.size(22.dp), tint = p.onAccent.copy(alpha = if (can) 1f else 0.45f))
                 }
             }
         }
@@ -984,8 +1908,9 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ColumnScope.PageBody(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) =
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+    private fun ColumnScope.PageBody(barPad: Boolean = true, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) =
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp,
+            bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
 
     @Composable
     private fun ColumnScope.EmptyPage(title: String, sub: String, onClick: (() -> Unit)? = null) {
@@ -1012,20 +1937,93 @@ class MainActivity : ComponentActivity() {
 
     // ================================================================ pages
 
+    // ================================================================ the Desk (DECISIONS 78: 77's Inbox and Project home together)
+
+    /**
+     * The Desk: **Needs you** first (everything 77's Inbox held, answered in place), then the current project's sections
+     * ([projectSections]: Dashboard, Questions, Requests, Sessions, Decisions). Its chips are a row at the bottom, in
+     * thumb reach, scrolling sideways: Needs you (with its count), the current project's name (tap: the switcher, to
+     * change project), then the sections. No project yet: its sections say so, with Claude usage and a way to start one.
+     */
     @Composable
-    private fun ColumnScope.DashboardPage() {
-        // Per project (DECISIONS 27): the project of the session you're in. Fills out as the dev team is ported.
+    private fun ColumnScope.DeskPage() {
         val p = LocalPalette.current
-        val dir = activeSession()?.dir
-        if (dir == null) { Header("Dashboard"); EmptyPage("No project yet", "Start a voice session in a project and its dashboard shows here.") { service?.loadProjects(); go(Page.NewProject) }; return }
+        val pr = currentProject()
+        val all = inboxItems()
+        val needs = AppState.projectSection.value == Desk.NEEDS
+        val section = projectSections.firstOrNull { it.id == AppState.projectSection.value } ?: projectSections.first()
+        Header(Desk.LABEL, if (needs) (if (all.isEmpty()) "Nothing needs you" else "${all.size} need${if (all.size == 1) "s" else ""} you")
+            else listOfNotNull(pr?.name ?: "No project yet", section.label, pr?.let { it.dir?.let { d -> shortDir(d) } ?: "on the hub" }).joinToString(" · "),
+            onTitle = if (needs) null else ({ switcherOpen.value = true })) {
+            if (needs) RoundAction(Icons.Outlined.Refresh, "Read the hub again", if (AppState.inboxLoading.value) p.mutedForeground else p.foreground) { loadInbox() }
+            else RoundAction(Icons.Outlined.UnfoldMore, "Switch project", p.foreground) { switcherOpen.value = true }
+        }
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                needs -> NeedsYou(all)
+                pr == null -> NoProject()
+                else -> section.content(this, pr)
+            }
+        }
+        DeskChips(if (needs) Desk.NEEDS else section.id, all.size, pr)
+    }
+
+    /** No project yet: a way to start one (Claude usage is in the switcher, beside Settings). */
+    @Composable
+    private fun ColumnScope.NoProject() =
+        EmptyPage("No project yet", "Start a voice session in a project and its sections show here.") { service?.loadProjects(); go(Page.NewProject) }
+
+    /** The Desk's (Ops') chips, one row, scrolling sideways; the one shown lime: Needs you, then its sections. */
+    @Composable
+    private fun DeskChips(on: String, count: Int, pr: ProjectRef?) {
+        val p = LocalPalette.current
+        @Composable fun chip(label: String, sel: Boolean, onClick: () -> Unit) =
+            Text(label, style = MaterialTheme.typography.labelLarge, color = if (sel) p.onAccent else p.foreground, maxLines = 1,
+                modifier = Modifier.clip(CircleShape).background(if (sel) p.accent else p.card).border(1.dp, if (sel) p.accent else p.border, CircleShape)
+                    .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Needs you, then the sections (Desk.chips): project switching is the switcher's (the owner, 2026-12-13)
+            for (id in Desk.chips(projectSections.map { it.id })) {
+                if (id == Desk.NEEDS) {
+                    chip(if (count > 0) "Needs you · $count" else "Needs you", on == Desk.NEEDS) { AppState.projectSection.value = Desk.NEEDS }
+                    Box(Modifier.size(1.dp, 22.dp).background(p.border))
+                } else projectSections.firstOrNull { it.id == id }?.let { sec -> chip(sec.label, sec.id == on) { AppState.projectSection.value = sec.id } }
+            }
+        }
+    }
+
+    /** A note for a section the hub doesn't serve yet: what will be here, and why it isn't. */
+    @Composable
+    private fun ColumnScope.NotYet(title: String, sub: String) {
+        val p = LocalPalette.current
+        Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = p.foreground, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+            Text(sub, style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, textAlign = TextAlign.Center)
+        }
+    }
+
+    /** Project › Decisions: a hook. The hub does not serve a project's decisions yet; when it does, they are read here. */
+    @Composable
+    private fun ColumnScope.ProjectDecisions(pr: ProjectRef) =
+        NotYet("Decisions aren't here yet", "${pr.name}'s decisions show here once the hub serves them. For now they are in its docs/DECISIONS.md.")
+
+    /** Project › Dashboard: the old Dashboard tab's content (DECISIONS 27, 59), for this project; its folder is needed. */
+    @Composable
+    private fun ColumnScope.ProjectDashboard(pr: ProjectRef) {
+        val p = LocalPalette.current
+        val dir = pr.dir ?: run {
+            NotYet("No folder for ${pr.name} here", "The hub keeps ${pr.name}, but this phone's server has no folder of that name. Its Questions and Requests are here.")
+            return
+        }
         val sessions = AppState.sessions.filter { it.dir == dir }
         val names = sessions.map { it.name }.toSet()
         val info = AppState.projectInfo[dir]
         LaunchedEffect(dir, AppState.tick.intValue / 20) { service?.loadProject(dir) }
-        Header(projectName(dir), shortDir(dir))
         val tick = AppState.tick.intValue
         val recent = remember(tick, dir) { AppState.bySeq.values.filter { it.fromClaude && it.session in names }.sortedByDescending { it.seq }.take(6) }
-        PageBody {
+        PageBody(barPad = false) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1065,7 +2063,128 @@ class MainActivity : ComponentActivity() {
                 KCard("Recent answers", recent.size) {
                     if (recent.isEmpty()) CardEmpty("Nothing yet")
                     for (m in recent) KRow(m.speak, listOfNotNull(m.session, ago(m.ts)).joinToString(" · "),
-                        onClick = { m.session?.let { service?.switchTo(it) }; goTab(Tab.CHAT) })
+                        onClick = { m.session?.let { openSession(it) } ?: goTab(Tab.CHAT) })
+                }
+            }
+        }
+    }
+
+    // ================================================================ Claude usage (2026-12-11)
+
+    /**
+     * Claude usage, its own page from the switcher beside Settings (the owner, 2026-12-13: "usage can move into the
+     * switcher like settings"); was the Dashboard's first card. Asked afresh when it opens (the hub: once a minute).
+     */
+    @Composable
+    private fun ColumnScope.UsagePage() {
+        BackHandler(enabled = LocalSheetLive.current) { go(backTo) }
+        Header("Claude usage", "Your accounts, through the hub", onBack = { go(backTo) })
+        LaunchedEffect(Unit) { service?.loadUsage() }
+        val u = AppState.usage.value
+        when {
+            u == null -> EmptyPage("No reading yet", if (AppState.connected.value) "Asking the hub…" else "Not connected to the hub · tap to retry") {
+                service?.reconnectNow() ?: startIfReady(); service?.loadUsage()
+            }
+            !u.available -> EmptyPage("No usage here", "The hub has no usage source: it reads Claude Swap on its machine (or GOBLIN_USAGE_CMD).") { service?.loadUsage() }
+            else -> PageBody { item { UsageCard(u) } }
+        }
+    }
+
+    /** The owner's Claude accounts (from Claude Swap, through the hub): 5-hour, weekly and today, with resets and pace. */
+    @Composable
+    private fun UsageCard(u: Protocol.Frame.Usage) {
+        val p = LocalPalette.current
+        val now by produceState(System.currentTimeMillis()) { while (true) { kotlinx.coroutines.delay(30_000); value = System.currentTimeMillis() } }
+        KCard("Claude usage", action = {
+            Icon(Icons.Outlined.Refresh, "Refresh usage", Modifier.clip(CircleShape).clickable { service?.loadUsage() }.padding(4.dp).size(18.dp), tint = p.mutedForeground)
+        }) {
+            if (u.accounts.isEmpty()) CardEmpty("No reading yet")
+            // the one in use first (2026-12-11: the sort and the "today" label kept across the 30 s clock ticks)
+            val accounts = remember(u) { u.accounts.sortedByDescending { it.active } }
+            val today = remember(u.day, now / 60_000) { Usage.todayLabel(u.day, now) }
+            for (a in accounts) UsageAccountRow(a, now, today, u.autoSwitch)
+        }
+    }
+
+    /**
+     * One account (review 2026-12-11, as the owner glances to pick an account): the one in use outlined and badged; its
+     * trouble said plainly (signed out, login running out, no fresh reading); an old reading dimmed with its age in amber;
+     * a window past its reset says so instead of a stale number; the auto-switch point under the one in use.
+     */
+    @Composable
+    private fun UsageAccountRow(a: Protocol.UsageAccount, now: Long, todayLabel: String, auto: Protocol.AutoSwitch?) {
+        val p = LocalPalette.current
+        val age = a.fetchedAt?.let { runCatching { (now - java.time.Instant.parse(it).toEpochMilli()) / 1000 }.getOrNull() }?.coerceAtLeast(0) ?: a.ageSeconds
+        val old = a.stale || (age ?: 0) > Usage.OLD_SECONDS
+        val outline = if (a.active) Modifier.border(1.5.dp, p.accent, RoundedCornerShape(12.dp)) else Modifier.border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+        Column(Modifier.fillMaxWidth().background(p.card, RoundedCornerShape(12.dp)).then(outline)
+            .padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(a.label, style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (a.plan != null) Text("  ${a.plan}", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1)
+                if (a.active) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("in use", style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = p.onAccent, maxLines = 1,
+                        modifier = Modifier.background(p.accent, CircleShape).padding(horizontal = 7.dp, vertical = 1.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Usage.age(age)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (old) p.amber else p.mutedForeground, maxLines = 1) }
+            }
+            Usage.trouble(a, now)?.let { n -> Text(n.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = if (n.urgent) p.red else p.amber) }
+            if (a.fiveHour == null && a.sevenDay == null) { Text("No reading yet", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground); return@Column }
+            Column(Modifier.alpha(if (old) 0.6f else 1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                a.fiveHour?.let { UsageBar("5-hour", it, now) }
+                a.sevenDay?.let { UsageBar("Weekly", it, now, pace = true) }
+                UsageBar(todayLabel, Protocol.UsageWindow(a.today, null), now, sub = "of the week, since midnight")
+                for (s in a.scoped) UsageBar("${s.name ?: "Model"} weekly", s, now, pace = true)
+            }
+            Usage.paceWarning(a.sevenDay, now)?.let { w -> Text(w.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = if (w.urgent) p.red else p.amber) }
+            (if (a.active || a.disabled) Usage.switchHint(a, auto) else null)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground) }
+            if (a.week.isNotEmpty()) UsageWeek(a.week)
+        }
+    }
+
+    /**
+     * A label, a thin bar (lime, amber from 70 %, red from 90 %) with a tick where the week's pace would be ([pace]), and
+     * its words: when it resets, or that it has since this reading (then the bar is empty: the number is from before).
+     */
+    @Composable
+    private fun UsageBar(label: String, w: Protocol.UsageWindow, now: Long, pace: Boolean = false, sub: String? = Usage.resetWords(w, now)) {
+        val p = LocalPalette.current
+        val reset = Usage.hasReset(w, now)
+        val pct = if (reset) null else w.pct
+        val expected = if (pace && !reset) w.expectedPct else null
+        val v = (pct ?: 0.0).coerceIn(0.0, 100.0)
+        val color = when { v >= 90 -> p.red; v >= 70 -> p.amber; else -> p.accent }
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = MaterialTheme.typography.bodySmall, color = p.foreground, modifier = Modifier.weight(1f), maxLines = 1)
+                if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1)
+                Text("  " + Usage.pct(pct), style = MaterialTheme.typography.labelMedium, color = p.foreground)
+            }
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(p.muted)) {
+                if (v > 0) Box(Modifier.fillMaxWidth((v / 100).toFloat()).height(6.dp).clip(CircleShape).background(color))
+                if (expected != null && expected in 0.0..100.0) Box(Modifier.fillMaxWidth((expected / 100).toFloat()).height(6.dp)) {
+                    Box(Modifier.align(Alignment.CenterEnd).width(2.dp).height(6.dp).background(p.foreground.copy(alpha = 0.6f)))
+                }
+            }
+        }
+    }
+
+    /** The last seven days' use (the rise in the weekly pct each day), today last. */
+    @Composable
+    private fun UsageWeek(week: List<Protocol.UsageDay>) {
+        val p = LocalPalette.current
+        val top = week.maxOf { it.pct }.coerceAtLeast(1.0)
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
+            for ((i, d) in week.withIndex()) {
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.fillMaxWidth().height((22 * (d.pct / top)).coerceAtLeast(2.0).dp).clip(RoundedCornerShape(3.dp))
+                            .background(if (i == week.lastIndex) p.accent else p.mutedForeground.copy(alpha = if (d.pct > 0) 0.5f else 0.15f)))
+                    }
+                    val day = runCatching { java.time.LocalDate.parse(d.day).dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, java.util.Locale.US) }.getOrDefault("")
+                    Text(day, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = p.mutedForeground)
                 }
             }
         }
@@ -1078,7 +2197,7 @@ class MainActivity : ComponentActivity() {
         var menu by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf(false) }
         KRow(s.name + if (s.name == AppState.active.value) "  ·  talking" else "", "${projectName(s.dir)} · $state",
-            onClick = { service?.switchTo(s.name); goTab(Tab.CHAT) }, trailing = {
+            onClick = { openSession(s.name) }, trailing = {
             StatusDot(s)
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "More", Modifier.size(18.dp), tint = p.mutedForeground) }
@@ -1103,8 +2222,8 @@ class MainActivity : ComponentActivity() {
         val p = LocalPalette.current
         var query by remember { mutableStateOf("") }
         LaunchedEffect(Unit) { service?.loadProjects() }
-        BackHandler { goTab(Tab.CHAT) }
-        Header("New project", "Start one, bring one in from GitHub, or pick a folder", onPanel = null, onBack = { goTab(Tab.CHAT) })
+        BackHandler(enabled = LocalSheetLive.current) { go(backTo) }
+        Header("New project", "Start one, bring one in from GitHub, or pick a folder", onBack = { go(backTo) })
         // A project made or imported: its session is active; go and talk to it.
         val ready = AppState.projectReady.value
         LaunchedEffect(ready) { if (ready != null) { AppState.projectReady.value = null; goTab(Tab.CHAT) } }
@@ -1138,7 +2257,12 @@ class MainActivity : ComponentActivity() {
         PageBody {
             item {
                 KCard("Or pick a folder on the server", list.size) {
-                    if (AppState.projects.isEmpty()) CardEmpty("Loading…")
+                    if (AppState.projects.isEmpty()) CardEmpty(when {
+                        !AppState.connected.value -> "Offline: the folders show once the hub is back"
+                        AppState.projectsLoaded.value -> "No folders"
+                        else -> "Loading…"
+                    })
+                    else if (list.isEmpty()) CardEmpty("No folder matches \"$query\"")
                     for (pr in list) {
                         val voice = AppState.sessions.count { it.dir == pr.dir }
                         KRow(projectName(pr.dir), "${shortDir(pr.dir)} · ${pr.conversations} conversations · ${ago(pr.lastActive)}" + if (voice > 0) " · $voice voice" else "",
@@ -1150,21 +2274,693 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * A permission prompt or one of Claude's questions (DECISIONS 56): what it is about, and its buttons. Only these
+     * buttons answer it, never his voice; the hub sends the keys only while the session still shows it.
+     */
     @Composable
-    private fun ColumnScope.WaitingPage() {
-        val waiting = AppState.sessions.filter { hasNews(it.name) }
-        Header("Waiting for You", if (waiting.isEmpty()) "Nothing waiting" else "${waiting.size} with an answer you haven't heard")
-        if (waiting.isEmpty()) { EmptyPage("Nothing needs your attention.", ""); return }
-        PageBody {
-            item {
-                KCard("Answers waiting", waiting.size) {
-                    for (s in waiting) {
-                        val a = AppState.answers[s.name]!!
-                        KRow(s.name, a.speak + " · " + ago(a.ts), trailing = { StatusDot(s) }, onClick = { service?.switchTo(s.name); goTab(Tab.CHAT) })
+    private fun PromptCard(s: Protocol.Session, pr: Protocol.Prompt, inList: Boolean = false) {
+        val p = LocalPalette.current
+        val buttons = dev.crittercodes.goblinworks.voice.core.Prompts.buttons(pr)
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = if (inList) 0.dp else 12.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(14.dp)).background(p.card).border(1.dp, p.amber, RoundedCornerShape(14.dp))
+                .padding(12.dp),
+        ) {
+            Text(dev.crittercodes.goblinworks.voice.core.Prompts.title(s.name, pr), style = MaterialTheme.typography.titleSmall, color = p.foreground)
+            val body = dev.crittercodes.goblinworks.voice.core.Prompts.body(pr)
+            if (body.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(body, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                    color = p.mutedForeground, maxLines = 6, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((label, choice) in buttons) {
+                    if (choice == "deny") OutlinedButton(onClick = { service?.answerPrompt(s.name, pr.id, choice) }) { Text(label) }
+                    else Button(onClick = { service?.answerPrompt(s.name, pr.id, choice) }) { Text(label) }
+                }
+                // Nothing to pick from here (several questions, or several answers): the chat, or Claude itself.
+                if (buttons.isEmpty()) {
+                    if (inList) Button(onClick = { openSession(s.name) }) { Text("Open the chat") }
+                    s.rcUrl?.let { url -> OutlinedButton(onClick = { openInClaude(url) }) { Text("Open in Claude") } }
+                }
+            }
+        }
+    }
+
+    /**
+     * Bolin's proposal (DECISIONS 66): his head, "Bolin asks your OK", the session, the message it would get and why,
+     * and Approve / Deny (the prompts' own answer frame). Only Approve sends it to the session, as the owner's word.
+     */
+    @Composable
+    private fun ProposalCard(pr: Protocol.Proposal) {
+        val p = LocalPalette.current
+        val P = dev.crittercodes.goblinworks.voice.core.Proposals
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                .clip(RoundedCornerShape(14.dp)).background(p.card).border(1.dp, p.accent, RoundedCornerShape(14.dp))
+                .padding(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(32.dp).clip(CircleShape).background(p.secondary).border(1.5.dp, p.accent, CircleShape), contentAlignment = Alignment.Center) {
+                    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.goblin_head), "Bolin", Modifier.size(24.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(P.title(pr), style = MaterialTheme.typography.titleSmall, color = p.foreground)
+                    Text("for ${pr.session}", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(pr.text, style = MaterialTheme.typography.bodyMedium, color = p.foreground)   // all of it: he approves only what he read (review, 2026-12-12)
+            P.why(pr)?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((label, choice) in P.buttons) {
+                    if (choice == "deny") OutlinedButton(onClick = { service?.answerPrompt(pr.session, pr.id, choice) }) { Text(label) }
+                    else Button(onClick = { service?.answerPrompt(pr.session, pr.id, choice) }) { Text(label) }
+                }
+            }
+        }
+    }
+
+    // ================================================================ Bolin, the Chief of Staff (DECISIONS 64)
+
+    /**
+     * Bolin's tab: his header (name, role, connected or offline, when he was last active) and his conversation with the
+     * owner, the same chat list and composer as a session's, addressed to his session. No chief from the hub: a short
+     * note that he isn't set up yet.
+     */
+    @Composable
+    private fun ColumnScope.BolinPage() {
+        val p = LocalPalette.current
+        val c = AppState.chief.value
+        // While this is on screen the chat list loaded is his (VoiceService.shown); the Chat tab loads its own again.
+        DisposableEffect(Unit) { AppState.chiefShown.value = true; onDispose { AppState.chiefShown.value = false } }
+        // Seen here: the goblin's dot goes (and comes back with his next answer while the app is away).
+        LaunchedEffect(AppState.chiefUnseen.value, resumed.value) { if (resumed.value) AppState.chiefUnseen.value = false }
+        val now by produceState(Instant.now()) { while (true) { kotlinx.coroutines.delay(30_000); value = Instant.now() } }
+        BolinHeader(c, now)
+        if (c == null) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 32.dp), verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(if (AppState.connected.value) "Bolin isn't set up yet" else "Not connected to the hub", style = MaterialTheme.typography.titleMedium,
+                    color = p.foreground, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text(if (AppState.connected.value) "Once the hub has a Chief of Staff, you talk to him here."
+                    else "Bolin shows here once the hub is back.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, textAlign = TextAlign.Center)
+            }
+            return
+        }
+        BolinViews()
+        val view = AppState.chiefView.value
+        if (view == "today") BolinDay(now) else if (view == "briefs") BolinBriefs() else ChatThread(c.name, working = false, activity = null, tab = Tab.BOLIN, top = 8, empty = {
+            Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Your Chief of Staff", style = MaterialTheme.typography.headlineSmall, color = p.foreground, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                Text("Ask Bolin how things are going, or tell him what to keep an eye on.", style = MaterialTheme.typography.bodyLarge,
+                    color = p.mutedForeground, textAlign = TextAlign.Center)
+            }
+        }) {}
+        PlayerBar()
+        Composer(to = c.name)
+    }
+
+    /**
+     * Chat | Today | Briefs on his tab (DECISIONS 74, 76): his conversation, his day, or his briefs. Today and Briefs ask
+     * the hub for theirs each time they open; Briefs opens on its list.
+     */
+    @Composable
+    private fun BolinViews() {
+        val p = LocalPalette.current
+        val view = AppState.chiefView.value
+        LaunchedEffect(view) {
+            if (view == "today") service?.loadChiefDay()
+            if (view == "briefs") service?.loadBriefs()
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, key) in listOf("Chat" to "chat", "Today" to "today", "Briefs" to "briefs")) {
+                val on = view == key
+                Box(Modifier.clip(RoundedCornerShape(50)).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, RoundedCornerShape(50))
+                    .clickable { AppState.chiefView.value = key; AppState.briefOpen.value = null; AppState.briefFrom.value = null }.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground)
+                }
+            }
+        }
+    }
+
+    /** His day, today's, newest first: time, an icon for its kind, one line; tapped open for the rest (ChiefDay). */
+    @Composable
+    private fun ColumnScope.BolinDay(now: Instant) {
+        val p = LocalPalette.current
+        val list = ChiefDay.today(AppState.chiefDay.toList(), now)
+        // his newest brief not yet opened, pinned at the top until opened (DECISIONS 76)
+        Briefs.pinned(AppState.briefs.toList())?.let { b ->
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.card)
+                .border(1.dp, p.accent, RoundedCornerShape(14.dp))
+                .clickable { AppState.chiefView.value = "briefs"; AppState.briefOpen.value = b.id; AppState.briefFrom.value = "today"; service?.openBrief(b.id) }
+                .padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
+                Icon(Icons.Outlined.Description, null, tint = p.accentInk, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(Briefs.title(b), style = MaterialTheme.typography.labelLarge, color = p.foreground, fontWeight = FontWeight.SemiBold)
+                    Text(b.spoken, style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp))
+                    Text("Tap to read", style = MaterialTheme.typography.labelMedium, color = p.accentInk, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+        if (list.isEmpty()) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Nothing yet today", style = MaterialTheme.typography.titleMedium, color = p.foreground, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text("What Bolin looks into, the alerts he handles and what he asks sessions shows here.",
+                    style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, textAlign = TextAlign.Center)
+            }
+            return
+        }
+        val open = remember { mutableStateMapOf<String, Boolean>() }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+            items(list, key = { it.id }) { e ->
+                val expanded = open[e.id] == true
+                // opens when there is more than its line, or the line is cut off on this screen (review, 2026-12-13)
+                var cut by remember(e.id) { mutableStateOf(false) }
+                val more = ChiefDay.hasMore(e) || cut
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = more) { open[e.id] = !expanded }
+                    .animateContentSize().padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.Top) {
+                    Text(ChiefDay.time(e), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.width(64.dp).padding(top = 2.dp))
+                    Icon(dayIcon(e.kind), ChiefDay.label(e.kind), tint = if (e.kind == "alert") p.amber else p.accentInk, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(ChiefDay.firstLine(e), style = MaterialTheme.typography.bodyMedium, color = p.foreground,
+                            maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!expanded && it.hasVisualOverflow) cut = true })
+                        if (expanded) {
+                            val rest = e.text.trim().substringAfter('\n', "").trim()
+                            if (rest.isNotEmpty()) Text(rest, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(top = 4.dp))
+                        }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * His briefs (DECISIONS 76): newest first, dated ("Morning brief · Sat Dec 13, 8:00 AM"), unopened ones marked; a tap
+     * opens the whole brief (markdown) and marks it opened on every phone.
+     */
+    @Composable
+    private fun ColumnScope.BolinBriefs() {
+        val p = LocalPalette.current
+        val list = AppState.briefs.toList()
+        val shown = AppState.briefOpen.value?.let { id -> list.firstOrNull { it.id == id } }
+        if (shown != null) {
+            // back: to Today when opened from its card there, else to the list
+            val back = { AppState.chiefView.value = Briefs.backTo(AppState.briefFrom.value); AppState.briefOpen.value = null; AppState.briefFrom.value = null }
+            BackHandler(enabled = LocalSheetLive.current) { back() }
+            Column(Modifier.weight(1f).fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { back() }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = p.foreground, modifier = Modifier.size(20.dp))
+                    }
+                    Text(Briefs.title(shown), style = MaterialTheme.typography.titleSmall, color = p.foreground, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    val text = shown.text
+                    if (text != null) MessageBody(text)
+                    else Text(shown.spoken, style = MaterialTheme.typography.bodyLarge, color = p.mutedForeground)   // the rest is on its way
+                }
+            }
+            return
+        }
+        if (list.isEmpty()) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("No briefs yet", style = MaterialTheme.typography.titleMedium, color = p.foreground, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text("Bolin's morning and evening briefs are kept here for 30 days.",
+                    style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, textAlign = TextAlign.Center)
+            }
+            return
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+            items(list, key = { it.id }) { b ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .clickable { AppState.briefOpen.value = b.id; AppState.briefFrom.value = null; service?.openBrief(b.id) }
+                    .padding(vertical = 10.dp, horizontal = 4.dp), verticalAlignment = Alignment.Top) {
+                    Icon(Icons.Outlined.Description, null, tint = if (b.opened) p.mutedForeground else p.accentInk, modifier = Modifier.size(18.dp).padding(top = 2.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(Briefs.title(b), style = MaterialTheme.typography.bodyMedium, color = p.foreground,
+                            fontWeight = if (b.opened) FontWeight.Normal else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(b.spoken, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (!b.opened) Box(Modifier.padding(start = 8.dp, top = 6.dp).size(8.dp).clip(CircleShape).background(p.accent))
+                }
+            }
+        }
+    }
+
+    private fun dayIcon(kind: String) = when (kind) {
+        "alert" -> Icons.Outlined.NotificationImportant
+        "tell" -> Icons.Outlined.Forum
+        "ask" -> Icons.Outlined.HelpOutline
+        "nudge" -> Icons.Outlined.TaskAlt
+        "proposal", "outcome" -> Icons.Outlined.Gavel
+        "reply" -> Icons.Outlined.RecordVoiceOver
+        "brief" -> Icons.Outlined.Description
+        "looked" -> Icons.Outlined.Visibility
+        "quiet" -> Icons.Outlined.VolumeOff
+        "built" -> Icons.Outlined.Build
+        else -> Icons.Outlined.EditNote
+    }
+
+    /** "Bolin · Chief of Staff", his head in a lime ring, and a dot: green when his Claude is connected, grey when not. */
+    @Composable
+    private fun BolinHeader(c: Protocol.Chief?, now: Instant) {
+        val p = LocalPalette.current
+        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.width(4.dp))
+            Box(Modifier.size(40.dp).clip(CircleShape).background(p.card).border(2.dp, p.accent, CircleShape), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.goblin_head), null, Modifier.size(30.dp))
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text("Bolin · Chief of Staff", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = p.foreground,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Dot(if (c?.connected == true && AppState.connected.value) p.green else p.mutedForeground, 7)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (c == null) "Not set up" else if (!AppState.connected.value) "Hub offline" else Overview.chiefLine(c, now),
+                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+
+    /**
+     * Project › Sessions: the project's voice sessions, the most recent first, each with its status dot and what it is
+     * doing now (Overview.nowLine). Tap one: it becomes the active session and Chat opens. "New session here" at the end.
+     */
+    @Composable
+    private fun ColumnScope.ProjectSessions(pr: ProjectRef) {
+        val p = LocalPalette.current
+        val now by produceState(Instant.now()) { while (true) { kotlinx.coroutines.delay(30_000); value = Instant.now() } }
+        val sessions = Switcher.groups(AppState.sessions.toList(), AppState.chief.value?.name, lastAt(now.toEpochMilli()))
+            .filter { ProjectKey.of(it.dir) == pr.key }.flatMap { it.sessions }
+        val dir = sessions.firstOrNull()?.dir ?: pr.dir
+        PageBody(barPad = false) {
+            item {
+                KCard("Sessions", sessions.size) {
+                    if (sessions.isEmpty()) CardEmpty(if (dir == null) "No voice sessions, and no folder of this name on the server" else "No voice sessions here")
+                    for (s in sessions) ProjectSessionRow(s, now)
+                    if (dir != null) KRow("New session here", "Start another voice session in this project", trailing = {
+                        Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = p.accentInk) },
+                        onClick = { service?.loadConversations(dir); go(Page.NewSession(dir)) })
+                }
+            }
+        }
+    }
+
+    /**
+     * Project › Requests: the runner's requests for this project (the hub's GET /projects/<p>/requests), those that need
+     * him first, then the rest by when they last moved. Not on the hub: said plainly. A read that failed: said, with
+     * Try again — never left on "Reading…".
+     */
+    @Composable
+    private fun ColumnScope.ProjectRequests(pr: ProjectRef) {
+        val p = LocalPalette.current
+        val hub = pr.hub
+        LaunchedEffect(hub) { loadInbox() }
+        if (hub == null) {
+            NotYet("No requests here", "The hub keeps requests for ${pr.name} once it knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
+            return
+        }
+        val list = AppState.requests[hub]
+        val problem = AppState.requestsProblem[hub] ?: AppState.inboxProblem.value
+        if (list == null) {
+            if (AppState.inboxLoading.value) { NotYet("Reading the requests…", ""); return }
+            Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
+                KCard("The requests couldn't be read") {
+                    Text(problem ?: "Not read yet.", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    LimeButton("Try again") { loadInbox() }
+                }
+            }
+            return
+        }
+        val sorted = list.filter { it.state != "shipped" && it.state != "withdrawn" }
+            .sortedWith(compareByDescending<Requests.Request> { Requests.needsOwner(it) }.thenByDescending { it.updatedAt })
+        PageBody(barPad = false) {
+            if (problem != null) item { Text(problem, style = MaterialTheme.typography.bodySmall, color = p.amber, modifier = Modifier.padding(horizontal = 6.dp)) }
+            item {
+                KCard("Open requests", sorted.size, action = {
+                    Icon(Icons.Outlined.Refresh, "Read the requests again", Modifier.clip(CircleShape).clickable { loadInbox() }.padding(4.dp).size(18.dp), tint = p.mutedForeground)
+                }) {
+                    if (sorted.isEmpty()) CardEmpty("Nothing filed or being built")
+                    for (r in sorted) KRow("#${r.n} · ${Requests.stateWord(r.state)}", listOf(Board.brief(r.words, 160), "${r.byName} · ${ago(r.updatedAt)}")
+                        .filter { it.isNotBlank() }.joinToString("\n"),
+                        trailing = { if (Requests.needsOwner(r)) Dot(p.accent) else if (r.state == "working") Dot(p.amber) })
+                }
+            }
+            item {
+                val done = list.count { it.state == "shipped" }
+                Text("$done shipped · pull requests: on Ship", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground,
+                    modifier = Modifier.padding(horizontal = 6.dp))
+            }
+        }
+    }
+
+    /**
+     * Ops › Ship (DECISIONS 80): the project's open pull requests, read by the hub on GitHub, each with its verdict in one
+     * line — green "Safe to merge" or amber "Waiting on …" — and Merge / Close (the phone's own key). Read with the rest
+     * of the hub's side (loadInbox): on connect, when Ops opens, on Refresh.
+     */
+    @Composable
+    private fun ColumnScope.ProjectShip(pr: ProjectRef) {
+        val p = LocalPalette.current
+        val hub = pr.hub
+        LaunchedEffect(hub) { loadInbox() }
+        if (hub == null) {
+            NotYet("No pull requests here", "The hub reads ${pr.name}'s pull requests once it knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
+            return
+        }
+        val list = AppState.pulls[hub]
+        val problem = AppState.pullsProblem[hub] ?: AppState.inboxProblem.value
+        if (list == null) {
+            if (AppState.inboxLoading.value) { NotYet("Reading the pull requests…", ""); return }
+            Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
+                KCard("The pull requests couldn't be read") {
+                    Text(problem ?: "Not read yet (a hub not updated for Ship has none).", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    LimeButton("Try again") { loadInbox() }
+                }
+            }
+            return
+        }
+        PageBody(barPad = false) {
+            item { KeyBanner() }
+            if (problem != null) item { Text(problem, style = MaterialTheme.typography.bodySmall, color = p.amber, modifier = Modifier.padding(horizontal = 6.dp)) }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${list.size} open · ${list.count { it.safe }} safe to merge", style = MaterialTheme.typography.labelLarge, color = p.foreground,
+                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp))
+                    Icon(Icons.Outlined.Refresh, "Read the pull requests again", Modifier.clip(CircleShape).clickable { loadInbox() }.padding(4.dp).size(18.dp), tint = p.mutedForeground)
+                }
+            }
+            if (list.isEmpty()) item { CardEmpty("No open pull requests") }
+            items(list.sortedWith(compareByDescending<Ship.Pull> { it.safe }.thenByDescending { it.updatedAt }), key = { "pull:${it.number}" }) { ShipCard(hub, it) }
+        }
+    }
+
+    /** One pull request: title, who built it, the verdict's one line (green or amber), and Merge / Close / GitHub. */
+    @Composable
+    private fun ShipCard(project: String, pull: Ship.Pull) {
+        val p = LocalPalette.current
+        val tone = when (Ship.tone(pull)) { Ship.Tone.GREEN -> p.green; Ship.Tone.AMBER -> p.amber; Ship.Tone.GREY -> p.mutedForeground }
+        val busy = "$project#${pull.number}" in AppState.shipBusy
+        var confirm by remember { mutableStateOf(false) }
+        var closing by remember { mutableStateOf(false) }
+        var reason by remember { mutableStateOf("") }
+        KCard {
+            Text(pull.title, style = MaterialTheme.typography.labelLarge, color = p.foreground, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp))
+            Text(Ship.byline(pull), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+            Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Dot(tone, 9); Spacer(Modifier.width(8.dp))
+                Text(Ship.shown(pull), style = MaterialTheme.typography.bodyMedium, color = tone)
+            }
+            Ship.alsoChecking(pull)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp)) }
+            if (!PhoneKey.mayAct(AppState.keyState.value)) Text("Merge and Close need this phone's own key (Settings › Server).",
+                style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+            else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val label = if (busy) "Working…" else Ship.mergeLabel(pull)
+                val onMerge = { if (pull.safe) shipAct(project, pull.number) { it.merge(project, pull.number, anyway = false) } else confirm = true }
+                // the lime primary only on a safe card; not safe: a quiet outlined "Merge anyway…" (app 0.29.1)
+                Box(Modifier.weight(1f)) {
+                    if (Ship.mergeLook(pull) == Ship.MergeLook.PRIMARY) LimeButton(label, enabled = !busy, onClick = onMerge)
+                    else OutlinedButton(onClick = onMerge, enabled = !busy, modifier = Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, p.border)) { Text(label, color = p.mutedForeground) }
+                }
+                OutlinedButton(onClick = { closing = true }, enabled = !busy, modifier = Modifier.height(44.dp), shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, p.border)) { Text("Close…") }
+            }
+            pull.url?.let { u -> TextButton(onClick = { openLink(u) }) { Text("Open on GitHub") } }
+        }
+        if (confirm) AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Merge #${pull.number} anyway?") },
+            text = { Text(Ship.anywayWhy(pull)) },
+            confirmButton = { TextButton(onClick = { confirm = false; shipAct(project, pull.number) { it.merge(project, pull.number, anyway = true) } }) { Text("Merge anyway") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Not yet") } },
+        )
+        if (closing) AlertDialog(
+            onDismissRequest = { closing = false },
+            title = { Text("Close #${pull.number}?") },
+            text = { Column { Text("Why? It is written on the pull request."); Spacer(Modifier.height(8.dp))
+                GwField(reason, { reason = it }, Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(10.dp), textStyle = MaterialTheme.typography.bodyMedium) } },
+            confirmButton = { TextButton(enabled = reason.isNotBlank(), onClick = { closing = false; val r = reason; reason = ""
+                shipAct(project, pull.number) { it.close(project, pull.number, r) } }) { Text("Close it") } },
+            dismissButton = { TextButton(onClick = { closing = false }) { Text("Cancel") } },
+        )
+    }
+
+    /** A Merge or Close: sent off the main thread; then the list is read again, and a refusal is said as the hub said it. */
+    private fun shipAct(project: String, number: Int, act: (BoardClient) -> BoardClient.Reply<Boolean>) {
+        val c = boardClient() ?: return
+        val key = "$project#$number"
+        if (key in AppState.shipBusy) return
+        AppState.shipBusy.add(key)
+        lifecycleScope.launch {
+            try {
+                when (val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { act(c) }) {
+                    is BoardClient.Reply.Ok -> AppState.pulls[project]?.let { l -> AppState.pulls[project] = l.filter { it.number != number } }
+                    is BoardClient.Reply.Failed -> AppState.error.value = r.problem.message
+                }
+            } finally {
+                AppState.shipBusy.remove(key)
+                refreshInbox()
+            }
+        }
+    }
+
+    /** A session in Project › Sessions: a status dot, its name, and one line of what it is doing now. */
+    @Composable
+    private fun ProjectSessionRow(s: Protocol.Session, now: Instant) {
+        val p = LocalPalette.current
+        val a = AppState.answers[s.name]
+        val line = Overview.nowLine(s, a?.speak, a?.ts, AppState.startedAt[s.name], now)
+        val color = when {
+            !s.connected -> p.mutedForeground
+            s.prompt != null || s.working -> p.amber
+            hasNews(s.name) -> p.accent
+            else -> p.green
+        }
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(if (s.name == AppState.active.value) p.accent.copy(alpha = 0.10f) else p.secondary.copy(alpha = 0.5f))
+            .clickable { openSession(s.name) }.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Dot(color, 9)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(s.name + if (s.name == AppState.active.value) "  ·  talking" else "", style = MaterialTheme.typography.labelLarge,
+                    color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(line, style = MaterialTheme.typography.bodySmall, color = if (s.prompt != null) p.amber else p.mutedForeground,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+    }
+
+    // ================================================================ the Inbox (DECISIONS 77; Waiting, grown)
+
+    /** Everything that needs him now (Inbox.items), from what the app holds; each item's first-seen time kept for the order. */
+    private fun inboxItems(): List<Inbox.Item> {
+        val now = System.currentTimeMillis()
+        val unheard = AppState.sessions.filter { hasNews(it.name) }.mapNotNull { s -> AppState.answers[s.name]?.let { Inbox.Unheard(s.name, it.speak, it.ts) } }
+        val items = Inbox.items(Inbox.Sources(AppState.sessions.toList(), AppState.chief.value?.name, unheard, AppState.proposals.toList(),
+            AppState.inboxBoards.toMap(), AppState.requests.toMap(), AppState.briefs.toList(), pulls = AppState.pulls.toMap()), AppState.inboxSeen, now)
+        AppState.inboxSeen = Inbox.stamp(items, AppState.inboxSeen, now)
+        return items
+    }
+
+    /** Inbox reads, numbered: the last started, and the newest whose result was kept (Inbox.takes). */
+    private var inboxReads = 0
+    private var inboxApplied = 0
+
+    /** A read of the hub's side of the Inbox, in the activity's scope: leaving the page that asked never cancels it. */
+    private fun loadInbox() { lifecycleScope.launch { refreshInbox() } }
+
+    /**
+     * The hub's side of the Inbox: every project this phone may act on, its requests, and (where it keeps one) its
+     * questions board. Read on connect, when the Inbox or Project › Requests opens, and every 15 minutes while in front.
+     * A result is kept when it is newer than the last one kept (an older read is never dropped because a newer one was
+     * cancelled); a failure is said (AppState.inboxProblem) and never leaves "Reading…" on screen.
+     */
+    private var shipRecheckPending = false
+
+    private suspend fun refreshInbox(shipRecheck: Boolean = false) {
+        val c = boardClient() ?: return
+        val hub = settings.server?.httpBase
+        val n = ++inboxReads
+        val io = kotlinx.coroutines.Dispatchers.IO
+        AppState.inboxLoading.value = true
+        fun fresh() = Inbox.takes(n, inboxApplied) && settings.server?.httpBase == hub
+        try {
+            val projects = when (val r = kotlinx.coroutines.withContext(io) { c.projects() }) {
+                is BoardClient.Reply.Ok -> r.value
+                is BoardClient.Reply.Failed -> {
+                    if (!fresh()) return
+                    inboxApplied = n
+                    // no dev team on this hub: nothing of it in the Inbox (it is optional), and no problem to say
+                    if (r.problem.kind == BoardClient.Kind.NO_BOARD) {
+                        AppState.inboxBoards.clear(); AppState.requests.clear(); AppState.requestsProblem.clear(); AppState.inboxProblem.value = null
+                    } else AppState.inboxProblem.value = r.problem.message
+                    return
+                }
+            }
+            val boards = HashMap<String, Board.View>(); val reqs = HashMap<String, List<Requests.Request>>(); val problems = HashMap<String, String>()
+            val pulls = HashMap<String, List<Ship.Pull>>(); val pullProblems = HashMap<String, String>()
+            for (pr in projects) {
+                when (val r = kotlinx.coroutines.withContext(io) { c.requests(pr.name) }) {
+                    is BoardClient.Reply.Ok -> reqs[pr.name] = r.value
+                    is BoardClient.Reply.Failed -> problems[pr.name] = r.problem.message
+                }
+                if (pr.board) (kotlinx.coroutines.withContext(io) { c.board(pr.name) } as? BoardClient.Reply.Ok)?.value?.let { boards[pr.name] = it }
+                // Ship (DECISIONS 80): only a project the hub has a folder for (pr.board); an older hub without Ship: nothing
+                if (pr.board) when (val r = kotlinx.coroutines.withContext(io) { c.ship(pr.name) }) {
+                    is BoardClient.Reply.Ok -> pulls[pr.name] = r.value
+                    is BoardClient.Reply.Failed -> if (r.problem.kind != BoardClient.Kind.REFUSED) pullProblems[pr.name] = r.problem.message
+                }
+            }
+            if (!fresh()) return
+            inboxApplied = n
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                AppState.boardProjects.clear(); AppState.boardProjects.addAll(projects)
+                AppState.inboxBoards.clear(); AppState.inboxBoards.putAll(boards)
+                AppState.requests.clear(); AppState.requests.putAll(reqs)
+                AppState.requestsProblem.clear(); AppState.requestsProblem.putAll(problems)
+                AppState.pulls.clear(); AppState.pulls.putAll(pulls)
+                AppState.pullsProblem.clear(); AppState.pullsProblem.putAll(pullProblems)
+                AppState.inboxProblem.value = null
+            }
+            // a Ship card still "Checking…" (GitHub's UNKNOWN): one more read ~12 s later, after the hub's own re-read
+            // (devteam/src/ship.mjs, 10 s), so the card settles. Once per read, never from that read itself: not a loop.
+            if (!shipRecheck && !shipRecheckPending && Ship.anyChecking(pulls)) {
+                shipRecheckPending = true
+                lifecycleScope.launch { try { kotlinx.coroutines.delay(12_000L) } finally { shipRecheckPending = false }; refreshInbox(shipRecheck = true) }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (fresh()) AppState.inboxProblem.value = "Reading the hub failed (${e.message ?: e.javaClass.simpleName})."
+        } finally {
+            // the last read started has ended (or an older one did and none is left): nothing is reading now
+            if (n == inboxReads) AppState.inboxLoading.value = false
+        }
+    }
+
+    /** Where an inbox item's tap goes: the session's chat (Bolin's: his tab), the question, the project's requests, the brief. */
+    private fun open(t: Inbox.Target) {
+        when (t) {
+            is Inbox.Target.Chat -> openSession(t.session)
+            is Inbox.Target.Proposal -> {}   // answered on its own card
+            is Inbox.Target.Question -> {
+                AppState.boardProject.value = t.project
+                AppState.inboxBoards[t.project]?.takeIf { Board.showable(it, settings.server?.httpBase, t.project) }?.let { AppState.boardView.value = it }
+                questionBack = Desk.NEEDS
+                go(Page.Question(t.project, t.id))
+                loadBoard(only = t.project)
+            }
+            // a hub project with no voice session has its home too (review of 0.27.0)
+            is Inbox.Target.Request -> openProject(t.project, "requests")
+            is Inbox.Target.Pull -> openProject(t.project, Ship.SECTION)
+            is Inbox.Target.Brief -> {
+                AppState.chiefView.value = "briefs"; AppState.briefOpen.value = t.id; AppState.briefFrom.value = null
+                service?.openBrief(t.id)
+                goTab(Tab.BOLIN)
+            }
+        }
+    }
+
+    /**
+     * The Desk's Needs you (77's Inbox): one list, newest first, of everything that needs him across projects
+     * (Inbox.items: [all]), each tagged with its project; a chip row filters by project. Sessions asking and Bolin's
+     * proposals are answered on their cards here; anything else opens where it lives. Pull requests: not served by the
+     * hub yet (Inbox.Kind.PULL is the hook).
+     */
+    @Composable
+    private fun ColumnScope.NeedsYou(all: List<Inbox.Item>) {
+        val p = LocalPalette.current
+        LaunchedEffect(Unit) { loadInbox() }
+        val chips = Inbox.projects(all)
+        // one chip or none left: the filter goes (review of 0.27.0), so nothing is hidden behind a row that isn't shown
+        val filter = Inbox.effectiveFilter(AppState.inboxFilter.value, chips)
+        LaunchedEffect(filter) { if (filter == null) AppState.inboxFilter.value = null }
+        val items = Inbox.filter(all, filter)
+        KeyBanner()
+        AppState.inboxProblem.value?.let { msg ->
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                KCard("The hub's questions and requests couldn't be read") {
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    LimeButton(if (AppState.inboxLoading.value) "Trying…" else "Try again", enabled = !AppState.inboxLoading.value) { loadInbox() }
+                }
+            }
+        }
+        if (chips.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (c in listOf<String?>(null) + chips) {
+                val on = c == filter
+                Text(c ?: "All", style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground,
+                    modifier = Modifier.clip(CircleShape).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, CircleShape)
+                        .clickable { AppState.inboxFilter.value = c }.padding(horizontal = 14.dp, vertical = 7.dp))
+            }
+        }
+        if (all.isEmpty()) { EmptyPage("Nothing needs your attention.", ""); return }
+        PageBody {
+            items(items, key = { it.key }) { item ->
+                Column {
+                    Text(listOfNotNull(item.project ?: "Bolin", Overview.ago(item.at?.toString(), Instant.now())).joinToString(" · "),
+                        style = MaterialTheme.typography.labelMedium, color = p.mutedForeground, modifier = Modifier.padding(start = 6.dp, bottom = 4.dp))
+                    when (val t = item.target) {
+                        is Inbox.Target.Proposal -> AppState.proposals.firstOrNull { it.id == t.id }?.let { ProposalCard(it) }
+                        // safe to merge: its Ship card, Merge right there (DECISIONS 80)
+                        is Inbox.Target.Pull -> AppState.pulls[t.project]?.firstOrNull { it.number == t.number }?.let { ShipCard(t.project, it) }
+                        else -> {
+                            val s = (t as? Inbox.Target.Chat)?.let { c -> AppState.sessions.firstOrNull { it.name == c.session } }
+                            val pr = s?.prompt
+                            if (item.kind == Inbox.Kind.PROMPT && s != null && pr != null) PromptCard(s, pr, inList = true)
+                            else KRow(item.title, item.sub, trailing = {
+                                Icon(inboxIcon(item.kind), null, Modifier.padding(start = 8.dp).size(18.dp), tint = p.accentInk) }, onClick = { open(t) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The phone's own key (DECISIONS 80): connected without it, Approve, Deny, a prompt's answer and Merge are refused by
+     * the hub; this says so above Needs you, with the one-tap upgrade when the hub would give one.
+     */
+    @Composable
+    private fun KeyBanner() {
+        val p = LocalPalette.current
+        val state = AppState.keyState.value ?: return
+        if (PhoneKey.mayAct(state)) return
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            KCard("This phone can't approve or merge yet") {
+                Text(PhoneKey.line(state), style = MaterialTheme.typography.bodySmall, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                if (PhoneKey.canUpgrade(state)) LimeButton("Upgrade this phone's key") { service?.upgradeKey() }
+            }
+        }
+    }
+
+    private fun inboxIcon(k: Inbox.Kind) = when (k) {
+        Inbox.Kind.ANSWER -> Icons.Outlined.ChatBubbleOutline
+        Inbox.Kind.QUESTION -> Icons.Outlined.QuestionAnswer
+        Inbox.Kind.REQUEST, Inbox.Kind.PULL -> Icons.Outlined.Build
+        Inbox.Kind.BRIEF -> Icons.Outlined.Description
+        Inbox.Kind.PROMPT, Inbox.Kind.PROPOSAL -> Icons.Outlined.Gavel
     }
 
     // ================================================================ the questions board (S1d, DECISIONS 46)
@@ -1218,49 +3014,56 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * The Questions tab: per project, the open questions on its board (number, title, the question briefly) and
-     * whether the owner's answer to each waits to be recorded or is recorded; parked ones under them; answers taken back
-     * but written into the docs anyway, flagged at the top. A tap opens the question.
+     * Project › Questions (the Questions tab before DECISIONS 77): this project's board — the open questions (number,
+     * title, the question briefly) and whether his answer to each waits to be recorded or is recorded; parked ones under
+     * them; answers taken back but written into the docs anyway, flagged at the top. A tap opens the question.
      */
     @Composable
-    private fun ColumnScope.QuestionsPage() {
+    private fun ColumnScope.ProjectQuestions(pr: ProjectRef) {
         val p = LocalPalette.current
-        LaunchedEffect(Unit) { loadBoard() }
-        val project = AppState.boardProject.value
-        val view = shownBoard(project)
-        val problem = AppState.boardProblem.value
-        val loading = AppState.boardLoading.value
         val boards = AppState.boardProjects.filter { it.board }
-        Header("Questions",
+        val project = pr.hub?.takeIf { h -> boards.any { it.name == h } }
+        LaunchedEffect(project, AppState.boardProjects.isEmpty()) {
             when {
-                project == null -> if (loading) "Loading…" else "No board yet"
-                view == null -> project
-                else -> "$project · ${view.open.size} open" + if (view.waiting > 0) " · ${view.waiting} waiting for you" else ""
-            },
-            actions = { RoundAction(Icons.Outlined.Refresh, "Read the board again", if (loading) p.mutedForeground else p.foreground) { if (!loading) loadBoard() } })
-        if (boards.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (b in boards) {
-                val on = b.name == project
-                Text(b.name, style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground,
-                    modifier = Modifier.clip(CircleShape).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, CircleShape)
-                        .clickable { if (!on) { AppState.boardProject.value = b.name; AppState.boardView.value = null; AppState.boardProblem.value = null; loadBoard(only = b.name) } }
-                        .padding(horizontal = 14.dp, vertical = 7.dp))
+                AppState.boardProjects.isEmpty() -> loadBoard()   // the hub's projects not read yet
+                project == null -> {}
+                AppState.boardProject.value != project -> {
+                    AppState.boardProject.value = project; AppState.boardView.value = null; AppState.boardProblem.value = null; loadBoard(only = project)
+                }
+                else -> loadBoard(only = project)
             }
         }
-        if (problem != null && view == null) { BoardProblem(problem); return }
-        if (view == null && loading) { Text("Reading the board…", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(20.dp)); return }
-        if (project == null || view == null) {
-            EmptyPage("No questions board yet", "A project keeps one once the hub knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
+        val view = shownBoard(project).takeIf { project != null && AppState.boardProject.value == project }
+        val problem = AppState.boardProblem.value
+        val loading = AppState.boardLoading.value
+        if (project == null) {
+            if (problem != null && AppState.boardProjects.isEmpty()) { BoardProblem(problem); return }
+            NotYet("No questions board here", "${pr.name} keeps one once the hub knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
             return
         }
-        PageBody {
+        // no register on main (a 404 on its board): calm, how to add one, no error and no Try again (the owner's screenshot, 2026-12-13)
+        if (problem?.kind == BoardClient.Kind.NO_REGISTER && view == null) {
+            NotYet("No questions board for this project", "Add one with the docs kit: run docs init in ${pr.name}'s folder and commit it to main.")
+            return
+        }
+        if (problem != null && view == null) { BoardProblem(problem); return }
+        if (view == null) { Text(if (loading) "Reading the board…" else "No board read yet", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(20.dp)); return }
+        PageBody(barPad = false) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${view.open.size} open" + if (view.waiting > 0) " · ${view.waiting} waiting for you" else "", style = MaterialTheme.typography.bodyMedium,
+                        color = p.mutedForeground, modifier = Modifier.weight(1f).padding(horizontal = 6.dp))
+                    Icon(Icons.Outlined.Refresh, "Read the board again", Modifier.clip(CircleShape).clickable { if (!loading) loadBoard(only = project) }.padding(4.dp).size(18.dp),
+                        tint = if (loading) p.mutedForeground else p.foreground)
+                }
+            }
             if (problem != null) item { BoardProblem(problem, inline = true) }
             if (view.flagged.isNotEmpty()) item {
                 KCard("Taken back, but in the docs", view.flagged.size) {
                     Text("These were taken back after a records session had already written them in. Take them out of the docs.",
                         style = MaterialTheme.typography.bodySmall, color = p.amber, modifier = Modifier.padding(horizontal = 4.dp))
                     for (a in view.flagged) KRow("${a.question} · ${Board.stanceLabel(a.stance)}", "“${Board.brief(a.words, 120)}” · ${ago(a.at)}",
-                        onClick = if (view.questions.any { it.id == a.question }) ({ go(Page.Question(project, a.question)) }) else null)   // a closed one: all there is, is here
+                        onClick = if (view.questions.any { it.id == a.question }) ({ questionBack = "questions"; go(Page.Question(project, a.question)) }) else null)   // a closed one: all there is, is here
                 }
             }
             item {
@@ -1292,7 +3095,7 @@ class MainActivity : ComponentActivity() {
         }
         KRow("${q.id} · ${Board.plain(q.title)}", listOf(Board.brief(q.body, 120), where).filter { it.isNotBlank() }.joinToString("\n"),
             trailing = { if (mine.isEmpty() && q.state == "open") Dot(p.accent) else if (mine.any { !it.recorded }) Dot(p.amber) },
-            onClick = { go(Page.Question(project, q.id)) })
+            onClick = { questionBack = "questions"; go(Page.Question(project, q.id)) })
     }
 
     /** Why the board can't be shown, plainly, with what to do. */
@@ -1305,11 +3108,13 @@ class MainActivity : ComponentActivity() {
                 BoardClient.Kind.KEY_REFUSED -> "The hub refused this phone"
                 BoardClient.Kind.NOT_SERVING -> "The board isn't available"
                 BoardClient.Kind.NO_BOARD -> "No questions board on this hub"
+                BoardClient.Kind.NO_REGISTER -> "No questions board for this project"
                 else -> "The board couldn't be read"
             }) {
                 Text(problem.message, style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
                 if (inline) Text("Showing the board as it was last read.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
-                if (problem.kind == BoardClient.Kind.KEY_REFUSED) LimeButton("Open Settings") { go(Page.Settings) }
+                if (problem.kind == BoardClient.Kind.NO_REGISTER) {}   // calm: nothing to retry
+                else if (problem.kind == BoardClient.Kind.KEY_REFUSED) LimeButton("Open Settings") { go(Page.Settings) }
                 else LimeButton(if (AppState.boardLoading.value) "Trying…" else "Try again", enabled = !AppState.boardLoading.value) { loadBoard() }
             }
         }
@@ -1323,19 +3128,20 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.QuestionPage(project: String, id: String) {
         val p = LocalPalette.current
-        val back = { goTab(Tab.QUESTIONS) }
-        BackHandler { back() }
+        // back to where it was opened: the Inbox, or the question's own project's Questions (review of 0.27.0)
+        val back = { if (questionBack == Desk.NEEDS) { AppState.projectSection.value = Desk.NEEDS; goTab(Tab.DESK) } else openProject(project, questionBack) }
+        BackHandler(enabled = LocalSheetLive.current) { back() }
         val view = shownBoard(project).takeIf { AppState.boardProject.value == project }
         val q = view?.questions?.firstOrNull { it.id == id }
         val flagged = view?.flagged?.filter { it.question == id }.orEmpty()
-        Header(id, project, onPanel = null, onBack = back, actions = {
+        Header(id, project, onBack = back, actions = {
             RoundAction(Icons.Outlined.Refresh, "Read the board again", if (AppState.boardLoading.value) p.mutedForeground else p.foreground) {
                 if (!AppState.boardLoading.value) loadBoard(only = project)
             }
         })
-        // the draft outlives the activity being made again (rememberSaveable, with the page kept in onSaveInstanceState)
-        var stance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("answer") }
-        var words by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
+        // his answer lives in AppState.drafts (by question): kept while he is elsewhere, and across restarts (the owner, 2026-12-13)
+        var stance by Drafts.Field(AppState.drafts, Drafts.questionStance(project, id), default = "answer")
+        var words by Drafts.Field(AppState.drafts, Drafts.questionWords(project, id))
         var problem by remember(project, id) { mutableStateOf<String?>(null) }
         var confirm by remember(project, id) { mutableStateOf(false) }
         var takeBack by remember(project, id) { mutableStateOf<Board.Answer?>(null) }
@@ -1528,6 +3334,9 @@ class MainActivity : ComponentActivity() {
             // longer the newest); the read on connect then starts afresh
             AppState.boardProjects.clear()
             boardReads++
+            // the Inbox's reads of the old hub go too (DECISIONS 77)
+            inboxReads++; AppState.inboxBoards.clear(); AppState.requests.clear(); AppState.requestsProblem.clear(); AppState.inboxProblem.value = null
+            AppState.pulls.clear(); AppState.pullsProblem.clear()
             AppState.boardLoading.value = false
         }
         val keep = SaveGuard.afterPairing(AppState.saves.toMap(), server?.httpBase).keys
@@ -1594,9 +3403,9 @@ class MainActivity : ComponentActivity() {
         var from by remember { mutableStateOf<Protocol.Conversation?>(null) }
         var fresh by remember { mutableStateOf(false) }
         var name by remember { mutableStateOf(suggestName(dir)) }
-        val back = { if (from != null || fresh) { from = null; fresh = false } else goTab(Tab.CHAT) }
-        BackHandler { back() }
-        Header("New session", projectName(dir), onPanel = null, onBack = back)
+        val back = { if (from != null || fresh) { from = null; fresh = false } else go(backTo) }
+        BackHandler(enabled = LocalSheetLive.current) { back() }
+        Header("New session", projectName(dir), onBack = back)
         if (from == null && !fresh) {
             PageBody {
                 item {
@@ -1626,7 +3435,7 @@ class MainActivity : ComponentActivity() {
                     val taken = AppState.sessions.any { it.name == name }
                     if (taken) Text("There is already a session called $name.", color = p.red, style = MaterialTheme.typography.bodySmall)
                     PrimaryButton("Start session", enabled = name.isNotBlank() && !taken) {
-                        service?.create(name, dir, from?.id); AppState.selectedProject.value = dir; goTab(Tab.CHAT)
+                        service?.create(name, dir, from?.id); AppState.pickedProject.value = null; goTab(Tab.CHAT)
                     }
                 }
             }
@@ -1676,10 +3485,15 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.SettingsPage() {
         val p = LocalPalette.current
-        Header("Settings", "Updates, listening & server")
+        BackHandler(enabled = LocalSheetLive.current) { go(backTo) }
+        Header("Settings", "Updates, listening & server", onBack = { go(backTo) })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // The battery test is for testing only: a long press on the version line shows it (round 3).
+            var battery by remember { mutableStateOf(false) }
             KCard("Updates") {
-                SettingRow("Version ${packageManager.getPackageInfo(packageName, 0).versionName}", AppState.update.value.ifBlank { null }) {}
+                Box(Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { battery = !battery }) }) {
+                    SettingRow("Version ${packageManager.getPackageInfo(packageName, 0).versionName}", AppState.update.value.ifBlank { null }) {}
+                }
                 PrimaryButton("Check for update") { AppState.update.value = "Checking…"; Updater.checkSoon(this@MainActivity, force = true) }
             }
             KCard("Read aloud") {
@@ -1695,11 +3509,40 @@ class MainActivity : ComponentActivity() {
                      else "Your glasses read the first sentence or two; the whole answer is in Chat.",
                     style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
             }
-            KCard("Conversation") {
-                Text("Tap the phone icon in the chat box, or say \"let's talk\": after each answer the mic opens again by itself, " +
-                    "like a phone call. Say \"end the conversation\", tap, or stay quiet twice to stop. It keeps the glasses' call link " +
-                    "busier, so it uses more of their battery.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground,
-                    modifier = Modifier.padding(horizontal = 6.dp))
+            KCard("World") {
+                // DECISIONS 83: the goblin village behind Chat · Bolin · Ops; off, or when it can't load: the drawn world
+                var on by remember { mutableStateOf(settings.village) }
+                SettingRow("Goblin village", if (AppState.villageFailed.value) "It could not start on this phone: the drawn world shows instead"
+                    else "The world as a pixel village, fed by the hub; off: the simple drawn world") {
+                    Switch(on, { on = it; settings.village = it; AppState.villageOn.value = it })
+                }
+                var name by remember { mutableStateOf(settings.founderName) }
+                GwField(name, { name = it.take(40); settings.founderName = name; founderName.value = name.trim() }, Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                    placeholder = { Text(dev.crittercodes.goblinworks.voice.core.Village.FOUNDER) },
+                    supportingText = { Text("Your name on the founder's hall. Kept on this phone.") })
+            }
+            KCard("Voice") { VoiceSettings(settings) }   // its own file: VoiceSettings.kt
+            KCard("Call") {
+                Text("Tap the phone icon at the top right of the chat, or say \"let's talk\": after each answer the mic opens again by itself, " +
+                    "like a phone call. To end it: say \"goodbye\" or \"hang up\", tap your glasses while it listens, tap the phone icon or End call " +
+                    "on the notification, or say nothing for two turns in a row. It keeps the glasses' call link busier, so it uses more of their battery.",
+                    style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                var barge by remember { mutableStateOf(settings.bargeIn) }
+                SettingRow("Interrupt by talking", "Talk over Claude to stop it and say something new. Holds the glasses' call link for the whole call; " +
+                    "off: it is opened each turn, if your glasses misbehave") {
+                    Switch(barge, { barge = it; settings.bargeIn = it })
+                }
+            }
+            KCard("Quiet") {
+                val quiet = AppState.quiet.value
+                SettingRow("Quiet", if (quiet) "On: answers wait without a sound" + (AppState.held.intValue.takeIf { it > 0 }?.let { " · $it waiting" } ?: "")
+                    else "Answers wait without a sound; also on by itself during a phone or video call") {
+                    Switch(quiet, { service?.setQuiet(it) })
+                }
+                var ticks by remember { mutableStateOf(settings.heldTicks) }
+                SettingRow("Tick for waiting answers", "While quiet, or after a tap stopped Claude: a soft tick for each answer that comes") {
+                    Switch(ticks, { ticks = it; settings.heldTicks = it })
+                }
             }
             KCard("Listening") {
                 SectionLabel("After a pause")
@@ -1716,10 +3559,28 @@ class MainActivity : ComponentActivity() {
                 SettingRow("Speak on the phone", "When no glasses are connected") { Switch(speakAlways, { speakAlways = it; settings.speakWithoutGlasses = it }) }
             }
             KCard("Server") {
+                // Each part of the connection on its own line (IDEAS 10): the hub, then the glasses.
                 Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Dot(if (AppState.connected.value) p.green else p.red); Spacer(Modifier.width(8.dp))
-                    Text(AppState.status.value, style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground)
+                    Text(if (AppState.running.value) AppState.hubLine.value else AppState.status.value,
+                        style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground)
                 }
+                if (AppState.running.value) Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Dot(if (AppState.glasses.value) p.green else p.amber); Spacer(Modifier.width(8.dp))
+                    Text(dev.crittercodes.goblinworks.voice.core.LinkState.glassesLine(AppState.glasses.value),
+                        style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground)
+                }
+                if (!AppState.connected.value) AppState.linkDetail.value?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+                if (AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED)
+                    Text("To pair again: on the server run  npm run pair  and scan its QR code with this phone, or put the new key below and Save.",
+                        style = MaterialTheme.typography.bodyMedium, color = p.amber, modifier = Modifier.padding(horizontal = 6.dp))
+                // the phone's own key (DECISIONS 80)
+                SectionLabel("This phone's key")
+                Text(PhoneKey.line(AppState.keyState.value), style = MaterialTheme.typography.bodyMedium,
+                    color = if (PhoneKey.mayAct(AppState.keyState.value)) p.mutedForeground else p.amber, modifier = Modifier.padding(horizontal = 6.dp))
+                if (PhoneKey.canUpgrade(AppState.keyState.value)) PrimaryButton("Upgrade this phone's key") { service?.upgradeKey() }
                 var url by remember { mutableStateOf(settings.server?.url ?: "") }
                 var token by remember { mutableStateOf("") }
                 var error by remember { mutableStateOf<String?>(null) }
@@ -1730,7 +3591,8 @@ class MainActivity : ComponentActivity() {
                     singleLine = true, visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(10.dp), textStyle = MaterialTheme.typography.bodyMedium)
                 error?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
                 PrimaryButton("Save") {
-                    when (val r = Pairing.check(url, token.ifBlank { settings.server?.token ?: "" })) {
+                    // the phone's key belongs to this hub: kept while the address stays the same
+                    when (val r = Pairing.check(url, token.ifBlank { settings.server?.token ?: "" }, settings.server?.takeIf { it.url == url.trim() }?.phoneKey)) {
                         is Pairing.Result.Ok -> { pairWith(r.settings); error = null; restartService() }
                         is Pairing.Result.Bad -> error = r.reason
                     }
@@ -1738,7 +3600,7 @@ class MainActivity : ComponentActivity() {
                 OutlinedButton(onClick = { service?.reconnectNow() ?: startIfReady() }, Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, p.border)) { Text("Reconnect") }
             }
-            KCard("Battery test") {
+            if (battery) KCard("Battery test") {
                 var counters by remember { mutableStateOf(countersText()) }
                 Text(counters, style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1746,8 +3608,11 @@ class MainActivity : ComponentActivity() {
                     OutlinedButton(onClick = { counters = countersText() }, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, p.border)) { Text("Refresh") }
                 }
             }
-            OutlinedButton(onClick = { stopService(Intent(this@MainActivity, VoiceService::class.java)) }, Modifier.fillMaxWidth().height(44.dp),
-                shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, p.border)) { Text("Stop listening for taps") }
+            val running = AppState.running.value
+            OutlinedButton(onClick = { if (running) stopService(Intent(this@MainActivity, VoiceService::class.java)) else startIfReady() },
+                Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, p.border)) {
+                Text(if (running) "Stop listening for taps" else "Start listening for taps")
+            }
         }
     }
 
@@ -1795,6 +3660,11 @@ class MainActivity : ComponentActivity() {
      * Enough markdown for Claude's answers, laid out like BARF's (streamdown): paragraphs apart, bullets indented with a
      * hanging indent, **bold**, `code`; headings as plain bold lines.
      */
+    /** Parsed markdown, kept per text (round 3: parsed again on every redraw and every scroll back). */
+    private val markdownCache = android.util.LruCache<Pair<Palette, String>, AnnotatedString>(400)
+    private fun markdown(text: String, p: Palette): AnnotatedString =
+        markdownCache.get(p to text) ?: markdownLite(text, p).also { markdownCache.put(p to text, it) }
+
     private fun markdownLite(text: String, p: Palette): AnnotatedString = buildAnnotatedString {
         val token = Regex("\\*\\*(.+?)\\*\\*|`([^`]+)`|\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|(https?://[^\\s)\\]>]+[^\\s)\\]>.,;:!?])")
         val linkStyle = androidx.compose.ui.text.TextLinkStyles(SpanStyle(color = p.blue, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline))

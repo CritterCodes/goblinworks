@@ -19,6 +19,8 @@ import { EventLog } from '../src/events.mjs'
 const DIR = mkdtempSync(join(tmpdir(), 'gw-api-'))
 after(() => rmSync(DIR, { recursive: true, force: true }))
 const OWNER = 'o'.repeat(20) + 'wner-token-for-tests-0123456789'
+// the phone's own key (DECISIONS 80, the security review): "ship it" takes it beside the owner's token
+const PHONE = { 'x-goblin-phone-key': 'gwp_' + 'ab'.repeat(32) }
 const REPORT = fileURLToPath(new URL('../bin/report.mjs', import.meta.url))
 
 for (const [kind, openKind] of storageKinds(DIR)) {
@@ -38,7 +40,7 @@ async function hub({ projects = ['demo', 'other'], storeFor = null, now, mains =
   // staleText, when set, is what a plain read (no fresh fetch asked for) still sees
   const boardFor = (p) => (mains[p] ? { read: async (o) => { if (mains[p].sawRead) mains[p].sawRead.push(o ?? null); const at = { questions: mains[p].questions ?? [], readyText: (!o?.waitFetchMs && mains[p].staleText) || (mains[p].readyText ?? null) }; const gate = mains[p].gate; if (mains[p].once) delete mains[p].gate; if (gate) await gate; if (mains[p].fails) throw new RequestError('broken', mains[p].fails); return { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', settings: { ready: 'docs/READY.md' }, questions: at.questions, closed: [], recorded: new Set(), problems: [], readyText: at.readyText, readyProblem: mains[p].readyProblem ?? null } }, answers: null } : null)
   const events = givenEvents ?? (withEvents ? new EventLog({ storage }) : null) // DECISIONS 82: the hub's event history, on the same storage
-  const handle = createRequestsApi({ book, storeFor: open, boardFor, events, listProjects: () => projects.map((name) => ({ name, dir: name === 'demo' ? '/somewhere/demo' : null })), owner: { token: OWNER, name: 'The owner' }, secret, log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}), ...(notice ? { notice } : {}) })
+  const handle = createRequestsApi({ book, storeFor: open, boardFor, events, listProjects: () => projects.map((name) => ({ name, dir: name === 'demo' ? '/somewhere/demo' : null })), owner: { token: OWNER, name: 'The owner' }, secret, phoneKey: (req) => req.headers['x-goblin-phone-key'] === PHONE['x-goblin-phone-key'], log: process.env.API_LOG ? console.error : () => {}, ...(now ? { now } : {}), ...(notice ? { notice } : {}) })
   const server = createServer(async (req, res) => { if (!(await handle(req, res, new URL(req.url, 'http://x')))) { res.writeHead(418); res.end() } })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${server.address().port}`
@@ -93,7 +95,7 @@ test(`${kind} (DECISIONS 82): the hub records what it sees — filed, claimed, s
   assert.equal((await h.call('POST', '/projects/demo/requests/1/session', runner, { key: '0123456789abcdef', model: 'claude-opus-5-5', kind: 'build', startedAt: '2026-12-13T10:00:00.000Z' })).status, 200)
   assert.equal((await h.call('POST', '/projects/demo/requests/1/report', session, { state: 'ready', words: 'Done', commit: 'abc1234' })).status, 200)
   assert.equal((await h.call('POST', '/projects/demo/requests/1/session', runner, { key: '0123456789abcdef', model: 'claude-opus-5-5', endedAt: '2026-12-13T10:30:00.000Z', exitCode: 0, tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, costUsd: 1.5, turns: 9 })).status, 200)
-  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, {})).status, 200)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, {}, PHONE)).status, 200)
   const c2 = await h.call('POST', '/projects/demo/requests/2/claim', runner, {})
   assert.equal((await h.call('POST', '/projects/demo/requests/2/report', runner, { state: 'blocked', words: 'The session ended; tried once more', stop: { for: 'runner', why: 'ended' } })).status, 200)
   assert.equal((await h.call('POST', '/projects/demo/requests/2/refile', runner, { words: 'again' })).status, 200)
@@ -152,7 +154,7 @@ test(`${kind} (event review 2): ship it is request.shipping; request.shipped onl
     assert.equal((await h.call('POST', `/projects/demo/requests/${n}/report`, c.body.sessionToken, { state: 'ready', words: 'Done', commit: 'abc1234' })).status, 200)
   }
   // #1: the owner says ship it; then the runner closes what finished with no pull request — #1 is shipping, #2 closes
-  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, {})).status, 200)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, {}, PHONE)).status, 200)
   assert.deepEqual((await h.call('POST', '/projects/demo/runner/close-finished', runner, { pulled: { ids: [], ns: [] }, only: 1 })).body, { closed: [] })
   assert.deepEqual((await h.call('POST', '/projects/demo/runner/close-finished', runner, { pulled: { ids: [], ns: [] }, only: 2 })).body, { closed: [2] })
   const all = (await h.call('GET', '/events?type=request.shipping,request.shipped', reader)).body.events
@@ -172,7 +174,7 @@ test(`${kind} (event review 1): an event storage that never answers holds up no 
   const c = await quick(h.call('POST', '/projects/demo/requests/1/claim', runner, {}))
   assert.equal(c.status, 200)
   assert.equal((await quick(h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'ready', words: 'Done', commit: 'abc1234' }))).status, 200)
-  assert.equal((await quick(h.call('POST', '/projects/demo/requests/1/ship', OWNER, {}))).status, 200)
+  assert.equal((await quick(h.call('POST', '/projects/demo/requests/1/ship', OWNER, {}, PHONE))).status, 200)
   assert.equal((await quick(h.call('POST', '/projects/demo/runner/notice', runner, { speak: 'hello' }))).status, 200)
   const e = await quick(h.call('POST', '/projects/demo/runner/event', runner, { type: 'runner.up', data: { commit: 'abc1234' } }))
   assert.equal(e.status, 202) // taken, not yet kept
@@ -282,9 +284,9 @@ test(`${kind}: ship it is the owner's alone; a filer withdraws only its own`, as
   const { sessionToken: st } = (await h.call('POST', '/projects/demo/requests/1/claim', runner)).body
   assert.equal((await h.call('POST', '/projects/demo/requests/1/report', st, { state: 'ready', words: 'done', commit: 'abc1234' })).status, 200)
   for (const tok of [sam, runner, st]) assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', tok)).status, 403)
-  const shipped = await h.call('POST', '/projects/demo/requests/1/ship', OWNER)
+  const shipped = await h.call('POST', '/projects/demo/requests/1/ship', OWNER, undefined, PHONE)
   assert.equal(shipped.status, 200); assert.equal(shipped.body.request.state, 'shipping'); assert.equal(shipped.body.request.shipBy, 'The owner')
-  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER)).status, 409)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, undefined, PHONE)).status, 409)
   assert.equal((await h.call('POST', '/projects/demo/requests/2/withdraw', kim)).status, 403)
   const w = await h.call('POST', '/projects/demo/requests/2/withdraw', sam, { words: 'not needed' })
   assert.equal(w.status, 200); assert.equal(w.body.request.withdrawnBy, 'Sam')
@@ -778,7 +780,7 @@ test(`${kind}: S1e review 6 (pL): a row edited while its request is being built,
   await h.call('POST', '/projects/demo/requests/1/report', c.body.sessionToken, { state: 'ready', words: 'PR #9', commit: 'a'.repeat(40) })
   mains.demo.readyText = READY_MD('**The runner, differently again**')
   assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted') // new words: noted again
-  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, {})).status, 200)
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, {}, PHONE)).status, 200)
   mains.demo.readyText = READY_MD('**The runner, a third way**')
   assert.equal((await h.call('POST', '/projects/demo/requests', a, { row: 'R5' })).body.did, 'noted') // shipping too
   const r = (await h.call('GET', '/projects/demo/requests/1', OWNER)).body.request

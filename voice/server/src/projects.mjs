@@ -87,6 +87,36 @@ export function listProjects(root = PROJECTS_DIR) {
   return out.sort((a, b) => b.lastActive.localeCompare(a.lastActive))
 }
 
+/** listProjects without blocking the hub's event loop (item 4, 2026-12-11): the same list, read with fs/promises. */
+export async function listProjectsAsync(root = PROJECTS_DIR) {
+  const fsp = await import('node:fs/promises')
+  const names = await fsp.readdir(root).catch(() => [])
+  const found = await Promise.all(names.map(async d => {
+    const folder = join(root, d)
+    const files = (await Promise.all((await fsp.readdir(folder).catch(() => [])).filter(f => f.endsWith('.jsonl'))
+      .map(async f => { const st = await fsp.stat(join(folder, f)).catch(() => null); return st && st.size > 0 ? { file: join(folder, f), st } : null })))
+      .filter(Boolean).sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
+    if (!files.length) return null
+    const newest = files[0]
+    let head = ''
+    const fh = await fsp.open(newest.file, 'r').catch(() => null)
+    if (fh) try { const b = Buffer.alloc(Math.min(64 * 1024, newest.st.size)); await fh.read(b, 0, b.length, 0); head = b.toString('utf8') } finally { await fh.close() }
+    const cwd = rows(head).find(r => r.cwd)?.cwd
+    if (!cwd || hiddenDir(cwd)) return null
+    return { dir: cwd, conversations: files.length, lastActive: newest.st.mtime.toISOString() }
+  }))
+  return found.filter(Boolean).sort((a, b) => b.lastActive.localeCompare(a.lastActive))
+}
+
+/** listProjectsAsync, kept for `ttlMs`: the phone asks often and the folder list changes slowly. One read at a time. */
+export function cachedProjects({ root = PROJECTS_DIR, ttlMs = 30_000, now = Date.now } = {}) {
+  let at = -Infinity, list = null, reading = null
+  return () => {
+    if (list && now() - at < ttlMs) return Promise.resolve(list)
+    return reading ??= listProjectsAsync(root).then(l => { list = l; at = now(); return l }).finally(() => { reading = null })
+  }
+}
+
 /** A folder's conversations worth bringing back, newest first. */
 export function listConversations(dir, root = PROJECTS_DIR, limit = 40) {
   // A conversation with nothing to title it (an abandoned start) is nothing to bring back.
