@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
 import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
-import { bootMsOf, liveSessions, logAt, bytesOfAsync, sessionDeps, logText, githubToken } from '../src/machine.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOfAsync, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
 import { readStream } from '../src/stream.mjs'
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
@@ -73,6 +73,7 @@ const hub = {
   tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused })),
   noteSession: (p, id, body) => call('POST', `${P(p)}/requests/${id}/session`, body), // A4
   notice: (p, body) => call('POST', `${P(p)}/runner/notice`, body), // A6: what a person must fix here, told to the owner
+  closeFinished: (p, body) => call('POST', `${P(p)}/runner/close-finished`, body), // A7: finished with no pull request
 }
 
 // ── this machine (src/machine.mjs) ──
@@ -131,6 +132,8 @@ const sys = {
   copyEnvFiles,
   runSetup: (o) => { mkdirSync(dirname(o.log), { recursive: true }); return runSetup(o) },
   githubToken: () => githubToken({ env }),
+  // A7: the requests the project's pull requests name (all of them for the sweep at start; a job's own at its end)
+  pullsNaming: (project, only) => { const repo = projects.find((p) => p.name === project).dir; return pullsNaming({ repo, repository: runnerSettings(repo).settings?.repository ?? null, only }) },
 }
 
 // ── the loop ──

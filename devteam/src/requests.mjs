@@ -247,6 +247,22 @@ export function leftPullPlan(x) {
   return { do: 'open' }
 }
 
+/**
+ * A7: the requests pull requests name (`prs`: [{ body, branch, title }], any state) — for `closesWithoutPull`. A pull
+ * request names a request by its body's own `Request: <id>` line (the body a session saves, session.mjs) or by the
+ * runner's branch for it (`branchOf`, a `-rebuild` after it too). Nothing else counts: a sentence that mentions an id,
+ * or a title, is not read as naming it. Returns { ids, ns }.
+ */
+export function requestsPulled(prs) {
+  const ids = new Set(), ns = new Set()
+  for (const p of prs ?? []) {
+    for (const m of String(p?.body ?? '').matchAll(/^Request: (req_[0-9a-f]{12})\s*$/gm)) ids.add(m[1])
+    const b = /^work\/\d{4}-\d{2}-\d{2}-request-(\d+)(?:-rebuild)?$/.exec(String(p?.branch ?? ''))
+    if (b && posInt(Number(b[1]))) ns.add(Number(b[1]))
+  }
+  return { ids: [...ids], ns: [...ns].sort((a, b) => a - b) }
+}
+
 /** One line for every pushed branch the runner could not open (once, not as many silent stopped requests); null when none. */
 export function leftPullNote(cannot) {
   if (!cannot.size) return null

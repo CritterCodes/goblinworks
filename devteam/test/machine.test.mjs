@@ -103,7 +103,7 @@ test('A7: the pull requests that name requests, read from GitHub — every one f
   assert.deepEqual(asked[0], ['pr', 'list', '--state', 'all', '--limit', '5000', '--json', 'body,headRefName,title', '--repo', 'owner/project'])
   asked.length = 0
   await pullsNaming({ repo: TOP, only: { id: 'req_0123456789ab', branch: 'work/2026-12-10-request-7' }, run: answer([]) })
-  assert.deepEqual(asked.map((a) => a.slice(5, 7)), [['--search', 'req_0123456789ab'], ['--head', 'work/2026-12-10-request-7']])
+  assert.deepEqual(asked.map((a) => a.slice(6, 8)), [['--search', 'req_0123456789ab'], ['--head', 'work/2026-12-10-request-7']])
   await assert.rejects(pullsNaming({ repo: TOP, run: async () => ({ code: 1, out: '', err: 'HTTP 502' }) }), /gh pr list.*HTTP 502/)
   await assert.rejects(pullsNaming({ repo: TOP, run: async () => ({ code: 0, out: 'nope', err: '' }) }), /not JSON/)
   await assert.rejects(pullsNaming({ repo: TOP, limit: 2, run: answer(prs) }), /cut short/) // one not read might name a request

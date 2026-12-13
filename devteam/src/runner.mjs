@@ -140,6 +140,8 @@ export function createRunner(o) {
       }, f.words ? { said: f.words } : { stopped: f.stopped ?? null })
       delete mem.finishing[id]; save()
       log(`request ${f.job.n} in ${f.project}: session ended${f.said ? ` (${f.said})` : ''} — ${r.did}`)
+      // A7: it said where it got to — if that was done, with no pull request, it is closed now (not after the sweep's two hours)
+      if (r.did === 'left') await closeFinished(f.project, f.job)
     } catch (e) {
       f.tries = (f.tries ?? 0) + 1
       if (f.tries >= FINISH_TRIES) { delete mem.finishing[id]; log(`request ${f.job.n} in ${f.project}: the hub was not told how its session ended (${e.message}); given up — the orphan check takes it up`) }
@@ -147,6 +149,29 @@ export function createRunner(o) {
       save()
     }
   }
+
+  /**
+   * A7: requests that finished with no pull request (jobs found already built, checks that found nothing) closed as
+   * shipped by the hub (requests.mjs `closesWithoutPull`), else "ready" for ever. `only`: the job whose session just
+   * ended; without, the sweep over the project's ready ones. Nothing is sent when the pull requests were not read.
+   * Returns whether it was done; a failure is said once, never thrown.
+   */
+  async function closeFinished(project, only = null) {
+    if (!hub.closeFinished || !sys.pullsNaming) return true // a hub or machine from before A7
+    const k = `finished:${project}:${only?.id ?? 'sweep'}`
+    try {
+      const pulled = await sys.pullsNaming(project, only)
+      const r = await hub.closeFinished(project, { pulled, ...(only ? { only: only.id } : {}) })
+      if (r?.status !== 200) throw new Error(`the hub answered ${r?.status}${r?.error ? ` (${r.error})` : ''}`)
+      said.delete(k)
+      if (Array.isArray(r.closed) && r.closed.length) log(`${project}: closed ${r.closed.length} request(s) that finished with no pull request: ${r.closed.join(', ')}`)
+      return true
+    } catch (e) {
+      sayOnce(k, `${project}: ${only ? `request ${only.n}, if it finished with no pull request, is not closed yet` : 'the ready requests that finished with no pull request are not swept yet'} (${e.message})${only ? ' — the sweep at the next start looks again' : ' — tried again next pass'}`)
+      return false
+    }
+  }
+  const swept = new Set() // A7: the projects swept since this runner started
 
   async function finish(project, job, code, logFile, extra = {}) {
     if (handed.has(job.id) && !extra.handBack) return // told already, when it was handed back
@@ -437,6 +462,7 @@ export function createRunner(o) {
     }
     endHung(lists, t)
     await takeUpOrphans(lists)
+    for (const p of projects) if (!swept.has(p.name) && await closeFinished(p.name)) swept.add(p.name) // A7: once a start
     if (draining) return { did: 'draining' }
     if (live.size >= max) return { did: 'busy' }
     if (usagePaused) return { did: 'usage', until: new Date(mem.pausedUntil) }

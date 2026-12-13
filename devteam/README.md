@@ -174,6 +174,11 @@ DECISIONS 52, 2026-12-10, not the owner's ruling.)
    session that ended (if it pushed and opened its pull request, it becomes ready; else it is handed back). After any
    session, the runner marks a request ready only from working: one the session stopped, for the owner or for another
    job, stays stopped even with its pull request open.
+   Once a start (A7), it sweeps each project's ready requests that no pull request names (by its body's `Request:`
+   line, or the runner's branch for it) and that have stood ready two hours: the hub closes them as shipped, "it
+   finished with nothing to release", with their last words (a job found already built, a check that found nothing).
+   A session that said it was done with no pull request is closed at its end. Nothing is closed when GitHub's list of
+   pull requests was not read whole; the sweep is tried again next pass.
 5. Starts nothing more if a session is running (one at a time unless `GOBLIN_RUNNER_MAX` says more), usage is paused,
    or the disk is short. Only when free disk is under 20 GB are the worktrees looked at, and the oldest finished ones
    removed. A worktree with uncommitted changes, unpushed commits or git-ignored files is never removed, except for files

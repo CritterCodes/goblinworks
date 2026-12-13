@@ -10,6 +10,7 @@ import { execFile, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { prBodyFile } from './session.mjs'
+import { requestsPulled } from './requests.mjs'
 
 /** Runs `cmd` in `cwd`: { code (null when it did not run or was killed), out, err }. */
 export function exec(cwd, cmd, args, timeout = 60_000) {
@@ -126,6 +127,26 @@ export async function githubToken({ env = process.env, run = (cmd, args, e) => e
   return { kind: !asked ? 'none' : refused ? 'refused' : 'unreachable', problem: `No GitHub sign-in works (${said.join('; ') || 'none is set: GOBLIN_RUNNER_GH_TOKEN, GH_TOKEN, GITHUB_TOKEN or gh auth login'}). Sessions start without one: they cannot push or open pull requests until one works.` }
 }
 const firstLine = (s) => String(s ?? '').trim().split('\n')[0].slice(0, 200)
+
+/**
+ * A7: the requests the project's pull requests (any state) name (requests.mjs `requestsPulled`), read from GitHub in
+ * `repo` (`repository`: owner/name, A6). Without `only`, every pull request (the sweep at start); with `only` ({ id,
+ * branch }: a session just ended), those that mention its id and those on its branch. Throws when GitHub was not read,
+ * or a list came back cut short at `limit` — one not read might name a request, and nothing is closed on a guess.
+ */
+export async function pullsNaming({ repo, repository = null, only = null, limit = 5000, run = execAsync }) {
+  const asks = only ? [['--search', only.id], ...(only.branch ? [['--head', only.branch]] : [])] : [[]]
+  const prs = []
+  for (const a of asks) {
+    const what = `gh pr list${a.length ? ` ${a.join(' ')}` : ''}`
+    const r = await run(repo, 'gh', ['pr', 'list', '--state', 'all', '--limit', String(limit), ...a, '--json', 'body,headRefName,title', ...(repository ? ['--repo', repository] : [])], 120_000)
+    const v = jsonOf(need(r, what), what)
+    if (!Array.isArray(v)) throw new Error(`${what} answered something that is not a list`)
+    if (v.length >= limit) throw new Error(`${what} came back cut short at ${limit}: a pull request not read might name a request`)
+    prs.push(...v.map((p) => ({ body: p?.body ?? '', branch: p?.headRefName ?? '', title: p?.title ?? '' })))
+  }
+  return requestsPulled(prs)
+}
 
 /** afterSession's reads and GitHub calls for `job` of `project`, whose checkout is `repo` (afterSession.mjs `deps`, less hub, pause and now). `repository`: owner/name from the project's settings (A6), named on every gh call. */
 export function sessionDeps({ repo, project, job, log, stateDir, run = exec, repository = null }) {
