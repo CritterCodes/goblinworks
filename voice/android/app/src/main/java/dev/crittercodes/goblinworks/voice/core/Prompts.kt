@@ -42,7 +42,7 @@ object Prompts {
 
 /**
  * Bolin's proposals (DECISIONS 66, 2026-12-12: "a path for me to give him explicit permission on a plan"): a message for
- * a session that waits for the owner's OK, shown with the prompts (the Waiting tab, a notification) with Approve / Deny.
+ * a session that waits for the owner's OK, shown with the prompts (the Inbox, a notification) with Approve / Deny.
  * Answered with the prompts' own answer frame; only Approve sends it to the session, as his word. Also the words of the
  * quiet notification for Bolin's small requests to sessions (nudge_session).
  */
@@ -57,7 +57,7 @@ object Proposals {
 
     /**
      * The whole proposal fits on its notification (review, 2026-12-12: he must never approve words he can't see): only
-     * then does it carry Approve / Deny; otherwise a tap opens the Waiting tab, where all of it shows.
+     * then does it carry Approve / Deny; otherwise a tap opens the Inbox, where all of it shows.
      */
     fun fitsNotification(p: Protocol.Proposal) =
         "${p.session}: ${p.text}".length <= Prompts.MAX_BODY && (p.why?.length ?: 0) <= MAX_WHY_SHOWN
