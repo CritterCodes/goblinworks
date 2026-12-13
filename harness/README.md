@@ -76,10 +76,80 @@ its default:
 
 **Creating a repository** is a session's to do (DECISIONS 54). A session may connect a new, empty remote (no branches, no
 tags) and push its first `main` there, with a plain `git push <remote> <branch>:main`: no force, nothing else in the
-command, the remote's one address asked whether it is empty. The pinned rules stay as a floor: the remote's rules are taken
+command, the remote's one address asked whether it is empty (a remote on this machine shows all its refs then, whatever
+its own `uploadpack.hideRefs` hides). The pinned rules stay as a floor: the remote's rules are taken
 only if they are the same or stricter. Adding a remote that already has a `main`, or one with looser rules, needs a person.
-Like the rest of the guard it stops careless sessions, not determined ones: a session runs as the same user and could
-change the machine's git setup by routes the guard does not see.
+Until `origin`'s `main` is fetched, every push waits (to `origin` by any name or address, and to any other remote), except
+that first push to a new, empty repository. So push `main` first: if a work branch goes first, the repository has
+branches but no `main`, and pushing `main` there is a person's, from a terminal (then `git fetch origin && git remote
+set-head origin -a`).
+
+**How the guard reads a push.** It reads a push's options as git does: any unique start of a long option (`--rep` is
+`--repo`), a value option's value as git takes it (`-uo x`, `--push-opt x`), and the last of `--dry-run`/`--no-dry-run`
+or `--tags`/`--no-tags`. An option git would refuse (unknown, ambiguous or missing its value) is refused. A push without
+`src:dst` is refused when git's config could send it elsewhere: `remote.<name>.push` or `.mirror`, or `push.default`
+upstream, tracking or matching, set in the config files or in the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`
+…), or given by the command itself (`git -c`, `--config-env`, `GIT_CONFIG_*=`, `HOME=`, or a `git config` change beside
+the push, or a word naming a git config file such as `.git/config` or `~/.gitconfig`). Name the destination (`git push
+origin HEAD:work/<topic>`) and make a config change in a command of its own. A push run in another checkout (`cd`,
+`pushd`, `git -C`, `--git-dir`, `GIT_DIR`, `env -C`, `sudo -D`) must name a `src:dst` whose destination is not
+protected: the guard does not read that checkout's branch or config. So must every push in a command that `cd`s into
+another checkout anywhere (a function or a loop may push after it); `env -C <dir> <cmd>` and `sudo -D` move only the
+command they run. The guard follows `cd -`, `pushd`/`popd`, `cd -P` and `git -C` through links, and `cd "$(git rev-parse
+--show-toplevel)"` (with a folder after it too). A `CDPATH` set in the command, or in the environment the hook runs in,
+makes `cd <name>` unknown; one set only in your shell profile is invisible to the guard, so with one there, write
+`cd ./name`. The branch checked out is followed through the command the same way: `git checkout`/`git switch
+<branch>` (not `checkout <tree> -- <paths>`; `-b`/`-c <new>` moves it to the new branch) and `git rebase <upstream>
+<branch>` move it, so `git checkout main && git merge work/x && git push` is refused like a push from `main`. After
+`checkout -`, `--detach`, `gh pr checkout` or a branch named only when it runs, the branch is not known, and a later push
+of `HEAD`, `@` or no destination counts as one to a protected branch. A destination known only when it runs is refused
+when the command sets the variable it uses to a protected branch (`B=main; git push origin HEAD:$B`), when it reads the
+remote's default branch (`$(git symbolic-ref … origin/HEAD)`, `git remote show`), and for `xargs … git push` (its input
+gives the destination) when that input's text names a protected branch, or from a protected branch.
+
+**What runs a command.** The guard peels off what runs a command (`env`, `sudo`, `nice`, `time`, `nohup`, `timeout`,
+`xargs`, `setsid`, `stdbuf`, `ionice`, `flock`, `taskset`, `chrt`, `exec`, `watch`, `busybox`, `find -exec`, `script -c`,
+`sg`, `ssh host '<command line>'` — read as run on another host), reading their options as getopt does (a cluster like `env -iC <dir>` or `env -iS "<cmd>"`), and reads the commands
+they run: a shell's `-c` string (`bash -c -- "…"`, `sh -o errexit -c "…"`), `env -S`, `flock -c`, and what git runs itself
+(`git rebase -x`, `git bisect run`, `git submodule foreach`, `git filter-branch`'s filters). In any other command that is
+not text (`echo`, `grep` …), every later word that is `git`, a shell or one of those wrappers is read as the command it
+would start (`strace -o git git push …`, `/usr/bin/time sh -c "…"`, `systemd-run … sh -c "…"`), so a program the guard
+does not know cannot hide a push behind its own options. Commands in `$( … )` and backticks are read wherever they are,
+in `$(( … ))` and in an unquoted heredoc too; a heredoc or here-string is read as commands only when a shell reads its
+script from it (`bash <<EOF`, `… | sh`). A git alias given in the command itself (`git -c alias.…`) is refused; `$'…'`
+and `$"…"` are read as the shell reads them, and a destination known only when it runs is refused when its text names a
+protected branch. Making a local branch a symbolic ref to a protected one is refused too. A command too large to read
+within the guard's time is refused as such: split it.
+
+**Review 5 (2026-12-13).** A destination holding a shell glob (`?`, `[`, `*`) or braces counts as protected: a real ref
+name never holds one, and `HEAD:[m]ain` becomes `HEAD:main` when a file of that name is there. git's other
+repository-location variables (`GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+`GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM`) make a push "elsewhere", as `GIT_DIR` does
+(`GIT_INDEX_FILE` does not). A push with a receive-pack of its own (`--receive-pack`, `--exec`, or
+`remote.<name>.receivepack` anywhere in the command) is refused whatever its destination. `git send-pack` and `git subtree
+push` are judged as a push is: refused to a protected branch, with `--all`, `--mirror`, `--stdin` or no ref (matching),
+or a destination known only when it runs. `gh` writes to a protected branch are refused: `gh api` with a write method
+(`-X`, or fields given) naming one in its path (`git/refs/heads/main`, `branches/main/…`) or in a `base`, `branch`, `ref`
+or `default_branch` field (or an `--input` file's; a pull request's `base` is not one), a GraphQL mutation that moves refs
+(`updateRef`, `updateRefs`, `deleteRef`) or names a protected branch, and `gh repo sync` of one, or without `--branch`.
+A git subcommand git has no command for is looked up as an alias (`git config --get alias.<name>`, in the project's
+config and the user's) and what it stands for is checked as the command. A `cd` into a folder that is not there, when
+nothing else in the command names it, fails and leaves the push where it was.
+
+**Known limits.** Like the rest of the guard it stops careless sessions, not determined ones: a session runs as the same
+user and could change the machine's git setup by routes the guard does not see. Among those it does not read: a script
+file, `eval`, a variable holding a command; aliases and functions the shell has from elsewhere (`shopt -s
+expand_aliases` with an `alias` defined earlier in the command, a profile); process substitution into a shell (`tee
+>(sh)`); positional parameters in a `-c` string (`bash -c 'git push origin HEAD:$0' main`); a command printed and piped
+to a shell; git run under another name (a copy or link not called `git`), or commands git runs through its config
+(`core.sshCommand`, `core.pager`, `sequence.editor`, hooks) or `git difftool -x`/`mergetool`; a `case` pattern's `)` inside
+`$( … )`; a git alias set only in another checkout's own config (one in this project's or the user's is read); a
+receive-pack set in a config file by an earlier command (`git config remote.<name>.receivepack`); `gh api` writes whose
+branch is in a field other than those named above, or in a body read from standard input; an interpreter's inline code (`node -e`, `python -c`, `perl -e`) and `make -f
+/dev/stdin`; a checkout inside a function or loop whose push the command runs earlier in its text. The guard stopped by
+SIGTERM, SIGINT or SIGHUP kills what it started and refuses. The empty-repository check runs `git ls-remote` in a process group the
+hook kills when its time is up or it exits; if the hook is killed outright (by Claude Code's own timeout), only a GNU
+`timeout(1)` on the machine still ends it.
 
 ## Trusting a status command
 
