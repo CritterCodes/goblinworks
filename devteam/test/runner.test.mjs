@@ -546,17 +546,17 @@ test('A4: no model named by the project: Claude Code\'s own, named from its stre
   assert.equal(w.calls.filter((x) => x[0] === 'note')[1][3].model, 'claude-opus-5-5')
 })
 
-test('A4: a note the hub did not take is tried again; the end is told only after it', async () => {
+test('A4: a note the hub did not take is tried again with the end when the end is not told either', async () => {
   let down = true
-  const w = world({ stream: STREAM, noteFails: () => down })
+  const w = world({ stream: STREAM, noteFails: () => down, reportFails: () => down })
   await w.runner.pass() // the note at the start failing does not stop the session
   assert.equal(w.children.length, 1)
   w.children[0].emit('close', 0); await tick()
-  assert.equal(w.reports().length, 0) // not told yet: the note first
+  assert.ok(w.runner.mem.finishing[req(1).id]) // the hub down: kept
   down = false
   await w.runner.pass()
   assert.equal(w.calls.filter((x) => x[0] === 'note' && x[3].endedAt).at(-1)[3].exitCode, 0)
-  assert.equal(w.reports().length, 1)
+  assert.deepEqual(w.runner.mem.finishing, {})
 })
 
 test('A4: a session that ended while the runner was down reports its real exit code, from its end marker', async () => {

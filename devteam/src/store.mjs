@@ -90,7 +90,7 @@ function entryProblem(r) {
 // A4: a build session noted on its request by the runner — which model ran, how many tokens, how it ended. Never a move.
 export const MAX_SESSIONS = 20
 const SESSION_FIELDS = new Set(['key', 'model', 'modelFrom', 'fallbackFrom', 'kind', 'startedAt', 'endedAt', 'exitCode', 'tokens', 'costUsd', 'turns'])
-const MODEL_NAME = /^[A-Za-z0-9][\w.:\[\]-]{0,79}$/
+const MODEL_NAME = /^[A-Za-z0-9][\w.:@/\[\]-]{0,199}$/ // as launch.mjs MODEL: any provider's id
 const KIND_NAME = /^[a-z][a-z0-9-]{0,31}$/
 const TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite']
 const count = (v) => Number.isSafeInteger(v) && v >= 0

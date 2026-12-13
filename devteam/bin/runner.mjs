@@ -18,9 +18,9 @@ import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
-import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn, endMarker, copyEnvFiles, runSetup } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, gitIdentity, unsavedIn, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
-import { bootMsOf, liveSessions, logAt, bytesOf, sessionDeps, logText, githubToken } from '../src/machine.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOfAsync, sessionDeps, logText, githubToken } from '../src/machine.mjs'
 import { readStream } from '../src/stream.mjs'
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
@@ -57,7 +57,7 @@ const envFilesOf = (dir) => runnerSettings(dir).settings?.envFiles ?? []
 async function call(method, path, body) {
   const r = await fetch(`${hubUrl.replace(/\/+$/, '')}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30_000) })
   const json = await r.json().catch(() => ({}))
-  if (r.status === 401 || r.status === 403) throw new Error(`the hub refused this runner (${r.status}: ${json.error ?? ''}) — is its token withdrawn, or for another machine or project?`)
+  if (r.status === 401 || r.status === 403) throw Object.assign(new Error(`the hub refused this runner (${r.status}: ${json.error ?? ''}) — is its token withdrawn, or for another machine or project?`), { status: r.status })
   return { status: r.status, ...json }
 }
 const P = (p) => `/projects/${encodeURIComponent(p)}`
@@ -85,15 +85,20 @@ const fetchSoon = (dir) => { fetchOrigin(dir, { every: FETCH_EVERY, log: say }).
 const bootMs = bootMsOf()
 const live = (root) => liveSessions(root, { bootMs, now: Date.now() })
 
-function folders(root) {
+// review: git and du on each worktree run without blocking the loop (one after another they held it past the watchdog),
+// the loop given its turn between worktrees
+async function folders(root) {
   const running = live(root)
   const out = []
   for (const p of projects) {
     let names = []; try { names = readdirSync(join(root, p.name)).filter((x) => /^request-\d+$/.test(x)) } catch { continue }
+    const remade = envFilesOf(p.dir)
     for (const name of names) {
       const dir = join(root, p.name, name)
-      const settled = unsavedIn(dir, { pushed: true, remade: envFilesOf(p.dir) }) === '' // git-ignored files count too (review 1), but not what is made again
-      out.push({ name: `${p.name}/${name}`, project: p.name, dir, running: running.some((s) => s.project === p.name && `request-${s.n}` === name), settled, bytes: bytesOf(dir), at: statSync(dir).mtimeMs })
+      const settled = (await unsavedInAsync(dir, { pushed: true, remade })) === '' // git-ignored files count too (review 1), but not what is made again
+      let at; try { at = statSync(dir).mtimeMs } catch { continue } // gone meanwhile
+      out.push({ name: `${p.name}/${name}`, project: p.name, dir, running: running.some((s) => s.project === p.name && `request-${s.n}` === name), settled, bytes: await bytesOfAsync(dir), at })
+      await new Promise((r) => setImmediate(r))
     }
   }
   return out
@@ -130,6 +135,7 @@ const sys = {
 
 // ── the loop ──
 let runner = null, stops = 0, loopAt = Date.now()
+process.on('exit', () => { const n = stopSetups(); if (n) say(`stopped ${n} setup command(s) still running`) }) // never left running without the runner
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   stops++
   if (!runner || stops >= 3) { say(stops >= 3 ? 'stopped a third time: exiting now' : 'stopped before it began: exiting'); process.exit(0) }
@@ -142,7 +148,10 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
 const watchdogMs = watchdogEveryMs()
 if (watchdogMs) { const t = setInterval(() => { keepAlive({ loopAt: runner ? loopAt : null, log: say }) }, watchdogMs); t.unref(); keepAlive({ loopAt: null, log: say }) }
 const giveTurn = await takeRunnerTurn({ file: runnerTurnFile(stateDir), say })
-runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, runnerRoot: RUNNER_ROOT, log: say })
+// a long step begins (the GitHub sign-in, a worktree's fetch, a setup up to 40 minutes): the loop is alive — the stall
+// timer counts from here, and the watchdog hears it now, before a step that may hold the loop (review)
+const beat = () => { loopAt = Date.now(); if (watchdogMs) keepAlive({ loopAt, log: say }) }
+runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, runnerRoot: RUNNER_ROOT, log: say, beat })
 setInterval(() => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); process.exit(70) } }, 60_000)
 
 say(`ready on ${machine}: ${projects.map((p) => p.name).join(', ')}; state in ${stateDir}`)

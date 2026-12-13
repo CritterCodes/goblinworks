@@ -99,7 +99,8 @@ loginctl enable-linger "$USER"   # once: else the service stops when you log out
 
 The service runs under systemd's watchdog (`WatchdogSec=600`): the runner sends a keepalive (`systemd-notify WATCHDOG=1`)
 every few minutes while its loop comes round, so one whose event loop is stuck is restarted after ten minutes; one
-whose loop has not come round in 45 minutes exits on its own. Its sessions never get the watchdog's settings. After
+whose loop has not come round in 45 minutes (counted from its last step: a GitHub check, a worktree, a setup) exits on
+its own. Its sessions never get the watchdog's settings. After
 updating the unit file: `systemctl --user daemon-reload && systemctl --user restart goblinworks-runner`.
 
 Its settings are in `.env` (see [../.env.example](../.env.example)): `GOBLIN_RUNNER_HUB` (scheme, host and port only),
@@ -131,8 +132,8 @@ cannot be reached, the runner says so once in its log (and once when it is back)
 | `identity` | Who build sessions commit as. Hosts that deploy on a push (Vercel, say) may refuse commits whose email is not a member's, so set the one your deploys accept | The project's own git config on that machine (`git -C <project> config user.email …`), then the machine's. With none at all the request is stopped and says so; no address is made up |
 | `readyList` | Also build the project's ready list (below), not only filed requests | `false`: nothing is built that nobody asked for |
 | `repository` | The GitHub repository, `owner/name`: sessions get it as `GH_REPO`, and the runner names it on its own `gh` calls | What `gh` reads from the project's origin remote |
-| `setup` | The command that readies a new worktree (`"npm ci"`), or `{ "command": "npm ci", "minutes": 20 }` (1 to 40). Run with `sh -c` in the worktree before the session, its output at the top of the session's log. One that fails or runs out of time stops the job: no session, the request handed back saying why (tried once more, then set aside) | No setup |
-| `envFiles` | The git-ignored files copied from the project's folder on the runner's machine into each worktree, at the same path (mode 600), e.g. `[".env.local"]`. Only these: a worktree never gets any other. One missing on the machine, or tracked by git, stops the job for its user | None |
+| `setup` | The command that readies a new worktree (`"npm ci"`), or `{ "command": "npm ci", "minutes": 20 }` (1 to 40). Run with `sh -c` in the worktree before the session, its output at the top of the session's log. One that fails or runs out of time stops the job: no session, the request handed back saying it failed (its output stays in its log on the machine, never in the request), tried once more, then set aside. At most one setup a pass; one still running when the runner exits is stopped | No setup |
+| `envFiles` | The git-ignored files copied from the project's folder on the runner's machine into each worktree, at the same path (mode 600), e.g. `[".env.local"]`. Only these: a worktree never gets any other. One missing on the machine, tracked by git, or not ignored by git (a session could commit and push it) stops the job for its user | None |
 | `check` | The command a session checks its change with (one line); every session's prompt names it | None named |
 | `env` | Environment for sessions and setup: `{ "*": { "NODE_ENV": "test" }, "ready": { … } }`, everyone's then the job kind's. Names in capitals; never one the runner sets (`GOBLIN_*`, `GIT_*`, `GH_*`, `GITHUB_*`, `CLAUDE*`, `ANTHROPIC_*`, `PATH`, `HOME`, `USER`, `SHELL`, `EMAIL`). This file is on main for anyone who can read the repository: **no secrets here** — those go in an env file | None |
 

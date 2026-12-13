@@ -14,8 +14,8 @@
 //
 // A session runs detached, in its own process group, writing straight to its log: it outlives a restart of the runner,
 // which adopts it again (runnerRules.mjs `sessionsOnRestart`) — nothing pipes into a runner that is gone.
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs'
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { harnessOf } from '../../harness/src/installed.mjs'
 import { STREAM_ARGS } from './stream.mjs'
@@ -23,7 +23,7 @@ import { RESERVED_ENV } from './session.mjs'
 import { MAIN_REFS } from '../../harness/src/config.mjs'
 
 export const PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan']
-const MODEL = /^[A-Za-z0-9][\w.:\[\]-]{0,79}$/
+const MODEL = /^[A-Za-z0-9][\w.:@/\[\]-]{0,199}$/ // any provider's id: Vertex's claude-sonnet-4-5@20250929, Bedrock's ARNs; never a leading - (an option)
 const KIND = /^[a-z][a-z0-9-]{0,31}$/ // a job kind (runnerRules.mjs kindOf)
 const BRANCH = /^(?!.*\.\.)(?!.*\/\/)(?!\/)(?!.*\/$)(?!.*\.lock$)[\w./-]{1,100}$/
 
@@ -115,6 +115,8 @@ export function copyEnvFiles({ repo, dir, files }) {
     try { st = statSync(from) } catch (e) { throw new Error(e.code === 'ENOENT' ? `${f} is not in ${repo} on this machine (it is listed in envFiles)` : `${f} in ${repo} cannot be read (${e.code ?? e.message})`) }
     if (!st.isFile()) throw new Error(`${f} in ${repo} is not a file.`)
     if (gitOk(dir, 'ls-files', '--error-unmatch', '--', f)) throw new Error(`${f} is tracked by git: only files git ignores are copied (envFiles).`)
+    // review: one git does not ignore could be committed and pushed by the session — add it to the project's .gitignore
+    if (!gitOk(dir, 'check-ignore', '-q', '--', f)) throw new Error(`${f} is not ignored by git in the project (its .gitignore): a session could commit and push it, so it is not copied (envFiles)`)
     mkdirSync(dirname(to), { recursive: true })
     copyFileSync(from, to)
     chmodSync(to, 0o600)
@@ -126,6 +128,15 @@ export function copyEnvFiles({ repo, dir, files }) {
  * whole process group) after `minutes` (`limitMs` in tests). Resolves { ok: true, code: 0 } or { ok: false, code,
  * timedOut?, words } — words to tell the request. A setup in the runner's own checkout is refused.
  */
+const setups = new Map() // the setups under way: child → stop(), for stopSetups()
+
+/** Stops every setup under way (the runner exiting): each one's whole process group, at once. Returns how many. */
+export function stopSetups() {
+  const n = setups.size
+  for (const stop of [...setups.values()]) stop()
+  return n
+}
+
 export function runSetup({ cwd, command, minutes, env, log, runnerRoot = null, limitMs = null }) {
   try { refuseRunner(cwd, runnerRoot) } catch (e) { return Promise.reject(e) }
   const limit = limitMs ?? minutes * 60_000
@@ -137,21 +148,22 @@ export function runSetup({ cwd, command, minutes, env, log, runnerRoot = null, l
       child = spawn('/bin/sh', ['-c', command], { cwd, env, stdio: ['ignore', fd, fd], detached: true })
     } catch (e) { closeSync(fd); resolve({ ok: false, code: null, words: `it did not start (${e.message})` }); return }
     closeSync(fd)
-    let timedOut = false, killer = null
+    let timedOut = false, stopped = false, killer = null
+    const group = (sig) => { try { process.kill(-child.pid, sig) } catch { /* gone */ } }
     const timer = setTimeout(() => {
       timedOut = true
-      try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
-      killer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } }, 10_000)
+      group('SIGTERM')
+      killer = setTimeout(() => group('SIGKILL'), 10_000)
     }, limit)
-    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, code: null, words: `it did not start (${e.message})` }) })
+    setups.set(child, () => { stopped = true; group('SIGKILL') })
+    child.on('error', (e) => { clearTimeout(timer); setups.delete(child); resolve({ ok: false, code: null, words: `it did not start (${e.message})` }) })
     child.on('close', (code, signal) => {
-      clearTimeout(timer); clearTimeout(killer)
-      if (timedOut) { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } }
-      if (!timedOut && code === 0) { resolve({ ok: true, code: 0 }); return }
-      let last = ''
-      try { last = readFileSync(log, 'utf8').trimEnd().split('\n').slice(-3).join(' / ').slice(-300) } catch { /* the log not read: the code alone */ }
-      const words = timedOut ? `it did not finish in ${minutes} minute${minutes === 1 ? '' : 's'}` : `exit ${code ?? signal}${last ? `: ${last}` : ''}`
-      resolve({ ok: false, code: code ?? null, ...(timedOut ? { timedOut: true } : {}), words })
+      clearTimeout(timer); clearTimeout(killer); setups.delete(child)
+      if (timedOut || stopped) group('SIGKILL') // what it left running in its group, too
+      if (!timedOut && !stopped && code === 0) { resolve({ ok: true, code: 0 }); return }
+      // its own lines stay in its log, on this machine: they may hold what it printed of the project's secrets (review)
+      const words = stopped ? 'the runner stopped while it ran' : timedOut ? `it did not finish in ${minutes} minute${minutes === 1 ? '' : 's'}` : `exit ${code ?? signal}`
+      resolve({ ok: false, code: code ?? null, ...(timedOut ? { timedOut: true } : {}), ...(stopped ? { stopped: true } : {}), words })
     })
   })
 }
@@ -183,17 +195,54 @@ const REMADE = /^(?:node_modules|\.venv|venv|__pycache__|\.pytest_cache|\.next|\
  */
 export function unsavedIn(dir, { pushed = false, remade = [] } = {}) {
   let st
-  try { st = git(dir, 'status', '--porcelain', '--ignored=matching', '--untracked-files=all') } catch { return 'it is not a worktree git can read' }
+  try { st = git(dir, ...STATUS) } catch { return 'it is not a worktree git can read' }
+  const words = unsavedOf(dir, st, remade)
+  if (words || !pushed) return words
+  let n
+  try { n = git(dir, ...UNPUSHED) } catch { return 'its commits could not be counted' }
+  return n !== '0' ? 'it has commits not pushed' : ''
+}
+
+/** unsavedIn without blocking the runner's loop (review: git on each worktree, one after another, held it for minutes). */
+export async function unsavedInAsync(dir, { pushed = false, remade = [] } = {}) {
+  const st = await gitAsync(dir, STATUS)
+  if (st === null) return 'it is not a worktree git can read'
+  const words = unsavedOf(dir, st, remade)
+  if (words || !pushed) return words
+  const n = await gitAsync(dir, UNPUSHED)
+  if (n === null) return 'its commits could not be counted'
+  return n !== '0' ? 'it has commits not pushed' : ''
+}
+const STATUS = ['status', '--porcelain', '--ignored=matching', '--untracked-files=all']
+const UNPUSHED = ['rev-list', '--count', 'HEAD', '--not', '--remotes']
+const gitAsync = (cwd, args) => new Promise((res) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 120_000, maxBuffer: 32 * 1024 * 1024 }, (e, out) => res(e ? null : String(out).trim())))
+
+function unsavedOf(dir, st, remade) {
   const lines = st.split('\n').filter(Boolean)
   if (lines.some((l) => !l.startsWith('!! '))) return 'it has uncommitted changes'
-  const ignored = lines.map((l) => l.slice(3).replace(/^"|"$/g, '')).filter((f) => !REMADE.test(f) && !remade.includes(f)) // A6: the env files the runner copies in are made again too
+  // A6: the env files the runner copies in are made again too — also inside a folder git ignores whole (review)
+  const ignored = lines.map((l) => l.slice(3).replace(/^"|"$/g, '')).filter((f) => !REMADE.test(f) && !remade.includes(f) && !(f.endsWith('/') && onlyRemade(dir, f, remade)))
   if (ignored.length) return `it holds git-ignored files (${ignored.slice(0, 3).join(', ')}${ignored.length > 3 ? ', …' : ''})`
-  if (pushed) {
-    let n
-    try { n = git(dir, 'rev-list', '--count', 'HEAD', '--not', '--remotes') } catch { return 'its commits could not be counted' }
-    if (n !== '0') return 'it has commits not pushed'
-  }
   return ''
+}
+
+/** Whether an ignored folder `rel` (ending in /) holds only env files the runner copies in (at most a few hundred entries looked at). */
+function onlyRemade(dir, rel, remade) {
+  if (!remade.some((f) => f.startsWith(rel))) return false
+  const todo = [rel]
+  let seen = 0
+  while (todo.length) {
+    const d = todo.pop()
+    let xs
+    try { xs = readdirSync(join(dir, d), { withFileTypes: true }) } catch { return false }
+    for (const x of xs) {
+      if (++seen > 500) return false
+      const f = `${d}${x.name}`
+      if (x.isDirectory()) todo.push(`${f}/`)
+      else if (!remade.includes(f)) return false
+    }
+  }
+  return true
 }
 
 /**

@@ -6,7 +6,7 @@
 // a pushed request, forgot running sessions and started a second beside one): every read here either worked — and may
 // then say "nothing there" — or throws, saying what failed and what the command wrote to stderr, so the decision that
 // needed it is not taken this time and is tried again.
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { prBodyFile } from './session.mjs'
@@ -15,6 +15,17 @@ import { prBodyFile } from './session.mjs'
 export function exec(cwd, cmd, args, timeout = 60_000) {
   const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] })
   return { code: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() || (r.error ? r.error.message : '') }
+}
+
+/**
+ * exec without blocking the runner's loop (review: du and git on each worktree, run one after another, held it longer
+ * than systemd's watchdog waits). Resolves { code (null when it did not run or was killed), out, err }; never rejects.
+ */
+export function execAsync(cwd, cmd, args, timeout = 60_000, env = process.env) {
+  return new Promise((resolve) => execFile(cmd, args, { cwd, env, encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024 }, (e, out, err) => {
+    const code = !e ? 0 : Number.isSafeInteger(e.code) && !e.killed ? e.code : null
+    resolve({ code, out: String(out ?? '').trim(), err: String(err ?? '').trim() || (e && code === null ? e.message : '') })
+  }))
 }
 
 /** The command's output when it worked; else a throw naming it, its exit, and the first lines of its stderr. */
@@ -81,30 +92,38 @@ export const latestLog = (stateDir, project, n) => {
 }
 
 /** The size of folder `dir` in bytes (du) — null when du could not say. */
-export const bytesOf = (dir, run = exec) => { const r = run(dir, 'du', ['-sb', '.'], 120_000); const b = r.code === 0 ? Number(r.out.split(/\s/)[0]) : NaN; return Number.isSafeInteger(b) && b >= 0 ? b : null }
+export const bytesOf = (dir, run = exec) => sizeOf(run(dir, 'du', ['-sb', '.'], 120_000))
+/** bytesOf, without blocking the loop. */
+export const bytesOfAsync = async (dir, run = execAsync) => sizeOf(await run(dir, 'du', ['-sb', '.'], 120_000))
+const sizeOf = (r) => { const b = r.code === 0 ? Number(r.out.split(/\s/)[0]) : NaN; return Number.isSafeInteger(b) && b >= 0 ? b : null }
 
 /**
  * A6: the GitHub sign-in a session gets, checked at each start: the first of GOBLIN_RUNNER_GH_TOKEN, GH_TOKEN,
  * GITHUB_TOKEN, then what `gh auth token` keeps, that GitHub takes (`gh api user`). A stale one is passed over (the
  * session gets only the one that works, as GH_TOKEN). { token, from, login } — or { problem } saying what each answered
- * (never a token's value) when none works. `run(cmd, args, env)` → { code, out, err } (tests: a stand-in).
+ * (never a token's value) and its `kind` — none (nothing set), refused (GitHub said no), unreachable (anything else) —
+ * when none works. `run(cmd, args, env)` → { code, out, err }, or a promise of it (tests: a stand-in); the real one
+ * never blocks the runner's loop.
  */
-export function githubToken({ env = process.env, run = (cmd, args, e) => { const r = spawnSync(cmd, args, { env: e, encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] }); return { code: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() || (r.error ? r.error.message : '') } } } = {}) {
+export async function githubToken({ env = process.env, run = (cmd, args, e) => execAsync(undefined, cmd, args, 20_000, e) } = {}) {
   const base = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_REPO|GH_HOST)$/.test(k)))
   const said = []
   const tries = ['GOBLIN_RUNNER_GH_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'].filter((k) => typeof env[k] === 'string' && env[k].trim()).map((k) => [k, () => env[k].trim()])
-  tries.push(['gh auth token', () => { const r = run('gh', ['auth', 'token'], base); if (r.code !== 0 || !r.out.trim()) throw new Error(firstLine(r.err) || 'gh keeps no token'); return r.out.trim() }])
+  tries.push(['gh auth token', async () => { const r = await run('gh', ['auth', 'token'], base); if (r.code !== 0 || !r.out.trim()) throw new Error(firstLine(r.err) || 'gh keeps no token'); return r.out.trim() }])
   const seen = new Set()
+  let asked = 0, refused = 0
   for (const [from, get] of tries) {
     let token
-    try { token = get() } catch (e) { said.push(`${from}: ${e.message}`); continue }
+    try { token = await get() } catch (e) { said.push(`${from}: ${e.message}`); continue }
     if (seen.has(token)) continue
     seen.add(token)
-    const r = run('gh', ['api', 'user', '--jq', '.login'], { ...base, GH_TOKEN: token })
+    const r = await run('gh', ['api', 'user', '--jq', '.login'], { ...base, GH_TOKEN: token })
     if (r.code === 0) return { token, from, login: r.out.trim() || null }
+    asked++
+    if (/\b40[13]\b|Bad credentials/i.test(r.err)) refused++
     said.push(`${from}: ${firstLine(r.err) || `exit ${r.code}`}`)
   }
-  return { problem: `No GitHub sign-in works (${said.join('; ') || 'none is set: GOBLIN_RUNNER_GH_TOKEN, GH_TOKEN, GITHUB_TOKEN or gh auth login'}). Sessions start without one: they cannot push or open pull requests until one works.` }
+  return { kind: !asked ? 'none' : refused ? 'refused' : 'unreachable', problem: `No GitHub sign-in works (${said.join('; ') || 'none is set: GOBLIN_RUNNER_GH_TOKEN, GH_TOKEN, GITHUB_TOKEN or gh auth login'}). Sessions start without one: they cannot push or open pull requests until one works.` }
 }
 const firstLine = (s) => String(s ?? '').trim().split('\n')[0].slice(0, 200)
 
