@@ -442,8 +442,9 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   `test/chief-live.test.mjs`): `POST /state` (`CHIEF_HTTP_ROUTES`), only from an address in `GOBLIN_CHIEF_FROM` (never
   from this machine), and only when the body names his own session (`session` = `GOBLIN_CHIEF_SESSION`); a `prompt` in
   it is dropped; and **pictures delivered to him** (2026-12-13, `chiefUploadPath`, tests in
-  `test/chief-pictures.test.mjs`): `GET /upload/<his session>/<file>`, from the same addresses. Every other HTTP route,
-  another session's name, or another address: 401.
+  `test/chief-pictures.test.mjs`): `GET /upload/<his session>/<file>`, from the same addresses; and **his project
+  feeds** (DECISIONS 87, `chiefFeedPath`, tests in `test/chief-feeds.test.mjs`): `PUT /chief/feeds/<name>`, from the
+  same addresses. Every other HTTP route, another session's name, or another address: 401.
 
 **What the hub does with him** (`src/hub.mjs`):
 - He is **never in the sessions list** (not the sidebar, not Projects). Phones get a `chief` frame instead —
@@ -569,6 +570,45 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   The app's Bolin tab has Chat | Today | Briefs: Briefs lists them dated ("Morning brief · Sun Dec 13, 8:00 AM"), a tap
   opens the full text (markdown) and marks it opened; the newest brief, while unopened, is pinned as a card at the top
   of Today (never an older one), and back from a brief opened there returns to Today (app 0.26.0).
+
+- **His project feeds** (DECISIONS 87, item 4: his money project as a Goblinworks project; the owner, 2026-12-13:
+  *"dashboard needs to be in goblinworks somewhere"*; `src/chief-feeds.mjs`, tests `test/chief-feeds.test.mjs`). He
+  runs a small project of his own and writes a compact JSON feed for it, hourly, with **`PUT /chief/feeds/<name>`**:
+  his token, from an address in `GOBLIN_CHIEF_FROM` only. The name is `^[a-z0-9][a-z0-9-]{0,39}$`; the body a JSON
+  object of at most 32 KB (413 over it); at most 8 feeds (a ninth new name: 409; one kept may always change). `title`
+  in the body is the card's title (at most 60 characters; none: made from the name, `goblin-goods` → "Goblin Goods");
+  the rest is kept **as data only**: strings cleaned of tags and control characters and cut at 300 characters, lists
+  cut at 50, numbers finite (else 400), at most 5 levels deep and 50 keys an object, no `__proto__`-like keys. What
+  was cut is named in the answer (`{ok, name, receivedAt, trimmed:[paths]}`). Unknown fields are kept (the shape may
+  grow). Nothing from him is ever rendered as HTML. Kept in `chief-feeds.json` beside his briefs (0600; a file that
+  can't be read is set aside, said once in the log; none without a chief). The shape the app reads:
+
+  ```json
+  {"title": "Goblin Goods", "updatedAt": "2026-12-13T19:47:31+00:00",
+   "week": {"views": 0, "downloads": 0, "purchases": 0, "earned": 0.0, "cost": 0.0, "margin": 0.0},
+   "products": [{"name": "optional", "views": 0, "downloads": 0, "purchases": 0, "earned": 0.0, "public": false,
+                 "cost": 0.0, "margin": 0.0, "delta_24h": null, "delta_7d": null}],
+   "bet": {"name": "…", "pieces": "…", "price": "…", "state": "…", "success": "…"},
+   "team": {"scout": "running", "critic": "partial"}}
+  ```
+
+  From his machine, with the token and hub address from his own environment (never typed into a chat). The base
+  address is his bridge's `GOBLIN_VOICE_HUB_URL` made HTTP, as his hooks do (`ws://h:8790/bridge` → `http://h:8790`):
+
+  ```sh
+  HUB="$(printf %s "$GOBLIN_VOICE_HUB_URL" | sed -e 's#^ws#http#' -e 's#/bridge$##')"
+  curl -fsS -X PUT "$HUB/chief/feeds/goblin-goods" \
+    -H "Authorization: Bearer $GOBLIN_CHIEF_TOKEN" -H 'Content-Type: application/json' \
+    --data-binary @feed.json
+  ```
+
+  The owner's token (the phones') reads and deletes: `GET /chief/feeds` (`{feeds:[{name, title, updatedAt,
+  receivedAt}]}`, times in ms; `updatedAt` is the feed's own, else when it came), `GET /chief/feeds/<name>`
+  (`{feed:{name, title, updatedAt, receivedAt, data}}`), `DELETE /chief/feeds/<name>`. The owner's token cannot write
+  one (403); his token cannot read or delete (401). Phones get `{type:"chiefFeeds", feeds}` after `hello` (all, an
+  empty list too), `{type:"chiefFeed", feed}` on each PUT and `{type:"chiefFeed", name, removed:true}` on a delete.
+  The app (0.31.0) shows a card per feed on his tab's Projects view, and lists them under "Bolin's projects" in the
+  switcher.
 
 - **`usage`** (the owner, 2026-12-13: *"also bolin needs access to usage data"*): his bridge only, no arguments,
   read-only. The hub answers with exactly what the phones' usage page gets (`src/usage.mjs` `UsageMonitor.ask`, the

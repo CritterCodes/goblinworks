@@ -26,6 +26,7 @@ import { CrashStore } from './crashes.mjs'
 import { startWatch } from './watch.mjs'
 import { ChiefDay } from './chief-day.mjs'
 import { ChiefBriefs } from './chief-briefs.mjs'
+import { ChiefFeeds } from './chief-feeds.mjs'
 import { PhoneKeys, PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { homedir } from 'node:os'
 
@@ -158,6 +159,8 @@ hub = createHub({
   day: chiefName ? new ChiefDay({ file: join(config.stateDir, 'chief-day.json'), log }) : null,
   // Bolin's briefs (DECISIONS 76): what he sends with his brief tool, in full; 30 days, on disk beside his day
   briefs: chiefName ? new ChiefBriefs({ file: join(config.stateDir, 'chief-briefs.json'), log }) : null,
+  // his project feeds (DECISIONS 87): the latest of each he PUT at /chief/feeds/<name>, on disk beside his briefs
+  feeds: chiefName ? new ChiefFeeds({ file: join(config.stateDir, 'chief-feeds.json'), log }) : null,
   // say ids already handled, kept on disk: a phone re-sending one after a restart does not run it again (2026-12-11)
   seen: new SeenIds({ file: join(config.stateDir, 'said-ids.json') }),
   // Claude Code's own word on whether the session is mid-turn, for the "thinking" watchdog (item 3)

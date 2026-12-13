@@ -7,6 +7,7 @@ import { checkBearer, bridgeAccess, chiefHttpAccess, UPLOAD_FILE } from './auth.
 import { PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { releaseRoutes } from './app-release.mjs'
 import { saveImages, MAX_BYTES, IMAGE_TYPES } from './uploads.mjs'
+import { FEED_NAME, FEED_MAX_BYTES } from './chief-feeds.mjs'
 import { createReadStream, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -20,6 +21,25 @@ function readJson(req, limit = 16_384) {
     let body = ''
     req.on('data', c => { body += c; if (body.length > limit) { reject(new Error('too large')); req.destroy() } })
     req.on('end', () => { try { resolve(JSON.parse(body || '{}')) } catch { reject(new Error('not JSON')) } })
+    req.on('error', reject)
+  })
+}
+
+/**
+ * A body of at most `limit` bytes, as parsed JSON. Over it: an error with status 413, the rest read and dropped (so
+ * the answer still reaches the sender); not JSON: status 400. Numbers too big for a double parse as Infinity: the
+ * caller's checks refuse them.
+ */
+function readJsonBytes(req, limit) {
+  return new Promise((resolve, reject) => {
+    const parts = []
+    let size = 0, over = Number(req.headers['content-length'] ?? 0) > limit
+    req.on('data', c => { if (over) return; size += c.length; if (size > limit) { over = true; parts.length = 0 } else parts.push(c) })
+    req.on('end', () => {
+      if (over) return reject(Object.assign(new Error(`too large (at most ${limit} bytes)`), { status: 413 }))
+      try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8') || 'null')) }
+      catch { reject(Object.assign(new Error('not JSON'), { status: 400 })) }
+    })
     req.on('error', reject)
   })
 }
@@ -99,6 +119,27 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
       if (url.pathname === '/usage' && req.method === 'GET') return json(res, 200, usage ? await usage.ask() : { type: 'usage', available: false })
       // the project watcher (src/watch.mjs): each rule's state, last check and output; enabled:false with no config
       if (url.pathname === '/watch' && req.method === 'GET') return json(res, 200, watch ? watch.status() : { enabled: false, rules: [] })
+      // The chief's project feeds (DECISIONS 87, src/chief-feeds.mjs): he PUTs (his token, from his address: src/auth.mjs
+      // chiefFeedPath); the owner's token lists, reads and deletes. No chief on this hub: none, and nothing to write.
+      const feed = url.pathname.match(/^\/chief\/feeds(?:\/([^/]+))?$/)
+      if (feed) {
+        const name = feed[1] ?? null
+        const kept = hub.feeds ?? null
+        if (req.method === 'PUT' && name) {
+          if (!asChief) return json(res, 403, { error: 'only the chief writes his feeds' })
+          if (!FEED_NAME.test(name)) return json(res, 400, { error: 'a feed\'s name is lowercase letters, digits and dashes (at most 40), starting with a letter or digit' })
+          if (!kept) return json(res, 404, { error: 'this hub keeps no feeds for the chief' })
+          let body
+          try { body = await readJsonBytes(req, FEED_MAX_BYTES) } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+          try {
+            const { feed: f, trimmed } = hub.putFeed(name, body)
+            return json(res, 200, { ok: true, name: f.name, receivedAt: f.receivedAt, trimmed })
+          } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+        }
+        if (req.method === 'GET' && !name) return json(res, 200, { feeds: kept ? kept.list() : [] })
+        if (req.method === 'GET') { const f = kept?.get(name); return f ? json(res, 200, { feed: f }) : json(res, 404, { error: 'not found' }) }
+        if (req.method === 'DELETE' && name) return hub.removeFeed(name) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'not found' })
+      }
       if (url.pathname === '/notify' && req.method === 'POST') {
         const b = await readJson(req)
         return json(res, 200, { ok: true, message: hub.notice(b) })

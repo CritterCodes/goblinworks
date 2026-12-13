@@ -75,6 +75,14 @@ import { parseCrash } from './crashes.mjs'
 //                                                       from him (as his reply, spoken), carrying brief:<id>, and a
 //                                                       "brief" entry in his day
 //                  {type:"briefOpened", id}             one was opened on a phone: show it opened (every phone)
+//                  {type:"chiefFeeds", feeds:[{name, title, updatedAt, receivedAt, data}]}   the chief's project feeds
+//                                                       (DECISIONS 87), all of them, after hello (an empty list too, and
+//                                                       with no chief). updatedAt: the feed's own updatedAt (ms), else
+//                                                       when the hub got it; receivedAt: when the hub got it (ms); data:
+//                                                       his JSON as plain data (src/chief-feeds.mjs: week, products, bet,
+//                                                       team …; unknown fields kept). Never HTML
+//                  {type:"chiefFeed", feed}             one he PUT (replaces the one of its name)
+//                  {type:"chiefFeed", name, removed:true}   the owner deleted it
 //                  {type:"proposals", list:[{id, kind:"proposal", from, session, text, why, at, expiresAt}]}
 //                                                       the chief's proposals waiting for the owner's OK (DECISIONS 66),
 //                                                       after hello (an empty list too) and on every change; shown with
