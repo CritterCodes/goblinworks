@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   runnerCodeChanged, drainTooLong, DRAIN_SAY_MIN, CRASHES_TO_SWITCH_BACK, keptBranch, codeDirOf, pinnedOf, readCopies,
-  installCopy, switchCurrent, keepLocalEdits, afterRunnerExit, markHealthy, createSelfUpdater, npmInstall,
+  installCopy, switchCurrent, keepLocalEdits, afterRunnerExit, markHealthy, createSelfUpdater, npmInstall, installedAlready,
 } from '../src/selfUpdate.mjs'
 
 const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-selfupdate-')))
@@ -304,7 +304,7 @@ test('the launcher: a runner that crashes on start three times is switched back,
   const good = 'a'.repeat(40), bad = 'b'.repeat(40)
   const copy = (sha, runner) => {
     const d = join(codeDir, sha)
-    for (const f of ['devteam/bin/runner-start.mjs', 'devteam/src/selfUpdate.mjs', 'harness/src/state.mjs']) { mkdirSync(dirname(join(d, f)), { recursive: true }); cpSync(join(REPO, f), join(d, f)) }
+    for (const f of ['devteam/bin/runner-start.mjs', 'devteam/src/selfUpdate.mjs', 'devteam/src/groups.mjs', 'devteam/src/procTree.mjs', 'harness/src/state.mjs']) { mkdirSync(dirname(join(d, f)), { recursive: true }); cpSync(join(REPO, f), join(d, f)) }
     writeFileSync(join(d, 'devteam', 'bin', 'runner.mjs'), runner)
   }
   copy(good, "process.send?.({ runner: 'healthy' }); process.disconnect?.(); setTimeout(() => process.exit(0), 50)\n")
@@ -324,7 +324,7 @@ test('the launcher: a runner that crashes on start three times is switched back,
 /** A fake pinned copy for the launcher: the real launcher and self-update, a stand-in runner. */
 function fakeCopy(codeDir, sha, runner) {
   const d = join(codeDir, sha)
-  for (const f of ['devteam/bin/runner-start.mjs', 'devteam/src/selfUpdate.mjs', 'harness/src/state.mjs']) { mkdirSync(dirname(join(d, f)), { recursive: true }); cpSync(join(REPO, f), join(d, f)) }
+  for (const f of ['devteam/bin/runner-start.mjs', 'devteam/src/selfUpdate.mjs', 'devteam/src/groups.mjs', 'devteam/src/procTree.mjs', 'harness/src/state.mjs']) { mkdirSync(dirname(join(d, f)), { recursive: true }); cpSync(join(REPO, f), join(d, f)) }
   writeFileSync(join(d, 'devteam', 'bin', 'runner.mjs'), runner)
   return d
 }
@@ -356,6 +356,71 @@ test('review MUST 2: the watchdog\'s SIGABRT to the launcher kills the hung runn
     assert.equal(e.signal, null); assert.notEqual(e.code, 0)
     await until(() => !alive(runnerPid) && !alive(sleepPid))
   } finally { for (const p of [runnerPid, sleepPid]) { try { process.kill(p, 'SIGKILL') } catch { /* gone */ } } }
+})
+
+test('re-review: the watchdog\'s SIGABRT also kills the groups the runner recorded (setups, fetches)', async () => {
+  const state = join(TOP, `abrt${k++}`), codeDir = codeDirOf(state), sha = 'e'.repeat(40)
+  const pids = join(state, 'pids.json')
+  fakeCopy(codeDir, sha, `import { spawn } from 'node:child_process'\nimport { writeFileSync } from 'node:fs'\nimport { setGroupsDir, recordGroup } from '../src/groups.mjs'\nsetGroupsDir(${JSON.stringify(join(state, 'groups'))})\nconst s = spawn('sh', ['-c', 'sleep 301 & sleep 301'], { stdio: 'ignore', detached: true })\nrecordGroup(s.pid, 'setup')\nprocess.on('SIGTERM', () => {})\nprocess.send?.({ runner: 'healthy' })\nwriteFileSync(${JSON.stringify(pids)}, JSON.stringify([process.pid, s.pid]))\nsetInterval(() => {}, 1000)\n`)
+  switchCurrent(codeDir, sha)
+  const l = spawn(process.execPath, [join(codeDir, 'current', 'devteam', 'bin', 'runner-start.mjs')], { env: { PATH: process.env.PATH, HOME: state, GOBLIN_RUNNER_STATE: state }, stdio: 'ignore' })
+  const exited = new Promise((r) => l.on('exit', (code, signal) => r({ code, signal })))
+  await until(() => existsSync(pids))
+  const [runnerPid, setupPid] = JSON.parse(readFileSync(pids, 'utf8'))
+  try {
+    l.kill('SIGABRT')
+    const e = await exited
+    assert.notEqual(e.code, 0)
+    await until(() => !alive(runnerPid) && !alive(setupPid))
+  } finally { for (const p of [runnerPid]) { try { process.kill(p, 'SIGKILL') } catch { /* gone */ } } try { process.kill(-setupPid, 'SIGKILL') } catch { /* gone */ } }
+})
+
+test('re-review: a failed commit that no longer exists (main rewritten) does not stop the update: main\'s code is tried', async () => {
+  const w = await world()
+  const c = readCopies(w.codeDir)
+  writeFileSync(join(w.codeDir, 'copies.json'), JSON.stringify({ ...c, failed: { sha: 'f'.repeat(40), why: 'npm ci failed', at: w.clock.t, retried: true } }))
+  const next = w.push('devteam/src/runner.mjs', 'v2\n')
+  assert.deepEqual(await w.updater().tick({ idle: true }), { did: 'restart', sha: next })
+})
+
+test('re-review: three crashes of the copy the link named switch back even when copies.json names another current', async () => {
+  const w = await world()
+  const next = w.push('devteam/src/runner.mjs', 'v2\n')
+  assert.equal((await w.updater().tick({ idle: true })).did, 'restart')
+  const c = readCopies(w.codeDir)
+  writeFileSync(join(w.codeDir, 'copies.json'), JSON.stringify({ ...c, current: null }))
+  let r
+  for (let i = 0; i < 3; i++) r = afterRunnerExit({ codeDir: w.codeDir, sha: next, code: 1, signal: null, healthy: false, stopped: false })
+  assert.equal(r.switchedBack, w.first)
+  assert.equal(realpathSync(join(w.codeDir, 'current')), realpathSync(w.dir))
+})
+
+test('re-review: installed already is what the link names, not only copies.json', async () => {
+  const w = await world()
+  assert.equal(installedAlready(w.codeDir, w.first), true)
+  const c = readCopies(w.codeDir)
+  writeFileSync(join(w.codeDir, 'copies.json'), JSON.stringify({ ...c, current: 'a'.repeat(40) }))
+  assert.equal(installedAlready(w.codeDir, w.first), true)
+  assert.equal(installedAlready(w.codeDir, 'a'.repeat(40)), false)
+  assert.equal(installedAlready(join(TOP, 'nowhere'), w.first), false)
+})
+
+test('re-review: a failed install is tried once more after 6 hours with the same code, then held until the code changes', async () => {
+  const w = await world()
+  const u = w.updater({ install: async (dir) => { w.installs.push(dir); throw new Error('ENOSPC') } })
+  const bad = w.push('devteam/src/runner.mjs', 'v2\n')
+  assert.equal((await u.tick({ idle: true })).did, 'failed')
+  const n = w.installs.length
+  w.clock.t += 5 * 3_600_000
+  assert.equal((await u.tick({ idle: true })).did, 'skipped')
+  assert.equal(w.installs.length, n)
+  w.clock.t += 61 * 60_000
+  assert.equal((await u.tick({ idle: true })).did, 'failed') // tried again: the disk may have been full
+  assert.equal(w.installs.length, n + 1)
+  assert.equal(readCopies(w.codeDir).failed.sha, bad)
+  w.clock.t += 24 * 3_600_000
+  assert.equal((await u.tick({ idle: true })).did, 'skipped') // only once
+  assert.equal(w.installs.length, n + 1)
 })
 
 test('review: npm ci runs without install scripts and without the runner\'s secrets', async () => {
