@@ -81,6 +81,14 @@ test('the first copy: a git worktree of main at its commit, `current` pointing a
   assert.equal(readCopies(w.codeDir).current, w.first)
 })
 
+test('the copy in use is never made again under the runner (an install of the commit `current` names is refused, its folder kept)', async () => {
+  const w = await world()
+  writeFileSync(join(w.dir, 'marker'), 'still here')
+  await assert.rejects(installCopy({ from: w.checkout, codeDir: w.codeDir, sha: w.first, install: async () => {}, selfTest: async () => {} }), /the copy in use/)
+  assert.equal(readFileSync(join(w.dir, 'marker'), 'utf8'), 'still here')
+  assert.equal(realpathSync(join(w.codeDir, 'current')), realpathSync(w.dir))
+})
+
 test('runner code changed on main: new work held while sessions run, then a new copy installed, switched to, and a restart', async () => {
   const w = await world()
   const u = w.updater()
