@@ -24,7 +24,7 @@ it, like anyone else's.
 0. [`docs/README.md`](docs/README.md) — the rules every document keeps (its kind, provenance), and where things are. Open
    questions are in [`docs/OPEN-QUESTIONS.md`](docs/OPEN-QUESTIONS.md) — never answer one yourself; decided jobs, in order, in
    [`docs/READY.md`](docs/READY.md).
-1. [`docs/DECISIONS.md`](docs/DECISIONS.md) — the owner's decisions, his words and dates. Never decide what is not there; ask, one
+1. [`docs/DECISIONS.md`](docs/DECISIONS.md) (60 on) and [`docs/DECISIONS-0-59.md`](docs/DECISIONS-0-59.md) — the owner's decisions, his words and dates. Never decide what is not there; ask, one
    question at a time.
 2. [`docs/GOAL-V1.md`](docs/GOAL-V1.md) — the voice piece, v1.
 3. [`docs/research/GLASSES-REVIEW-2026-12-09.md`](docs/research/GLASSES-REVIEW-2026-12-09.md) — the earlier attempts and why the
