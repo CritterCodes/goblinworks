@@ -82,14 +82,14 @@ class ShipTest {
         assertEquals(Ship.Tone.GREY, Ship.tone(old)); assertEquals("Checking…", Ship.shown(old))
     }
 
-    @Test fun `checking beside something else: amber for the rest, a grey note for the checking`() {
+    @Test fun `checking beside something else, amber for the rest and a grey note for the checking`() {
         val p = one(""""safe":false,"checking":true,"line":"Waiting on checks red: GitGuardian Security Checks","waitingOn":[{"kind":"checks-red","words":"checks red: GitGuardian Security Checks"},{"kind":"mergeable-unknown","words":"GitHub working out whether it merges"}]""")
         assertEquals(Ship.Tone.AMBER, Ship.tone(p))
         assertEquals("Waiting on checks red: GitGuardian Security Checks", Ship.shown(p))
         assertEquals("Checking whether it merges…", Ship.alsoChecking(p))
     }
 
-    @Test fun `the lime Merge only on a safe card; otherwise a quiet Merge anyway`() {
+    @Test fun `the lime Merge only on a safe card, otherwise a quiet Merge anyway`() {
         val (a, b) = Ship.parse(body)!!
         assertEquals(Ship.MergeLook.PRIMARY, Ship.mergeLook(a)); assertEquals("Merge", Ship.mergeLabel(a))
         assertEquals(Ship.MergeLook.QUIET, Ship.mergeLook(b)); assertEquals("Merge anyway…", Ship.mergeLabel(b))

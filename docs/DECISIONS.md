@@ -597,3 +597,10 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     token's name; no checks is safe only from someone with write access (never a fork), and "behind main" waits; a
     broken holds file turns off Ship only; the app's prompt notifications stay until the hub takes the answer. Board
     answers stay unkeyed (Claude's choice: the Claude app's MCP answers with the same owner token and no phone key).
+    **Polish** (app 0.29.1, from the owner's screenshot of Ship, 2026-12-13, relayed to the session that built it):
+    on a card that is not safe, "Merge anyway…" is a quiet outlined button; the lime Merge is only on a card safe to
+    merge. GitHub's mergeable UNKNOWN is transient: a grey "Checking…" (beside other waits, the amber line says only
+    those, with a grey "Checking whether it merges…" under it), still never safe; the hub reads that pull request again
+    once, 10 s later (once per head, never a loop), and the app reads the list once more 12 s later, so the card
+    settles; still unknown: still "Checking…". A failing third-party check that is known noise stays red: not ours to
+    decide.

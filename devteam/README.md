@@ -380,6 +380,10 @@ safe only from someone with write access to the repository (read with `gh api �
 never from a fork: otherwise `checks not run (outside contributor)` (an outside contributor's checks may not have been
 let run). `behind main (the repository wants branches up to date)`: GitHub says BEHIND only when the repository
 requires it, so it waits (the security review, 2026-12-13).
+GitHub's mergeable UNKNOWN (`GitHub working out whether it merges`) is transient: still not safe, but its line is
+**"Checking…"** (the card's `checking: true`) when it is all, and left out of the "Waiting on …" line beside anything
+else. The hub reads such a pull request again **once**, 10 s later, into its cached list (once per pull request head,
+never a loop; a failed re-read changes nothing), so the card settles (app 0.29.1, 2026-12-13).
 
 **Holds.** A hold is the label `hold` on the pull request **and** the hub's own record of who put it and why
 (`ship-holds.json` beside the dev team's files, 0600). An owner or runner token puts one with a reason (Claude puts
