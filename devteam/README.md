@@ -367,6 +367,43 @@ branch (2026-12-10) its store and API were moved onto the storage, following the
   named), with tests of their own for two hubs filing one row at once, a filing cut off midway, and a replacement
   that cannot be written.
 
+## Ship: pull requests, safe to merge (DECISIONS 80, 2026-12-13)
+
+Each project's open pull requests, read on GitHub by the hub with **its own `gh` sign-in** (`gh auth login` as the
+hub's user, or `GH_TOKEN` in the hub's environment; run in the project's folder, so its `origin` names the repository).
+Nothing of that sign-in is ever sent on: callers get only the fields read ([src/ship.mjs](src/ship.mjs)). Each pull
+request comes with a **verdict**: **safe to merge** = checks green (or none at all, said: "Safe to merge (no checks run
+on it)") **and** mergeable **and** no hold; otherwise "Waiting on …": `checks running`, `checks red: <names>`,
+`conflicts`, `GitHub working out whether it merges`, `a hold: <who>, <why>`, and, since each would make the merge fail,
+`it being a draft`, `changes asked for in a review`, `a review`, `the branch's protection rules`.
+
+**Holds.** A hold is the label `hold` on the pull request **and** the hub's own record of who put it and why
+(`ship-holds.json` beside the dev team's files, 0600). An owner or runner token puts one with a reason (Claude puts
+one while a review is pending: `POST …/ship/<n>/hold {reason, by: "Claude (review)"}`); the hub's record is written
+first (it stops the app's Merge by itself), then the label (made in the repository the first time, `D93F0B`); a label
+that could not be put on is said in the answer (`problem`). A bare `hold` label put on GitHub by hand counts too ("the
+hold label on GitHub (no reason given on the hub)"). `unhold` takes both off.
+
+**Merge and Close are the phone's**: they need the phone's own key (`X-Goblin-Phone-Key`, checked by the voice hub's
+phone keys: `voice/server/README.md`, *The phone's own key*) beside the owner's token; the owner's token alone — which
+every session on the hub's machine holds — is refused (403), as is any other token. Merge reads the pull request
+afresh and judges it; **not safe → 409** with what it waits on, unless `{anyway: true}` (the app's "Merge anyway",
+asked first). It merges with the repository's allowed method (a merge commit if allowed, else squash, else rebase) and
+only the head that was judged (`--match-head-commit`: a push meanwhile makes GitHub refuse it). The hold, if any, is
+forgotten. The runner is told nothing: it sees main move. Close needs a reason, written on the pull request as a
+comment ("Closed from the Goblinworks app: …").
+
+| Route | What | Who |
+|---|---|---|
+| `GET /projects/<p>/ship` | `{ pulls: [{ number, title, url, author, request, requestN, branch, head, draft, checks: { state, failing, running, total }, review, mergeable, hold, safe, line, waitingOn, updatedAt }] }`; a project without a folder: 404; GitHub not readable: 503, said | owner, runner |
+| `POST /projects/<p>/ship/<n>/hold` | `{ reason, by? }`: a hold (label + who and why) | owner, runner |
+| `POST /projects/<p>/ship/<n>/unhold` | the hold taken off | owner, runner |
+| `POST /projects/<p>/ship/<n>/merge` | `{ anyway? }`: `{ merged, method, anyway }`; not safe and not anyway: 409 | the owner, with the phone's own key |
+| `POST /projects/<p>/ship/<n>/close` | `{ reason }` | the owner, with the phone's own key |
+
+The list is kept ten seconds per project (a merge, close or hold reads it again). Tests: `test/ship.test.mjs` (GitHub
+faked: no real pull request is read, labelled, merged or closed).
+
 ## The questions board's routes
 
 | Route | What | Who |

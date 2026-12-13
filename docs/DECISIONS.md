@@ -584,4 +584,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     the owner: a session's permission prompt and question are phone-key-only too (the app answers them with the same
     frame as a proposal); a phone paired before keys gets a one-tap upgrade, given only while the hub holds no phone key
     (not on connect by itself: anything with the shared token connects as the phone does), and every phone is told when
-    one is made; `npm run pair` makes keys only at a terminal.
+    one is made; `npm run pair` makes keys only at a terminal. Then Ship (`devteam/README.md`, *Ship*; app 0.29.0,
+    `voice/android/README.md`, *Ship*): the hub reads pull requests with its own `gh` sign-in; a pull request with no
+    checks at all counts as safe (said on its card); a draft, a review asking for changes and branch protection are
+    waited on too, as each would make the merge fail; "merge anyway" goes past a hold as well; Needs you shows only
+    those safe to merge. Claude's choices, to be changed by use.

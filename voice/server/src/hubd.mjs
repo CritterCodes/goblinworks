@@ -26,7 +26,7 @@ import { CrashStore } from './crashes.mjs'
 import { startWatch } from './watch.mjs'
 import { ChiefDay } from './chief-day.mjs'
 import { ChiefBriefs } from './chief-briefs.mjs'
-import { PhoneKeys } from './phone-keys.mjs'
+import { PhoneKeys, PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { homedir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -242,6 +242,7 @@ async function requestsApi() {
   const { AnswerStore } = await import('../../../devteam/src/answers.mjs')
   const { readBoard } = await import('../../../devteam/src/board.mjs')
   const { openStorage, storageFromEnv } = await import('../../../devteam/src/storage/index.mjs')
+  const { Ship, ShipHolds } = await import('../../../devteam/src/ship.mjs')
   const f = files.hubFiles()
   const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting turns the request API off (said), voice stays
   // the hub's storage (DECISIONS 47-48): GOBLIN_STORE / GOBLIN_MONGO_URI in its .env, else files beside the hub's own.
@@ -290,6 +291,10 @@ async function requestsApi() {
     },
     // a runner's notice (POST /projects/<p>/runner/notice): what a person must fix on its machine, said to the owner's phone
     notice: n => hub.notice(n),
+    // Ship (DECISIONS 80): each project's open pull requests through this machine's own gh sign-in; the holds' who and
+    // why beside the dev team's files (0600). Merge and Close take the phone's own key (src/phone-keys.mjs).
+    ship: new Ship({ holds: new ShipHolds({ file: join(f.dir, 'ship-holds.json') }) }),
+    phoneKey: req => !!phoneKeys.check(req.headers[PHONE_KEY_HEADER]),
     log,
   })
 }

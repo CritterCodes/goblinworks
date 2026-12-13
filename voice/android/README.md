@@ -4,7 +4,7 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-## The map: where things are (0.28.2, DECISIONS 78)
+## The map: where things are (0.29.0, DECISIONS 78, 80)
 
 **The world is home.** The app's background is the **world**: the workshop, drawn from live data — each project a
 room (Bolin's room first, with him in it), each voice session a goblin in its project's room, coloured by its state:
@@ -28,9 +28,11 @@ code it is still `Desk`, its label the one constant `Desk.LABEL`.)
 - **Ops** (an inbox tray; its badge is the count of what needs you): **Needs you** — 77's Inbox, all of it:
   one list, newest first, of everything that needs you across projects (sessions asking, answered on their cards;
   Bolin's proposals, Approve / Deny on their cards; answers you haven't heard; open questions on a board you haven't
-  answered; the runner's requests ready to ship or stopped for you; Bolin's newest brief while unopened), each tagged
+  answered; the runner's requests ready to ship or stopped for you; pull requests safe to merge, with Merge on their
+  cards (0.29.0); Bolin's newest brief while unopened), each tagged
   with its project and filtered by the project chips at its top (with one chip or none, the filter goes); a tap goes to
-  the place. Then **the current project's sections**: **Dashboard** (sessions, code, recent answers) ·
+  the place. Then **the current project's sections**: **Dashboard** (sessions, code, recent answers) · **Ship** (its
+  open pull requests, 0.29.0: see *Ship* below) ·
   **Questions** (the board) · **Requests** (the runner's) · **Sessions** · **Decisions** (not served by the hub yet: a
   placeholder). The chips are a row at the bottom of the sheet, in thumb reach: Needs you (with its count), then the
   sections; no project pill (0.28.2, the owner: *"the switcher doesn't need to be in the desk"*: projects are changed in
@@ -166,6 +168,19 @@ Only the buttons answer it, never your voice (DECISIONS 56): a misheard word cou
 the session's window only if it still shows that prompt; if it was answered at the terminal meanwhile, nothing is sent
 and the card goes. A question with several parts can't be answered from here: the card offers the chat and *Open in
 Claude*. Code: `core/Prompts.kt`, `PromptCard` in `MainActivity.kt`, `Notifications.prompt`.
+
+## Ship (0.29.0, DECISIONS 80)
+
+Ops › **Ship**: the current project's open pull requests, as the hub reads them on GitHub with its own sign-in (the
+phone never holds a GitHub token; `devteam/README.md`, *Ship*). Each card: the title; who built it (`#7 · author ·
+request #3`, from the body's `Request:` line); and **one line**, green **Safe to merge** (checks green, mergeable, no
+hold) or amber **Waiting on …** (checks running · checks red: their names · conflicts · a hold: who, why · a draft · a
+review). **Merge** on a safe one merges at once (the repository's allowed method); on one that waits, the button is
+**Merge anyway…**, which asks first and says what it waits on. **Close…** asks why and writes it on the pull request.
+**Open on GitHub** opens it there. Merge and Close need the phone's own key (below): without it the card says so
+instead of offering buttons that would fail. Pull requests safe to merge also show in **Needs you**, with the same card.
+Read with the rest of the hub's side (on connect, when Ops opens, the refresh button). Code: `core/Ship.kt`,
+`ProjectShip` / `ShipCard` in `MainActivity.kt`, `BoardClient.ship|merge|close`. Tests: `ShipTest`.
 
 ## The phone's own key (0.29.0, DECISIONS 80)
 
