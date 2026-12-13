@@ -40,7 +40,7 @@ if (args[0] === '--install') {
   const ref = origin ? 'refs/remotes/origin/main' : 'refs/heads/main'
   const t = await run(HERE, 'git', ['rev-parse', '--verify', '-q', `${ref}^{commit}`])
   if (t.code !== 0) { say(`${ref} cannot be read in ${HERE}`); process.exit(1) }
-  try { readCopies(codeDir) } catch (e) { say(`${e.message}`); process.exit(1) }
+  try { if (readCopies(codeDir).current === t.out) { say(`the runner's code at ${t.out.slice(0, 8)} is installed already (${join(codeDir, 'current')}); it updates itself from main`); process.exit(0) } } catch (e) { say(`${e.message}`); process.exit(1) }
   say(`installing the runner's code at ${t.out.slice(0, 8)} (${origin ? 'origin\'s' : 'the local'} main) in ${join(codeDir, t.out)} …`)
   try { await installCopy({ from: HERE, codeDir, sha: t.out }) } catch (e) { say(`the install failed: ${e.message}`); process.exit(1) }
   switchCurrent(codeDir, t.out)

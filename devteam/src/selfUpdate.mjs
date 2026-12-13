@@ -156,6 +156,7 @@ async function clearCopy(from, dir, runner) {
 export async function installCopy({ from, codeDir, sha, install = npmInstall, selfTest = selfTestCopy, runner = run }) {
   if (!SHA.test(sha)) throw new Error(`${sha} is not a commit`)
   const dir = join(codeDir, sha)
+  if (real(join(codeDir, 'current')) === real(dir)) throw new Error(`${dir} is the copy in use (current): it is never made again under the runner`)
   mkdirSync(codeDir, { recursive: true })
   await clearCopy(from, dir, runner)
   need(await runner(from, 'git', ['worktree', 'add', '--detach', dir, sha], 120_000), `git worktree add ${short(sha)}`)
