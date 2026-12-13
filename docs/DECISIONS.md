@@ -186,7 +186,7 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     choice, said to the owner). Sealing stays a later job.
 80. **The phone gets its own key; then Ship: merge from the app, with a clear "safe to merge"** (2026-12-13, by voice).
     The owner: *"I need a way to be able to merge these from the app instead of opening GitHub. That's where our
-    releases thing went in from Kuzu"*. Claude proposed a Ship section in Ops (each project's open pull requests, their
+    releases thing went in from [another project]"*. Claude proposed a Ship section in Ops (each project's open pull requests, their
     checks and review state, Merge / Not yet / Close), merging being the release for a project without a deploy step
     (the merge queue into staging and a release train come later, with the runner's later stages), and, first, a key of
     the phone's own: today every local session holds the key the phone uses, so a session could press Merge or Approve;
