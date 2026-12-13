@@ -30,7 +30,7 @@ A ruling that lives only in chat is lost.
 | What is decided | [DECISIONS](DECISIONS.md) — numbered, the owner's words and dates |
 | What is undecided — never answer these yourself | [OPEN-QUESTIONS](OPEN-QUESTIONS.md) · closed: [CLOSED-QUESTIONS](CLOSED-QUESTIONS.md) |
 | What to build next | [READY](READY.md) — decided jobs, in order |
-| Goals | [GOAL-V1](GOAL-V1.md) (voice) · [GOAL-DEVTEAM](GOAL-DEVTEAM.md) (the dev team, in four sections) · new ones from [TEMPLATE-GOAL](TEMPLATE-GOAL.md) |
+| Goals | [GOAL-V1](GOAL-V1.md) (voice) · [GOAL-DEVTEAM](GOAL-DEVTEAM.md) (the dev team, in four sections) · [GOAL-CHIEF-OF-STAFF](GOAL-CHIEF-OF-STAFF.md) (Bolin, the always-on chief) · new ones from [TEMPLATE-GOAL](TEMPLATE-GOAL.md) |
 | Research | [research/](research/) — the glasses, the camera, and [how the dev team's backbone was built](research/DEVTEAM-BACKBONE-2026-12-10.md); app ideas and assistants: [APP-IDEAS-AND-ASSISTANTS](research/APP-IDEAS-AND-ASSISTANTS-2026-12-11.md) |
 | What happened | [RUN-2026-12-09](RUN-2026-12-09.md) · [INCIDENT-2026-12-10](INCIDENT-2026-12-10-REMOTE-CONTROL.md) |
 | Ideas, annoyances | [IDEAS](IDEAS.md) · [FRICTION-LOG](FRICTION-LOG.md) |

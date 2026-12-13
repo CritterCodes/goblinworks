@@ -1,17 +1,28 @@
 # Goblinworks dev team
 
 The hub that sits between you and your build sessions. It is one of Goblinworks' optional pieces and is usable without
-the voice piece: anything that can make an HTTP request can use it. Today it does two things, and more is being built
-(see [../docs/GOAL-DEVTEAM.md](../docs/GOAL-DEVTEAM.md)):
+the voice piece: anything that can make an HTTP request can use it. Today (2026-12-13) it does four things; more is
+planned (see [../docs/GOAL-DEVTEAM.md](../docs/GOAL-DEVTEAM.md)):
 
-- **Requests**: build requests filed by you, your teammates or your programs, each with its own token. A runner claims a
-  request, builds it in a fresh worktree, and reports back.
+- **Requests**: build requests filed by you, your teammates or your programs, each with its own token (or a project's
+  decided jobs from its ready list, when the project turns that on).
+- **The runner** ([below](#the-runner)): one per building machine. It claims a request, builds it in a fresh worktree
+  with a headless Claude Code session under the harness's guard, and reports back; the session ends in a pull request.
+  It runs from a pinned copy of main and updates itself; systemd's watchdog restarts it if it hangs. Goblinworks has
+  built itself with it since 2026-12-13 (DECISIONS 79).
 - **The questions board**: each project's open questions, read from the register on its main branch (the
   [docs kit](../harness/README.md#the-docs-kit) keeps that register). You answer from your phone or an AI app. The
   hub keeps the answer until a records session writes it into the project's docs with a marker, and counts it as
   recorded once that marker is on main. Until then you can take it back.
+- **Ship** ([below](#ship-pull-requests-safe-to-merge-decisions-80-2026-12-13)): each project's open pull requests with
+  a plain verdict, safe to merge or what it waits on, holds, and Merge from the phone (with the phone's own key).
 
 The docs stay the truth: the hub never edits a project's documents itself.
+
+**Not built yet** (GOAL-DEVTEAM sections 2 to 4): the merge queue, releases, the night shift, critics and proposals.
+**Being built** (2026-12-13, [../docs/READY.md](../docs/READY.md)): OAuth sign-in for the MCP (R8) and one event
+history on the hub (R9, DECISIONS 82). Build sessions run as your own user: a deny list and the guard keep them off
+your settings and secrets, but they are not sealed (DECISIONS 79); branch protection on main is what stops a push there.
 
 ## Set up
 
