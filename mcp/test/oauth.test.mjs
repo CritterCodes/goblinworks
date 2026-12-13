@@ -241,3 +241,21 @@ test('R8 review 1: revocation (RFC 7009): the app gives back its token, its sign
   const conf = await register({ token_endpoint_auth_method: 'client_secret_post' })
   assert.equal((await postForm('/revoke', { token: 'x', client_id: conf.client_id, client_secret: 'wrong' })).status, 401)
 })
+
+// R8 review 2 (2026-12-13): /revoke with junk must not empty the whole signed-in cache (anyone could make every sign-in
+// be checked with the hub again on each call); only a revocation the hub made drops what it ended
+test('R8 review 2: a revocation of junk leaves the signed-in cache alone; a real one drops only that sign-in', async () => {
+  const c = await register()
+  const a = await (await exchange(c, await signInPage(c, 'cache kept'))).json()
+  const b = await (await exchange(c, await signInPage(c, 'cache other'))).json()
+  assert.equal((await callMcp(a.access_token)).status, 200)
+  assert.equal((await callMcp(b.access_token)).status, 200)
+  // withdrawn at the hub behind the MCP's back: within the few seconds the MCP still has both as signed in
+  await book.revoke('cache kept')
+  for (const junk of ['nonsense', 'gwr_000000000000_' + 'a'.repeat(43), 'gwa_000000000000_' + 'a'.repeat(43)]) assert.equal((await postForm('/revoke', { token: junk, client_id: c.client_id })).status, 200, junk)
+  assert.equal((await callMcp(a.access_token)).status, 200, 'the cache was not emptied by junk')
+  // b gives its refresh token back: b ends at once, a (withdrawn elsewhere) still kept for its few seconds
+  assert.equal((await postForm('/revoke', { token: b.refresh_token, client_id: c.client_id })).status, 200)
+  assert.equal((await callMcp(b.access_token)).status, 401, 'the one given back ends at once')
+  assert.equal((await callMcp(a.access_token)).status, 200, 'only that sign-in was dropped')
+})

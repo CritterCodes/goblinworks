@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequestsApi } from '../src/api.mjs'
-import { TokenBook, hubSecret, CODE_MS, GRANT_MS, ACCESS_MS, REFRESH_MS, refreshLifetimeFromEnv } from '../src/tokens.mjs'
+import { TokenBook, hubSecret, CODE_MS, GRANT_MS, ACCESS_MS, REFRESH_MS, REFRESH_GRACE_MS, refreshLifetimeFromEnv, refreshGraceFromEnv } from '../src/tokens.mjs'
 import { RequestStore } from '../src/store.mjs'
 import { AnswerStore } from '../src/answers.mjs'
 import { storageKinds } from './kinds.mjs'
@@ -31,7 +31,11 @@ async function hub(o = {}) {
   const clock = { at: Date.parse('2026-12-12T10:00:00Z') }
   const now = () => new Date(clock.at)
   const logs = [], notices = []
-  const book = new TokenBook({ storage, now, log: (m) => logs.push(m), ...(o.refreshMs ? { refreshMs: o.refreshMs } : {}) })
+  const book = new TokenBook({ storage, now, log: (m) => logs.push(m), ...(o.refreshMs ? { refreshMs: o.refreshMs } : {}), ...(o.graceMs !== undefined ? { graceMs: o.graceMs } : {}) })
+  // how often the API asked the book to refresh (R8 review 2: never for junk before a limit applies)
+  const asked = { refresh: 0 }
+  const refreshOf = book.refresh.bind(book)
+  book.refresh = (...a) => { asked.refresh++; return refreshOf(...a) }
   const stores = new Map()
   const answers = new AnswerStore({ storage, project: 'demo' })
   const view = { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', questions: [{ id: 'Q1', title: 'Which licence?', state: 'open' }], closed: [], recorded: new Set(), problems: [] }
@@ -60,7 +64,7 @@ async function hub(o = {}) {
     const t = await exchange(a.body.code); assert.equal(t.status, 200, JSON.stringify(t.body))
     return t.body
   }
-  return { book, storage, clock, logs, notices, call, authorize, exchange, refresh, signIn, close: async () => { server.close(); await storage.close({ drop: true }) } }
+  return { book, storage, clock, logs, notices, asked, call, authorize, exchange, refresh, signIn, close: async () => { server.close(); await storage.close({ drop: true }) } }
 }
 
 test(`${kind}: an app's sign-in: a one-time code, shown once, kept only as a hash; it is not a token by itself`, async (t) => {
@@ -176,6 +180,7 @@ test(`${kind}: a refresh token used again after it was rotated out withdraws the
   const first = await h.signIn('phone')
   const r = await h.refresh(first.refresh_token)
   assert.equal(r.status, 200)
+  h.clock.at += REFRESH_GRACE_MS + 1 // R8 review 2: after the grace window
   const again = await h.refresh(first.refresh_token)
   assert.equal(again.status, 400); assert.equal(again.body.error, 'invalid_grant'); assert.match(again.body.error_description, /withdrawn/)
   assert.equal((await h.call('GET', '/projects', r.body.access_token)).status, 401, 'the access token it gave ends')
@@ -185,6 +190,41 @@ test(`${kind}: a refresh token used again after it was rotated out withdraws the
   assert.equal(h.notices.length, 1); assert.match(h.notices[0].speak, /phone/)
   // an older one still (two rotations back) is refused, not mistaken for a reuse of another entry
   assert.equal((await h.refresh('gwr_000000000000_' + 'a'.repeat(43))).status, 400)
+})
+
+// R8 review 2 (2026-12-13): two refreshes at once with the same token, or a retry whose answer was lost, are not a copy:
+// within the grace window after the rotation, the token rotated out is refused without withdrawing; after it, withdrawn
+test(`${kind}: two refreshes at once with one token: one gets the pair, the other a refusal; the app stays signed in`, async (t) => {
+  assert.equal(REFRESH_GRACE_MS, 60_000)
+  assert.equal(refreshGraceFromEnv({}), REFRESH_GRACE_MS)
+  assert.equal(refreshGraceFromEnv({ GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: '0' }), 0)
+  assert.equal(refreshGraceFromEnv({ GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: '300' }), 300_000)
+  for (const bad of ['x', '-1', '1.5', '3601']) assert.throws(() => refreshGraceFromEnv({ GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: bad }), (e) => e.code === 'settings', bad)
+  const h = await hub(); t.after(h.close)
+  const first = await h.signIn('phone')
+  const both = await Promise.all([h.refresh(first.refresh_token), h.refresh(first.refresh_token)])
+  const ok = both.filter((x) => x.status === 200), no = both.filter((x) => x.status === 400)
+  assert.equal(ok.length, 1, JSON.stringify(both)); assert.equal(no.length, 1, JSON.stringify(both))
+  assert.equal(no[0].body.error, 'invalid_grant'); assert.doesNotMatch(no[0].body.error_description, /withdrawn/)
+  assert.equal((await h.call('GET', '/projects', ok[0].body.access_token)).status, 200, 'still signed in')
+  assert.equal((await h.book.list()).find((x) => x.name === 'phone').revokedAt, null)
+  assert.equal(h.notices.length, 0, 'nothing told')
+  // a retry whose answer was lost, inside the window: refused, still signed in
+  h.clock.at += REFRESH_GRACE_MS - 1_000
+  assert.equal((await h.refresh(first.refresh_token)).status, 400)
+  const next = await h.refresh(ok[0].body.refresh_token)
+  assert.equal(next.status, 200, 'the newest refresh token works')
+  // after the window (counted from that last rotation): the one before it presented again withdraws
+  h.clock.at += REFRESH_GRACE_MS + 1
+  const late = await h.refresh(ok[0].body.refresh_token)
+  assert.equal(late.status, 400); assert.match(late.body.error_description, /withdrawn/)
+  assert.ok((await h.book.list()).find((x) => x.name === 'phone').revokedAt, 'withdrawn')
+  assert.equal(h.notices.length, 1)
+  // the window is a setting: 0 withdraws at once
+  const strict = await hub({ graceMs: 0 }); t.after(strict.close)
+  const s = await strict.signIn('phone')
+  assert.equal((await strict.refresh(s.refresh_token)).status, 200)
+  assert.match((await strict.refresh(s.refresh_token)).body.error_description, /withdrawn/)
 })
 
 test(`${kind}: a refresh token lasts at most the refresh lifetime from the sign-in (90 days by default, a setting)`, async (t) => {
@@ -222,6 +262,29 @@ test(`${kind}: junk at the sign-in steps does not use up a known app's refreshes
   let cur = r.body.refresh_token
   for (let i = 0; i < 40 && !own; i++) { const x = await h.refresh(cur); if (x.status === 429) own = true; else { assert.equal(x.status, 200); cur = x.body.refresh_token } }
   assert.ok(own, 'one entry\'s refreshes are limited')
+})
+
+// R8 review 2: ids are readable (`via: token:<id>`), so junk shaped gwr_<a real id>_… must not use up that app's own
+// budget: it is charged only once the token's hash matches; failed tries go to the address's budget, which applies
+// before the hub reads its storage for an id it has not seen refresh
+test(`${kind}: junk shaped like a known app's refresh token does not use up that app's refreshes`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const tk = await h.signIn('phone')
+  const id = /^gwr_([0-9a-f]{12})_/.exec(tk.refresh_token)[1]
+  const junk = `gwr_${id}_` + 'b'.repeat(43)
+  for (let i = 0; i < 40; i++) assert.equal((await h.refresh(junk)).status, 400, `try ${i}`)
+  const r = await h.refresh(tk.refresh_token)
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  // the junk counted against the address: once it is full, more junk is refused before the storage is read
+  let limited = false
+  for (let i = 0; i < 130 && !limited; i++) limited = (await h.refresh(`gwr_${'0'.repeat(11)}${i % 10}_` + 'a'.repeat(43))).status === 429
+  assert.ok(limited, 'junk is limited on the address')
+  const before = h.asked.refresh
+  assert.equal((await h.refresh('gwr_123456789abc_' + 'a'.repeat(43))).status, 429)
+  assert.equal(h.asked.refresh, before, 'no storage read for an id never seen refresh, once the address is full')
+  // an app seen to refresh here still refreshes while the address is full
+  const r2 = await h.refresh(r.body.refresh_token)
+  assert.equal(r2.status, 200, JSON.stringify(r2.body))
 })
 
 // R8 review 1: a sign-in code can be bound to the host the app sends access to (--host); the host it signed in to is kept
