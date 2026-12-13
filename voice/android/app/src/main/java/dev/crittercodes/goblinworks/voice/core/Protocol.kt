@@ -64,7 +64,15 @@ object Protocol {
     data class Conversation(val id: String, val title: String, val lastPrompt: String, val lastActive: String, val sizeKb: Int)
 
     /** The Chief of Staff's session (GOAL-CHIEF-OF-STAFF.md): talked to with say frames addressed to [name]. */
-    data class Chief(val name: String, val connected: Boolean, val lastActivity: String?)
+    /**
+     * His live line (DECISIONS 74), from his hooks on his machine: [state] "thinking" | "idle" (null: not reported since
+     * the hub started, or an older hub), [activity] his current step (a session's words: "testing" …), [activityAt] when
+     * either last changed (ISO).
+     */
+    data class Chief(val name: String, val connected: Boolean, val lastActivity: String?,
+                     val state: String? = null, val activity: String? = null, val activityAt: String? = null)
+    /** One entry of Bolin's day (DECISIONS 74): [at] ISO; [kind] alert, tell, ask, nudge, proposal, outcome, reply, looked, quiet, built, other. */
+    data class DayEntry(val id: String, val at: String, val kind: String, val text: String, val session: String?)
 
     data class Commit(val sha: String, val subject: String, val ts: String)
 
@@ -126,6 +134,8 @@ object Protocol {
          * did something (ISO time, or null). The hub leaves him out of the sessions list; [chief] null: the hub has none.
          */
         data class Chief(val chief: Protocol.Chief?) : Frame
+        /** Bolin's day (DECISIONS 74): the answer to [chiefDay] (newest first), or one entry just written ([added]). */
+        data class ChiefDay(val entries: List<DayEntry>, val added: Boolean) : Frame
     }
 
     private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifEmpty { null }
@@ -186,7 +196,13 @@ object Protocol {
                 j.optJSONObject("autoSwitch")?.let { s -> s.num("threshold")?.let { AutoSwitch(it, s.num("weeklyThreshold")) } })
             "crashSaved" -> j.str("id")?.let { Frame.CrashSaved(it) }
             // No name: the hub has no chief (or he was taken away).
-            "chief" -> Frame.Chief(j.str("name")?.let { Chief(it, j.optBoolean("connected", false), time(j, "lastActivity")) })
+            "chief" -> Frame.Chief(j.str("name")?.let { Chief(it, j.optBoolean("connected", false), time(j, "lastActivity"),
+                j.str("state"), j.str("activity"), time(j, "activityAt")) })
+            "chiefDay" -> Frame.ChiefDay(j.optJSONArray("entries").items { e ->
+                val id = e.str("id") ?: return@items null
+                val at = time(e, "at") ?: return@items null
+                DayEntry(id, at, e.str("kind") ?: "other", e.optString("text"), e.str("session"))
+            }, j.optBoolean("added", false))
             else -> null
         }
     }
@@ -301,4 +317,6 @@ object Protocol {
     fun search(q: String, session: String? = null) = frame("search", "q" to q, "session" to session)
     /** Claude usage now (the hub reads it afresh at most once a minute); [zone]: this phone's, where "today" starts. */
     fun usage(zone: String? = null) = frame("usage?", "zone" to zone)
+    /** Bolin's day from [since] (ms: this phone's midnight, for "Today"). */
+    fun chiefDay(since: Long? = null) = frame("chiefDay", "since" to since)
 }

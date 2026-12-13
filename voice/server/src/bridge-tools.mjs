@@ -5,6 +5,8 @@
 // owner for his OK (propose_to_session), see what every session is doing (sessions_now) and send one a small, safe
 // request (nudge_session; DECISIONS 66).
 
+import { NOTE_KINDS } from './chief-day.mjs'
+
 const title = name => name[0].toUpperCase() + name.slice(1)
 
 const REPLY = {
@@ -89,6 +91,21 @@ export function toolsFor(settings) {
       required: ['session', 'message', 'why'],
     },
   })
+  if (settings.isChief) tools.push({
+    name: 'note_day',
+    description: 'Write a line in your day, which the owner reads later on your tab in his app (newest first). The hub ' +
+      'already writes down what passes through it (lines from sessions, your asks, requests, proposals and their outcomes, ' +
+      'your replies). Note what it cannot see: what you looked at and what you found, an alert you chose not to raise and ' +
+      'why, something you built in your workshop. kind: looked, quiet (you stayed quiet on purpose: say why), built, other.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'One plain line first (what he sees), more after a newline if needed. E.g. "looked at runner.log: builders paused on purpose, stayed quiet".' },
+        kind: { type: 'string', enum: NOTE_KINDS, description: 'looked | quiet | built | other' },
+      },
+      required: ['text', 'kind'],
+    },
+  })
   return tools
 }
 
@@ -135,7 +152,15 @@ when a request needs the owner. The owner is told quietly each time.
 When something needs the owner's OK (a plan he agreed with you, a next step for a session), never ask him to copy and
 paste it: use \`propose_to_session\` ({session, message, why}). It waits on his phone with Approve / Deny; only his tap
 sends it, and the session gets it as his own word. You hear back by a line (kind="outcome"): "[approved] <session>: …",
-"[declined] <session>: …", or "[expired] <session>: …" (no answer in 24 hours). You can never approve your own.`)
+"[declined] <session>: …", or "[expired] <session>: …" (no answer in 24 hours). You can never approve your own.
+
+Your day: the owner reads it later on your tab, to see what you have been doing. The hub writes down what passes
+through it by itself (lines from sessions, your asks, requests, proposals and their outcomes, the first line of each
+reply). Note the rest with \`note_day\` ({text, kind}): anything worth the owner seeing later, especially alerts you
+chose not to raise and why (kind "quiet": "runner alert: builders paused on purpose, stayed quiet"), what you looked
+into and found ("looked"), and what you built in your workshop ("built"). Your watcher's "[alert] …" lines reach you on
+this machine and never pass through the hub, so note each [alert] line you handle, raised or not: "quiet" with why you
+stayed quiet, or "looked" with what you found and that you told the owner. One plain line each; no chatter.`)
   }
   return parts.length ? `\n\n${parts.join('\n\n')}` : ''
 }

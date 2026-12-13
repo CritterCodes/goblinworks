@@ -50,3 +50,18 @@ export function bridgeAccess({ address, authorization, name }, { token, chief = 
   if (!chief.from.includes(plainAddress(address)) || name !== chief.session) return null
   return checkBearer(authorization, chief.token) ? 'chief' : null
 }
+
+/** The HTTP routes the chief's hooks use (bin/turn-start.mjs, activity.mjs, speak-turn.mjs): his token opens these only. */
+export const CHIEF_HTTP_ROUTES = ['POST /state']
+
+/**
+ * The chief's hooks run on his machine (DECISIONS 74: his live line): true when this HTTP request may go on as theirs —
+ * a chief is set, it comes from one of his listed addresses (never this machine), on a route in CHIEF_HTTP_ROUTES, with
+ * his own token. The body must then name his own session (src/http.mjs); anything else stays 401.
+ */
+export function chiefHttpAccess({ address, authorization, method, path }, chief) {
+  if (!chief?.session || !chief.token || !chief.from?.length) return false
+  if (LOOPBACK.includes(address) || !chief.from.includes(plainAddress(address))) return false
+  if (!CHIEF_HTTP_ROUTES.includes(`${method} ${path}`)) return false
+  return checkBearer(authorization, chief.token)
+}

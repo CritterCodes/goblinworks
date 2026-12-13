@@ -99,6 +99,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     if (r.error) return { content: [{ type: 'text', text: `nudge_session: ${r.error}` }], isError: true }
     return { content: [{ type: 'text', text: r.queued ? `kept: ${session} is not connected now; it gets the request when it is back (within the hour), and answers with a tell line. Do not send it again.` : `sent; ${session} answers with a tell line (what it did, or that it needs the owner).` }] }
   }
+  if (req.params.name === 'note_day' && settings.isChief) {
+    const { text = '', kind = 'other' } = req.params.arguments ?? {}
+    const r = await link.note(String(text), String(kind))
+    if (r.error) return { content: [{ type: 'text', text: `note_day: ${r.error}` }], isError: true }
+    return { content: [{ type: 'text', text: 'noted in your day; the owner sees it on your tab.' }] }
+  }
   if (req.params.name === 'sessions_now' && settings.isChief) {
     const r = await link.sessionsNow()
     if (r.error) return { content: [{ type: 'text', text: `sessions_now: ${r.error}` }], isError: true }
