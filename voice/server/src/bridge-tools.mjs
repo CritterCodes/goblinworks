@@ -3,9 +3,10 @@
 // tests can read it. The chief (Bolin, DECISIONS 64): every other session may tell him things (tell_bolin); he may ask
 // any session a question (ask_session; the owner, 2026-12-12, option A), and put a message for a session in front of the
 // owner for his OK (propose_to_session), see what every session is doing (sessions_now) and send one a small, safe
-// request (nudge_session; DECISIONS 66).
+// request (nudge_session; DECISIONS 66), keep a day (note_day; DECISIONS 74) and send his briefs (brief; DECISIONS 76).
 
 import { NOTE_KINDS } from './chief-day.mjs'
+import { BRIEF_KINDS } from './chief-briefs.mjs'
 
 const title = name => name[0].toUpperCase() + name.slice(1)
 
@@ -106,6 +107,21 @@ export function toolsFor(settings) {
       required: ['text', 'kind'],
     },
   })
+  if (settings.isChief) tools.push({
+    name: 'brief',
+    description: 'Send the owner a brief: your morning or evening brief (or another). He hears `spoken` in his glasses, as a ' +
+      'reply; the hub keeps `text`, the whole brief, for 30 days on your tab\'s Briefs, dated, and pins the newest on ' +
+      'Today until he opens it. Use it for every brief, never `reply`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: BRIEF_KINDS, description: 'morning | evening | other' },
+        spoken: { type: 'string', description: 'What he hears: one or two short spoken sentences, the most important first. Plain words; no markdown, paths, links or ids.' },
+        text: { type: 'string', description: 'The whole brief for his phone, markdown: headings, lists, what needs him first.' },
+      },
+      required: ['kind', 'spoken', 'text'],
+    },
+  })
   return tools
 }
 
@@ -160,7 +176,12 @@ reply). Note the rest with \`note_day\` ({text, kind}): anything worth the owner
 chose not to raise and why (kind "quiet": "runner alert: builders paused on purpose, stayed quiet"), what you looked
 into and found ("looked"), and what you built in your workshop ("built"). Your watcher's "[alert] …" lines reach you on
 this machine and never pass through the hub, so note each [alert] line you handle, raised or not: "quiet" with why you
-stayed quiet, or "looked" with what you found and that you told the owner. One plain line each; no chatter.`)
+stayed quiet, or "looked" with what you found and that you told the owner. One plain line each; no chatter.
+
+Your briefs: send your morning and evening briefs with \`brief\`, not \`reply\` ({kind, spoken, text}; kind "morning",
+"evening", or "other" for another brief he asked for). \`spoken\` is what he hears in his glasses, as your replies: one
+or two short sentences, the most important first, plain words. \`text\` is the whole brief in markdown. The hub keeps it
+for 30 days on your tab's Briefs and pins the newest on his Today until he opens it, so do not also \`reply\` it.`)
   }
   return parts.length ? `\n\n${parts.join('\n\n')}` : ''
 }

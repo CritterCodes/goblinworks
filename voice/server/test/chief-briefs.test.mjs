@@ -46,9 +46,9 @@ test('briefs: newest first, kinds checked, each {id, at, kind, spoken, text, ope
 
 test('text: kept in full up to its cap, indentation too; control, bidi and zero-width characters go', () => {
   const b = new ChiefBriefs()
-  const e = b.add({ kind: 'other', spoken: 'x', text: 'a\u0007b\tc\n  - nested\n‮evil‬ z​y' })
+  const e = b.add({ kind: 'other', spoken: 'x', text: 'a\u0007b\tc\n  - nested\n\u202eevil\u202c z\u200by' })
   assert.ok(e.text.startsWith('a b\tc\n  - nested\n'), JSON.stringify(e.text))
-  assert.ok(!/[\u0007‪-‮​]/.test(e.text))
+  assert.ok(!/[\u0007\u202a-\u202e\u200b]/.test(e.text))
   assert.match(e.text, /evil/)
   const long = b.add({ kind: 'other', spoken: 'x', text: 'y'.repeat(BRIEF_TEXT_MAX + 50) })
   assert.ok(long.text.length <= BRIEF_TEXT_MAX)

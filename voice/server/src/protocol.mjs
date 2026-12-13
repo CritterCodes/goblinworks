@@ -29,6 +29,8 @@ import { parseCrash } from './crashes.mjs'
 //                  {type:"newProject", name, github}  {type:"importRepo", url}     start or bring in a project
 //                  {type:"chiefDay", since?}                              Bolin's day (DECISIONS 74): his entries from
 //                                                       `since` (ms; the phone's midnight for "Today"), newest first
+//                  {type:"briefs"}                                        Bolin's briefs (DECISIONS 76), newest first
+//                  {type:"briefOpened", id}                               the owner opened one here: opened on every phone
 //                  {type:"usage?", zone?}                                Claude usage now (src/usage.mjs; a fresh read
 //                                                       at most once a minute); zone: the phone's time zone, for "today"
 // server → phone   {type:"log", id}                     first after hello: the message log's id. A phone whose hello named
@@ -57,12 +59,19 @@ import { parseCrash } from './crashes.mjs'
 //                                                       (DECISIONS 74, kept 7 days): the answer to chiefDay (newest first;
 //                                                       empty with no chief), and each new entry as it is written
 //                                                       (added:true). kind: tell | ask | nudge | proposal |
-//                                                       outcome | reply (written by the hub) | looked | quiet | built |
+//                                                       outcome | reply | brief (written by the hub) | looked | quiet | built |
 //                                                       other (his note_day). text: one line to show, more after a newline.
 //                                                       The phone talks to him with say, session: his name (never a
 //                                                       voice command); his answers are messages with session: his name.
 //                                                       No chief: {type:"chief", name:null} after hello (forget him).
 //                                                       Search results leave his chat out
+//                  {type:"briefs", list:[{id, at, kind, spoken, text, opened}], added?}   Bolin's briefs (DECISIONS
+//                                                       76, kept 30 days): the answer to briefs (newest first; empty with
+//                                                       no chief), and each new one as he sends it (added:true). kind:
+//                                                       morning | evening | other; spoken: what the glasses said; text:
+//                                                       the full brief, markdown. Each is also a message from him (as his
+//                                                       reply, spoken), carrying brief:<id>, and a "brief" entry in his day
+//                  {type:"briefOpened", id}             one was opened on a phone: show it opened (every phone)
 //                  {type:"proposals", list:[{id, kind:"proposal", from, session, text, why, at, expiresAt}]}
 //                                                       the chief's proposals waiting for the owner's OK (DECISIONS 66),
 //                                                       after hello (an empty list too) and on every change; shown with
@@ -114,6 +123,9 @@ import { parseCrash } from './crashes.mjs'
 // waiting:{prompt, proposals:[{id, text}]}}] | error}: what the phones' Projects tab shows, never the chief himself.
 // note_day (the chief's bridge only; DECISIONS 74): {type:"note", call, text, kind} → {type:"noted", call, id | error};
 // kind looked | quiet | built | other; phones get it as a chiefDay entry.
+// brief (the chief's bridge only; DECISIONS 76): {type:"brief", call, replyId, kind, spoken, text} → {type:"briefed",
+// call, id, seq, phones | error}; kind morning | evening | other; the same replyId again is kept once. Phones get it as
+// his reply (a message, spoken) and a briefs frame (added:true).
 // The chief's hooks (DECISIONS 74) post POST /state from his machine with his token, naming his session only
 // (src/auth.mjs chiefHttpAccess); every other HTTP route refuses his token.
 // The chief's bridge may come from another machine (src/auth.mjs bridgeAccess); every other bridge, this machine only.
@@ -183,6 +195,11 @@ export function parseClientFrame(raw) {
       const since = Number.isSafeInteger(j.since) && j.since >= 0 ? j.since : null
       return since == null ? { type: 'chiefDay' } : { type: 'chiefDay', since }
     }
+    // Bolin's briefs (DECISIONS 76): the list, and one opened on this phone
+    case 'briefs':
+      return { type: 'briefs' }
+    case 'briefOpened':
+      return typeof j.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(j.id) ? { type: 'briefOpened', id: j.id } : { error: 'briefOpened needs an id' }
     case 'usage?':
       // zone: the phone's IANA time zone, where "today" starts (2026-12-11)
       return typeof j.zone === 'string' && /^[A-Za-z0-9_+\-/]{1,64}$/.test(j.zone) ? { type: j.type, zone: j.zone } : { type: j.type }

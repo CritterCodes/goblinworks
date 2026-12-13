@@ -347,9 +347,9 @@ address (`GOBLIN_VOICE_HOSTS`, the default).
 prompt: his dialogs are answered on his machine), and a turn's end (`idle`, tried three times). Without
 `GOBLIN_CHIEF_TOKEN` beside `GOBLIN_VOICE_HUB_URL` they post nothing (never the phones' token off the machine) and say
 why in `hooks.log` in the state folder. His Stop hook **speaks nothing** there (no
-`/notify`): he speaks with `reply`, so a turn spent on an alert he chose to keep quiet stays quiet. `note_day` is allowed
-without a prompt by default (`GOBLIN_VOICE_ALLOWED_TOOLS`; a `.env` that sets the list itself must add
-`mcp__goblin-voice__note_day`).
+`/notify`): he speaks with `reply`, so a turn spent on an alert he chose to keep quiet stays quiet. `note_day` and `brief` are
+allowed without a prompt by default (`GOBLIN_VOICE_ALLOWED_TOOLS`; a `.env` that sets the list itself must add
+`mcp__goblin-voice__note_day` and `mcp__goblin-voice__brief`).
 
 **A dead link is noticed both ways:** the hub pings every bridge every 20 s and drops one that missed a pong (a
 half-open socket: his machine off the tailnet), so he shows away and lines for him are kept; his link drops a hub it
@@ -473,6 +473,21 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   `{type:"chiefDay", entries}` newest first (at most 500; empty with no chief); each new entry is pushed as
   `{type:"chiefDay", entries:[e], added:true}`. The app's Bolin tab has Chat | Today: today's entries, newest first,
   time, an icon per kind, one line each, tapped open when there is more or the line is cut off (app 0.25.0).
+
+- **His briefs** (DECISIONS 76: Claude's proposal; the owner, 2026-12-13: *"Yes."*; `src/chief-briefs.mjs`, tests
+  `test/chief-briefs.test.mjs`): **`brief({ kind, spoken, text })`**, his bridge only (kind `morning` | `evening` |
+  `other`); his instructions: send morning and evening briefs with `brief`, not `reply`. The hub sends it to the phones
+  **as his reply** (a message from him, `spoken` said in the glasses by his replies' speaking rules — shaped for the ear,
+  capped; none given, the text's first sentences — and `text`, the whole brief in markdown, on the phone; the message
+  carries `brief: <id>`), keeps it in `chief-briefs.json` beside `chief-day.json` (the last 30 days, at most 200, each
+  `{id, at, kind, spoken, text, opened}`, text up to 20,000 characters; mode 0600; a file that can't be read is set
+  aside as `chief-briefs.json.corrupt-<time>`, said once in the log; none without a chief), writes a `brief` entry in
+  his day ("Morning brief: …", instead of a `reply` entry), and pushes `{type:"briefs", list:[b], added:true}`. The same
+  tool call sent again is kept once. Phones ask `{type:"briefs"}` and get `{type:"briefs", list}` newest first (empty
+  with no chief); `{type:"briefOpened", id}` marks one opened, kept, and every phone gets `{type:"briefOpened", id}`.
+  The app's Bolin tab has Chat | Today | Briefs: Briefs lists them dated ("Morning brief · Sat Dec 13, 8:00 AM"), a tap
+  opens the full text (markdown) and marks it opened; the newest unopened brief is pinned as a card at the top of Today
+  until opened (app 0.26.0).
 
 Restart needed: the hub (for the settings), and each session (for the tools).
 

@@ -67,7 +67,7 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
       let j
       try { j = JSON.parse(String(raw)) } catch { return }
       if (j.type === 'deliver' && j.id && j.text) onDeliver(j)
-      if (['replied', 'told', 'asked', 'proposed', 'nudged', 'sessionsNow', 'noted'].includes(j.type)) {
+      if (['replied', 'told', 'asked', 'proposed', 'nudged', 'sessionsNow', 'noted', 'briefed'].includes(j.type)) {
         if (j.replyId) unsent.delete(j.replyId)          // stored (or refused for good): never sent again
         const w = waiting.get(j.call)
         if (w) { waiting.delete(j.call); w(j) }
@@ -124,6 +124,9 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
   /** note_day (the chief's bridge only; DECISIONS 74): the hub's answer {id} or {error}. */
   const note = (text, kind) => request({ type: 'note', text, kind })
 
+  /** brief (the chief's bridge only; DECISIONS 76): the hub's answer {id, seq, phones} or {error}. */
+  const brief = (kind, spoken, text, replyId) => request({ type: 'brief', kind, spoken, text, replyId })
+
   /** One frame to the hub, answered by its `call` (told, asked); not kept here when the hub is away. */
   function request(frame) {
     if (!open()) return Promise.resolve({ error: 'The voice hub is not reachable now; nothing was sent. Try again later.' })
@@ -137,5 +140,5 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
 
   function stop() { stopped = true; clearTimeout(timer); clearTimeout(idle); ws?.terminate() }
 
-  return { connect, reply, tell, ask, nudge, propose, sessionsNow, note, stop, get connected() { return open() } }
+  return { connect, reply, tell, ask, nudge, propose, sessionsNow, note, brief, stop, get connected() { return open() } }
 }

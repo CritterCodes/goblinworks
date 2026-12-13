@@ -105,6 +105,15 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     if (r.error) return { content: [{ type: 'text', text: `note_day: ${r.error}` }], isError: true }
     return { content: [{ type: 'text', text: 'noted in your day; the owner sees it on your tab.' }] }
   }
+  if (req.params.name === 'brief' && settings.isChief) {
+    const { kind = '', spoken = '', text = '' } = req.params.arguments ?? {}
+    // one id per call, as reply's: a call sent again is kept once
+    const replyId = String(req.params._meta?.['claudecode/toolUseId'] || '') || `b-${randomUUID()}`
+    const r = await link.brief(String(kind), String(spoken), String(text), replyId)
+    if (r.error) return { content: [{ type: 'text', text: `brief: ${r.error}` }], isError: true }
+    const heard = r.phones > 0 ? `delivered to ${r.phones} phone(s)` : 'no phone connected now; the phone picks it up when it reconnects'
+    return { content: [{ type: 'text', text: `sent and kept (${r.id}), ${heard}; it is on his Briefs and pinned on Today until he opens it. Do not reply it as well.` }] }
+  }
   if (req.params.name === 'sessions_now' && settings.isChief) {
     const r = await link.sessionsNow()
     if (r.error) return { content: [{ type: 'text', text: `sessions_now: ${r.error}` }], isError: true }
