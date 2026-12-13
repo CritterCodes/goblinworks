@@ -62,20 +62,26 @@ export async function afterSession(job, code, deps, o = {}) {
       const pr = await deps.newestPull(job.branch)
       if (pr && (pr.state === 'OPEN' || pr.state === 'MERGED') && Number.isSafeInteger(pr.number)) {
         const r = await deps.hub.report(job.id, { state: 'ready', commit: sha, words: `The build session opened pull request #${pr.number} but did not report; the runner marks it ready.`, onlyFrom: ['working'] })
-        return { did: r.status === 409 ? 'left' : 'ready', pull: pr.number }
+        return { did: r.status === 409 ? 'left' : 'ready', pull: pr.number, ...hubSaid(r) }
       }
       const why = pr ? `its pull request #${pr.number} was closed without merging` : 'its pull request could not be read'
       const r = await deps.hub.report(job.id, { state: 'blocked', words: `The build session ${ended}; ${why}. A person looks at the branch ${job.branch} — it is not rebuilt over it.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] })
-      return { did: r.status === 409 ? 'left' : pr ? 'closedPull' : 'cannot', why }
+      return { did: r.status === 409 ? 'left' : pr ? 'closedPull' : 'cannot', why, ...hubSaid(r) }
     }
     if (usage) return usageStop() // its pull request not opened or not readable: built again once usage is back
     if (plan.do === 'cannot') {
       const r = await deps.hub.report(job.id, { state: 'blocked', words: `The build session ${ended} with its branch pushed but no pull request, and the runner could not open one: ${plan.why}. A person opens it from the branch ${job.branch}.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] })
-      return { did: r.status === 409 ? 'left' : 'cannot', why: plan.why }
+      return { did: r.status === 409 ? 'left' : 'cannot', why: plan.why, ...hubSaid(r) }
     }
   }
 
   if (usage) return usageStop()
   const r = await deps.hub.report(job.id, { state: 'blocked', words: `${said} The runner tries it once more; its log is on the runner.`, stop: { for: 'runner', why: 'ended' }, onlyFrom: ['working'] })
-  return { did: r.status === 409 ? 'left' : 'handedBack' } // 409: it had said where it got to
+  return { did: r.status === 409 ? 'left' : 'handedBack', ...hubSaid(r) } // 409: it had said where it got to
 }
+
+// A10: 'left' — the hub refused the runner's word (409) because the session had said where it got to; the hub's
+// sentence ("… it is ready to ship.") names where, for the runner's log
+const hubSaid = (r) => (r.status === 409 && typeof r.error === 'string' ? { now: /: it is ([^.:]{1,60})\.?$/.exec(r.error)?.[1] ?? null } : {})
+/** How a session's end reads in the runner's log: 'left' in words, the rest as they are. */
+export const outcomeWords = (r) => (r.did === 'left' ? `already reported ${r.now ? `${r.now} ` : ''}by its session` : r.did)

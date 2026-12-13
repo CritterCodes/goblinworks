@@ -977,3 +977,9 @@ test('A7 re-review: an identity git could not read is tried again later, never t
   await u.runner.pass()
   assert.deepEqual(u.reports()[0][3].stop, { for: 'owner', why: 'other' })
 })
+
+test('A10: the project\'s "deny" reaches its session with the rest of its settings', async () => {
+  const w = world({ settings: { settings: { ...SETTINGS.settings, model: 'opus', deny: ['Edit(~/.config/goblinworks/**)'] } } })
+  assert.deepEqual(await w.runner.pass(), { did: 'started', project: 'demo', n: 1 })
+  assert.deepEqual(w.children[0].args.settings.deny, ['Edit(~/.config/goblinworks/**)'])
+})

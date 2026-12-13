@@ -91,12 +91,24 @@ base branch; a session ends in a pull request (and under the [harness](../harnes
 rest). Install it as a user service ([systemd/goblinworks-runner.service](systemd/goblinworks-runner.service)):
 
 ```sh
-node bin/hub.mjs token issue <machine>-runner --runner <machine>   # on the hub's machine; put it in this machine's .env
-node bin/runner-start.mjs --install                                # once: the runner's own pinned copy of main (below)
+node bin/hub.mjs token issue <machine>-runner --runner <machine> --project <p>   # on the hub's machine; put it in this machine's .env
+node bin/runner-start.mjs --install                                # once, from a checkout of main: the runner's own pinned copy (below)
 cp systemd/goblinworks-runner.service ~/.config/systemd/user/      # edit its paths if the repo is not in ~/goblinworks
 systemctl --user daemon-reload && systemctl --user enable --now goblinworks-runner
 loginctl enable-linger "$USER"   # once: else the service stops when you log out and waits for a login after a boot
 ```
+
+**Which projects it builds** is said twice, and both must agree: the token's `--project` (one per project; left out,
+the token is for every project the hub has, `*`), which the hub enforces, and `GOBLIN_RUNNER_PROJECTS`, which this
+runner reads at its start (its log's first line names them: `ready on <machine>: <projects>`). Name the projects in
+both. `GOBLIN_RUNNER_MACHINE` (default: the host name, up to its first dot) must be the same name as the token's
+`--runner <machine>`, letter for letter: the hub records a claim under the token's machine, and the runner looks for
+its own requests (orphans after a restart) under its own name. The token is printed once: send it straight into the
+`.env` (mode 600), never into a terminal's scrollback or a chat.
+
+**A token the hub's plain-files storage holds** can only be issued with the hub stopped (one process at a time); with a
+database (`GOBLIN_MONGO_URI`), issue it while the hub runs. A project added with `bin/hub.mjs project add` is seen by a
+running hub at once (it reads the list at each call).
 
 The service runs under systemd's watchdog (`WatchdogSec=600`): the runner sends a keepalive (`systemd-notify WATCHDOG=1`)
 every few minutes while its loop comes round, so one whose event loop is stuck is restarted after ten minutes; one
@@ -178,6 +190,22 @@ cannot be reached, the runner says so once in its log (and once when it is back)
 | `envFiles` | The git-ignored files copied from the project's folder on the runner's machine into each worktree, at the same path (mode 600), e.g. `[".env.local"]`. Only these: a worktree never gets any other. One missing on the machine, tracked by git, or not ignored by git (a session could commit and push it) stops the job for its user | None |
 | `check` | The command a session checks its change with (one line); every session's prompt names it | None named |
 | `env` | Environment for sessions and setup: `{ "*": { "NODE_ENV": "test" }, "ready": { … } }`, everyone's then the job kind's. Names in capitals; never one the runner sets (`GOBLIN_*`, `GIT_*`, `GH_*`, `GITHUB_*`, `CLAUDE*`, `ANTHROPIC_*`, `PATH`, `HOME`, `USER`, `SHELL`, `EMAIL`). This file is on main for anyone who can read the repository: **no secrets here** — those go in an env file | None |
+| `deny` | Claude Code permission rules every session is refused, passed as `--disallowedTools`: `Edit(<path>)` keeps every file tool (Edit, Write, NotebookEdit) off a path, `Read(<path>)` keeps it from being read, `Bash(<prefix>:*)` refuses a command by how it starts. They hold in every permission mode, `bypassPermissions` included (tried 2026-12-13). Paths: `~/…` from home, `//…` absolute. A shell command can still reach a denied path another way (`Bash` rules match the command's start only): for what must never be touched, see the harness's guard and the note below the table | None |
+
+**Keeping sessions off the machine's own folders** (`deny`, A10, 2026-12-13). A build session runs as the same user as
+the hub and the runner, so it can reach their folders unless something stops it. What stops what today:
+
+| What | File tools (Read, Edit, Write) | Shell commands |
+|---|---|---|
+| The guard's lists (`~/.config/goblinworks/`), the harness copies (`~/.local/share/goblinworks/`), Claude Code's settings files | the harness's guard, and `deny` | the harness's guard (a speed bump: see its README) |
+| The hub's and the runner's state (`~/.local/state/goblinworks-voice/`, the runner's `code/`, `logs/`, state files), the live checkout and its `.env` | `deny` | only `Bash(…)` prefixes in `deny`: a speed bump |
+| The live hub's API | a session holds only its own session token (the runner strips every `GOBLIN_*` setting, so no owner or runner token and no database address), which reports on its own request and nothing else | the same |
+| Stopping or restarting the hub (`systemctl`, `tmux kill-…`) | — | `Bash(…)` prefixes in `deny`: a speed bump |
+
+The session's own worktree is inside the runner's state folder (`<state>/worktrees/`), so deny that folder's parts by
+name, never `~/.local/state` whole. Real containment of shell commands (Claude Code's own bash sandbox, with paths it
+may not read or write, or a user of its own for the runner) is not set up: it is the owner's to decide, and a network
+sandbox would also need the session's `git push` and `gh` to work through it.
 
 The identity is put in the session's environment (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`). The runner's own author
 settings never reach a session.
@@ -201,6 +229,41 @@ keeps the same in its `sessions` (below), with `fallbackFrom` on a session start
 runner's machine has, usually its owner's. So a stranger's project built on your runner commits under your name and
 email unless its `runner.json` names its own. (Using the machine's git config as the fallback is Claude's reading of
 DECISIONS 52, 2026-12-10, not the owner's ruling.)
+
+### A new project, start to finish
+
+The steps the first end-to-end run took (A10, 2026-12-13, on a throwaway repository), in order:
+
+1. **A checkout on the runner's machine** (`git clone …`), whose origin the runner and the hub fetch without a prompt
+   (an SSH key, or a credential helper for the user they run as).
+2. **The hub takes it:** `node bin/hub.mjs project add <p> <folder>` on the hub's machine (the folder only when the hub
+   runs there: it reads the project's questions from it).
+3. **`.goblinworks/runner.json` on main** (above), with `repository` and `check`. It counts only once it is on main, so
+   it goes in through a pull request that a person merges: a session under the harness's guard can neither push to main
+   nor merge. Until then the runner's log says "There is no .goblinworks/runner.json on main" and nothing is built.
+   **The permission mode in a build session:** `claude -p` has nobody to answer a permission prompt, so with
+   `acceptEdits` (or `manual`, `dontAsk`) a session can edit files, but every shell command the project's Claude Code
+   settings do not allow is refused: its check, `git commit`, `git push`, `gh pr create`. It then ends without a pull
+   request. Either allow those commands in the project's committed `.claude/settings.json` (`permissions.allow`), or use
+   `bypassPermissions` with the harness's guard installed (step 4). (Claude's reading of Claude Code's headless mode,
+   2026-12-13; the A10 run used `bypassPermissions` under the guard.)
+4. **The harness, if you want its guard:** `node <goblinworks>/harness/bin/install-hooks.mjs <folder> --stable`, in the
+   project's own folder; the runner installs it from there into each worktree. The project's `.gitignore` must list
+   `.claude/settings.local.json`.
+5. **The runner:** its token for that project and `GOBLIN_RUNNER_PROJECTS` (above), then `systemctl --user restart
+   goblinworks-runner` (it reads its projects at its start).
+6. **A request:** `POST /projects/<p>/requests` with `{"words": "…"}` and a filer's token (`bin/hub.mjs token issue
+   <name> --filer --project <p>`) as `Authorization: Bearer …`; or the [MCP](../mcp/README.md)'s `request_build`, or
+   the phone app. Load the token in code, never by sourcing the `.env` in a shell.
+7. **Watching it:** `journalctl --user -u goblinworks-runner -f` (claim, worktree, session start with its log's path,
+   end); the session as words, live, with `node bin/session-log.mjs <log> --follow`; and `GET
+   /projects/<p>/requests/<n>`: its state (`ready` once its pull request is open) and `sessions` (model, tokens, cost).
+   `systemctl --user show goblinworks-runner -p WatchdogTimestamp -p NRestarts` shows the keepalives arriving (every
+   200 seconds) and that it has not been restarted. A session that reported ready itself ends in the log as
+   `session ended (exit code 0, <model>, … tokens) — already reported ready to ship by its session`: the runner's own
+   report was refused because the session had already said where it got to, so it left the request as it was. In A10 each
+   tiny request took one session of about 25 seconds and $0.16–0.18 on Sonnet, with the unit's memory peaking near
+   550 MB.
 
 ### What it does each pass (once a minute)
 

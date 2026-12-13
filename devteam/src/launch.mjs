@@ -86,13 +86,17 @@ export function runnerSettings(repo) {
   if (setup !== undefined && setup !== null && (typeof setup !== 'object' || Array.isArray(setup) || !COMMAND_OK(setup.command) || (setup.minutes !== undefined && (!Number.isSafeInteger(setup.minutes) || setup.minutes < 1 || setup.minutes > SETUP_MAX_MIN)))) return { problem: `${file}: "setup" is the command that readies a new worktree (one line), or { "command": "…", "minutes": 1 to ${SETUP_MAX_MIN} } (default ${SETUP_MIN}).` }
   if (v.envFiles !== undefined && (!Array.isArray(v.envFiles) || v.envFiles.length > 20 || !v.envFiles.every(envFileOk))) return { problem: `${file}: "envFiles" lists the git-ignored files copied from the project's folder into each worktree, each a path inside the project (e.g. ".env.local"), at most 20.` }
   if (v.check !== undefined && v.check !== null && !COMMAND_OK(v.check)) return { problem: `${file}: "check" is the command a session checks its change with, one line.` }
+  // A10: Claude Code permission rules the project denies its sessions (`--disallowedTools`; they hold in every mode,
+  // bypassPermissions included): Edit(<path>) keeps every file tool off a path; Bash(<prefix>:*) is a speed bump only
+  if (v.deny !== undefined && (!Array.isArray(v.deny) || v.deny.length > 100 || !v.deny.every(DENY_OK))) return { problem: `${file}: "deny" lists Claude Code permission rules the project's sessions are refused, e.g. ["Edit(~/.config/**)", "Bash(systemctl:*)"] — each a tool's name, optionally with its rule in brackets, one line, at most 300 characters; at most 100.` }
   if (v.env !== undefined && !envOk(v.env)) return { problem: `${file}: "env" is { "*": { "NAME": "value" }, "<job kind>": { … } } — names in capitals, values text; never a name the runner sets (${RUNNER_NAMES}). It is on main for anyone to read: no secrets (those go in envFiles).` }
   return { settings: { permissionMode: v.permissionMode, model: v.model ?? null, models: { ...(v.models ?? {}) }, fallbackModel: v.fallbackModel ?? null, base: v.base ?? 'main', identity: v.identity ? { name: v.identity.name.trim(), email: v.identity.email.trim() } : null, readyList: v.readyList === true,
-    repository: v.repository ?? null, setup: setup ? { command: setup.command.trim(), minutes: setup.minutes ?? SETUP_MIN } : null, envFiles: [...(v.envFiles ?? [])], check: typeof v.check === 'string' ? v.check.trim() : null, env: structuredClone(v.env ?? {}) } }
+    repository: v.repository ?? null, setup: setup ? { command: setup.command.trim(), minutes: setup.minutes ?? SETUP_MIN } : null, envFiles: [...(v.envFiles ?? [])], check: typeof v.check === 'string' ? v.check.trim() : null, env: structuredClone(v.env ?? {}), deny: [...(v.deny ?? [])] } }
 }
 
 const REPOSITORY = /^[A-Za-z0-9][\w.-]{0,99}\/[\w.-]{1,100}$/
 export const SETUP_MIN = 20, SETUP_MAX_MIN = 40 // a setup's limit: under the runner's 45-minute stall (runnerRules.mjs STALL_MIN)
+const DENY_OK = (r) => typeof r === 'string' && r.length <= 300 && /^[A-Z][A-Za-z0-9_]*(?:\([^\x00-\x1f\x7f]+\))?$/.test(r) // a tool, and its rule in brackets
 const COMMAND_OK = (s) => typeof s === 'string' && s.trim().length > 0 && s.length <= 1000 && !/[\x00-\x1f\x7f]/.test(s)
 const envFileOk = (f) => typeof f === 'string' && f.length > 0 && f.length <= 200 && !f.startsWith('/') && !/[\x00-\x1f\\]/.test(f) && f.split('/').every((p) => p !== '' && p !== '.' && p !== '..') && f.split('/')[0] !== '.git'
 /** Names a project's env may not set: the runner's own, and those that would aim git, gh or the session elsewhere. */
@@ -353,7 +357,7 @@ export function worktreeFor({ repo, n, branch, base, root, envFiles = [] }) {
 }
 
 /** The command line a build session starts with: its output streamed (A4, stream.mjs). */
-export const sessionArgs = (prompt, settings) => ['-p', prompt, ...STREAM_ARGS, '--permission-mode', settings.permissionMode, ...(settings.model ? ['--model', settings.model] : [])]
+export const sessionArgs = (prompt, settings) => ['-p', prompt, ...STREAM_ARGS, '--permission-mode', settings.permissionMode, ...(settings.model ? ['--model', settings.model] : []), ...(settings.deny?.length ? ['--disallowedTools', ...settings.deny] : [])] // A10: last, the flag takes every value after it
 
 // A4, the end marker: the session runs under a small shell that, when it ends, writes "<nonce> <exit code>" to the marker
 // file (written whole, then renamed into place). A runner that was down when the session ended reads it and reports
