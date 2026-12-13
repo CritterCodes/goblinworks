@@ -358,6 +358,18 @@ test('A2: a broken runner-state.json is unknown — nothing starts, it is said a
   assert.equal(w.logs.filter((l) => /runner-state\.json/.test(l)).length, 1) // said once, not every pass
 })
 
+test('A broken runner-state.json is told to the owner through the hub, once — a stopped runner nobody reads is heard', async () => {
+  const stateDir = mkdtempSync(join(TOP, 'broken-told-'))
+  writeFileSync(join(stateDir, 'runner-state.json'), '{broken')
+  const w = world({ stateDir })
+  await w.runner.adopt(); await w.runner.pass(); await w.runner.pass(); await tick()
+  const told = w.calls.filter((x) => x[0] === 'notice')
+  assert.equal(told.length, 1)
+  assert.equal(told[0][1], 'demo')
+  assert.match(told[0][2].speak, /runner on bench .*state file/i)
+  assert.match(told[0][2].text, /runner-state\.json/)
+})
+
 test('A2: sessions that cannot be looked for (/proc unreadable) at a restart: nothing starts until they are', async () => {
   const list = [req(1, { state: 'working', claim: { machine: 'bench', k: 1, at: '2026-12-10T17:00:00Z' } })]
   let broken = true
