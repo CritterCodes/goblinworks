@@ -20,4 +20,14 @@ class NavLayoutTest {
         assertEquals(2 * NavLayout.notchRadius, NavLayout.middle, 0.001f)
         assertEquals(0f, NavLayout.notchHalfWidth(NavLayout.centreY + NavLayout.notchRadius + 1f), 0.001f)
     }
+
+    @Test fun `a swipe counts only from the bar's visible shape - not the notch, the strip above or the corners`() {
+        val w = 360f
+        assertTrue(NavLayout.onBar(60f, NavLayout.BAR / 2, w))            // on the left piece
+        assertTrue(NavLayout.onBar(w - 60f, NavLayout.BAR - 4f, w))       // on the right piece
+        assertTrue(!NavLayout.onBar(w / 2, NavLayout.BAR - 2f, w))        // in the notch under Bolin
+        assertTrue(!NavLayout.onBar(60f, -4f, w))                         // above the bar
+        assertTrue(!NavLayout.onBar(2f, 2f, w))                           // the rounded end's corner
+        assertTrue(!NavLayout.onBar(60f, NavLayout.BAR + 1f, w))          // below it
+    }
 }

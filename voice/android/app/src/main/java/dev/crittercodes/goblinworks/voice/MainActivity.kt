@@ -18,7 +18,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
@@ -182,6 +185,8 @@ import dev.crittercodes.goblinworks.voice.core.NavLayout
 import dev.crittercodes.goblinworks.voice.core.Overview
 import dev.crittercodes.goblinworks.voice.core.Inbox
 import dev.crittercodes.goblinworks.voice.core.ProjectHome
+import dev.crittercodes.goblinworks.voice.core.ProjectKey
+import dev.crittercodes.goblinworks.voice.core.ProjectRef
 import dev.crittercodes.goblinworks.voice.core.Requests
 import dev.crittercodes.goblinworks.voice.core.Switcher
 import dev.crittercodes.goblinworks.voice.core.Board
@@ -215,10 +220,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * A section of the Project tab (DECISIONS 77): its chip's label and its page, given the project's folder. **A new
+     * A section of the Project tab (DECISIONS 77): its chip's label and its page, given the project (ProjectRef: its folder when known, its hub name when the hub keeps it). **A new
      * per-project page is one entry in [projectSections]** — nothing else to change; the chip row shows them in order.
      */
-    private class Section(val id: String, val label: String, val content: @Composable ColumnScope.(dir: String) -> Unit)
+    private class Section(val id: String, val label: String, val content: @Composable ColumnScope.(project: ProjectRef) -> Unit)
 
     private val projectSections: List<Section> = listOf(
         Section("dashboard", "Dashboard") { ProjectDashboard(it) },
@@ -386,13 +391,22 @@ class MainActivity : ComponentActivity() {
 
     private fun activeSession() = AppState.sessions.firstOrNull { it.name == AppState.active.value }
     /** The Project tab's project (DECISIONS 77): the active session's, or the one picked in the switcher (ProjectHome.current). */
-    private fun currentProject(): String? {
-        val chief = AppState.chief.value?.name
-        val dirs = AppState.sessions.filter { it.name != chief }.map { it.dir }.distinct()
-        return ProjectHome.current(AppState.pickedProject.value, activeSession(), dirs)
+    private fun currentProject(): ProjectRef? = ProjectHome.current(AppState.pickedProject.value, activeSession(), allProjects())
+    /** Every project: the voice sessions' and the hub's (ProjectHome.projects), folders from the server's list. */
+    private fun allProjects(): List<ProjectRef> = ProjectHome.projects(AppState.sessions.toList(), AppState.chief.value?.name,
+        AppState.boardProjects.toList(), AppState.projects.map { it.dir })
+    /** Project [nameOrDir]'s home on the Project tab, at [section]. */
+    private fun openProject(nameOrDir: String, section: String? = null) {
+        AppState.pickedProject.value = ProjectHome.Picked(ProjectKey.of(nameOrDir), AppState.active.value)
+        if (section != null) AppState.projectSection.value = section
+        goTab(Tab.PROJECT)
     }
     /** A session switched to from the screen: the chat, and the project follows it. */
-    private fun openSession(name: String) { service?.switchTo(name); AppState.pickedProject.value = null; goTab(Tab.CHAT) }
+    private fun openSession(name: String) {
+        // Bolin is never the active session: his own prompt's "open the chat" goes to his tab
+        if (name == AppState.chief.value?.name) { goTab(Tab.BOLIN); return }
+        service?.switchTo(name); AppState.pickedProject.value = null; goTab(Tab.CHAT)
+    }
     private fun hasNews(name: String) = name != AppState.active.value && AppState.answers[name]?.heard == false
 
     // ================================================================ shell
@@ -441,7 +455,7 @@ class MainActivity : ComponentActivity() {
         // page, and while the app is in front (onCreate: on each return, then every 15 minutes), so the tab appears once
         // a board does.
         // on connect, always a fresh read (an older one still loading is dropped by boardReads when it lands)
-        LaunchedEffect(AppState.connected.value) { if (AppState.connected.value) { refreshBoard(); refreshInbox() } }
+        LaunchedEffect(AppState.connected.value) { if (AppState.connected.value) { service?.loadProjects(); refreshBoard(); loadInbox() } }
         // a board read: an "it may have been saved" warning clears once his answer shows in the list
         LaunchedEffect(AppState.boardView.value) {
             val v = AppState.boardView.value ?: return@LaunchedEffect
@@ -624,16 +638,22 @@ class MainActivity : ComponentActivity() {
         val inbox = Inbox.count(inboxItems())
         val density = androidx.compose.ui.platform.LocalDensity.current
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = NavLayout.BOTTOM.dp)
-            .height(NavLayout.total.dp)
-            // swipe up on the bar: the switcher (a drag past the touch slop; taps still reach the tabs)
-            .pointerInput(Unit) {
-                var dy = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { dy = 0f },
-                    onDragEnd = { if (dy < -with(density) { 24.dp.toPx() }) switcherOpen.value = true },
-                ) { change, amount -> change.consume(); dy += amount }
-            }) {
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(NavLayout.BAR.dp)) {
+            .height(NavLayout.total.dp)) {
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(NavLayout.BAR.dp)
+                // swipe up on the bar: the switcher. Only a drag that starts on the bar's visible shape (NavLayout.onBar:
+                // not the notch, not the clear strip above it) and passes the touch slop; taps still reach the tabs.
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val (x, y) = with(density) { down.position.x.toDp().value to down.position.y.toDp().value }
+                        if (!NavLayout.onBar(x, y, with(density) { size.width.toDp().value })) return@awaitEachGesture
+                        val start = awaitVerticalTouchSlopOrCancellation(down.id) { c, _ -> c.consume() }
+                            ?: return@awaitEachGesture
+                        var dy = start.position.y - down.position.y
+                        verticalDrag(start.id) { c -> dy += c.position.y - c.previousPosition.y; c.consume() }
+                        if (dy < with(density) { -24.dp.toPx() }) switcherOpen.value = true
+                    }
+                }) {
                 // The glow: the edge drawn thick and blurred, under the bar.
                 Spacer(Modifier.matchParentSize().blur(7.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
                     .graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen)
@@ -764,8 +784,11 @@ class MainActivity : ComponentActivity() {
                     IconButton(onClick = { service?.loadProjects(); go(Page.NewProject) }) { Icon(Icons.Outlined.CreateNewFolder, "New project", Modifier.size(18.dp), tint = p.mutedForeground) }
                 }
                 HorizontalDivider(color = p.border)
-                if (groups.isEmpty()) Text("No projects yet.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                for (g in groups) SwitcherProject(g, g.dir == current)
+                if (groups.isEmpty() && AppState.boardProjects.isEmpty()) Text("No projects yet.", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                // the sessions' projects, most recent first; then the hub's projects with no voice session (review of 0.27.0)
+                val all = allProjects()
+                for (g in groups) SwitcherProject(ProjectHome.find(all, g.dir) ?: ProjectRef(ProjectKey.of(g.dir), projectName(g.dir), g.dir, null), g.sessions, ProjectKey.of(g.dir) == current?.key)
+                for (r in all.filter { r -> groups.none { ProjectKey.of(it.dir) == r.key } }) SwitcherProject(r, emptyList(), r.key == current?.key)
                 SheetItem(Icons.Outlined.Add, "New project", muted = true) { service?.loadProjects(); go(Page.NewProject) }
 
                 // The footer: settings and the toggles.
@@ -795,26 +818,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** A project in the switcher: its row (tap: its home, Project; "+": a new session in it), then its sessions. */
+    /**
+     * A project in the switcher: its row (tap: its home, Project; "+": a new session in it, when its folder is known),
+     * then its sessions (none for a hub project no voice session works in).
+     */
     @Composable
-    private fun SwitcherProject(g: Switcher.Group, isCurrent: Boolean) {
+    private fun SwitcherProject(r: ProjectRef, sessions: List<Protocol.Session>, isCurrent: Boolean) {
         val p = LocalPalette.current
         Row(
             Modifier.padding(horizontal = 8.dp).fillMaxWidth().height(44.dp)
                 .then(if (isCurrent) Modifier.background(p.accent.copy(alpha = 0.08f), RoundedCornerShape(22.dp)) else Modifier)
                 .clip(RoundedCornerShape(22.dp))
-                .clickable { AppState.pickedProject.value = ProjectHome.Picked(g.dir, AppState.active.value); goTab(Tab.PROJECT) }.padding(start = 12.dp),
+                .clickable { openProject(r.key) }.padding(start = 12.dp, end = if (r.dir == null) 12.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(if (isCurrent) Icons.Outlined.FolderOpen else Icons.Outlined.Folder, null, Modifier.size(18.dp), tint = p.foreground.copy(alpha = 0.85f))
             Spacer(Modifier.width(14.dp))
-            Text(projectName(g.dir), style = MaterialTheme.typography.labelLarge, color = p.foreground, fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+            Text(r.name, style = MaterialTheme.typography.labelLarge, color = p.foreground, fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            IconButton(onClick = { service?.loadConversations(g.dir); go(Page.NewSession(g.dir)) }) {
-                Icon(Icons.Outlined.Add, "New session in ${projectName(g.dir)}", Modifier.size(18.dp), tint = p.mutedForeground)
+            if (sessions.isEmpty()) Text("no session", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(end = 4.dp))
+            val dir = sessions.firstOrNull()?.dir ?: r.dir
+            if (dir != null) IconButton(onClick = { service?.loadConversations(dir); go(Page.NewSession(dir)) }) {
+                Icon(Icons.Outlined.Add, "New session in ${r.name}", Modifier.size(18.dp), tint = p.mutedForeground)
             }
         }
-        for (s in g.sessions) Row(Modifier.padding(start = 22.dp)) {
+        for (s in sessions) Row(Modifier.padding(start = 22.dp)) {
             SheetItem(Icons.Outlined.ChatBubbleOutline, s.name, selected = s.name == AppState.active.value, trailing = { StatusDot(s) }) { openSession(s.name) }
         }
     }
@@ -1575,8 +1603,8 @@ class MainActivity : ComponentActivity() {
      */
     @Composable
     private fun ColumnScope.ProjectPage() {
-        val dir = currentProject()
-        if (dir == null) {
+        val pr = currentProject()
+        if (pr == null) {
             Header("Project", "No project yet")
             LaunchedEffect(Unit) { service?.loadUsage() }
             val usage = AppState.usage.value?.takeIf { it.available }
@@ -1585,10 +1613,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         val section = projectSections.firstOrNull { it.id == AppState.projectSection.value } ?: projectSections.first()
-        Header(projectName(dir), "${section.label} · ${shortDir(dir)}", onTitle = { switcherOpen.value = true }) {
+        Header(pr.name, "${section.label} · ${pr.dir?.let { shortDir(it) } ?: "on the hub"}", onTitle = { switcherOpen.value = true }) {
             RoundAction(Icons.Outlined.UnfoldMore, "Switch project", LocalPalette.current.foreground) { switcherOpen.value = true }
         }
-        Column(Modifier.weight(1f).fillMaxWidth()) { section.content(this, dir) }
+        Column(Modifier.weight(1f).fillMaxWidth()) { section.content(this, pr) }
         SectionChips(section.id)
         Spacer(Modifier.height(navPad()))
     }
@@ -1621,13 +1649,17 @@ class MainActivity : ComponentActivity() {
 
     /** Project › Decisions: a hook. The hub does not serve a project's decisions yet; when it does, they are read here. */
     @Composable
-    private fun ColumnScope.ProjectDecisions(dir: String) =
-        NotYet("Decisions aren't here yet", "${projectName(dir)}'s decisions show here once the hub serves them. For now they are in its docs/DECISIONS.md.")
+    private fun ColumnScope.ProjectDecisions(pr: ProjectRef) =
+        NotYet("Decisions aren't here yet", "${pr.name}'s decisions show here once the hub serves them. For now they are in its docs/DECISIONS.md.")
 
-    /** Project › Dashboard: the old Dashboard tab's content (DECISIONS 27, 59), for this project. */
+    /** Project › Dashboard: the old Dashboard tab's content (DECISIONS 27, 59), for this project; its folder is needed. */
     @Composable
-    private fun ColumnScope.ProjectDashboard(dir: String) {
+    private fun ColumnScope.ProjectDashboard(pr: ProjectRef) {
         val p = LocalPalette.current
+        val dir = pr.dir ?: run {
+            NotYet("No folder for ${pr.name} here", "The hub keeps ${pr.name}, but this phone's server has no folder of that name. Its Questions and Requests are here.")
+            return
+        }
         // Claude usage (2026-12-11) shows whatever the project: asked afresh when the page opens (the hub: once a minute).
         LaunchedEffect(Unit) { service?.loadUsage() }
         val usage = AppState.usage.value?.takeIf { it.available }
@@ -2164,17 +2196,18 @@ class MainActivity : ComponentActivity() {
      * doing now (Overview.nowLine). Tap one: it becomes the active session and Chat opens. "New session here" at the end.
      */
     @Composable
-    private fun ColumnScope.ProjectSessions(dir: String) {
+    private fun ColumnScope.ProjectSessions(pr: ProjectRef) {
         val p = LocalPalette.current
         val now by produceState(Instant.now()) { while (true) { kotlinx.coroutines.delay(30_000); value = Instant.now() } }
         val sessions = Switcher.groups(AppState.sessions.toList(), AppState.chief.value?.name, lastAt(now.toEpochMilli()))
-            .firstOrNull { it.dir == dir }?.sessions.orEmpty()
+            .filter { ProjectKey.of(it.dir) == pr.key }.flatMap { it.sessions }
+        val dir = sessions.firstOrNull()?.dir ?: pr.dir
         PageBody(barPad = false) {
             item {
                 KCard("Sessions", sessions.size) {
-                    if (sessions.isEmpty()) CardEmpty("No voice sessions here")
+                    if (sessions.isEmpty()) CardEmpty(if (dir == null) "No voice sessions, and no folder of this name on the server" else "No voice sessions here")
                     for (s in sessions) ProjectSessionRow(s, now)
-                    KRow("New session here", "Start another voice session in this project", trailing = {
+                    if (dir != null) KRow("New session here", "Start another voice session in this project", trailing = {
                         Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = p.accentInk) },
                         onClick = { service?.loadConversations(dir); go(Page.NewSession(dir)) })
                 }
@@ -2184,27 +2217,37 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Project › Requests: the runner's requests for this project (the hub's GET /projects/<p>/requests), those that need
-     * him first, then the rest by when they last moved. No such project on the hub, or no dev team there: said plainly.
+     * him first, then the rest by when they last moved. Not on the hub: said plainly. A read that failed: said, with
+     * Try again — never left on "Reading…".
      */
     @Composable
-    private fun ColumnScope.ProjectRequests(dir: String) {
+    private fun ColumnScope.ProjectRequests(pr: ProjectRef) {
         val p = LocalPalette.current
-        val hub = ProjectHome.hubProject(dir, AppState.boardProjects.toList())
-        LaunchedEffect(hub) { refreshInbox() }
+        val hub = pr.hub
+        LaunchedEffect(hub) { loadInbox() }
         if (hub == null) {
-            NotYet("No requests here", "The hub keeps requests for ${projectName(dir)} once it knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
+            NotYet("No requests here", "The hub keeps requests for ${pr.name} once it knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
             return
         }
         val list = AppState.requests[hub]
-        val problem = AppState.requestsProblem[hub]
-        if (list == null) { NotYet(if (problem != null) "The requests couldn't be read" else "Reading the requests…", problem ?: ""); return }
+        val problem = AppState.requestsProblem[hub] ?: AppState.inboxProblem.value
+        if (list == null) {
+            if (AppState.inboxLoading.value) { NotYet("Reading the requests…", ""); return }
+            Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
+                KCard("The requests couldn't be read") {
+                    Text(problem ?: "Not read yet.", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    LimeButton("Try again") { loadInbox() }
+                }
+            }
+            return
+        }
         val sorted = list.filter { it.state != "shipped" && it.state != "withdrawn" }
             .sortedWith(compareByDescending<Requests.Request> { Requests.needsOwner(it) }.thenByDescending { it.updatedAt })
         PageBody(barPad = false) {
             if (problem != null) item { Text(problem, style = MaterialTheme.typography.bodySmall, color = p.amber, modifier = Modifier.padding(horizontal = 6.dp)) }
             item {
                 KCard("Open requests", sorted.size, action = {
-                    Icon(Icons.Outlined.Refresh, "Read the requests again", Modifier.clip(CircleShape).clickable { lifecycleScope.launch { refreshInbox() } }.padding(4.dp).size(18.dp), tint = p.mutedForeground)
+                    Icon(Icons.Outlined.Refresh, "Read the requests again", Modifier.clip(CircleShape).clickable { loadInbox() }.padding(4.dp).size(18.dp), tint = p.mutedForeground)
                 }) {
                     if (sorted.isEmpty()) CardEmpty("Nothing filed or being built")
                     for (r in sorted) KRow("#${r.n} · ${Requests.stateWord(r.state)}", listOf(Board.brief(r.words, 160), "${r.byName} · ${ago(r.updatedAt)}")
@@ -2259,24 +2302,36 @@ class MainActivity : ComponentActivity() {
         return items
     }
 
-    /** Each inbox read is numbered: one that is not the newest when it lands is dropped. */
+    /** Inbox reads, numbered: the last started, and the newest whose result was kept (Inbox.takes). */
     private var inboxReads = 0
+    private var inboxApplied = 0
+
+    /** A read of the hub's side of the Inbox, in the activity's scope: leaving the page that asked never cancels it. */
+    private fun loadInbox() { lifecycleScope.launch { refreshInbox() } }
 
     /**
      * The hub's side of the Inbox: every project this phone may act on, its requests, and (where it keeps one) its
      * questions board. Read on connect, when the Inbox or Project › Requests opens, and every 15 minutes while in front.
+     * A result is kept when it is newer than the last one kept (an older read is never dropped because a newer one was
+     * cancelled); a failure is said (AppState.inboxProblem) and never leaves "Reading…" on screen.
      */
     private suspend fun refreshInbox() {
         val c = boardClient() ?: return
         val hub = settings.server?.httpBase
         val n = ++inboxReads
         val io = kotlinx.coroutines.Dispatchers.IO
+        AppState.inboxLoading.value = true
+        fun fresh() = Inbox.takes(n, inboxApplied) && settings.server?.httpBase == hub
         try {
             val projects = when (val r = kotlinx.coroutines.withContext(io) { c.projects() }) {
                 is BoardClient.Reply.Ok -> r.value
                 is BoardClient.Reply.Failed -> {
-                    // no dev team on this hub: nothing of it in the Inbox (it is optional)
-                    if (r.problem.kind == BoardClient.Kind.NO_BOARD && n == inboxReads) { AppState.inboxBoards.clear(); AppState.requests.clear(); AppState.requestsProblem.clear() }
+                    if (!fresh()) return
+                    inboxApplied = n
+                    // no dev team on this hub: nothing of it in the Inbox (it is optional), and no problem to say
+                    if (r.problem.kind == BoardClient.Kind.NO_BOARD) {
+                        AppState.inboxBoards.clear(); AppState.requests.clear(); AppState.requestsProblem.clear(); AppState.inboxProblem.value = null
+                    } else AppState.inboxProblem.value = r.problem.message
                     return
                 }
             }
@@ -2288,24 +2343,26 @@ class MainActivity : ComponentActivity() {
                 }
                 if (pr.board) (kotlinx.coroutines.withContext(io) { c.board(pr.name) } as? BoardClient.Reply.Ok)?.value?.let { boards[pr.name] = it }
             }
-            if (n != inboxReads || settings.server?.httpBase != hub) return
+            if (!fresh()) return
+            inboxApplied = n
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
                 AppState.boardProjects.clear(); AppState.boardProjects.addAll(projects)
                 AppState.inboxBoards.clear(); AppState.inboxBoards.putAll(boards)
                 AppState.requests.clear(); AppState.requests.putAll(reqs)
                 AppState.requestsProblem.clear(); AppState.requestsProblem.putAll(problems)
+                AppState.inboxProblem.value = null
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // kept as last read; the next read tries again
+        } catch (e: Exception) {
+            if (fresh()) AppState.inboxProblem.value = "Reading the hub failed (${e.message ?: e.javaClass.simpleName})."
+        } finally {
+            // the last read started has ended (or an older one did and none is left): nothing is reading now
+            if (n == inboxReads) AppState.inboxLoading.value = false
         }
     }
 
-    /** The session folder of hub project [name], if a session works in it (the Project tab needs a folder). */
-    private fun dirOf(name: String): String? = AppState.sessions.firstOrNull { dev.crittercodes.goblinworks.voice.core.ProjectKey.of(it.dir) == dev.crittercodes.goblinworks.voice.core.ProjectKey.of(name) }?.dir
-
-    /** Where an inbox item's tap goes: the session's chat, the question, the project's requests, the brief. */
+    /** Where an inbox item's tap goes: the session's chat (Bolin's: his tab), the question, the project's requests, the brief. */
     private fun open(t: Inbox.Target) {
         when (t) {
             is Inbox.Target.Chat -> openSession(t.session)
@@ -2317,13 +2374,8 @@ class MainActivity : ComponentActivity() {
                 go(Page.Question(t.project, t.id))
                 loadBoard(only = t.project)
             }
-            is Inbox.Target.Request -> {
-                val dir = dirOf(t.project)
-                if (dir == null) { AppState.error.value = "Start a session in ${t.project} to open its requests"; return }
-                AppState.pickedProject.value = ProjectHome.Picked(dir, AppState.active.value)
-                AppState.projectSection.value = "requests"
-                goTab(Tab.PROJECT)
-            }
+            // a hub project with no voice session has its home too (review of 0.27.0)
+            is Inbox.Target.Request -> openProject(t.project, "requests")
             is Inbox.Target.Brief -> {
                 AppState.chiefView.value = "briefs"; AppState.briefOpen.value = t.id; AppState.briefFrom.value = null
                 service?.openBrief(t.id)
@@ -2340,13 +2392,23 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.InboxPage() {
         val p = LocalPalette.current
-        LaunchedEffect(Unit) { refreshInbox() }
+        LaunchedEffect(Unit) { loadInbox() }
         val all = inboxItems()
         val chips = Inbox.projects(all)
-        val filter = AppState.inboxFilter.value?.takeIf { f -> chips.any { dev.crittercodes.goblinworks.voice.core.ProjectKey.of(it) == dev.crittercodes.goblinworks.voice.core.ProjectKey.of(f) } }
+        // one chip or none left: the filter goes (review of 0.27.0), so nothing is hidden behind a row that isn't shown
+        val filter = Inbox.effectiveFilter(AppState.inboxFilter.value, chips)
+        LaunchedEffect(filter) { if (filter == null) AppState.inboxFilter.value = null }
         val items = Inbox.filter(all, filter)
         Header("Inbox", if (all.isEmpty()) "Nothing needs you" else "${all.size} need${if (all.size == 1) "s" else ""} you") {
-            RoundAction(Icons.Outlined.Refresh, "Read the hub again", p.foreground) { lifecycleScope.launch { refreshInbox() } }
+            RoundAction(Icons.Outlined.Refresh, "Read the hub again", if (AppState.inboxLoading.value) p.mutedForeground else p.foreground) { loadInbox() }
+        }
+        AppState.inboxProblem.value?.let { msg ->
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                KCard("The hub's questions and requests couldn't be read") {
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    LimeButton(if (AppState.inboxLoading.value) "Trying…" else "Try again", enabled = !AppState.inboxLoading.value) { loadInbox() }
+                }
+            }
         }
         if (chips.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (c in listOf<String?>(null) + chips) {
@@ -2441,10 +2503,10 @@ class MainActivity : ComponentActivity() {
      * them; answers taken back but written into the docs anyway, flagged at the top. A tap opens the question.
      */
     @Composable
-    private fun ColumnScope.ProjectQuestions(dir: String) {
+    private fun ColumnScope.ProjectQuestions(pr: ProjectRef) {
         val p = LocalPalette.current
         val boards = AppState.boardProjects.filter { it.board }
-        val project = ProjectHome.hubProject(dir, boards)
+        val project = pr.hub?.takeIf { h -> boards.any { it.name == h } }
         LaunchedEffect(project, AppState.boardProjects.isEmpty()) {
             when {
                 AppState.boardProjects.isEmpty() -> loadBoard()   // the hub's projects not read yet
@@ -2460,7 +2522,12 @@ class MainActivity : ComponentActivity() {
         val loading = AppState.boardLoading.value
         if (project == null) {
             if (problem != null && AppState.boardProjects.isEmpty()) { BoardProblem(problem); return }
-            NotYet("No questions board here", "${projectName(dir)} keeps one once the hub knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
+            NotYet("No questions board here", "${pr.name} keeps one once the hub knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
+            return
+        }
+        // no register on main (a 404 on its board): calm, how to add one, no error and no Try again (the owner's screenshot, 2026-12-13)
+        if (problem?.kind == BoardClient.Kind.NO_REGISTER && view == null) {
+            NotYet("No questions board for this project", "Add one with the docs kit: run docs init in ${pr.name}'s folder and commit it to main.")
             return
         }
         if (problem != null && view == null) { BoardProblem(problem); return }
@@ -2525,11 +2592,13 @@ class MainActivity : ComponentActivity() {
                 BoardClient.Kind.KEY_REFUSED -> "The hub refused this phone"
                 BoardClient.Kind.NOT_SERVING -> "The board isn't available"
                 BoardClient.Kind.NO_BOARD -> "No questions board on this hub"
+                BoardClient.Kind.NO_REGISTER -> "No questions board for this project"
                 else -> "The board couldn't be read"
             }) {
                 Text(problem.message, style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
                 if (inline) Text("Showing the board as it was last read.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
-                if (problem.kind == BoardClient.Kind.KEY_REFUSED) LimeButton("Open Settings") { go(Page.Settings) }
+                if (problem.kind == BoardClient.Kind.NO_REGISTER) {}   // calm: nothing to retry
+                else if (problem.kind == BoardClient.Kind.KEY_REFUSED) LimeButton("Open Settings") { go(Page.Settings) }
                 else LimeButton(if (AppState.boardLoading.value) "Trying…" else "Try again", enabled = !AppState.boardLoading.value) { loadBoard() }
             }
         }
@@ -2543,7 +2612,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.QuestionPage(project: String, id: String) {
         val p = LocalPalette.current
-        val back = { if (questionBack == Tab.PROJECT) AppState.projectSection.value = "questions"; goTab(questionBack) }
+        // back to where it was opened: the Inbox, or the question's own project's Questions (review of 0.27.0)
+        val back = { if (questionBack == Tab.PROJECT) openProject(project, "questions") else goTab(questionBack) }
         BackHandler { back() }
         val view = shownBoard(project).takeIf { AppState.boardProject.value == project }
         val q = view?.questions?.firstOrNull { it.id == id }
@@ -2749,7 +2819,7 @@ class MainActivity : ComponentActivity() {
             AppState.boardProjects.clear()
             boardReads++
             // the Inbox's reads of the old hub go too (DECISIONS 77)
-            inboxReads++; AppState.inboxBoards.clear(); AppState.requests.clear(); AppState.requestsProblem.clear()
+            inboxReads++; AppState.inboxBoards.clear(); AppState.requests.clear(); AppState.requestsProblem.clear(); AppState.inboxProblem.value = null
             AppState.boardLoading.value = false
         }
         val keep = SaveGuard.afterPairing(AppState.saves.toMap(), server?.httpBase).keys
