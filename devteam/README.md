@@ -293,6 +293,31 @@ The steps the first end-to-end run took (A10, 2026-12-13, on a throwaway reposit
    that are made again (`node_modules`, build output, the harness's hooks file, the env files the project lists).
 6. Claims the oldest filed request of its projects; else, for a project with `readyList`, the next ready-list row.
 
+**Review fixes go onto the same pull request** (DECISIONS 85, 2026-12-13). A request whose words fix an open pull
+request ("fixes for PR #13", "review fixes on pull request #13", "branch from #13's head"; words in quotation marks are
+passed over, and a mention without a fix, "see PR #13", is none) is built on that pull request's branch:
+
+- The runner reads the pull request on GitHub (`gh pr view`). Open, on the project's own repository, its head neither the
+  base nor `main`/`master`: the worktree's branch (the request's own, `work/<date>-request-<n>`) is made from origin's
+  copy of that head, fetched first. Its own name, because the head may still be checked out in the earlier request's
+  worktree.
+- The session commits there and pushes with `git push origin HEAD:<head>`, so the pull request updates. It opens no new
+  pull request and writes no "replaces #N". It posts a short comment on the pull request listing what the fixes changed
+  (`gh pr comment N --body-file …/pr-comment-request-<n>.md`, written beside the saved bodies, ending with its
+  `Request:` line), and its ready words name the pull request. The runner notes on the request at the start that its
+  fixes go onto pull request #N, so the request links to it.
+- At the session's end, the runner reads the pull request's branch, not the request's own. Pushed past where it began
+  and not reported: ready on that pull request (open, or merged meanwhile). The pull request closed meanwhile, or not
+  readable: a person looks. Nothing pushed: as any session that ended without a word. It never opens a pull request
+  for a fix.
+- Falls back to building a new pull request, as before, and says why (on the request and in the session's prompt,
+  which has the session say it in its pull request's body), when the pull request is merged or closed, is a fork's,
+  has a head that is the base or `main`, is not found, or its branch is gone from origin, or when the words name more
+  than one pull request. A pull request GitHub did not answer about is tried again a few minutes later, never built
+  into a new one on a guess.
+
+The guard's rules are kept: nothing is pushed to the base or `main`, and nothing is merged.
+
 A session it starts is recorded in its state file (pid and the process's start time). A restarted runner adopts those
 that still run and are under eight hours old, stops older ones, and takes up requests whose session is gone. It never
 adopts another process that happens to work in the worktree. But a working request it has no record of (its state file

@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
 import { runnerSettings, repositoryOf, worktreeFor, startSession, gitIdentity, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
-import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, sessionDeps, logText, githubToken, pullsNaming, pullHead } from '../src/machine.mjs'
 import { readStream } from '../src/stream.mjs'
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
@@ -145,6 +145,8 @@ const sys = {
   githubToken: () => githubToken({ env }),
   // A7: the requests the project's pull requests name (all of them for the sweep at start; a job's own at its end)
   pullsNaming: async (project, only) => { const repo = projects.find((p) => p.name === project).dir; return pullsNaming({ repo, repository: repositoryOf(runnerSettings(repo)), only }) },
+  // DECISIONS 85: the pull request a fix request names — its state, head branch and whether that is a fork's
+  pullHead: async (project, pull) => { const repo = projects.find((p) => p.name === project).dir; return pullHead({ repo, repository: repositoryOf(runnerSettings(repo)), pull }) },
 }
 
 // ── the loop ──

@@ -270,3 +270,43 @@ export function leftPullNote(cannot) {
   const names = ns.length === 1 ? `request ${ns[0]} — its branch is` : `requests ${ns.slice(0, -1).join(', ')} and ${ns.at(-1)} — their branches are`
   return `The runner could not open the pull request of ${names} pushed. ${ns.map((n) => `Request ${n}: ${cannot.get(n)}.`).join(' ')}`
 }
+
+// DECISIONS 85 (owner, 2026-12-13, by voice): "Yes, review fixes should go on the same pull request." A request that
+// fixes an open pull request is built on that pull request's branch and pushed there, so it updates; it opens no new one.
+// Which one, from its words: a fix of "PR #13" / "pull request #13" in one sentence, or "#13's head" / "#13's branch".
+// Words in quotation marks are passed over (an example quoted is not a request to fix it); a mention without a fix
+// ("see PR #13") is none.
+const QUOTED = /"[^"\n]*"|“[^”\n]*”/g
+const FIX_OF = /\bfix(?:es|ing)?\b[^.;\n#]{0,60}?\b(?:PR|pull request)\s*#(\d{1,7})\b/gi
+const HEAD_OF = /(?:^|[^\w#])#(\d{1,7})(?:'|’)s\s+(?:head|branch)\b/gi
+/** The pull request request words fix: { pull }, { many: [n, …] } when they name more than one, or null for none. */
+export function pullFixed(words) {
+  const t = String(words ?? '').replace(QUOTED, ' ')
+  const ns = new Set()
+  for (const re of [FIX_OF, HEAD_OF]) for (const m of t.matchAll(re)) { const n = Number(m[1]); if (posInt(n)) ns.add(n) }
+  if (!ns.size) return null
+  const all = [...ns].sort((a, b) => a - b)
+  return all.length === 1 ? { pull: all[0] } : { many: all }
+}
+
+// a branch git takes and no option can be read from (as launch.mjs and session.mjs check)
+const HEAD_BRANCH = /^(?![-/.])(?!.*(?:\.\.|\/\/|@\{|\/\.|\.lock(?:\/|$)))[A-Za-z0-9._/-]{1,100}(?<![/.])$/
+const NEVER_PUSHED = new Set(['main', 'master'])
+/**
+ * DECISIONS 85: whether the fixes go onto pull request `pull` — `pr` as GitHub has it ({ number, state, headRefName,
+ * isCrossRepository }, or null when there is none), `base` the project's base branch. { on: { pull, branch } }, or
+ * { fallback: why } — built as before, a new pull request, saying why. Never the base or main, whatever a head says.
+ */
+export function fixPlan({ pull, pr, base }) {
+  if (!pr) return { fallback: 'it was not found on GitHub' }
+  if (pr.number !== pull) return { fallback: `GitHub answered for another pull request (#${pr.number})` }
+  const state = String(pr.state ?? '').toUpperCase()
+  if (state === 'MERGED') return { fallback: 'it is merged already' }
+  if (state === 'CLOSED') return { fallback: 'it is closed' }
+  if (state !== 'OPEN') return { fallback: `it is not open (${state || 'its state not said'})` }
+  if (pr.isCrossRepository !== false) return { fallback: 'its branch is in another repository (a fork), which the runner does not push to' }
+  const head = pr.headRefName
+  if (typeof head !== 'string' || !HEAD_BRANCH.test(head)) return { fallback: 'its branch name is not one the runner takes' }
+  if (head === base || NEVER_PUSHED.has(head)) return { fallback: `its branch is ${head}, which is never pushed to` }
+  return { on: { pull, branch: head } }
+}

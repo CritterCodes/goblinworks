@@ -33,6 +33,8 @@ export const RESERVED_ENV = /^(?:GOBLIN_|GIT_|GH_|GITHUB_|CLAUDE|ANTHROPIC_)|^(?
 
 /** Where a session saves its pull request's body: `<bodyDir>/<this>`, outside its worktree. */
 export const prBodyFile = (n) => `pr-body-request-${n}.md`
+/** DECISIONS 85: where a fix session writes its comment on the pull request it fixes, beside the bodies. */
+export const prCommentFile = (n) => `pr-comment-request-${n}.md`
 
 // A branch git takes, and one no option can be read from (a subset of git check-ref-format's rules).
 const BRANCH = /^(?![-/.])(?!.*(?:\.\.|\/\/|@\{|\/\.|\.lock(?:\/|$)))[A-Za-z0-9._/-]{1,100}(?<![/.])$/
@@ -56,7 +58,11 @@ const block = (w, max = 4_000) => {
  * - `base`: the branch the worktree was made from and the pull request goes into (default main);
  * - `check`: the project's check command for what a change touches (optional);
  * - `extra`: the project's own words for every build session (optional, from its settings);
- * - `today`: the date in the branch name.
+ * - `today`: the date in the branch name;
+ * - `fix` (DECISIONS 85): { pull, branch } — the request fixes open pull request `pull`, whose head branch is `branch`:
+ *   the worktree was made from it, and the fixes are pushed there; no new pull request;
+ * - `fixFallback`: { pulls, why } — its words name pull request(s) to fix, but the runner could not put the fixes there:
+ *   built as before, the session told why.
  */
 export function buildPrompt(r, o) {
   if (!r || typeof r.id !== 'string' || !/^[\w-]{1,64}$/.test(r.id)) throw new Error('buildPrompt: a request with an id')
@@ -73,6 +79,10 @@ export function buildPrompt(r, o) {
   if (ready !== null && (typeof ready.row !== 'string' || !ROW.test(ready.row) || typeof ready.file !== 'string' || !DOC_PATH.test(ready.file) || ready.file.split('/').includes('..'))) throw new Error('buildPrompt: ready, { row, file } — a row id and the ready list\'s path in the project')
   const who = o.identity ?? null
   if (who !== null && (typeof who.name !== 'string' || typeof who.email !== 'string' || /[\n\r<>]/.test(who.name + who.email))) throw new Error('buildPrompt: identity, { name, email } on one line')
+  const fix = o.fix ?? null
+  if (fix !== null && (!Number.isSafeInteger(fix.pull) || fix.pull < 1 || typeof fix.branch !== 'string' || !BRANCH.test(fix.branch) || fix.branch === base)) throw new Error('buildPrompt: fix, { pull, branch } — a pull request number and its head branch, not the base')
+  const fell = o.fixFallback ?? null
+  if (fell !== null && (!Array.isArray(fell.pulls) || !fell.pulls.length || !fell.pulls.every((n) => Number.isSafeInteger(n) && n > 0) || typeof fell.why !== 'string' || !fell.why.trim() || /[\n\r]/.test(fell.why))) throw new Error('buildPrompt: fixFallback, { pulls, why } — pull request numbers and why, on one line')
   const branch = branchOf(r.n, today)
   const body = `${o.bodyDir.replace(/\/+$/, '')}/${prBodyFile(r.n)}`
   const report = (state, words, commit = false) => `${o.report.trim()} ${r.id} ${state} ${sq(words)}${commit ? ' <commit sha>' : ''}`
@@ -85,12 +95,21 @@ export function buildPrompt(r, o) {
     WAIT_RULE,
     WORK_RULES,
     'Other sessions may be working on this machine: never stop or kill a process you did not start.',
-    `This is your own worktree on its own branch, ${branch}, made from origin/${base} by the runner: stay on it. When the change is committed and checked, push the branch (\`git push -u origin ${branch}\`) and open a pull request with \`gh pr create --base ${base} --body-file ${body}\`. Write that body first, to that file — outside your worktree, so the runner can open the pull request from it if you cannot: what the change does and why, how it was checked, anything the owner must look at before it merges, and the line "Request: ${r.id}". Never push to ${base} and never merge: the merge queue does.`,
+    ...(fix ? [fixWords(r, { pull: fix.pull, head: fix.branch, branch, base, comment: `${o.bodyDir.replace(/\/+$/, '')}/${prCommentFile(r.n)}` })] : [`${fell ? `The request's words name ${fell.pulls.map((n) => `#${n}`).join(' and ')} for its fixes, but the runner could not put them there: ${fell.why.trim()}. So it is built as before, into a new pull request; say so, and why, in its body. ` : ''}This is your own worktree on its own branch, ${branch}, made from origin/${base} by the runner: stay on it. When the change is committed and checked, push the branch (\`git push -u origin ${branch}\`) and open a pull request with \`gh pr create --base ${base} --body-file ${body}\`. Write that body first, to that file — outside your worktree, so the runner can open the pull request from it if you cannot: what the change does and why, how it was checked, anything the owner must look at before it merges, and the line "Request: ${r.id}". Never push to ${base} and never merge: the merge queue does.`]),
     ...(ready ? [`This request is row ${ready.row} of the project's ready list (${ready.file}), filed by the runner from main.${edited ? ` Row ${ready.row} was edited on main since an earlier session of this request: this request builds the old words (above), not the row as main has it now. So in this same pull request, move that row to the state the list uses for in progress, not built — whatever you finish — and say so in the pull request (that it builds the row's earlier words, and the row on main has changed since). Change no other row.` : ` In this same pull request, move that row off ready, using the states the list itself uses (read the list and the rows around it, and follow any instructions the list gives): one that says it is built, with today's date (${today.toISOString().slice(0, 10)}) and a short note of what was built if the list keeps notes, when the job is done; one that says it is in progress if you stop before it is done. Change no other row.`} If the job needs an open question answered (one in the project's open-questions register), report blocked with the question — never answer it yourself.`] : []),
     ...(who ? [`Commits here are made as ${who.name.trim()} <${who.email.trim()}>: the identity this project is set up with, which its deploys accept. The runner set it in your environment; leave it as it is.`] : []),
-    `Report as you go: ${report('working', 'Picked up — what you will do first')} now, then a word at each step. When the pull request is open: ${report('ready', 'What it does, in a sentence — and the pull request', true)}. When you need an answer: ${report('blocked', 'the question, in plain words')}. When it can only be built after another job lands, not on an answer: the same, with --waiting-on=<request number> or --waiting-on='#<pull>' at the end — it goes back to be built when that one merges. The words are one shell word in single quotes: write an apostrophe inside them as '\\''.`,
+    `Report as you go: ${report('working', 'Picked up — what you will do first')} now, then a word at each step. When ${fix ? 'the fixes are pushed and the comment posted' : 'the pull request is open'}: ${report('ready', fix ? `What the fixes do, in a sentence — on pull request #${fix.pull}` : 'What it does, in a sentence — and the pull request', true)}. When you need an answer: ${report('blocked', 'the question, in plain words')}. When it can only be built after another job lands, not on an answer: the same, with --waiting-on=<request number> or --waiting-on='#<pull>' at the end — it goes back to be built when that one merges. The words are one shell word in single quotes: write an apostrophe inside them as '\\''.`,
     ...(extra ? [extra] : []),
   ].join('\n\n')
+}
+
+/**
+ * DECISIONS 85: the branch paragraph of a fix — its own branch made from the pull request's head, pushed to that head (a
+ * named destination the guard reads: the pull request's branch may be checked out in its earlier worktree, so it is not
+ * checked out here), no new pull request, a short comment on it, and ready words that name it so the request links to it.
+ */
+function fixWords(r, { pull, head, branch, base, comment }) {
+  return `This request fixes pull request #${pull}. This is your own worktree on its own branch, ${branch}, made by the runner from #${pull}'s head branch, origin/${head}: stay on it. Commit the fixes here and push them to #${pull}'s branch — \`git push origin HEAD:${head}\` — so pull request #${pull} updates. Open no new pull request, and write no "replaces #${pull}": it is the same pull request. Before each push, check it is still open (\`gh pr view ${pull} --json state,mergedAt\`): merged or closed meanwhile, push nothing to it and report blocked saying so. Once pushed, write a short comment listing what the fixes changed, ending with the line "Request: ${r.id}", to ${comment} — outside your worktree — and post it with \`gh pr comment ${pull} --body-file ${comment}\`. Never push to ${base} and never merge: the merge queue does.`
 }
 
 /**

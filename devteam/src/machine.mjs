@@ -149,6 +149,23 @@ export async function pullsNaming({ repo, repository = null, only = null, limit 
   return requestsPulled(prs)
 }
 
+// gh's words when a pull request number is not there: none, not unknown
+const NO_SUCH_PULL = /Could not resolve to a PullRequest|no pull requests? found/i
+/**
+ * DECISIONS 85: pull request `pull` as GitHub has it, for a request that fixes it — { number, state (OPEN | MERGED |
+ * CLOSED), headRefName, isCrossRepository, baseRefName }, or null when there is none. Not read: a throw (A2: unknown,
+ * never "none" — a fix is never built into a new pull request on a failed look).
+ */
+export function pullHead({ repo, pull, repository = null, run = exec }) {
+  if (!Number.isSafeInteger(pull) || pull < 1) throw new Error('Which pull request: its number.')
+  const what = `gh pr view ${pull}`
+  const r = run(repo, 'gh', ['pr', 'view', String(pull), '--json', 'number,state,headRefName,isCrossRepository,baseRefName', ...(repository ? ['--repo', repository] : [])])
+  if (r.code !== 0 && NO_SUCH_PULL.test(String(r.err ?? ''))) return null
+  const v = jsonOf(need(r, what), what)
+  if (!v || typeof v !== 'object' || !Number.isSafeInteger(v.number)) throw new Error(`${what} answered something that is not a pull request`)
+  return { number: v.number, state: String(v.state ?? '').toUpperCase(), headRefName: typeof v.headRefName === 'string' ? v.headRefName : null, isCrossRepository: v.isCrossRepository === true ? true : v.isCrossRepository === false ? false : null, baseRefName: typeof v.baseRefName === 'string' ? v.baseRefName : null }
+}
+
 /** afterSession's reads and GitHub calls for `job` of `project`, whose checkout is `repo` (afterSession.mjs `deps`, less hub, pause and now). `repository`: owner/name from the project's settings (A6), named on every gh call. */
 export function sessionDeps({ repo, project, job, log, stateDir, run = exec, repository = null }) {
   const gh = (args, what) => need(run(repo, 'gh', [...args, ...(repository ? ['--repo', repository] : [])]), what)
@@ -156,7 +173,9 @@ export function sessionDeps({ repo, project, job, log, stateDir, run = exec, rep
   return {
     // the named log, else the newest for the request; none at all is nothing to read (an orphan's), a log not readable is unknown
     tail: async () => { const f = log ?? latestLog(stateDir, project, job.n); const t = tail(f); return t === '' && log && !existsSync(log) ? tail(latestLog(stateDir, project, job.n)) : t },
-    pushedSha: async () => need(run(repo, 'git', ['ls-remote', 'origin', `refs/heads/${job.branch}`]), `git ls-remote origin ${job.branch}`).split(/\s/)[0] || null,
+    // DECISIONS 85: a fix pushes to the pull request's branch, not its own
+    pushedSha: async () => { const b = job.fixes?.branch ?? job.branch; return need(run(repo, 'git', ['ls-remote', 'origin', `refs/heads/${b}`]), `git ls-remote origin ${b}`).split(/\s/)[0] || null },
+    pullState: async (n) => { const what = `gh pr view ${n}`; const r = run(repo, 'gh', ['pr', 'view', String(n), '--json', 'number,state', ...(repository ? ['--repo', repository] : [])]); if (r.code !== 0 && NO_SUCH_PULL.test(String(r.err ?? ''))) return null; const v = jsonOf(need(r, what), what); return v && Number.isSafeInteger(v.number) ? { number: v.number, state: String(v.state).toUpperCase() } : null },
     pullCount: async () => list(['--json', 'number']).length,
     newestPull: async () => { const [p] = list(['--limit', '1', '--json', 'number,state']); return p && Number.isSafeInteger(p.number) ? { number: p.number, state: String(p.state).toUpperCase() } : null },
     savedBody: async () => {

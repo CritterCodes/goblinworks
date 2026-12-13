@@ -988,7 +988,8 @@ test('A10: the project\'s "deny" reaches its session with the rest of its settin
 
 // DECISIONS 85 (owner, 2026-12-13): review fixes go onto the same pull request
 const OPEN13 = (n) => ({ number: n, state: 'OPEN', headRefName: 'work/2026-12-13-request-7', isCrossRepository: false, baseRefName: 'main' })
-const fixWorld = (o = {}) => world({ queue: [req(11, { words: 'Review 3 fixes for PR #13: the refresh race' })], pullHead: OPEN13, ...o })
+const FIX11 = req(11, { words: 'Review 3 fixes for PR #13: the refresh race' })
+const fixWorld = (o = {}) => world({ queue: [FIX11], filedReq: { 11: FIX11 }, pullHead: OPEN13, ...o })
 
 test('DECISIONS 85: a request fixing an open pull request is built on its head and pushed there — no new pull request', async () => {
   const w = fixWorld()

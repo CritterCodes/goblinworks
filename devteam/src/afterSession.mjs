@@ -17,13 +17,14 @@ import { leftPullPlan, requestTitle } from './requests.mjs'
 import { plainLines } from './stream.mjs'
 
 /**
- * `job`: { id, n, branch, base, words }. `code`: the session's exit code (null when it was adopted, not our child).
+ * `job`: { id, n, branch, base, words, fixes? (DECISIONS 85: { pull, branch, from }) }. `code`: the session's exit code (null when it was adopted, not our child).
  * `deps`:
  *   hub.report(id, body) → { status }       POST …/requests/<id>/report (as the runner)
  *   tail() → the end of the session's log (text)
  *   pushedSha(branch) → the sha origin has for the branch, or null
  *   pullCount(branch) → how many pull requests (any state) the branch has, or null when it could not be counted
  *   newestPull(branch) → the branch's newest pull request { number, state: OPEN | MERGED | CLOSED }, or null
+ *   pullState(n) → pull request n { number, state }, or null when there is none (DECISIONS 85: a fix's)
  *   savedBody() → the pull request body the session saved, or null
  *   openPull({ branch, base, title, body }) → { number, url }
  *   pause(until: Date) — the usage pause, remembered by the runner across restarts
@@ -42,6 +43,8 @@ export async function afterSession(job, code, deps, o = {}) {
     await deps.hub.report(job.id, { state: 'blocked', words: `The build session stopped: Claude's usage ran out ("${line.slice(0, 160)}"). ${usage.words}`, stop: { for: 'runner', why: 'usage' }, onlyFrom: ['working'] })
     return { did: 'usage', until: usage.until }
   }
+
+  if (job.fixes) return afterFix(job, { ended, said, usage, usageStop }, deps)
 
   // A7 review: what it pushed and opened is read first, usage or not — a request whose pull request is open is ready on
   // it; stopped for usage, it was built again (on another day's branch) into a second pull request
@@ -78,6 +81,30 @@ export async function afterSession(job, code, deps, o = {}) {
   if (usage) return usageStop()
   const r = await deps.hub.report(job.id, { state: 'blocked', words: `${said} The runner tries it once more; its log is on the runner.`, stop: { for: 'runner', why: 'ended' }, onlyFrom: ['working'] })
   return { did: r.status === 409 ? 'left' : 'handedBack', ...hubSaid(r) } // 409: it had said where it got to
+}
+
+/**
+ * DECISIONS 85: the end of a session fixing an open pull request (`job.fixes`: { pull, branch — its head, from — the sha it
+ * began at }). Pushed onto that branch past where it began and never said: ready on the pull request (still open, or merged
+ * meanwhile), or a person looks (closed, or not readable). Nothing pushed: as any session that ended without a word.
+ * Never a pull request opened: the fixes have theirs. Where it began not known is never read as pushed.
+ */
+async function afterFix(job, { ended, said, usage, usageStop }, deps) {
+  const { pull, branch, from } = job.fixes
+  const sha = await deps.pushedSha(branch)
+  if (sha && from && sha !== from) {
+    const pr = await deps.pullState(pull)
+    if (pr && (pr.state === 'OPEN' || pr.state === 'MERGED')) {
+      const r = await deps.hub.report(job.id, { state: 'ready', commit: sha, words: `The build session pushed its fixes onto pull request #${pull} but did not report; the runner marks it ready.`, onlyFrom: ['working'] })
+      return { did: r.status === 409 ? 'left' : 'ready', pull, ...hubSaid(r) }
+    }
+    const why = pr ? `pull request #${pull} was closed without merging` : `pull request #${pull} could not be read`
+    const r = await deps.hub.report(job.id, { state: 'blocked', words: `The build session ${ended} after pushing its fixes onto ${branch}; ${why}. A person looks — it is not rebuilt over it.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'] })
+    return { did: r.status === 409 ? 'left' : pr ? 'closedPull' : 'cannot', why, ...hubSaid(r) }
+  }
+  if (usage) return usageStop()
+  const r = await deps.hub.report(job.id, { state: 'blocked', words: `${said} The runner tries it once more; its log is on the runner.`, stop: { for: 'runner', why: 'ended' }, onlyFrom: ['working'] })
+  return { did: r.status === 409 ? 'left' : 'handedBack', ...hubSaid(r) }
 }
 
 // A10: 'left' — the hub refused the runner's word (409) because the session had said where it got to; the hub's

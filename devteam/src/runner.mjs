@@ -22,7 +22,7 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { readState, writeState } from '../../harness/src/state.mjs'
-import { branchOf, pickedUpOn } from './requests.mjs'
+import { branchOf, pickedUpOn, pullFixed, fixPlan } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
 import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, ADOPT_MAX_MIN, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
 import { afterSession, outcomeWords } from './afterSession.mjs'
@@ -44,7 +44,8 @@ const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !=
  * sys: freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
  *   trees(root) → [{ project, n }], runnerSettings(dir), identity(dir, settings) → { name, email } | { problem },
  *   worktreeFor(o), startSession(o) → child, procStart(pid) → its start (text) or null when gone, logAt(file) → ms,
- *   stop(pid, start) — the session and every process under it, each only while it is still the same process, readyList(dir) → { file, commit, rows } | { problem }, sessionDeps(project, job, log) → afterSession's
+ *   stop(pid, start) — the session and every process under it, each only while it is still the same process, readyList(dir) → { file, commit, rows } | { problem },
+ *   pullHead(project, n) → pull request n { number, state, headRefName, isCrossRepository } | null (DECISIONS 85: a fix's), sessionDeps(project, job, log) → afterSession's
  *   deps less hub, pause and now
  */
 export function createRunner(o) {
@@ -316,11 +317,39 @@ export function createRunner(o) {
       const today = now()
       const claimedAt = Date.parse(r.claim?.at ?? '') // A7 review: the claim's day, as adopt and the orphan check read it
       const job = { id: r.id, n: r.n, branch: branchOf(r.n, Number.isFinite(claimedAt) ? new Date(claimedAt) : today), base: s.base, words: r.words }
+      // DECISIONS 85: a request that fixes an open pull request goes onto it — read from GitHub now; not read is tried
+      // again later, never built into a new pull request on a guess. Closed, merged, a fork's: built as before, saying why
+      let fix = null, fixFallback = null
+      const named = pullFixed(r.words)
+      if (named?.many) fixFallback = { pulls: named.many, why: 'they name more than one, so which to fix is not known' }
+      else if (named) {
+        beat('github')
+        let pr
+        try { pr = await sys.pullHead(project, named.pull) } catch (e) { await block(`The request fixes pull request #${named.pull}, which GitHub did not show (${e.message}); it is tried again in a few minutes.`, { for: 'runner', why: 'later' }); return false }
+        const plan = fixPlan({ pull: named.pull, pr, base: s.base })
+        if (plan.on) fix = plan.on; else fixFallback = { pulls: [named.pull], why: plan.fallback }
+      }
       const envFiles = s.envFiles ?? []
       let wt
       beat('worktree')
-      try { wt = sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project), envFiles }) } catch (e) {
+      const wtOf = (onto) => sys.worktreeFor({ repo: p.dir, n: r.n, branch: job.branch, base: job.base, root: join(root, project), envFiles, ...(onto ? { onto } : {}) })
+      try {
+        try { wt = wtOf(fix?.branch) } catch (e) {
+          if (!fix || !e.gone) throw e
+          fixFallback = { pulls: [fix.pull], why: e.message }; fix = null // its branch gone from origin: built as before
+          wt = wtOf(null)
+        }
+      } catch (e) {
         await block(`The runner could not make its worktree: ${e.message}`, e.busy ? { for: 'runner', why: 'later' } : { for: 'runner', why: 'other' }); return false // A7 re-review: a busy folder is tried again
+      }
+      if (fix) job.fixes = { pull: fix.pull, branch: fix.branch, from: wt.head ?? null } // kept with the session's record: its end reads the pull request's branch
+      // said on the request: the fix names its pull request (the request links to it); a fallback says why — in words that
+      // never name a pull request as its own (requests.mjs PULL_NAMED), so one that finds nothing to do still closes
+      const fixNote = fix ? `Its fixes go onto pull request #${fix.pull} (its branch ${fix.branch}): no new pull request is opened.`
+        : fixFallback ? `The request names ${fixFallback.pulls.map((n) => `#${n}`).join(' and ')} for its fixes, but ${fixFallback.why}: it is built as before, into a new pull request.` : null
+      if (fixNote) {
+        log(`request ${r.n} in ${project}: ${fixNote}`)
+        try { const t = await hub.report(project, r.id, { state: 'working', words: fixNote, onlyFrom: ['working'] }); if (t?.status !== 200) log(`request ${r.n} in ${project}: the hub did not take that note (it answered ${t?.status})`) } catch (e) { log(`request ${r.n} in ${project}: the hub did not take that note (${e.message})`) }
       }
       // A6: exactly the env files the project lists (none by default); one missing is its user's to fix
       try { if (envFiles.length) sys.copyEnvFiles({ repo: p.dir, dir: wt.dir, files: envFiles }) } catch (e) {
@@ -341,7 +370,7 @@ export function createRunner(o) {
           await block(done.stopped ? `The runner was stopped while the project's setup command ran; no session was started, and the request goes back to be built.` : `The project's setup command (${s.setup.command}) failed (${done.words}). Its output is in its log on ${machine}. No session was started; the runner tries once more.`, done.stopped ? { for: 'runner', why: 'later' } : { for: 'runner', why: 'ended' }); return 'setup' // a stop is never counted against it
         }
       }
-      const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today: Number.isFinite(claimedAt) ? new Date(claimedAt) : today, ready, identity, check: s.check ?? null })
+      const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today: Number.isFinite(claimedAt) ? new Date(claimedAt) : today, ready, identity, check: s.check ?? null, fix, fixFallback })
       const env = sessionEnv(o.env ?? process.env, { ghToken, requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity, jobEnv, repository: s.repository })
       const chosen = modelFor(s, kind) // A5: the kind's model, else the project's default, else Claude Code's
       if (handingBack) { await notNow(); return false } // a claim that came back while the runner was handing back
