@@ -2,14 +2,17 @@
 // a project picks its database and the dev team's code never imports a driver. The contract (test/storage.test.mjs runs
 // it on every adapter):
 //
-//   storage.collection(name, { indexes }) a collection of JSON documents, each with a string `id` and a version `v`;
-//                                       indexes: [[[field, 1|-1], …], …] the finds it will do, a hint a database may keep
-//                                       (the in-process adapters leave it)
+//   storage.collection(name, { indexes, appendOnly }) a collection of JSON documents, each with a string `id` and a
+//                                       version `v`; indexes: [[[field, 1|-1], …], …] the finds it will do, a hint a database
+//                                       may keep (the in-process adapters leave it); appendOnly: mostly inserted, rarely
+//                                       changed (a log) — a hint: the files adapter keeps it as JSON lines, appended to
 //     .get(id)                          the document, or null
 //     .insert(doc)                      v = 1; StorageError 'duplicate' when the id is taken
 //     .update(id, v, doc)               replaces it only if it is still at version v (compare-and-set): the new document
 //                                       with v + 1, or null when it moved on or is gone — the caller reads it again
 //     .remove(id, v)                    true when removed at version v
+//     .removeMany(where)                removes every document matching `where` (as find's; never empty) in one go, whatever
+//                                       its version: how many went (event review 1, 2026-12-13: the history's prune)
 //     .find({ where, sort, limit })     where: { field: value | { in: [values] } | { gt?, gte?, lt?, lte? } } on top-level
 //                                       fields (a range's bounds numbers or strings, matching only values of the same type:
 //                                       ISO times compare as strings); sort: [[field, 1|-1]]
@@ -45,6 +48,12 @@ export function checkDoc(doc, { allowV = false } = {}) {
     fail('invalid', 'Plain JSON only: strings, numbers, booleans, null, arrays and objects.')
   }
   walk(doc, 0)
+}
+
+/** Checks a removeMany's where: as a find's, and never empty (that would be everything). */
+export function checkRemoveWhere(where) {
+  if (!where || typeof where !== 'object' || Array.isArray(where) || !Object.keys(where).length) fail('invalid', 'removeMany: a where with at least one field (never everything).')
+  return checkQuery({ where }).where
 }
 
 /** Checks a find's where/sort/limit: top-level fields only. */

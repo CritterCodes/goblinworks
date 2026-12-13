@@ -495,7 +495,16 @@ briefs, timelines and a replay of a day. Code: `src/events.mjs`; its routes in `
 **An event:** `{ id, at, type, project?, data }`. `id` is a whole number that rises with each event (the storage's
 counter); `at` the hub's time (ISO); `project` absent for a machine-wide event (a runner's own). It is kept through the
 storage interface (collection `events`; memory, files or MongoDB, DECISIONS 47–48) and bounded: events older than
-`GOBLIN_EVENTS_DAYS` (90) and the oldest past `GOBLIN_EVENTS_MAX` (20 000) are let go (checked every 50 events).
+`GOBLIN_EVENTS_DAYS` (90) — counted back from the newest event, so a clock that jumps ahead lets nothing go — and the
+oldest past `GOBLIN_EVENTS_MAX` (20 000) are let go, checked every 50 events.
+
+**What recording costs the hub** (event review 1, 2026-12-13; the hub is also the voice hub, so a held event loop is a
+stalled call): no route waits for an event to be kept — a claim, a report or a filing answers at once, and the events
+are kept in the order asked, behind it (at most 1000 waiting; past that, one is said in the hub's log and let go). On the
+files storage the history is its own JSON-lines file, `events.jsonl`: an event is one line appended, never a rewrite. A
+prune runs beside the appends, never inside one: one bulk remove each for the size and the age (`removeMany` in the
+storage contract — one `deleteMany` on MongoDB, one rewrite written off the event loop on files). Measured in
+`test/events.test.mjs`: a prune of 20 000 on files holds the event loop about 15 ms (the test allows 50).
 
 **What is recorded, and where** — the hub records what it sees; a runner tells it only its own:
 
@@ -512,22 +521,28 @@ storage interface (collection `events`; memory, files or MongoDB, DECISIONS 47�
 | `notice` | `machine, speak, text?` | `POST /runner/notice` (told to the owner) |
 | `runner.up`, `runner.down`, `runner.updated`, `runner.watchdog` | `machine, commit`, and `why`, `from`, `projects` | the runner (`bin/runner.mjs`) through `POST /runner/event`: at start; when it exits; when it installs new code; when its own 45-minute stall check makes it exit |
 | `runner.rolledBack` | `machine, commit` (the copy it went back to), `from` | the runner on its previous copy, with its word to the owner (`src/selfUpdate.mjs`) |
-| `pr.opened`, `pr.held`, `pr.unheld`, `pr.merged`, `pr.closed` | `project, number, by, reason` | accepted from a runner (`POST /runner/event`); nothing on main records them yet — the merge queue that holds and merges pull requests (`ship.mjs`, on the voice branch) is where they belong once it lands |
-| `memory.alert` | — | accepted from a runner; nothing on main records it yet |
+| `pr.opened`, `pr.held`, `pr.unheld`, `pr.merged`, `pr.closed` | `project, number` (needed), `by?, reason?` | accepted from a runner (`POST /runner/event`); nothing on main records them yet — the merge queue that holds and merges pull requests (`ship.mjs`, on the voice branch) is where they belong once it lands |
+| `memory.alert` | up to 12 fields, each short text or a number (no shape written for it yet) | accepted from a runner; nothing on main records it yet |
 
-Any other well-formed type (`word.word`, letters and digits) is kept and read back as it is. A runner's
-`POST /projects/<p>/runner/event` `{ type, data }` never says what the hub records itself (`request.*`, `session.*`,
-`notice`: refused); its `machine` is always its token's, and a `runner.*` event is machine-wide.
+Any other well-formed type (`word.word`, letters and digits) the hub records is kept and read back as it is. A runner's
+`POST /projects/<p>/runner/event` `{ type, data }` tells only its own: the `runner.*`, `pr.*` and `memory.alert` types
+above, each `data` in the shape the table gives (a field not listed, a commit that is not 7–40 hex digits, a project
+that is not one, text past its cap: 400; `RUNNER_EVENTS` in `src/api.mjs`); every other type is refused (400). Its
+`machine` is always its token's, and a `runner.*` event is machine-wide. The answer is 201 with the event when it is
+kept within 200 ms, or 202 when it is taken and not yet kept (a slow storage holds up no runner).
 
 **Never in an event:** a token, a secret, a prompt or a transcript. The hub records no request's words (a session's
 prompt) and no report's words; `data` is cleaned before it is kept (`cleanData`): keys naming secrets, passwords,
-prompts, transcripts, cookies or keys are dropped, a key naming a token is kept only for counts, token-like text
-(this hub's tokens, `Bearer …`, API and GitHub keys, a password in an address) is hidden, each text is cut at 500
+prompts, transcripts, cookies, credentials or keys are dropped (and `pw`, `pwd`, `auth`), a key naming a token is kept
+only for counts, a `__proto__`, `constructor` or `prototype` key is left out and said in the hub's log, token-like text
+(this hub's tokens, `Bearer …`, API, GitHub and AWS keys, JWTs, a password in an address, `pwd=…`, `auth: …`) is hidden, each text is cut at 500
 characters, and an event's data at 4 KB. A storage that cannot take an event is said in the hub's log; what the hub was
 doing goes on.
 
 **Reading it:** `GET /events?since=<id or ISO time>&type=<type[,type…]>&project=<p>&limit=<n>` — oldest first, up to
 `limit` (100; at most 1000). `since` an id gives the events after it; a time, those at or after it; none, the latest.
+A time is ISO with its zone (`2026-12-13T10:00:00Z`, `2026-12-13T12:00+02:00`); a day that does not exist
+(2026-02-30), an hour past 23 or a time with no zone is refused (400).
 The answer: `{ events, last, more }` — `last` the highest id given (or the `since` id when there is nothing new),
 `more` whether there were more than `limit`. Who: the owner, and a **reader** token.
 

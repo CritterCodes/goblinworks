@@ -20,7 +20,18 @@ export const EVENT_TYPES = [
 ]
 const TYPE = /^[a-z][a-zA-Z0-9]{0,30}(\.[a-z][a-zA-Z0-9]{0,30}){0,3}$/
 export const validType = (t) => typeof t === 'string' && t.length <= 64 && TYPE.test(t)
-const ISO_SINCE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$/
+// a time with its zone (event review 1: a zone-less time is read in the hub's own zone, and 2026-02-30 as March 2nd)
+const ISO_SINCE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|([+-])(\d{2}):(\d{2}))$/
+/** The ISO time `s` names, or null: a real day, hour 0–23, minutes and seconds 0–59, a zone (Z or ±hh:mm, up to 14 hours). */
+export function sinceTime(s) {
+  const m = ISO_SINCE.exec(s)
+  if (!m) return null
+  const [Y, MO, D, H, MI, S = 0, , ZH = 0, ZM = 0] = m.slice(1).map((x) => (x === undefined ? undefined : Number(x)))
+  if (MO < 1 || MO > 12 || D < 1 || H > 23 || MI > 59 || S > 59 || ZH > 14 || ZM > 59) return null
+  if (new Date(Date.UTC(Y, MO - 1, D)).getUTCDate() !== D) return null // 2026-02-30
+  const t = Date.parse(s)
+  return Number.isNaN(t) ? null : new Date(t).toISOString()
+}
 const DAY = 24 * 3600_000
 const READ_DEFAULT = 100, READ_MAX = 1000
 
@@ -42,7 +53,9 @@ export function eventSettingsFromEnv(env = process.env) {
 // ── what an event may carry ──
 const TEXT_MAX = 500, DATA_MAX = 4096, DEPTH_MAX = 3, LIST_MAX = 50, KEYS_MAX = 40
 // keys never kept, whatever they hold; a key naming a token is kept only for counts (session.end's tokens)
-const SECRET_KEY = /secret|passw|authoriz|cookie|prompt|transcript|api.?key|credential|private.?key/i
+const SECRET_KEY = /secret|passw|authoriz|cookie|prompt|transcript|api.?key|credential|private.?key|^(?:pw|pwd|auth)$/i
+// keys a plain object takes as its own machinery: never kept, and said (event review 1)
+const PROTO_KEY = new Set(['__proto__', 'constructor', 'prototype'])
 const counts = (v) => typeof v === 'number' || (v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'number'))
 const HIDE = [
   [/\bgws?_[A-Za-z0-9_-]{8,}/g, '[hidden]'], // this hub's own tokens
@@ -51,12 +64,17 @@ const HIDE = [
   [/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, '[hidden]'],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, '[hidden]'],
   [/\/\/[^\s/@]+@/g, '//[hidden]@'], // a user and password in an address
-  [/\b(password|passwd|secret|token|api[_-]?key)(\s*[=:]\s*)\S+/gi, '$1$2[hidden]'],
+  [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, '[hidden]'], // AWS access keys
+  [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, '[hidden]'], // a JWT: three base64url parts, a JSON header
+  [/\b(password|passwd|pwd|pw|secret|token|api[_-]?key|auth|authorization|credentials?)(\s*[=:]\s*)\S+/gi, '$1$2[hidden]'],
 ]
 const text = (s, max) => { let t = s; for (const [re, to] of HIDE) t = t.replace(re, to); return t.length > max ? `${t.slice(0, max - 1)}…` : t }
 
-/** `data` as an event keeps it: plain JSON, secrets out, text capped, small. Anything else: {}. */
-export function cleanData(data, { textMax = TEXT_MAX } = {}) {
+/**
+ * `data` as an event keeps it: plain JSON, secrets out, text capped, small. Anything else: {}. `said(words)` hears of a
+ * key left out that is an object's machinery (`__proto__`, `constructor`, `prototype`).
+ */
+export function cleanData(data, { textMax = TEXT_MAX, said = () => {} } = {}) {
   const walk = (x, depth) => {
     if (x === null || typeof x === 'boolean') return x
     if (typeof x === 'number') return Number.isFinite(x) ? x : undefined
@@ -66,6 +84,7 @@ export function cleanData(data, { textMax = TEXT_MAX } = {}) {
     if (typeof x === 'object' && Object.getPrototypeOf(x) === Object.prototype) {
       const out = {}
       for (const [k, v] of Object.entries(x).slice(0, KEYS_MAX)) {
+        if (PROTO_KEY.has(k)) { said(`its data had a ${JSON.stringify(k)} key, left out`); continue }
         if (k.startsWith('$') || k.includes('.') || k.includes('\u0000') || k === '_id') continue
         if (SECRET_KEY.test(k) || (/token/i.test(k) && !counts(v))) continue
         const w = walk(v, depth + 1)
@@ -86,13 +105,19 @@ const shown = (d) => ({ id: d.n, at: d.at, type: d.type, ...(d.project ? { proje
 /** The event history, in the hub's storage. */
 export class EventLog {
   /** `storage`: an open storage, or a function giving one; `log`: where an event not kept is said (the hub's log). */
-  constructor({ storage, now = () => new Date(), maxEvents = 20_000, maxDays = 90, pruneEvery = 50, log = (m) => process.stderr.write(`[goblinworks events] ${m}\n`) }) {
+  /**
+   * `maxWaiting`: events waiting their turn at most (a storage that does not answer must not grow the hub without end):
+   * past it, an event is said in the log and let go.
+   */
+  constructor({ storage, now = () => new Date(), maxEvents = 20_000, maxDays = 90, pruneEvery = 50, maxWaiting = 1000, log = (m) => process.stderr.write(`[goblinworks events] ${m}\n`) }) {
     this.open = typeof storage === 'function' ? storage : () => storage
-    Object.assign(this, { now, maxEvents, maxDays, pruneEvery, log })
+    Object.assign(this, { now, maxEvents, maxDays, pruneEvery, maxWaiting, log })
     this.chain = Promise.resolve()
+    this.waiting = 0
+    this.pruning = null
   }
 
-  async #events() { return (await this.open()).collection('events', { indexes: [[['n', 1]], [['type', 1], ['n', 1]], [['project', 1], ['n', 1]], [['at', 1]]] }) }
+  async #events() { return (await this.open()).collection('events', { appendOnly: true, indexes: [[['n', 1]], [['type', 1], ['n', 1]], [['project', 1], ['n', 1]], [['at', 1]]] }) }
 
   /**
    * Keeps one event: `type`, `project` (null: machine-wide), `data` (cleaned). Returns it as read back, or null when it
@@ -102,10 +127,16 @@ export class EventLog {
   record(type, { project = null, data = {} } = {}) {
     if (!validType(type)) { this.log(`an event not kept: its type ${JSON.stringify(type)} is not one (a.b, letters and digits)`); return Promise.resolve(null) }
     if (project !== null && !validProject(project)) { this.log(`an event not kept: its project ${JSON.stringify(project)} is not one`); return Promise.resolve(null) }
-    const run = this.chain.then(() => this.#append(type, project, cleanData(data)))
-    this.chain = run.catch(() => {})
+    if (this.waiting >= this.maxWaiting) { this.log(`a ${type} event not kept: ${this.waiting} are already waiting for the storage`); return Promise.resolve(null) }
+    const clean = cleanData(data, { said: (m) => this.log(`a ${type} event: ${m}`) })
+    this.waiting++
+    const run = this.chain.then(() => this.#append(type, project, clean))
+    this.chain = run.catch(() => {}).finally(() => { this.waiting-- })
     return run.catch((e) => { this.log(`a ${type} event was not kept: ${e.message}`); return null })
   }
+
+  /** When every event asked for is kept or let go, and any prune running is done (tests; a reader that must see them). */
+  async settled() { await this.chain; await this.pruning }
 
   async #append(type, project, data) {
     const s = await this.open()
@@ -113,21 +144,28 @@ export class EventLog {
     const n = await s.next('events')
     const doc = { id: `ev_${n}`, n, at: this.now().toISOString(), type, ...(project ? { project } : {}), data }
     await c.insert(doc)
-    if (n % this.pruneEvery === 0) await this.#prune(c, n).catch((e) => this.log(`old events not let go: ${e.message}`))
+    if (n % this.pruneEvery === 0) this.prune() // beside the appends, never inside one (event review 1)
     return shown(doc)
   }
 
-  /** Lets go the events past the count kept and those older than the days kept (a few hundred at a time). */
-  async #prune(c, n) {
-    const cutoff = new Date(this.now().getTime() - this.maxDays * DAY).toISOString()
-    for (const where of [{ n: { lte: n - this.maxEvents } }, { at: { lt: cutoff } }]) {
-      if (where.n && where.n.lte < 1) continue
-      for (let round = 0; round < 20; round++) {
-        const old = await c.find({ where, sort: [['n', 1]], limit: 500 })
-        for (const d of old) await c.remove(d.id, d.v)
-        if (old.length < 500) break
-      }
-    }
+  /**
+   * Lets go the events past the count kept, and those older than the days kept counted back from the newest event (so a
+   * clock that jumps ahead lets nothing go): one removeMany each. One prune at a time; a second ask while one runs gets
+   * it. Never throws: a prune that fails is said in the log. Gives { bySize, byAge }.
+   */
+  prune() {
+    if (this.pruning) return this.pruning
+    const run = (async () => {
+      const c = await this.#events()
+      const [newest] = await c.find({ sort: [['n', -1]], limit: 1 })
+      if (!newest) return { bySize: 0, byAge: 0 }
+      const bySize = newest.n - this.maxEvents >= 1 ? await c.removeMany({ n: { lte: newest.n - this.maxEvents } }) : 0
+      const from = Math.min(this.now().getTime(), Date.parse(newest.at) || Infinity)
+      const byAge = Number.isFinite(from) ? await c.removeMany({ at: { lt: new Date(from - this.maxDays * DAY).toISOString() } }) : 0
+      return { bySize, byAge }
+    })().catch((e) => { this.log(`old events not let go: ${e.message}`); return { bySize: 0, byAge: 0 } }).finally(() => { this.pruning = null })
+    this.pruning = run
+    return run
   }
 
   /**
@@ -142,8 +180,8 @@ export class EventLog {
     if (since !== undefined && since !== null && since !== '') {
       const s = String(since)
       if (/^\d{1,15}$/.test(s)) { after = Number(s); where.n = { gt: after } }
-      else if (ISO_SINCE.test(s) && !Number.isNaN(Date.parse(s))) where.at = { gte: new Date(s).toISOString() }
-      else fail('since: an event\'s id, or a time (ISO, e.g. 2026-12-13T10:00:00Z).')
+      else if (sinceTime(s)) where.at = { gte: sinceTime(s) }
+      else fail('since: an event\'s id, or a time in ISO with its zone (e.g. 2026-12-13T10:00:00Z or 2026-12-13T12:00:00+02:00).')
     }
     if (type !== undefined && type !== null && type !== '') {
       const ts = String(type).split(',').map((x) => x.trim())
@@ -160,6 +198,8 @@ export class EventLog {
       if (!/^\d{1,9}$/.test(String(limit)) || Number(limit) < 1) fail('limit: a whole number from 1.')
       n = Math.min(Number(limit), READ_MAX)
     }
+    // what this hub was asked to record before this read, if the storage takes it soon (never held up long)
+    await Promise.race([this.chain, new Promise((r) => setTimeout(r, 200).unref())])
     const c = await this.#events()
     const newest = since === undefined || since === null || since === ''
     let got = await c.find({ where, sort: [['n', newest ? -1 : 1]], limit: n + 1 })

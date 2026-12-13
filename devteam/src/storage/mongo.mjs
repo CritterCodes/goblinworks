@@ -2,11 +2,16 @@
 // when this adapter is used (`npm install mongodb` beside the dev team). Each collection is a Mongo collection named
 // with the optional prefix; a document's id is its _id; compare-and-set is one findOneAndUpdate on { _id, v }, so any
 // number of hubs and machines can share the database. The address comes from settings (GOBLIN_MONGO_URI), never code.
-import { StorageError, NAME, checkDoc, checkQuery, checkCounter } from './index.mjs'
+import { StorageError, NAME, checkDoc, checkQuery, checkRemoveWhere, checkCounter } from './index.mjs'
 
 const fail = (code, message) => { throw new StorageError(code, message) }
 const hide = (m) => String(m).replace(/\/\/[^@/]*@/g, '//[hidden]@')
 const out = (d) => { if (!d) return null; const { _id, ...rest } = d; return { id: _id, ...rest } }
+
+// a checked where as a MongoDB filter; a range: $gt/$gte/$lt/$lte, which MongoDB compares within a type only (a string
+// bound never matches a number)
+const op = (v) => ('in' in v ? { $in: v.in } : Object.fromEntries(Object.entries(v).map(([k, b]) => [`$${k}`, b])))
+const filterOf = (where) => Object.fromEntries(Object.entries(where).map(([f, v]) => [f === 'id' ? '_id' : f, v && typeof v === 'object' ? op(v) : v]))
 
 export async function open({ uri, prefix = '' }) {
   let MongoClient
@@ -46,12 +51,10 @@ export async function open({ uri, prefix = '' }) {
         return out(await c.findOneAndReplace({ _id: id, v }, { ...rest, v: v + 1 }, { returnDocument: 'after' }))
       }),
       remove: (id, v) => call(async () => (await c.deleteOne({ _id: id, v })).deletedCount === 1),
+      removeMany: (where) => call(async () => (await c.deleteMany(filterOf(checkRemoveWhere(where)))).deletedCount),
       find: (q = {}) => call(async () => {
         const { where, sort, limit } = checkQuery(q)
-        // a range: $gt/$gte/$lt/$lte, which MongoDB compares within a type only (a string bound never matches a number)
-        const op = (v) => ('in' in v ? { $in: v.in } : Object.fromEntries(Object.entries(v).map(([k, b]) => [`$${k}`, b])))
-        const filter = Object.fromEntries(Object.entries(where).map(([f, v]) => [f === 'id' ? '_id' : f, v && typeof v === 'object' ? op(v) : v]))
-        let cur = c.find(filter)
+        let cur = c.find(filterOf(where))
         if (sort.length) cur = cur.sort(sort.map(([f, d]) => [f === 'id' ? '_id' : f, d]))
         if (limit) cur = cur.limit(limit)
         return (await cur.toArray()).map(out)

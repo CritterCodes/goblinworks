@@ -89,7 +89,7 @@ const hub = {
  * Not kept is said in the log, never a reason to stop.
  */
 const tellEvent = (type, data = {}, ms = 10_000) => Promise.race([
-  hub.event(projects[0].name, { type, data }).then((r) => { if (r.status !== 201) say(`the ${type} event was not kept (the hub answered ${r.status}${r.error ? `: ${r.error}` : ''})`) }),
+  hub.event(projects[0].name, { type, data }).then((r) => { if (r.status !== 201 && r.status !== 202) say(`the ${type} event was not kept (the hub answered ${r.status}${r.error ? `: ${r.error}` : ''})`) }),
   new Promise((r) => setTimeout(r, ms).unref()),
 ]).catch((e) => say(`the ${type} event was not sent (${e.message})`))
 

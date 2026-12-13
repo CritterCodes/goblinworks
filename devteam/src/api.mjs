@@ -18,14 +18,16 @@
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
 //   POST /runner/notice               {speak, text?}: told to the owner through the hub (A6; `notice`, the voice piece's)   runner
-//   POST /runner/event                {type, data}: the runner's own event for the history (runner.up, runner.down,
-//                                     runner.updated, pr.merged …; never one the hub records itself)   runner
+//   POST /runner/event                {type, data}: the runner's own event for the history — runner.* (up, down, updated,
+//                                     rolledBack, watchdog), pr.* (opened, held, unheld, merged, closed) and memory.alert
+//                                     only, each data in its shape (RUNNER_EVENTS); 201 kept, 202 taken and not yet kept   runner
 //
 // The event history (DECISIONS 82, 2026-12-13; src/events.mjs), not under a project:
 //   GET  /events?since=<id or ISO>&type=<t[,t]>&project=<p>&limit=<n>   oldest first   owner, reader (kept to its projects)
 // The hub records what it sees on the routes above (request.filed, claimed, ready, shipped, stopped, handedBack,
 // refiled, withdrawn; session.start and session.end; notice) — never a token, a request's words or a transcript.
-// A reader token (DECISIONS 82) writes nothing: every POST refuses it.
+// A reader token (DECISIONS 82) writes nothing: every POST refuses it. Recording is never waited for on these routes
+// (event review 1, 2026-12-13): one slow storage or prune must not hold up a claim or a report in any project.
 //
 // The projects (S1c, for the Goblinworks MCP; S1d, for the app's Questions page):
 //   GET  /projects                    the projects this token may act on, each with whether it keeps a questions board
@@ -51,7 +53,37 @@ import { recordsPrompt } from './records.mjs'
 import { RequestError } from './store.mjs'
 import { StorageError } from './storage/index.mjs'
 import { readyFromBoard, readyWords } from './readyList.mjs'
-import { validType } from './events.mjs'
+// event review 1 (2026-12-13): what a runner may tell the history, and each one's data (a key not listed is refused;
+// `machine` is the token's, whatever it says). runner.*: its own; pr.* and memory.alert: kept since nothing on main records
+// them yet (devteam/README.md, "The event history").
+const EVENT_WAIT_MS = 200
+const isText = (max) => (v) => (v === undefined || (typeof v === 'string' && v.length <= max) ? null : `text, up to ${max} characters.`)
+const isSha = (v) => (v === undefined || v === null || (typeof v === 'string' && /^[0-9a-f]{7,40}$/.test(v)) ? null : 'a commit (7 to 40 hex digits), or null.')
+const isWhole = ({ min = 0, need = false } = {}) => (v) => (v === undefined ? (need ? 'needed.' : null) : Number.isSafeInteger(v) && v >= min ? null : `a whole number from ${min}.`)
+const anything = () => null
+const RUNNER = { machine: anything, commit: isSha }
+const PR = { machine: anything, number: isWhole({ min: 1, need: true }), by: isText(100), reason: isText(500) }
+const memoryAlert = (data) => {
+  const ks = Object.keys(data).filter((k) => k !== 'machine')
+  if (ks.length > 12) return 'at most 12 fields.'
+  for (const k of ks) {
+    if (!/^[a-z][a-zA-Z0-9]{0,30}$/.test(k)) return `${JSON.stringify(k)}: a field's name is letters and digits.`
+    const v = data[k]
+    if (!(typeof v === 'string' && v.length <= 500) && !(typeof v === 'number' && Number.isFinite(v))) return `${k}: text (up to 500) or a number.`
+  }
+  return null
+}
+// each type: { fields: { name: check } } (a key not listed refused), or { all: check(data) } (memory.alert)
+export const RUNNER_EVENTS = {
+  'runner.up': { fields: { ...RUNNER, projects: (v) => (v === undefined || (Array.isArray(v) && v.length <= 50 && v.every(validProject)) ? null : 'a list of projects\' names.') } },
+  'runner.down': { fields: { ...RUNNER, why: isText(500), sessionsLeft: isWhole() } },
+  'runner.updated': { fields: { ...RUNNER, from: isSha } },
+  'runner.rolledBack': { fields: { ...RUNNER, from: isSha } },
+  'runner.watchdog': { fields: { ...RUNNER, why: isText(500) } },
+  ...Object.fromEntries(['pr.opened', 'pr.held', 'pr.unheld', 'pr.merged', 'pr.closed'].map((t) => [t, { fields: PR }])),
+  // a flat set of short texts and numbers, whatever their names (no shape is written for it yet)
+  'memory.alert': { all: memoryAlert },
+}
 
 const STATUS = { invalid: 400, missing: 404, forbidden: 403, conflict: 409, broken: 503, locked: 503, down: 503, closed: 503 }
 const BODY_LIMIT = 64 * 1024
@@ -123,11 +155,10 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
   }
   const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x))
 
-  // DECISIONS 82: an event for the hub's history (events.mjs) — awaited, so its order is the order things happened here;
-  // it never fails what was done (a storage that cannot take it is said in the log). Empty fields left out.
-  const ev = (type, project, data) => (events ? events.record(type, { project, data: Object.fromEntries(Object.entries(data).filter(([, v]) => v !== null && v !== undefined)) }) : null)
-  // what the hub records itself: a runner's event route never says these
-  const HUB_SAYS = (t) => t.startsWith('request.') || t.startsWith('session.') || t === 'notice'
+  // DECISIONS 82: an event for the hub's history (events.mjs) — asked for here and never waited for (event review 1):
+  // the EventLog keeps them in the order asked, and never fails what was done (one not kept is said in the hub's log).
+  // Empty fields left out.
+  const ev = (type, project, data) => { if (events) events.record(type, { project, data: Object.fromEntries(Object.entries(data).filter(([, v]) => v !== null && v !== undefined)) }) }
   /** A report's event: ready, handed back (the runner's own stop: built again), or stopped (an answer, another job). */
   const reportEvent = (project, r, who) => {
     const machine = r.claim?.machine ?? who.machine ?? null
@@ -196,9 +227,9 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       const out = await fileRowHeld(project, store, who, body)
       filed = out[0] === 201
       const r = out[1].request
-      if (filed) await ev('request.filed', project, { n: r.n, by: r.byName, row: body.row, machine: who.machine, replaces: out[1].replaced ?? null, waiting: r.state === 'blocked' ? true : null })
-      else if (out[1].did === 'refiled') await ev('request.refiled', project, { n: r.n, row: body.row, machine: who.machine })
-      else if (out[1].did === 'rewaited') await ev('request.stopped', project, { n: r.n, machine: who.machine, for: 'waiting', why: 'waiting' })
+      if (filed) ev('request.filed', project, { n: r.n, by: r.byName, row: body.row, machine: who.machine, replaces: out[1].replaced ?? null, waiting: r.state === 'blocked' ? true : null })
+      else if (out[1].did === 'refiled') ev('request.refiled', project, { n: r.n, row: body.row, machine: who.machine })
+      else if (out[1].did === 'rewaited') ev('request.stopped', project, { n: r.n, machine: who.machine, for: 'waiting', why: 'waiting' })
       return out
     } finally { if (!filed) giveBack() }
   }
@@ -339,7 +370,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
           ? await store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null })
           : await store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}` })
         log(`request #${r.n} filed in ${project} by ${r.byName}`)
-        await ev('request.filed', project, { n: r.n, by: r.byName, via: who.role === 'owner' ? r.via : null })
+        ev('request.filed', project, { n: r.n, by: r.byName, via: who.role === 'owner' ? r.via : null })
         return [201, { request: r }]
       }
     }
@@ -370,7 +401,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         const live = async () => { if (!(await book.live(who.tokenId))) no(401, 'That token was withdrawn.') }
         const r = await store.claim(ref, { machine: who.machine, by: who.tokenId, check: live })
         log(`request #${r.n} in ${project} claimed by ${who.machine}`)
-        await ev('request.claimed', project, { n: r.n, machine: who.machine })
+        ev('request.claimed', project, { n: r.n, machine: who.machine })
         return [200, { request: r, sessionToken: sessionToken(secret, { project, id: r.id, k: r.claim.k, by: who.tokenId }) }]
       }
       if (c === 'report') {
@@ -382,7 +413,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         const key = typeof rid === 'string' && /^[\w-]{8,64}$/.test(rid) ? `${project}\n${ref}\n${who.key}\n${rid}\n${sha(JSON.stringify(body)).toString('hex')}` : null
         if (key && seen.has(key) && now() - seen.get(key).at < DEDUP_MS) return [200, { request: await store.get(ref) }]
         const r = await store.report(ref, { state: body.state, words: body.words, commit: body.commit ?? null, stop: body.stop ?? null, onlyFrom: body.onlyFrom ?? null, check })
-        await reportEvent(project, r, who)
+        reportEvent(project, r, who)
         const answer = [200, { request: r }]
         if (key) {
           seen.set(key, { at: now() })
@@ -390,22 +421,22 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         }
         return answer
       }
-      if (c === 'ship') { only(who, ['owner'], 'Ship it'); const r = await store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); await ev('request.shipped', project, { n: r.n, by: owner.name, state: r.state }); return [200, { request: r }] }
+      if (c === 'ship') { only(who, ['owner'], 'Ship it'); const r = await store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); ev('request.shipped', project, { n: r.n, by: owner.name, state: r.state }); return [200, { request: r }] }
       if (c === 'withdraw') {
         only(who, ['owner', 'filer'], 'Withdrawing')
         if (who.role === 'filer' && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, 'A filer withdraws only what it filed.')
         const r = await store.withdraw(ref, { by: who.name, words: body.words ?? null })
-        await ev('request.withdrawn', project, { n: r.n, by: who.name })
+        ev('request.withdrawn', project, { n: r.n, by: who.name })
         return [200, { request: r }]
       }
-      if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); await own(); const r = await store.refile(ref, { words: body.words, check }); await ev('request.refiled', project, { n: r.n, by: who.role === 'owner' ? owner.name : null, machine: who.machine ?? null }); return [200, { request: r }] }
+      if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); await own(); const r = await store.refile(ref, { words: body.words, check }); ev('request.refiled', project, { n: r.n, by: who.role === 'owner' ? owner.name : null, machine: who.machine ?? null }); return [200, { request: r }] }
       if (c === 'row-check') {
         only(who, ['runner'], 'Checking a row'); await own()
         const r = await store.get(ref); if (!r.claim || r.claim.machine !== who.machine) no(403, 'Only the runner holding it checks it.')
         const out = await rowCheck(project, store, ref, who)
         const x = out[1]
-        if (x.did === 'replaced') await ev('request.filed', project, { n: x.request.n, by: x.request.byName, machine: who.machine, replaces: x.replaced })
-        else if (x.did === 'gone' || x.did === 'waiting') await ev('request.stopped', project, { n: x.request.n, machine: who.machine, for: x.request.stop?.for ?? null, why: x.request.stop?.why ?? null })
+        if (x.did === 'replaced') ev('request.filed', project, { n: x.request.n, by: x.request.byName, machine: who.machine, replaces: x.replaced })
+        else if (x.did === 'gone' || x.did === 'waiting') ev('request.stopped', project, { n: x.request.n, machine: who.machine, for: x.request.stop?.for ?? null, why: x.request.stop?.why ?? null })
         return out
       }
       if (c === 'session') { // A4: a build session noted on the request it builds — only by the runner holding it
@@ -414,13 +445,13 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         const r = await store.noteSession(ref, body, { check: holds })
         // its start and its end (A4's two notes); the model, tokens and cost as the runner read them
         const kind = typeof body.endedAt === 'string' ? 'session.end' : typeof body.startedAt === 'string' ? 'session.start' : null
-        if (kind) await ev(kind, project, { n: r.n, name: body.key, machine: who.machine, model: body.model ?? null, kind: body.kind ?? null, exitCode: body.exitCode ?? null, tokens: body.tokens ?? null, costUsd: body.costUsd ?? null, turns: body.turns ?? null })
+        if (kind) ev(kind, project, { n: r.n, name: body.key, machine: who.machine, model: body.model ?? null, kind: body.kind ?? null, exitCode: body.exitCode ?? null, tokens: body.tokens ?? null, costUsd: body.costUsd ?? null, turns: body.turns ?? null })
         return [200, { request: r }]
       }
       if (c === 'move-on') {
         only(who, ['runner'], 'Moving it on'); await own()
         const r = await store.moveOnWithPull(ref, { pull: body.pull, commit: body.commit, check })
-        if (r) await ev('request.ready', project, { n: r.n, machine: who.machine, commit: r.commit ?? null, pull: body.pull })
+        if (r) ev('request.ready', project, { n: r.n, machine: who.machine, commit: r.commit ?? null, pull: body.pull })
         return [200, { request: r }]
       }
     }
@@ -428,7 +459,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       only(who, ['runner'], 'The runner\'s tidying')
       if (b === 'tidy') {
         const done = await store.tidy({ merged: body.merged ?? undefined, usagePaused: body.usagePaused === true })
-        for (const a of done) await ev(a.do === 'refile' ? 'request.refiled' : 'request.withdrawn', project, { n: a.n ?? null, machine: who.machine })
+        for (const a of done) ev(a.do === 'refile' ? 'request.refiled' : 'request.withdrawn', project, { n: a.n ?? null, machine: who.machine })
         return [200, { done }]
       }
       if (b === 'notice') { // A6: what a person must fix on a runner's machine, told to the owner through the hub's voice piece
@@ -439,22 +470,30 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         if (text.length > 4000) no(400, 'text: up to 4000 characters.')
         notice({ speak, text: `The runner on ${who.machine}, ${project}: ${text || speak}`, from: 'runner' })
         log(`runner on ${who.machine} told the owner: ${speak}`)
-        await ev('notice', project, { machine: who.machine, speak, text: text || null })
+        ev('notice', project, { machine: who.machine, speak, text: text || null })
         return [200, { told: true }]
       }
       if (b === 'close-finished') {
         if (!body.pulled || typeof body.pulled !== 'object' || !Array.isArray(body.pulled.ids) || !Array.isArray(body.pulled.ns)) no(400, 'pulled: { ids: [...], ns: [...] }.')
         const closed = await store.closeFinished({ pulled: body.pulled, only: body.only ?? null })
-        for (const n of closed) await ev('request.shipped', project, { n, state: 'shipped', machine: who.machine, how: 'finished with no pull request' })
+        for (const n of closed) ev('request.shipped', project, { n, state: 'shipped', machine: who.machine, how: 'finished with no pull request' })
         return [200, { closed }]
       }
       if (b === 'event') { // DECISIONS 82: the runner's own (up, down, updated, rolled back, the watchdog; pull requests it sees)
         if (!events) no(501, 'This hub keeps no event history.')
-        if (!validType(body.type)) no(400, 'type: an event\'s type, e.g. runner.up (letters and digits, parts joined by dots).')
-        if (HUB_SAYS(body.type)) no(400, `${body.type}: the hub records that itself, from what it sees.`)
+        const shape = typeof body.type === 'string' && Object.hasOwn(RUNNER_EVENTS, body.type) ? RUNNER_EVENTS[body.type] : null
+        if (!shape) no(400, `type: a runner tells the hub only its own — ${Object.keys(RUNNER_EVENTS).join(', ')}; the rest the hub records itself.`)
         if (body.data !== undefined && (body.data === null || typeof body.data !== 'object' || Array.isArray(body.data))) no(400, 'data: an object.')
+        const data = body.data ?? {}
+        if (shape.all) { const why = shape.all(data); if (why) no(400, `data: ${why}`) } else {
+          for (const k of Object.keys(data)) if (!Object.hasOwn(shape.fields, k)) no(400, `data: ${JSON.stringify(k)} is not one of a ${body.type} event's (${Object.keys(shape.fields).filter((f) => f !== 'machine').join(', ')}).`)
+          for (const [k, check] of Object.entries(shape.fields)) { const why = check(data[k]); if (why) no(400, `data.${k}: ${why}`) }
+        }
         // its machine is its token's, whatever it says; a runner's own event is machine-wide, the rest are the project's
-        const e = await events.record(body.type, { project: body.type.startsWith('runner.') ? null : project, data: { ...(body.data ?? {}), machine: who.machine } })
+        const asked = events.record(body.type, { project: body.type.startsWith('runner.') ? null : project, data: { ...data, machine: who.machine } })
+        // waited for a moment only: a storage that is slow holds up no runner (202: taken, kept when it can be)
+        const e = await Promise.race([asked, new Promise((r) => setTimeout(() => r(undefined), EVENT_WAIT_MS).unref())])
+        if (e === undefined) return [202, { taken: true }]
         if (!e) no(503, 'The hub could not keep it; try again later.')
         return [201, { event: e }]
       }
