@@ -505,3 +505,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     first: 1 a live line under his name (his steps reported from his machine like the other sessions'), 2 "Bolin's day"
     on his tab (what he looked at, alerts handled and why he stayed quiet, asks, proposals, workshop builds), 3 the
     pixel office later, fed by the same events. The owner: *"yes to bolin upgrades"*.
+75. **Bolin watches and tests the Goblinworks runner** (2026-12-13, by voice). Asked whether Bolin's responsibilities
+    should grow with the new runner, Claude proposed four: watch it like the other project's runner (read access to its
+    logs and state; rules for silence, repeats, stuck pull requests, watchdog restarts, a broken state file, a rolled-back
+    self-update); its day and each job's cost in his briefs; memory referee between the two projects on shared machines;
+    keeper of the switch-over parity list (71), ticking lines as they are proven. Still watch-and-ask only. The owner:
+    *"yes"*.
