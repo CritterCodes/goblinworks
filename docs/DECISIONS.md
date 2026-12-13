@@ -520,3 +520,16 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
 76. **Bolin's briefs get their own place** (2026-12-13, by voice). Asked whether Goblinworks has a place for Bolin's
     briefs, Claude proposed a Briefs view on his tab (each kept in full and dated, 30 days), the newest pinned on Today
     until opened, a short spoken version in the glasses, sent with a `brief` tool so the hub keeps it. The owner: *"Yes."*
+77. **A map for the app's pages; the sidebar goes** (2026-12-13, by voice). The owner: *"the sidebar is becoming
+    unused … its at the top of the screen so I have to reach for it"*; on Claude's proposal (switch sessions from the
+    bottom, Settings off the sidebar): *"yes I really like the proposal. specifically the swipe up on the nav bar to get
+    to sessions and projects. as we develop we will have more pages and need to really figure out where they will go
+    instead of cramming them in random places. questions board, proposals, "waiting" all feel like they go together?
+    we will have a lot of pages that are per project. dashboard, questions, proposals etc. I think we should try to
+    think forward."* Claude proposed one rule (does it need you, or is it about one project?): the bar is Chat · Inbox
+    · Bolin · Project; **Inbox** (Waiting, grown) holds everything that needs the owner across projects (questions,
+    proposals, waiting sessions, pull requests to merge, unopened briefs), tagged and filterable by project;
+    **Project** is the current project's home with sections (Dashboard, Questions board, Requests and runner jobs,
+    Pull requests, Sessions, Decisions), and new per-project pages become sections there; **swipe up on the bar**
+    opens the switcher (projects and their sessions, new session or project, Settings at the bottom). The sidebar and
+    the Dashboard tab go. The owner: *"yes to 27"* (app 0.27). Supersedes the bar of 64 and answers Q6.
