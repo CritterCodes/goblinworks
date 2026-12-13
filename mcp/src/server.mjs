@@ -16,8 +16,11 @@
 // addresses at once, or through a proxy not named in GOBLIN_MCP_TRUST_PROXY (then every caller shares its address).
 // Connections: from many addresses at once (or through one proxy, which is not capped per address), fill the cap on
 // connections, and then nobody gets in, known tokens included, until the deadlines cut them. Neither floods the hub. A
-// public deployment should rate-limit at its proxy or tunnel too (mcp/README.md). OAuth, which the Claude app's custom
-// connectors need, is the next job (READY R8).
+// public deployment should rate-limit at its proxy or tunnel too (mcp/README.md).
+//
+// OAuth (R8, oauth.mjs): with a public address, apps that cannot send a fixed header (the Claude app's custom connectors)
+// sign in by OAuth, and a 401 says where (WWW-Authenticate's resource_metadata). The access token they get is the hub's
+// own (`gwa_…`), checked here like any other token, so a withdrawn one stops within the same few seconds.
 //
 // The hub's own trouble (5xx, unreachable) is logged here and never shown to callers: its messages can name its files.
 // Host and Origin are checked first (DNS rebinding): this machine's names on the port it listens on, the address and
@@ -28,6 +31,7 @@ import { KnownTokens } from './known.mjs'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { buildServer } from './tools.mjs'
 import { hubClient, hubTrouble } from './hub.mjs'
+import { createOAuth } from './oauth.mjs'
 
 export const SIGNED_IN_MS = 5_000
 const TOKEN = /^[\x21-\x7e]{8,512}$/          // printable ASCII, no spaces: anything else is not a token any hub gives
@@ -146,6 +150,9 @@ export function createMcpHandler({ hub = null, hubUrl, path = '/mcp', publicUrl 
   if (publicUrl) { try { pub = new URL(publicUrl) } catch { throw new Error(`GOBLIN_MCP_PUBLIC_URL is not a URL: ${publicUrl}`) } }
   const signedIn = new Map()   // known.keyOf(token) → { until, me }: checked good in the last few seconds
   const known = new KnownTokens({ file: knownFile, now, log })
+  const oauth = pub ? createOAuth({ publicUrl: pub, hub, secret: known.secret, mcpPath: path, addressOf: (req) => addressKey(clientAddress(req, trustProxy)), now, log }) : null
+  const OAUTH_PATH = /^\/(?:\.well-known\/oauth-[a-z-]+(?:\/.*)?|register|authorize|token)\/?$/
+  const signInHeader = (error) => (oauth ? oauth.challenge(error) : `Bearer realm="goblinworks"${error ? `, error="${error}"` : ''}`)
 
   // the slots for checking tokens not known: taken at once (before any wait), handed straight to the next in line;
   // each address holds at most unknownPerAddress of them (checking or waiting)
@@ -181,20 +188,22 @@ export function createMcpHandler({ hub = null, hubUrl, path = '/mcp', publicUrl 
     let url
     try { url = new URL(req.url, 'http://x') } catch { return json(res, 400, { error: 'A bad address.' }) }
     if (url.pathname === '/health' && req.method === 'GET') return json(res, 200, { ok: true })
-    if (url.pathname !== path && url.pathname !== `${path}/`) return json(res, 404, { error: 'Not here: the MCP is at ' + path })
+    const isOAuth = !!oauth && OAUTH_PATH.test(url.pathname)
+    if (url.pathname !== path && url.pathname !== `${path}/` && !isOAuth) return json(res, 404, { error: 'Not here: the MCP is at ' + path })
 
     // DNS rebinding: a page in a browser naming this machine by another name, or calling from another site
     const ok = allowed(req)
     const host = String(req.headers.host ?? '').toLowerCase()
     if (!ok.hosts.includes(host)) return rpcError(res, 403, 'The Host header names an address this server does not answer to: localhost or the address it listens on (with its port), or the host in GOBLIN_MCP_PUBLIC_URL.')
+    if (isOAuth) { if (!(await oauth.handle(req, res, url))) json(res, 404, { error: 'Not here.' }); return }
     const origin = req.headers.origin
     if (origin !== undefined && !ok.origins.includes(originOf(origin))) return rpcError(res, 403, 'Not from an origin this server allows.')
 
     const h = req.headers.authorization
     const token = typeof h === 'string' && /^Bearer\s+/i.test(h) ? h.replace(/^Bearer\s+/i, '').trim() : ''
-    if (!token) return rpcError(res, 401, 'Sign in: Authorization: Bearer <your hub token>.', { 'www-authenticate': 'Bearer realm="goblinworks"' })
-    const refused = () => rpcError(res, 401, 'That token is not one the hub knows, or it was withdrawn.', { 'www-authenticate': 'Bearer realm="goblinworks", error="invalid_token"' })
-    if (/^\$\{\w*\}$/.test(token)) return rpcError(res, 401, `The token sent was the words ${token}: that variable was not set when the app started. Set it, then start the app again.`, { 'www-authenticate': 'Bearer realm="goblinworks", error="invalid_token"' })
+    if (!token) return rpcError(res, 401, oauth ? 'Sign in: OAuth (this server\'s sign-in page), or Authorization: Bearer <your hub token>.' : 'Sign in: Authorization: Bearer <your hub token>.', { 'www-authenticate': signInHeader() })
+    const refused = () => rpcError(res, 401, 'That token is not one the hub knows, or it was withdrawn.', { 'www-authenticate': signInHeader('invalid_token') })
+    if (/^\$\{\w*\}$/.test(token)) return rpcError(res, 401, `The token sent was the words ${token}: that variable was not set when the app started. Set it, then start the app again.`, { 'www-authenticate': signInHeader('invalid_token') })
     if (!TOKEN.test(token)) return refused()
 
     const key = known.keyOf(token)

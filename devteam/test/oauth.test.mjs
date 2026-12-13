@@ -30,7 +30,7 @@ async function hub() {
   const storage = await openKind()
   const clock = { at: Date.parse('2026-12-12T10:00:00Z') }
   const now = () => new Date(clock.at)
-  const book = new TokenBook({ storage, now })
+  const book = new TokenBook({ storage, now, log: () => {} })
   const stores = new Map()
   const answers = new AnswerStore({ storage, project: 'demo' })
   const view = { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', questions: [{ id: 'Q1', title: 'Which licence?', state: 'open' }], closed: [], recorded: new Set(), problems: [] }
@@ -212,8 +212,6 @@ test(`${kind}: the owner's app token is narrower than the hub's key: board, answ
   assert.equal((await h.call('POST', `/projects/demo/requests/${others.body.request.n}/refile`, app, { words: 'x' })).status, 403)
   assert.equal((await h.call('POST', '/projects/demo/runner/tidy', app, {})).status, 403)
   assert.equal((await h.call('POST', `/projects/demo/requests/${filed.body.request.n}/withdraw`, app)).status, 200)
-  // after a refresh it is the same app: what it filed is still its own
-  h.clock.at += ACCESS_MS + 1
 })
 
 test(`${kind}: a teammate's app token is a filer's; an app token kept to its projects`, async (t) => {
@@ -233,3 +231,22 @@ test(`${kind}: a teammate's app token is a filer's; an app token kept to its pro
   assert.equal((await h.call('GET', '/projects/other/requests', kept.access_token)).status, 403)
 })
 }
+
+test('bin/hub.mjs token issue <name> --app <app> [--filer]: a sign-in code, shown once; listed waiting; withdrawn by name', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const env = { PATH: process.env.PATH, HOME: DIR, GOBLIN_VOICE_ENV: join(DIR, 'no.env'), GOBLIN_VOICE_STATE_DIR: mkdtempSync(join(DIR, 'cli-')), GOBLIN_STORE: 'files' }
+  const hubCli = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/hub.mjs', import.meta.url)), ...a], { env, encoding: 'utf8' })
+  const owner = hubCli('token', 'issue', 'my claude', '--app', 'Claude')
+  assert.equal(owner.status, 0, owner.stderr)
+  assert.match(owner.stdout, /sign-in code gwc_[0-9a-f]{12}_/); assert.match(owner.stdout, /never "ship it"/)
+  const mate = hubCli('token', 'issue', 'Sam', '--app', 'Claude', '--filer')
+  assert.equal(mate.status, 0, mate.stderr); assert.match(mate.stdout, /as a filer/)
+  assert.equal(hubCli('token', 'issue', 'x', '--app').status, 2, 'an app named')
+  assert.equal(hubCli('token', 'issue', 'r', '--runner', 'bench', '--app', 'Claude').status, 2, 'a runner never signs in through an app')
+  const list = hubCli('token', 'list')
+  assert.match(list.stdout, /my claude {2}app app Claude .* waiting for its sign-in code/)
+  assert.match(list.stdout, /Sam {2}filer app Claude .* waiting for its sign-in code/)
+  assert.equal(hubCli('token', 'withdraw', 'my claude').status, 0)
+  assert.match(hubCli('token', 'list').stdout, /my claude .* withdrawn/)
+})

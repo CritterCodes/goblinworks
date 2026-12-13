@@ -35,6 +35,17 @@
 // it names is left, even when this issue's own token was withdrawn meanwhile and the name issued again. Limit: whether a token is live is read from its own document,
 // so a withdrawal landing a moment before another hub's write on a request is not seen by that write.
 //
+// R8 (S1c2, DECISIONS 49): an app's sign-in by OAuth, through the Goblinworks MCP. `issue({ role: 'app' | 'filer', app })`
+// makes the token's entry as any issue does (its name held the same way), but gives a one-time sign-in code instead of a
+// token (`gwc_…`, 10 minutes, once). The MCP's sign-in page trades it (`authorize`) for an authorization code bound to the
+// app (its client id), its redirect and its PKCE challenge (`gwg_…`, 5 minutes, once); the app trades that with its
+// verifier (`exchange`) for an access token (`gwa_…`, an hour) and a refresh token (`gwr_…`, until withdrawn, a new one
+// each use: `refresh`). Each is kept on the entry as a hash only, and every step is a compare-and-set on it, so a code is
+// used once whichever hub is asked. An authorization code presented a second time may have been stolen: the entry is
+// withdrawn (RFC 6749 §4.1.2). Withdrawing the entry (`revoke`, by its name) ends the codes and both tokens at once.
+// An app's entry is the owner's app (role `app`: narrower than the hub's key, see api.mjs) or a teammate's (role
+// `filer`); either way its id stays the same across refreshes, so what it filed stays its own.
+//
 // Before S1f the book was a JSON file; `importTokens` copies it in once (the hub and the command line call it) and
 // renames it tokens.json.imported.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -43,7 +54,25 @@ import { dirname } from 'node:path'
 import { readState } from '../../harness/src/state.mjs'
 import { mutate, setNote, getNote } from './storage/index.mjs'
 
-export const ROLES = ['filer', 'runner']
+export const ROLES = ['filer', 'runner', 'app']
+export const CODE_MS = 10 * 60_000, GRANT_MS = 5 * 60_000, ACCESS_MS = 60 * 60_000
+const APP = /^[A-Za-z0-9][\w .-]{0,47}$/
+/** A refusal in the OAuth steps: `error` is OAuth's word for it (invalid_grant, invalid_request). */
+export class OAuthError extends Error { constructor(error, message) { super(message); this.error = error; this.code = 'oauth' } }
+const oauthFail = (error, m) => { throw new OAuthError(error, m) }
+/** Whether a redirect address is one an app may register: https, or http to this machine (an app running here); no
+ *  fragment, no user or password in it. */
+export function redirectOk(u) {
+  if (typeof u !== 'string' || u.length > 2000) return false
+  let x; try { x = new URL(u) } catch { return false }
+  if (x.hash || u.includes('#') || x.username || x.password) return false
+  if (x.protocol === 'https:') return true
+  return x.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(x.hostname)
+}
+const CHALLENGE = /^[A-Za-z0-9_-]{43}$/, VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/, CLIENT = /^[\x21-\x7e]{1,1024}$/
+const secretPart = (n) => randomBytes(n).toString('base64url')
+const hashOf = (s) => sha(s).toString('hex')
+const sameHash = (hex, s) => typeof hex === 'string' && /^[0-9a-f]{64}$/.test(hex) && same(Buffer.from(hex, 'hex'), sha(s))
 const NAME = /^[A-Za-z0-9][\w .-]{0,47}$/
 const MACHINE = /^[A-Za-z0-9][\w.-]{0,63}$/
 const PROJECT = /^[a-z0-9][a-z0-9-]{0,47}$/
@@ -71,7 +100,7 @@ const fail = (m) => { throw new TokenError(m) }
 export const validProject = (p) => typeof p === 'string' && PROJECT.test(p)
 // a name's reservation key: its lower-cased letters as hex (a name may hold spaces, which an id may not)
 const nameKey = (name) => `name_${Buffer.from(String(name).toLowerCase(), 'utf8').toString('hex')}`
-const shown = (t) => { const { v, n, hash, held, ...rest } = t; return { ...rest, hash: undefined } }
+const shown = (t) => { const { v, n, hash, held, oauth, ...rest } = t; return { ...rest, hash: undefined } }
 /** Whether a name's reservation may be taken (see the header): { free, withdraw: a token id to withdraw first, or null,
  *  copied: whether the token it names is stored }. An import's reservation (`imported`) not marked stored holds its name
  *  the time it carries (`hold`, the importing hub's setting). */
@@ -184,22 +213,28 @@ export class TokenBook {
     await this.#unreserve(names, name, id).catch((e) => this.log(`freeing the name ${name} after a refused issue failed: ${e.message}; the next issue of it takes it over in a minute`))
   }
 
-  /** Issues a token; returns it (shown once) and its entry. `projects`: the project names it may act on, or ['*']. */
-  async issue({ name, role, machine = null, projects = ['*'] }) {
+  /** Issues a token; returns it (shown once) and its entry. `projects`: the project names it may act on, or ['*']. With
+   *  `app` (role app, the owner's; or filer, a teammate's): an app's sign-in — `code`, the one-time sign-in code, instead
+   *  of a token. */
+  async issue({ name, role, machine = null, projects = ['*'], app = null }) {
     if (typeof name !== 'string' || !NAME.test(name)) fail('A name: up to 48 letters, digits, spaces, dots, dashes or underscores.')
     if (!ROLES.includes(role)) fail(`A role: ${ROLES.join(' or ')}.`)
+    if (role === 'runner' && app !== null) fail('A runner never signs in through an app.')
+    if (role === 'app' && app === null) fail('An app token names its app (--app <app>).')
+    if (app !== null && (typeof app !== 'string' || !APP.test(app))) fail('An app\'s name: up to 48 letters, digits, spaces, dots, dashes or underscores.')
     if (role === 'runner' && (typeof machine !== 'string' || !MACHINE.test(machine))) fail('A runner token names its machine (its host name).')
     if (role !== 'runner' && machine !== null) fail('Only a runner token names a machine.')
     if (!Array.isArray(projects) || !projects.length || !projects.every((p) => p === '*' || validProject(p))) fail('Projects: names, or *.')
     const { s, tokens, names } = await this.#parts()
     const id = randomBytes(6).toString('hex')
     const secret = randomBytes(24).toString('base64url')
-    const token = `gw_${id}_${secret}`
+    const token = app === null ? `gw_${id}_${secret}` : `gwc_${id}_${secret}`
     const held = await this.#reserve(names, tokens, name, id)
     let entry
     try {
       const n = await s.next('tokens') // the order they were issued in
-      entry = { id, n, name, role, machine, projects: [...new Set(projects)], hash: sha(token).toString('hex'), createdAt: this.now().toISOString(), revokedAt: null }
+      entry = { id, n, name, role, machine, projects: [...new Set(projects)], hash: app === null ? sha(token).toString('hex') : null, createdAt: this.now().toISOString(), revokedAt: null }
+      if (app !== null) Object.assign(entry, { app, oauth: { code: { hash: hashOf(token), until: this.now().getTime() + CODE_MS, usedAt: null } } })
       try { await tokens.insert(entry) } catch (e) {
         // an insert whose answer was lost may still have written: the token is there exactly as made, or it is not
         const there = await tokens.get(id).catch(() => null)
@@ -220,7 +255,7 @@ export class TokenBook {
       fail(`There is already a token called ${name}; withdraw it first.`)
     }
     await this.#sweep(tokens, names, name, id)
-    return { token, entry: shown(entry) }
+    return app === null ? { token, entry: shown(entry) } : { code: token, entry: shown(entry) }
   }
 
   /** Withdraws a live token by its name or id; returns its entry. Several live with one name (a database put back by
@@ -293,7 +328,9 @@ export class TokenBook {
     const { tokens, names } = await this.#parts()
     const out = []
     for (const t of await tokens.find({ sort: [['n', 1], ['createdAt', 1]] })) {
-      out.push(t.held === false && !t.revokedAt && !(await inForce(names, t)) ? { ...shown(t), pending: true } : shown(t))
+      const signIn = t.oauth ? (t.oauth.access ? 'signed in' : t.oauth.code?.usedAt ? 'signing in' : t.oauth.code?.until > this.now().getTime() ? 'waiting for its sign-in code' : 'its sign-in code expired') : undefined
+      const x = { ...shown(t), ...(signIn ? { signIn } : {}) }
+      out.push(t.held === false && !t.revokedAt && !(await inForce(names, t)) ? { ...x, pending: true } : x)
     }
     return out
   }
@@ -305,9 +342,19 @@ export class TokenBook {
     return inForce(names, await tokens.get(id))
   }
 
-  /** The live entry a presented token is, or null. */
+  /** The live entry a presented token is, or null: a token issued, or an app's access token not yet expired. */
   async check(token) {
     if (typeof token !== 'string') return null
+    const a = /^gwa_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/.exec(token)
+    if (a) {
+      const { tokens, names } = await this.#parts()
+      const t = await tokens.get(a[1])
+      const acc = t?.oauth?.access
+      if (!t || t.revokedAt || !acc || !sameHash(acc.hash, token) || !(acc.until > this.now().getTime())) return null
+      if (!Array.isArray(t.projects) || !ROLES.includes(t.role) || t.role === 'runner') return null
+      if (!(await inForce(names, t))) return null
+      return shown(t)
+    }
     const m = /^gw_([0-9a-f]{12})_[A-Za-z0-9_-]{32}$/.exec(token)
     if (!m) return null
     const { tokens, names } = await this.#parts()
@@ -317,14 +364,97 @@ export class TokenBook {
     if (!(await inForce(names, t))) return null
     return shown(t)
   }
+
+  /** The sign-in page's step: a person's one-time sign-in `code`, for the app `client` sending them back to `redirect`
+   *  with the PKCE `challenge` (S256). Returns { code: the authorization code, name, role, app, projects }. A refusal
+   *  before the code is checked (a bad redirect or challenge) leaves it unused. */
+  async authorize({ code, client, redirect, challenge } = {}) {
+    if (typeof client !== 'string' || !CLIENT.test(client)) oauthFail('invalid_request', 'The app\'s client id.')
+    if (!redirectOk(redirect)) oauthFail('invalid_request', 'The redirect: an https address (or http to this machine), without a fragment.')
+    if (typeof challenge !== 'string' || !CHALLENGE.test(challenge)) oauthFail('invalid_request', 'A PKCE challenge, S256 (43 base64url characters).')
+    const s = await this.open(), tokens = s.collection('tokens')
+    const t = await appEntry(tokens, /^gwc_([0-9a-f]{12})_[A-Za-z0-9_-]{32}$/, code)
+    const bad = () => oauthFail('invalid_grant', 'That sign-in code is not one the hub gave, or it was used, expired or withdrawn: make a new one at the hub.')
+    if (!sameHash(t.oauth.code?.hash, code)) bad()
+    const grant = `gwg_${t.id}_${secretPart(32)}`
+    const now = this.now().getTime()
+    const out = await mutate(tokens, t.id, (x) => {
+      const c = x.oauth?.code
+      if (x.revokedAt || !c || c.usedAt || !(c.until > now)) bad()
+      return { ...x, oauth: { ...x.oauth, code: { ...c, usedAt: new Date(now).toISOString() }, grant: { hash: hashOf(grant), client, redirect, challenge, until: now + GRANT_MS, usedAt: null } } }
+    })
+    if (!out) bad()
+    return { code: grant, name: out.name, role: out.role, app: out.app, projects: out.projects }
+  }
+
+  /** The app's exchange: the authorization `code` with its PKCE `verifier`, the same `client` and `redirect` as at the
+   *  sign-in page. Returns the token answer ({ access_token, token_type, expires_in, refresh_token }). The code is spent
+   *  by any try with it, right or wrong; presented again, the entry is withdrawn (it may have been stolen). */
+  async exchange({ code, verifier, client, redirect } = {}) {
+    const s = await this.open(), tokens = s.collection('tokens')
+    const t = await appEntry(tokens, /^gwg_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/, code)
+    const bad = (m = 'That authorization code is not one the hub gave, or it was used, expired or withdrawn.') => oauthFail('invalid_grant', m)
+    if (!sameHash(t.oauth.grant?.hash, code)) bad()
+    const now = this.now().getTime()
+    let reused = false, ok = false, pair = null
+    const out = await mutate(tokens, t.id, (x) => {
+      const g = x.oauth?.grant
+      if (!g || !sameHash(g.hash, code)) bad()
+      if (g.usedAt) { reused = true; return x }
+      if (x.revokedAt) bad()
+      ok = g.until > now && client === g.client && redirect === g.redirect && typeof verifier === 'string' && VERIFIER.test(verifier) && sha(verifier).toString('base64url') === g.challenge
+      pair = ok ? newPair(x.id, now) : null
+      return { ...x, oauth: { ...x.oauth, grant: { ...g, usedAt: new Date(now).toISOString() }, ...(ok ? { ...pair.stored, client } : {}) } }
+    })
+    if (!out) bad()
+    if (reused) {
+      if (!out.revokedAt) {
+        await this.revoke(out.id).catch((e) => this.log(`an authorization code of ${out.name} (${out.id}) was used twice, but withdrawing it failed: ${e.message}; withdraw it by its id`))
+        this.log(`an authorization code of ${out.name} (${out.id}) was used twice: withdrawn (it may have been stolen); issue it again to sign in`)
+      }
+      bad('That authorization code was used already; the app\'s sign-in is withdrawn. Make a new sign-in code at the hub.')
+    }
+    if (!ok) bad('The authorization code does not match: its verifier, its app or its redirect, or it expired.')
+    return pairOut(pair)
+  }
+
+  /** A refresh: the app's refresh `token`, from the same `client`. A new access and refresh token; the old ones end. */
+  async refresh({ token, client } = {}) {
+    const s = await this.open(), tokens = s.collection('tokens')
+    const t = await appEntry(tokens, /^gwr_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/, token)
+    const bad = () => oauthFail('invalid_grant', 'That refresh token is not one the hub gave, or it was used or withdrawn: sign in again.')
+    const now = this.now().getTime()
+    let pair = null
+    const out = await mutate(tokens, t.id, (x) => {
+      if (x.revokedAt || !x.oauth?.refresh || !sameHash(x.oauth.refresh.hash, token) || client !== x.oauth.client) bad()
+      pair = newPair(x.id, now)
+      return { ...x, oauth: { ...x.oauth, ...pair.stored } }
+    })
+    if (!out) bad()
+    return pairOut(pair)
+  }
 }
+
+// The OAuth steps (R8): each a compare-and-set on the app's entry, so a code is used once whichever hub is asked.
+const appEntry = async (tokens, re, code) => {
+  const m = typeof code === 'string' ? re.exec(code) : null
+  if (!m) oauthFail('invalid_grant', 'That is not a code this hub gave.')
+  const t = await tokens.get(m[1])
+  if (!t?.oauth) oauthFail('invalid_grant', 'That is not a code this hub gave.')
+  return t
+}
+const newPair = (id, now) => {
+  const access = `gwa_${id}_${secretPart(32)}`, refresh = `gwr_${id}_${secretPart(32)}`
+  return { access, refresh, stored: { access: { hash: hashOf(access), until: now + ACCESS_MS }, refresh: { hash: hashOf(refresh) } } }
+}
+const pairOut = (p) => ({ access_token: p.access, token_type: 'Bearer', expires_in: ACCESS_MS / 1000, refresh_token: p.refresh })
 
 /** Why an entry of the old token file is not one to import — null when it is. */
 function oldEntryProblem(t) {
   if (!t || typeof t !== 'object' || Array.isArray(t)) return 'not a token'
   if (typeof t.id !== 'string' || !TOKEN_ID.test(t.id)) return 'no id'
   if (typeof t.name !== 'string' || !NAME.test(t.name)) return 'no name'
-  if (!ROLES.includes(t.role)) return 'no role'
+  if (t.role !== 'filer' && t.role !== 'runner') return 'no role'
   if (t.machine !== null && typeof t.machine !== 'string') return 'bad machine'
   if (!Array.isArray(t.projects) || !t.projects.every((p) => p === '*' || validProject(p))) return 'bad projects'
   if (typeof t.hash !== 'string' || !/^[0-9a-f]{64}$/.test(t.hash)) return 'no hash'

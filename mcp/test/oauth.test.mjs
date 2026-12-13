@@ -61,7 +61,7 @@ async function register(o = {}) {
   return r.json()
 }
 const authQuery = (client, o = {}) => `/authorize?${new URLSearchParams({ response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, code_challenge: CHALLENGE, code_challenge_method: 'S256', state: 'st4te', resource: `${PUBLIC}/mcp`, ...o })}`
-const formOf = (client, code, o = {}) => ({ client_id: client.client_id, redirect_uri: REDIRECT, code_challenge: CHALLENGE, code_challenge_method: 'S256', state: 'st4te', resource: `${PUBLIC}/mcp`, code, ...o })
+const formOf = (client, code, o = {}) => ({ client_id: client.client_id, redirect_uri: REDIRECT, response_type: 'code', code_challenge: CHALLENGE, code_challenge_method: 'S256', state: 'st4te', resource: `${PUBLIC}/mcp`, code, ...o })
 const tokenCall = (fields) => postForm('/token', fields)
 
 /** A sign-in through the page: the authorization code the app is sent back with. */
@@ -73,6 +73,7 @@ async function signInPage(client, name, o = {}) {
   assert.equal(back.origin + back.pathname, REDIRECT)
   assert.equal(back.searchParams.get('state'), 'st4te')
   assert.equal(back.searchParams.get('iss'), PUBLIC)
+  assert.match(back.searchParams.get('code') ?? '', /^gwg_/)
   return back.searchParams.get('code')
 }
 const exchange = (client, code, o = {}) => tokenCall({ grant_type: 'authorization_code', code, code_verifier: VERIFIER, client_id: client.client_id, redirect_uri: REDIRECT, ...o })
@@ -180,7 +181,9 @@ test('refused at the token endpoint: a wrong verifier, a reused code, an expired
   try { assert.equal((await exchange(c, slow)).status, 400) } finally { clock.hub -= GRANT_MS + 1_000 }
   const theirs = await exchange(other, await signInPage(c, 'stolen'))
   assert.equal(theirs.status, 400)
-  assert.equal((await tokenCall({ grant_type: 'password', username: 'a', password: 'b' })).status, 400)
+  const pw = await tokenCall({ grant_type: 'password', username: 'a', password: 'b', client_id: c.client_id })
+  assert.equal(pw.status, 400); assert.equal((await pw.json()).error, 'unsupported_grant_type')
+  assert.equal((await tokenCall({ grant_type: 'authorization_code', code: 'x' })).status, 401, 'no app named: invalid_client')
 })
 
 test('a confidential client: its secret is checked at the token endpoint', async () => {

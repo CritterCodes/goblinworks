@@ -4,6 +4,8 @@
 //   node bin/hub.mjs project list
 //   node bin/hub.mjs token issue <name> --filer [--project <p>]...           a teammate or a program that files
 //   node bin/hub.mjs token issue <name> --runner <machine> [--project <p>]... one machine's runner
+//   node bin/hub.mjs token issue <name> --app <app> [--filer] [--project <p>]... an app's one-time sign-in code for the
+//                                     Goblinworks MCP's OAuth page (R8): the owner's app, or with --filer a teammate's
 //   node bin/hub.mjs token list
 //   node bin/hub.mjs token withdraw <name or id>
 // A token is printed once; the hub keeps only its hash. Tokens are kept in the hub's storage (S1f), opened from the same
@@ -31,7 +33,7 @@ const f = hubFiles()
 const [what, verb, ...rest] = process.argv.slice(2)
 const say = (s) => console.log(s)
 const fail = (s, code = 1) => { console.error(`hub: ${s}`); process.exit(code) }
-const usage = () => fail('usage: hub.mjs project add <name> [<folder>] | project list | token issue <name> (--filer | --runner <machine>) [--project <p>]... | token list | token withdraw <name>', 2)
+const usage = () => fail('usage: hub.mjs project add <name> [<folder>] | project list | token issue <name> (--filer | --runner <machine> | --app <app> [--filer]) [--project <p>]... | token list | token withdraw <name>', 2)
 
 // the token book on the hub's storage, the old token file imported first if it is still there
 async function withBook(fn) {
@@ -59,23 +61,30 @@ try {
     say(ps.length ? ps.map((p) => `${p.name}${p.dir ? `  ${p.dir}` : ''}`).join('\n') : 'No project takes requests yet.')
   } else if (what === 'token' && verb === 'issue' && rest[0]) {
     const [name, ...flags] = rest
-    let role = null, machine = null; const projects = []
+    let role = null, machine = null, app = null, filer = false; const projects = []
     for (let i = 0; i < flags.length; i++) {
-      if (flags[i] === '--filer' && !role) role = 'filer'
-      else if (flags[i] === '--runner' && !role && flags[i + 1]) { role = 'runner'; machine = flags[++i] }
+      if (flags[i] === '--filer' && !filer && role !== 'runner') filer = true
+      else if (flags[i] === '--runner' && !role && !filer && flags[i + 1]) { role = 'runner'; machine = flags[++i] }
+      else if (flags[i] === '--app' && !role && flags[i + 1]) { role = 'app'; app = flags[++i] }
       else if (flags[i] === '--project' && flags[i + 1]) projects.push(flags[++i])
       else usage()
     }
+    if (filer) role = role === 'app' ? 'filer' : role ?? 'filer'   // --app with --filer: a teammate's app, a filer
     if (!role) usage()
     const known = readProjects(f.projects).map((p) => p.name)
     for (const p of projects) if (!known.includes(p)) fail(`no project ${p} takes requests (hub.mjs project add ${p}).`)
-    const { token } = await withBook((book) => book.issue({ name, role, machine, projects: projects.length ? projects : ['*'] }))
-    say(`${name}: ${token}`)
-    say('Shown once: keep it where that program or person loads its secrets (an .env), never in a repository.')
+    const out = await withBook((book) => book.issue({ name, role, machine, app, projects: projects.length ? projects : ['*'] }))
+    if (app) {
+      say(`${name} (${app}): sign-in code ${out.code}`)
+      say(`Type it into the sign-in page ${app} opens (the MCP's /authorize) within ten minutes; it works once. ${role === 'app' ? 'The app may read the boards, answer, take back and file — never "ship it".' : 'A teammate\'s app: it reads the boards and files, as a filer.'} Withdraw it with: hub.mjs token withdraw '${name}'.`)
+    } else {
+      say(`${name}: ${out.token}`)
+      say('Shown once: keep it where that program or person loads its secrets (an .env), never in a repository.')
+    }
   } else if (what === 'token' && verb === 'list' && !rest.length) {
     const [ts, note] = await withBook(async (book) => [await book.list(), await book.importNote()])
     if (note) console.error(`hub: ${note}`)
-    say(ts.length ? ts.map((t) => `${t.id}  ${t.name}  ${t.role ?? '(never copied)'}${t.machine ? ` on ${t.machine}` : ''}  ${t.projects.join(',')}  issued ${t.createdAt.slice(0, 10)}${t.revokedAt ? `  withdrawn ${t.revokedAt.slice(0, 10)}` : t.pending ? '  not in force (an import left it out: see the note)' : ''}`).join('\n') : 'No tokens issued.')
+    say(ts.length ? ts.map((t) => `${t.id}  ${t.name}  ${t.role ?? '(never copied)'}${t.machine ? ` on ${t.machine}` : ''}${t.app ? ` app ${t.app}` : ''}  ${t.projects.join(',')}  issued ${t.createdAt.slice(0, 10)}${t.revokedAt ? `  withdrawn ${t.revokedAt.slice(0, 10)}` : t.pending ? '  not in force (an import left it out: see the note)' : t.signIn ? `  ${t.signIn}` : ''}`).join('\n') : 'No tokens issued.')
   } else if (what === 'token' && verb === 'withdraw' && rest.length === 1) {
     const t = await withBook((book) => book.revoke(rest[0]))
     say(`${t.name} is withdrawn; the hub refuses it from now.`)

@@ -32,13 +32,24 @@
 //   GET  /answers[?unrecorded=1]      the answers; unrecorded with the records prompt   owner, runner
 //   POST /answers/<id>/take-back      before it is written into the docs         its giver
 //
+// An app's sign-in (R8, S1c2; for the Goblinworks MCP's OAuth pages: no token, the codes are the credential):
+//   POST /oauth/authorize             {code, client, redirect, challenge}: a person's one-time sign-in code, for an
+//                                     authorization code bound to the app, its redirect and its PKCE challenge
+//   POST /oauth/token                 {grant_type: authorization_code, code, verifier, client, redirect} or
+//                                     {grant_type: refresh_token, refresh_token, client}: OAuth's token answer
+//   Refusals: 400 { error: invalid_grant | invalid_request | unsupported_grant_type, error_description }.
+// The owner's app (role app) is narrower than the hub's key: the projects and the board, answering (as the owner: the
+// owner's until Q5) and taking back, the list of requests, filing (as the owner) and withdrawing what it filed — never
+// "ship it", the queue, the answers' records prompt, reports, others' withdrawals or a runner's routes. A teammate's app
+// is a filer.
+//
 // Errors: 400 a bad ask, 401 no or a withdrawn token (or a session's claim that is over), 408 a body too slow, 403 not this caller's to do, 404 no such project or request, 409 the
 // request moved on (a claim another runner won), 413 too big, 429 too many, 503 the store cannot serve (broken: a storage
 // that cannot be reached or read whole; locked: an older hub still holds the project's file being imported). A report sent again with the same x-report-id and the same words (the report command's retries) is saved once
 // and answered with the request as it is — for ten minutes, in this hub's memory (a retry after a hub restart can repeat
 // an update). A runner acts only on what its own machine holds.
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { checkSessionToken, sessionToken, validProject } from './tokens.mjs'
+import { checkSessionToken, sessionToken, validProject, OAuthError } from './tokens.mjs'
 import { recordsPrompt } from './records.mjs'
 import { RequestError } from './store.mjs'
 import { StorageError } from './storage/index.mjs'
@@ -52,6 +63,8 @@ const ROW_ID = /^[A-Za-z0-9][\w.-]{0,31}$/
 const DEDUP_MS = 10 * 60_000, DEDUP_MAX = 2000
 // writes per caller: 120 a minute; a filer's new requests: 30 an hour (a runaway program, not a person, hits these)
 const WRITES = { per: 60_000, max: 120 }, READS = { per: 60_000, max: 600 }, FILES = { per: 3_600_000, max: 30 }
+// the sign-in steps, per calling address (the MCP's, usually: it caps each of its own callers first)
+const SIGN_INS = { per: 60_000, max: 120 }
 
 class ApiError extends Error { constructor(status, message) { super(message); this.status = status } }
 const no = (status, message) => { throw new ApiError(status, message) }
@@ -292,19 +305,20 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
 
     if (a === 'requests' && b === undefined) {
       if (req.method === 'GET') {
-        only(who, ['owner', 'filer', 'runner'], 'The list')
+        only(who, ['owner', 'filer', 'runner', 'app'], 'The list')
         // the owner also hears of an old requests file left unimported (its note), until an import succeeds
         const note = who.role === 'owner' && typeof store.importNote === 'function' ? await store.importNote() : null
         return [200, { requests: await store.list(), ...(note ? { note } : {}) }]
       }
       if (write) {
-        only(who, ['owner', 'filer', 'runner'], 'Filing')
+        only(who, ['owner', 'filer', 'runner', 'app'], 'Filing')
         if (who.role !== 'runner' && ['key', 'openKey', 'row', 'waiting'].some((k) => body[k] !== undefined)) no(400, 'A ready-list row is filed only by a runner.')
         if (who.role === 'runner') return await fileRow(project, store, who, body)
-        if (who.role === 'filer' && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
+        if ((who.role === 'filer' || who.role === 'app') && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
+        // the owner's app files as the owner, and keeps what it filed its own (its token's id, the same across refreshes)
         const r = who.role === 'owner'
           ? await store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null })
-          : await store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}` })
+          : await store.file({ words: body.words, byName: who.role === 'app' ? owner.name : who.name, via: `token:${who.tokenId}` })
         log(`request #${r.n} filed in ${project} by ${r.byName}`)
         return [201, { request: r }]
       }
@@ -327,7 +341,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       }
       const own = async () => ownRule(await store.get(ref))
       const check = who.role === 'session' || who.role === 'runner' ? ownRule : null
-      if (c === undefined && req.method === 'GET') { only(who, ['owner', 'filer', 'runner', 'session'], 'Reading it'); await own(); return [200, { request: await store.get(ref) }] }
+      if (c === undefined && req.method === 'GET') { only(who, ['owner', 'filer', 'runner', 'session', 'app'], 'Reading it'); await own(); return [200, { request: await store.get(ref) }] }
       if (!write || rest.length !== 3) no(404, 'No such address.')
       if (c === 'claim') {
         only(who, ['runner'], 'Claiming')
@@ -356,8 +370,8 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       }
       if (c === 'ship') { only(who, ['owner'], 'Ship it'); const r = await store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); return [200, { request: r }] }
       if (c === 'withdraw') {
-        only(who, ['owner', 'filer'], 'Withdrawing')
-        if (who.role === 'filer' && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, 'A filer withdraws only what it filed.')
+        only(who, ['owner', 'filer', 'app'], 'Withdrawing')
+        if (who.role !== 'owner' && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, `${who.role === 'app' ? 'An app' : 'A filer'} withdraws only what it filed.`)
         return [200, { request: await store.withdraw(ref, { by: who.name, words: body.words ?? null }) }]
       }
       if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); await own(); return [200, { request: await store.refile(ref, { words: body.words, check }) }] }
@@ -402,9 +416,9 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     else if (a === 'answers' && b === undefined && !write) route = 'answers'
     else if (a === 'answers' && b !== undefined && c === 'take-back' && rest.length === 3 && write) route = 'take-back'
     else no(404, 'No such address.')
-    if (route === 'board') only(who, ['owner', 'filer', 'runner'], 'The board')
-    if (route === 'question') only(who, ['owner', 'filer', 'runner'], 'Reading a question')
-    if (route === 'answer') only(who, ['owner'], 'Answering')
+    if (route === 'board') only(who, ['owner', 'filer', 'runner', 'app'], 'The board')
+    if (route === 'question') only(who, ['owner', 'filer', 'runner', 'app'], 'Reading a question')
+    if (route === 'answer') only(who, ['owner', 'app'], 'Answering')
     if (route === 'answers') only(who, ['owner', 'runner'], 'The answers')
     if (route === 'take-back' && !/^ans_[0-9a-f]{12}$/.test(b)) no(400, 'An answer: its id.')
     const qid = (s) => (/^Q[1-9]\d{0,8}$/.test(s) ? s : no(400, 'A question: Q and its number.'))
@@ -412,7 +426,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     const step = async (fn) => { try { return await fn() } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e } }
     const view = await step(() => board.read())
     const rec = view.recorded
-    const mine = who.role === 'owner' ? 'owner' : who.key
+    const mine = who.role === 'owner' || who.role === 'app' ? 'owner' : who.key // the owner's app answers as the owner
     const shown = (x) => ({ id: x.id, question: x.question, stance: x.stance, words: x.words, byName: x.byName, via: x.via, at: x.at, recorded: x.recorded, yours: x.by === mine, ...(x.flag ? { flag: x.flag } : {}) })
     const answersOf = async (question = null) => (await step(() => board.answers.list({ recorded: rec, question }))).filter((x) => !x.takenBackAt).map(shown)
     const find = (id) => view.questions.find((q) => q.id === id) ?? (view.closed.some((q) => q.id === id) ? { ...view.closed.find((q) => q.id === id), state: 'closed' } : null)
@@ -454,11 +468,41 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     return [200, { you: { name: who.name, role: who.role }, projects: mine.map((p) => ({ name: p.name, board: !!p.dir })) }]
   }
 
+  // an app's sign-in steps (R8): no token, the codes are the credential; refusals in OAuth's words
+  async function oauthRoute(req, res, step) {
+    if (req.method !== 'POST') no(405, 'POST.')
+    if (tooMany(`o:${req.socket.remoteAddress}`, SIGN_INS)) no(429, 'Too many sign-in steps in a minute; wait a little.')
+    const body = await readBody(req, res)
+    try {
+      if (step === 'authorize') {
+        const out = await book.authorize({ code: body.code, client: body.client, redirect: body.redirect, challenge: body.challenge })
+        log(`an app signed in: ${out.name} (${out.app}, ${out.role})`)
+        return [200, out]
+      }
+      if (body.grant_type === 'authorization_code') return [200, await book.exchange({ code: body.code, verifier: body.verifier, client: body.client, redirect: body.redirect })]
+      if (body.grant_type === 'refresh_token') return [200, await book.refresh({ token: body.refresh_token, client: body.client })]
+      return [400, { error: 'unsupported_grant_type', error_description: 'authorization_code or refresh_token.' }]
+    } catch (e) {
+      if (e instanceof OAuthError) return [400, { error: e.error, error_description: e.message }]
+      throw e
+    }
+  }
+
   return async function handle(req, res, url) {
+    const send = (status, obj) => { if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) } }
+    const oauth = /^\/oauth\/(authorize|token)\/?$/.exec(url.pathname)
+    if (oauth) {
+      try { const [status, body] = await oauthRoute(req, res, oauth[1]); send(status, body) } catch (e) {
+        const status = e instanceof ApiError ? e.status : e instanceof StorageError ? 503 : STATUS[e.code] ?? 500
+        if (status === 500) log(`oauth: ${e.stack ?? e}`)
+        if (status === 503) log(`oauth: the storage cannot serve: ${e.message}`)
+        send(status, status === 500 ? { error: 'server_error', error_description: 'The hub failed; it is logged.' } : status === 503 ? { error: 'temporarily_unavailable', error_description: CANNOT_SERVE } : { error: 'invalid_request', error_description: e.message })
+      }
+      return true
+    }
     const list = url.pathname === '/projects' || url.pathname === '/projects/'
     const m = /^\/projects\/([^/]+)((?:\/[^/]+)+)\/?$/.exec(url.pathname)
     if (!m && !list) return false
-    const send = (status, obj) => { if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) } }
     try {
       if (list) { const [status, body] = await projectsRoute(req); send(status, body); return true }
       if (!validProject(m[1])) no(404, 'No such project.')

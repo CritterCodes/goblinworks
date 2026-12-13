@@ -22,6 +22,7 @@ dev team's routes are on at `/projects/<name>/…`.
 cd devteam && npm install                    # only needed for the MongoDB storage
 node bin/hub.mjs project add <name> <folder> # a project the hub takes requests for, and reads questions from
 node bin/hub.mjs token issue <name> --filer  # a token for someone who files requests
+node bin/hub.mjs token issue <name> --app <app> [--filer]  # a one-time sign-in code for an AI app (the MCP's OAuth page)
 ```
 
 ### Storage: a database, or none

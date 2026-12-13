@@ -1,6 +1,6 @@
 # The Goblinworks MCP
 
-**Kind:** descriptive — what this piece is and how to set it up, as of 2026-12-10 (job R3, S1c).
+**Kind:** descriptive — what this piece is and how to set it up, as of 2026-12-12 (job R3, S1c; OAuth sign-in, job R8, S1c2).
 
 One remote MCP server for every project on your [dev team hub](../devteam/README.md). An AI app or an agent can use it
 to go through a project's open questions with you, one at a time, and save your answers in your own words. It can also
@@ -47,7 +47,7 @@ Settings come from the repository's git-ignored `.env` (see [`.env.example`](../
 | `GOBLIN_MCP_HUB` | `http://127.0.0.1:<GOBLIN_VOICE_PORT or 8790>` | The hub's address |
 | `GOBLIN_MCP_HOST` | `127.0.0.1` | Where to listen. Never every address: apps reach it through a proxy or a tunnel (below) |
 | `GOBLIN_MCP_PORT` | `8791` | The port |
-| `GOBLIN_MCP_PUBLIC_URL` | none | The HTTPS address apps use. Calls must name this server: its host here, or `localhost`, `127.0.0.1` or `[::1]` with its port; anything else is refused (DNS rebinding). OAuth will need it too |
+| `GOBLIN_MCP_PUBLIC_URL` | none | The HTTPS address apps use. Calls must name this server: its host here, or `localhost`, `127.0.0.1` or `[::1]` with its port; anything else is refused (DNS rebinding). Set, it turns on OAuth sign-in (below), its origin the issuer: give the origin only, no path |
 | `GOBLIN_MCP_STATE_DIR` | `~/.local/state/goblinworks-mcp` | Its own private folder, made with mode 700 (folders above it are made as usual). Keep it out of shared temporary folders such as `/tmp`, where another user could make or replace a folder above it. `known.json` holds the tokens checked good in the last 24 hours, each as an HMAC-SHA256 under this install's secret, never the token. The secret is in `key`, beside it, made on first run. Copies of the MCP that share the folder know each other's tokens. It refuses to start if the folder or `known.json` can be written by others, or `key` read by others |
 | `GOBLIN_MCP_TRUST_PROXY` | none | The IP addresses of your proxy or tunnel (comma-separated, bare addresses), whose `X-Forwarded-For` names the real caller. Set it to `127.0.0.1` behind a tunnel or proxy on this machine; left empty, the header is ignored. A value that is not a bare address is refused at start |
 | `GOBLIN_MCP_REQUEST_TIMEOUT_MS` | `30000` | How long a whole request may take |
@@ -128,41 +128,69 @@ Which token:
 
 - **A teammate or a program:** its own filer token (`node devteam/bin/hub.mjs token issue <name> --filer`). It reads the
   boards and files requests; it cannot answer.
-- **Answering needs the owner's token,** which today is the hub's own key (`GOBLIN_VOICE_TOKEN`). That key does far more
-  than answer: it drives the live Claude Code sessions (it can type into them and send them files), says "ship it",
-  withdraws anyone's requests, and reads everything on the hub. Until OAuth (R8, below) gives each app a narrower token
-  of its own, use it only from agents on the hub's own machine at `http://127.0.0.1:8791/mcp`. Never send it through a
-  tunnel, a proxy on another machine or any third party, and never paste it into an app's settings.
+- **Answering needs the owner's token.** From an AI app, that is the owner's app token, made by OAuth sign-in (below):
+  it may read the boards, answer, take back and file, and nothing more. The hub's own key (`GOBLIN_VOICE_TOKEN`) answers
+  too, but it does far more: it drives the live Claude Code sessions (it can type into them and send them files), says
+  "ship it", withdraws anyone's requests, and reads everything on the hub. Use it only from agents on the hub's own
+  machine at `http://127.0.0.1:8791/mcp`. Never send it through a tunnel, a proxy on another machine or any third
+  party, and never paste it into an app's settings or a web page.
 
-**The Claude app (custom connector):** the Claude app's custom connectors sign in with OAuth and cannot send a fixed
-header, so the app needs the next job, OAuth sign-in. Then you add `https://<your address>/mcp` under Settings →
-Connectors → Add custom connector, sign in once in the browser, and the connector works in chats and in the app's live
-voice conversations.
+**The Claude app (custom connector), or any app that signs in with OAuth:**
 
-## Sign-in with OAuth (the next job)
+1. Set `GOBLIN_MCP_PUBLIC_URL` to your public address (above) and restart the MCP.
+2. In the app, add `https://<your address>/mcp` as a custom connector (in the Claude app: Settings → Connectors → Add
+   custom connector). The app registers itself and opens this server's sign-in page in a browser.
+3. On the hub's machine, make a one-time sign-in code for it:
+   `node devteam/bin/hub.mjs token issue '<name>' --app '<app>'` — the owner's app; add `--filer` for a teammate's,
+   which reads and files only; `--project <p>` keeps it to some projects. The code is shown once, lasts ten minutes and
+   works once.
+4. Type the code into the sign-in page. The app is sent back signed in, and the connector works in chats and in the
+   app's live voice conversations.
 
-DECISIONS 49 asks for the sign-in the Claude app's custom connectors use, which is OAuth as the MCP's authorization spec
-describes it. This is a design for the job that builds it (READY R8). It is Claude's proposal, not the owner's ruling:
+To end it: `node devteam/bin/hub.mjs token withdraw '<name>'`. Its access and refresh tokens stop at once at the hub,
+and at this MCP within the 5 seconds a good sign-in is kept. To sign the app in again, withdraw the name and issue a new
+code (a name is held while its sign-in is live, even before the code is used).
+
+## Sign-in with OAuth
+
+DECISIONS 49 asks for the sign-in the Claude app's custom connectors use: OAuth, as the MCP authorization spec
+describes it. Built in R8 (2026-12-12; the design was Claude's proposal on R3, built as written except where said):
 
 1. **This server says where to sign in.** A 401 carries `WWW-Authenticate: Bearer resource_metadata="<public
-   url>/.well-known/oauth-protected-resource"`, and that document names this server as its own authorization server
-   (`/.well-known/oauth-authorization-server`). Both are built from `GOBLIN_MCP_PUBLIC_URL`.
-2. **Apps register themselves** (dynamic client registration, `POST /register`), as the Claude app does. It uses the
-   authorization code flow with PKCE (S256 only). Redirects go only to the address registered.
-3. **The sign-in page** (`GET /authorize`) asks for one thing: a one-time sign-in code made at the hub's machine by a
-   person (`node devteam/bin/hub.mjs token issue <name> --app <app>`, shown once, valid for 10 minutes). It also says
-   which app is asking and what it will be able to do. No password is kept anywhere. Nobody pastes the hub's own key
-   into a web page.
-4. **The tokens are the hub's.** The code is exchanged (`POST /token`) for an access token and a refresh token, both
-   issued and kept, hashed, in the hub's token book, as every other token is. Withdrawing one with
-   `hub.mjs token withdraw` ends that app's access within a few seconds, as on the bearer path built in R3.
-5. **The owner's app token is narrower than the owner's key:** it may read the board, answer, take back and file, but
-   never "ship it", withdraw others' requests or act as a runner. Answering stays the owner's until Q5 is answered. A
-   teammate's app token is a filer's.
+   origin>/.well-known/oauth-protected-resource/mcp"`. That document (also at `/.well-known/oauth-protected-resource`)
+   names `<public origin>/mcp` as the resource and this server as its own authorization server, whose metadata is at
+   `/.well-known/oauth-authorization-server`. All are built from `GOBLIN_MCP_PUBLIC_URL`; without it there is no OAuth,
+   only the bearer path.
+2. **Apps register themselves** (dynamic client registration, `POST /register`). Redirect addresses are https, or http
+   to this machine (`127.0.0.1`, `[::1]`, `localhost`), without a fragment; one to five. A public app
+   (`token_endpoint_auth_method: none`) proves itself by PKCE alone; one asking for `client_secret_post` or
+   `client_secret_basic` (the RFC's default when none is named) also gets a secret, checked at `/token`. The MCP keeps
+   nothing: the client id is the registration itself, signed with an HMAC under this install's secret (the `key` in
+   `GOBLIN_MCP_STATE_DIR`), so copies sharing the folder know every app, and an id made up or altered is refused.
+3. **The sign-in page** (`GET /authorize`) checks the app and its redirect first: an unknown app, or a redirect it did
+   not register, is said on the page and never followed. Then OAuth's own checks, said to the app at its redirect: the
+   code flow only (`response_type=code`), PKCE with S256 only, and the resource, when named, this server's. The page
+   names the app and what it will be able to do, and asks for one thing: the one-time sign-in code. No password is kept
+   anywhere. A wrong code is said on the page (the app is not told); 20 tries a minute per caller. The form is accepted
+   only from its own page (Origin), and the page cannot be framed.
+4. **The codes and tokens are the hub's** (`POST /oauth/authorize` and `POST /oauth/token` on the hub, in
+   `devteam/src/api.mjs`; the token book in `devteam/src/tokens.mjs`). Issuing the code makes the app's entry in the
+   hub's token book, holding its name like any token. The page trades the code for an authorization code bound to the
+   app, its redirect and its PKCE challenge (5 minutes, once). `POST /token` trades that, with the verifier, for an
+   access token (an hour) and a refresh token (until withdrawn; each refresh gives a new pair and ends the old). Each is
+   kept as a SHA-256 hash on the entry, and each step is a compare-and-set there, so a code works once whichever hub is
+   asked. An authorization code is spent by any try, right or wrong; presented again, it may have been stolen, and the
+   app's entry is withdrawn (RFC 6749 §4.1.2: Claude's choice to do so). The access token is checked at this MCP like
+   any hub token.
+5. **The owner's app token is narrower than the owner's key** (role `app` on the hub): the projects, the boards and one
+   question, answering (as the owner: answering stays the owner's until Q5 is answered) and taking back, the requests
+   and one request, filing (as the owner) and withdrawing what it filed. Never "ship it", the queue, the answers list
+   with its records prompt, reports, others' requests withdrawn, or a runner's routes. A teammate's app token is a
+   filer's. Either keeps its id across refreshes, so what it filed stays its own.
 
-This needs a new kind of token in the hub's book, a narrowed owner role and the three OAuth routes. The SDK in this
-package already has the OAuth server pieces (`@modelcontextprotocol/sdk/server/auth`). Tests come first: a wrong
-PKCE verifier, a reused or expired code, a foreign redirect and a withdrawn token are all refused.
+The SDK's own OAuth server pieces (`@modelcontextprotocol/sdk/server/auth`) are not used: they are Express routers,
+and they keep clients and codes in this process, where the hub's token book is the one place a token lives
+(`src/oauth.mjs`, plain `node:http`; Claude's choice).
 
 ## Why it is built this way
 
@@ -170,7 +198,7 @@ PKCE verifier, a reused or expired code, a foreign redirect and a withdrawn toke
   runner, so it can run on another machine, and the hub keeps no MCP code or dependencies. Someone who does not want
   it never installs it.
 - **The official SDK** (`@modelcontextprotocol/sdk`, with `zod` for the tools' inputs). The protocol (version
-  negotiation, Streamable HTTP, errors) is the SDK's to get right, and it brings the OAuth pieces the next job needs.
+  negotiation, Streamable HTTP, errors) is the SDK's to get right. Its OAuth server pieces are not used (above).
   Its dependencies stay in this package.
 - **Stateless.** Each POST is answered by a server made for that caller and then dropped. There are no sessions to lose
   in a restart, and several copies can run at once. It does not stream; `GET` and `DELETE` are answered 405, as the
@@ -209,6 +237,14 @@ PKCE verifier, a reused or expired code, a foreign redirect and a withdrawn toke
 ```sh
 cd mcp && npm test
 ```
+
+OAuth (`test/oauth.test.mjs`, with the hub's side in `devteam/test/oauth.test.mjs`): the 401's pointer and both
+metadata documents, none without a public address; registration (https or loopback redirects only, a client id altered
+refused); the sign-in page (the app's name escaped, framing refused); refused — a foreign redirect (never followed), no
+or a plain PKCE challenge, a form from another site, a wrong sign-in code, a wrong verifier, a reused or expired
+sign-in or authorization code (a reused one withdrawing the app), another app's code, a wrong client secret, a withdrawn
+token (at the MCP within seconds, its refresh at once); the whole flow signing in to the MCP and refreshing; the owner's
+app role (board, answers, filing; never "ship it") and a teammate's (a filer's); `hub.mjs token issue --app`.
 
 They run the hub's real API in the same process, with memory storage and a throwaway project repository. They cover
 sign-in refused (no token, a bad one, a withdrawn one, one withdrawn mid-conversation, one that is not plain text), real

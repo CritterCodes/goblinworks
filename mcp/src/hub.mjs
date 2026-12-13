@@ -34,7 +34,19 @@ export function hubClient({ url, fetch = globalThis.fetch, timeoutMs = 15_000 })
     if (!data || typeof data !== 'object') throw new HubError(502, 'The hub\'s answer was not JSON.')
     return data
   }
-  return { call, url: root }
+  /** A call with no token (the OAuth steps: their codes are the credential): { status, data } whatever the status;
+   *  throws HubError 0 when the hub could not be reached. */
+  async function open(method, path, body) {
+    let r
+    try {
+      r = await fetch(root + path, {
+        method, headers: { accept: 'application/json', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+      })
+    } catch (e) { throw new HubError(0, `The hub could not be reached (${e.cause?.code ?? e.name ?? 'error'}).`) }
+    return { status: r.status, data: await r.json().catch(() => null) }
+  }
+  return { call, open, url: root }
 }
 
 export const HUB_BUSY = 'The hub can\'t serve just now; try again in a minute.'
