@@ -1,5 +1,6 @@
-// Where the hub keeps the dev team's files (job 2c): beside the voice hub's own state, in devteam/ — the token book,
-// the secret for session tokens, the projects that take requests, and each project's requests and answers files.
+// Where the hub keeps the dev team's files (job 2c): beside the voice hub's own state, in devteam/ — the secret for
+// session tokens, the projects that take requests, and the plain-files storage (store/) when no database is set. The
+// token book and each project's requests file are where earlier versions kept them: imported into the storage once (S1f).
 import { join, dirname } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'

@@ -68,8 +68,7 @@ export function turnToSpeak(rows, lastText = '') {
   const start = turnStart(rows)
   if (start < 0) return null
   const turn = rows.slice(start + 1)
-  const replied = turn.some(r => r.type === 'assistant' && blocks(r).some(b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')))
-  if (replied) return null
+  if (repliedLast(turn)) return null
   // The id of the turn's last Claude row: the phone finds the same id in the history item this answer is part of.
   const id = turn.findLast(r => r.type === 'assistant' && r.uuid)?.uuid
   const withId = text => ({ text, ...(id ? { id } : {}) })
@@ -81,6 +80,17 @@ export function turnToSpeak(rows, lastText = '') {
     if (blocks(turn[i]).some(b => b.type === 'tool_use')) return null
   }
   return null
+}
+
+const isReply = b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
+
+/**
+ * Whether a turn was answered with the voice reply. Then the final text is the same answer written for the terminal:
+ * neither spoken again nor shown twice. Long work that finishes later is told with a reply of its own (the server's
+ * instructions say so), and a wake-up (a task notification) starts a new turn.
+ */
+export function repliedLast(turn) {
+  return turn.some(r => r.type === 'assistant' && blocks(r).some(isReply))
 }
 
 export function parseJsonl(text) {

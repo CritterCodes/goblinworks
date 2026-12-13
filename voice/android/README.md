@@ -20,6 +20,7 @@ play/pause button works the same way: the glasses are just the phone's headset.
 | Wire protocol | `core/Protocol.kt` (server side: `../server/src/protocol.mjs`) |
 | The chat's thread: the hub's chat list as it is, changed items set in place; day dividers and times | `core/Chat.kt` |
 | What was seen and notified, shared by the service and the backup check, reset when the hub's message log is new | `core/Seen.kt` |
+| The Questions tab: the questions board's data, rules and HTTP calls | `core/Board.kt`, `core/BoardClient.kt` (server side: `../../devteam/src/api.mjs`) |
 
 **The chat** (2026-12-11). The hub keeps one list per session, each item under a stable id (see *Using the chat*);
 the app shows it as it is. Scrolled up to read, new messages don't pull you down: a "New messages ↓" button appears instead.
@@ -153,16 +154,49 @@ What changed on 2026-12-11 (branch `work/2026-12-11-ui-fixes`):
   microphone shows a line to tap that asks again or opens the app's Android settings; the theme switch goes round
   *follows the phone → light → dark*; *Pick a folder* says *No folders* or *Offline* instead of *Loading…*.
 
+## The Questions tab
+
+With the dev team piece on the hub (`devteam/`), the **Questions** tab shows each project's questions board: the open
+questions from the project's register (number, title, the question briefly; parked ones below), and a tap opens one in
+full. To answer, pick a stance (Answer, Agree, Disagree, Let's talk, Note), then type or tap **Say it** (the phone's own
+voice input) — your own words. **Read it back** shows exactly what will be kept; nothing is saved until you tap **Save**
+on "Save this answer?". Your answers that wait to be recorded show **Take back**; recorded ones (written into the docs
+by a records session) are marked; an answer taken back after it was written in is flagged at the top. The hub out of
+reach, its store not serving (503) and a refused key (401) are said plainly, with Try again or Settings.
+
+A save outlives the screen being rebuilt (dark mode, split screen, folding), and if its reply is lost — or the hub answers with a failure, or the app was closed mid-save — the page reads the board again rather than inviting a second send: an answer found there is
+said to be saved; otherwise it says it may have been saved, to check the list first. An outcome that comes while you are elsewhere in the app is said in the message line, and a failed save's words come back on the question. Saves not yet shown to you outlive the app being stopped by Android: one that was under way is judged on return (the board read and looked at), never sent again — the judging is unit-tested; the restore itself on a device is not. The tab is there only while the
+hub keeps a board (the dev team piece is optional); it appears once one does. A project shows here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
+uses the pairing key (the owner's), and the hub's `GET /projects` (added for this page). Pairing with another hub drops the
+old one's settled saves and warnings (never one still under way; disconnecting drops nothing); the "may have been saved" warning clears once your answer shows in the list, or once the question is no
+longer on a fresh board read whole. A new pairing takes the old hub's board off the screen; a board is shown, and
+answered, only on the hub and project it was read from. A save that finishes after a switch to another hub never shows its board on the new one, and its
+message names the hub it was saved on.
+
+Known limits (2026-12-10): a save's "answers before" list is the board as the page last read it, so an answer that landed
+between that read and the send (from the MCP, say) is counted as already there — a lost reply may then end in "may have
+been saved" where a fresh read would have found it; and words with an unpaired surrogate (a broken emoji half) are not
+handled specially: the hub's copy may differ from the app's, and the lookup after a lost reply may then not match them.
+A hub-side key on each answer would end most of this (docs/IDEAS.md 13).
+A hub is known by the address it was paired with: one hub reached by two addresses (say, its name and its IP) counts as
+two hubs, so a save or warning kept under one is not seen under the other.
+The hub keeps an answer by the question's id only: if the question's wording is changed on main while you are writing,
+the answer goes to the new wording, which the read-back does not show at Save. Whether that is acceptable is the
+owner's call, not decided (docs/IDEAS.md 14).
+
 ## Build
 
 ```sh
 ./build-apk.sh       # unit tests + signed debug APK in ../../out/
 ```
 
+Gradle needs a JDK: `build-apk.sh` uses `$GOBLIN_JDK`, else `$JAVA_HOME`, else `~/.local/goblinworks/jdk`. Run `./gradlew`
+yourself with it set, e.g. `JAVA_HOME=~/.local/goblinworks/jdk ./gradlew :app:testDebugUnitTest`.
+
 Live check of the app's network code against a running server (reads the token from the .env file itself):
 
 ```sh
-GOBLIN_VOICE_LIVE_ENV=$HOME/goblinworks/.env GOBLIN_VOICE_LIVE_URL=ws://<tailscale-ip>:8790/ws ./gradlew :app:testDebugUnitTest
+JAVA_HOME=~/.local/goblinworks/jdk GOBLIN_VOICE_LIVE_ENV=$HOME/goblinworks/.env GOBLIN_VOICE_LIVE_URL=ws://<tailscale-ip>:8790/ws ./gradlew :app:testDebugUnitTest
 ```
 
 ## Set up on the phone

@@ -79,3 +79,14 @@ test('owner message, then the chief\'s question mid-turn: the final text is stil
   const queuedTyped = { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'human' }, prompt: '[goblin-voice message_id=k-3 kind=ask from=bolin] [Bolin asks] status?' } }
   assert.deepEqual(turnToSpeak([typed('run the tests'), queuedTyped, said('All pass.')]), { text: 'All pass.' })
 })
+
+test('any reply in a turn is its answer: the final text is not spoken again, even after more tools (ScheduleWakeup, a commit)', () => {
+  const ch = { type: 'user', isMeta: true, origin: { kind: 'channel' }, message: { content: '<channel source="goblin-voice">go</channel>' } }
+  const rep = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__goblin-voice__reply', input: { speak: 'On it.' } }] } }
+  const res = { type: 'user', message: { content: [{ type: 'tool_result', content: 'ok' }] } }
+  const bash = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: {} }] } }
+  const done = { type: 'assistant', message: { content: [{ type: 'text', text: 'Done: all pass.' }] } }
+  assert.equal(turnToSpeak([ch, rep, res, bash, res, done], 'Done: all pass.'), null)
+  assert.deepEqual(turnToSpeak([ch, bash, res, done], 'Done: all pass.'), { text: 'Done: all pass.' })
+  assert.equal(turnToSpeak([ch, bash, res, rep, res, done], 'Done: all pass.'), null)
+})

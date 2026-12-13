@@ -165,3 +165,13 @@ test('the Stop hook reads back past an ask queued mid-turn to the owner\'s messa
   // a first look small enough to hold only the queued ask and after
   assert.deepEqual(turnFromFile(file, '', 600), { text: 'The build passes.', id: 'u-9' })
 })
+
+test('a message typed while Claude worked shows as the owner\'s and starts a turn; a reply with blank text falls back to what it said', () => {
+  const rows = [
+    user('go'), { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__goblin-voice__reply', input: { text: '  ', speak: 'Going.' } }] } }, result(),
+    { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'human' }, prompt: [{ type: 'text', text: 'Continue' }] } },
+    said('Continuing: done.'),
+  ]
+  const items = historyFrom(rows).map(i => [i.role, i.text])
+  assert.deepEqual(items, [['you', 'go'], ['claude', 'Going.'], ['you', 'Continue'], ['claude', 'Continuing: done.']])
+})

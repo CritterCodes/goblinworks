@@ -7,23 +7,31 @@
 //   GOBLIN_RUNNER_MACHINE   this machine's name, as in its token (default: the host name)
 //   GOBLIN_RUNNER_STATE     its folder (DECISIONS 43; default ~/.local/state/goblinworks-runner)
 //   GOBLIN_RUNNER_MAX       sessions at once (default 1)
+// One runner per machine (A3, src/runnerLock.mjs): it takes the machine's runner turn first; a second runner waits.
 // A pass every minute. A loop that has not come round in 45 minutes has hung: the runner exits and systemd starts it
-// again. SIGTERM stops it gently: nothing new starts, and the running sessions are left — the next runner adopts them.
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, statfsSync, openSync, readSync, closeSync, fstatSync } from 'node:fs'
+// again. Stopped once (SIGTERM or SIGINT), it drains: nothing more is claimed, the pass under way finishes, and it exits
+// with its sessions running — the next runner adopts them. Stopped twice, it hands back: its sessions are stopped and
+// their requests told, then it exits. A third stop exits at once.
+import { existsSync, mkdirSync, readdirSync, statSync, statfsSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
-import { runnerSettings, worktreeFor, startSession } from '../src/launch.mjs'
-import { runnerStalled } from '../src/runnerRules.mjs'
-import { prBodyFile } from '../src/session.mjs'
+import { runnerSettings, repositoryOf, worktreeFor, startSession, gitIdentity, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
+import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, sessionDeps, logText, githubToken, pullsNaming } from '../src/machine.mjs'
+import { readStream } from '../src/stream.mjs'
+import { readReady } from '../src/readyList.mjs'
+import { fetchOrigin } from '../src/board.mjs'
+import { stopTree, startOf } from '../src/procTree.mjs'
+import { takeRunnerTurn, runnerTurnFile } from '../src/runnerLock.mjs'
+import { watchdogEveryMs, keepAlive } from '../src/watchdog.mjs'
 
 const say = (m) => process.stderr.write(`[goblinworks runner] ${m}\n`)
 const quit = (m) => { say(m); process.exit(2) }
 const env = process.env
 const hubUrl = env.GOBLIN_RUNNER_HUB, token = env.GOBLIN_RUNNER_TOKEN
-if (!hubUrl || !/^https?:\/\/[^/@]+/.test(hubUrl)) quit('GOBLIN_RUNNER_HUB: the hub\'s http(s) address, with no user or password in it.')
+if (!hubAddressOk(hubUrl)) quit('GOBLIN_RUNNER_HUB: the hub\'s http(s) address — scheme, host and port only, no user or password in it.')
 if (!token || !/^gw_[0-9a-f]{12}_[\w-]{32}$/.test(token)) quit('GOBLIN_RUNNER_TOKEN: this machine\'s runner token (devteam/bin/hub.mjs token issue … --runner <machine>).')
 const projects = String(env.GOBLIN_RUNNER_PROJECTS ?? '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => {
   const m = /^([a-z0-9][a-z0-9-]{0,47})=(.+)$/.exec(s)
@@ -39,12 +47,16 @@ const max = Number.parseInt(env.GOBLIN_RUNNER_MAX ?? '1', 10)
 if (!Number.isSafeInteger(max) || max < 1 || max > 8) quit('GOBLIN_RUNNER_MAX: 1 to 8.')
 mkdirSync(stateDir, { recursive: true, mode: 0o700 })
 const REPORT = join(dirname(fileURLToPath(import.meta.url)), 'report.mjs')
+// A6: the runner's own checkout (this repository): no session or setup ever runs in it
+const RUNNER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+/** The env files a project lists (A6): the runner copies them in, so a worktree holding them has nothing of its own to lose. */
+const envFilesOf = (dir) => runnerSettings(dir).settings?.envFiles ?? []
 
 // ── the hub, as this machine's runner ──
 async function call(method, path, body) {
   const r = await fetch(`${hubUrl.replace(/\/+$/, '')}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30_000) })
   const json = await r.json().catch(() => ({}))
-  if (r.status === 401 || r.status === 403) throw new Error(`the hub refused this runner (${r.status}: ${json.error ?? ''}) — is its token withdrawn, or for another machine or project?`)
+  if (r.status === 401 || r.status === 403) throw Object.assign(new Error(`the hub refused this runner (${r.status}: ${json.error ?? ''}) — is its token withdrawn, or for another machine or project?`), { status: r.status })
   return { status: r.status, ...json }
 }
 const P = (p) => `/projects/${encodeURIComponent(p)}`
@@ -54,97 +66,111 @@ const hub = {
   list: async (p) => ok(await call('GET', `${P(p)}/requests`)).requests,
   claim: (p, n) => call('POST', `${P(p)}/requests/${n}/claim`, {}),
   report: (p, id, body) => call('POST', `${P(p)}/requests/${id}/report`, body),
+  // a ready-list row, named by its id: the hub reads its words from main (api.mjs fileRow)
+  fileRow: (p, row) => call('POST', `${P(p)}/requests`, { row }),
+  rowCheck: (p, n) => call('POST', `${P(p)}/requests/${n}/row-check`, {}),
   tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused })),
+  noteSession: (p, id, body) => call('POST', `${P(p)}/requests/${id}/session`, body), // A4
+  notice: (p, body) => call('POST', `${P(p)}/runner/notice`, body), // A6: what a person must fix here, told to the owner
+  closeFinished: (p, body) => call('POST', `${P(p)}/runner/close-finished`, body), // A7: finished with no pull request
 }
 
-// ── this machine ──
-const run = (cwd, cmd, args, timeout = 60_000) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] }); return r.status === 0 ? r.stdout.trim() : null }
-const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
-const TICKS = 100
-const bootMs = (() => { try { return Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))[1]) * 1000 } catch { return null } })()
+// ── this machine (src/machine.mjs) ──
+/**
+ * origin fetched at most every five minutes, in the background (a timeout, never blocking the loop): the runner's
+ * settings and the ready list are read from origin's main. Unreachable: said once, and the last-fetched main is used.
+ */
+const FETCH_EVERY = 5 * 60_000
+const fetchSoon = (dir) => { fetchOrigin(dir, { every: FETCH_EVERY, log: say }).catch((e) => say(`${dir}: fetching origin: ${e.message}`)) }
+const bootMs = bootMsOf()
+const live = (root) => liveSessions(root, { bootMs, now: Date.now() })
 
-/** The build sessions running in this runner's worktrees: per worktree, its process group's leader (the session). */
-function liveSessions(root) {
-  const out = new Map()
-  let pids = []
-  try { pids = readdirSync('/proc').filter((x) => /^\d+$/.test(x)) } catch { return [] }
-  for (const pid of pids) {
-    let cwd
-    try { cwd = readlinkSync(`/proc/${pid}/cwd`) } catch { continue }
-    if (!cwd.startsWith(`${root}/`)) continue
-    const m = /^([a-z0-9-]+)\/request-(\d+)(?:\/|$)/.exec(cwd.slice(root.length + 1))
-    if (!m) continue
-    let stat; try { stat = readFileSync(`/proc/${pid}/stat`, 'utf8') } catch { continue }
-    const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ') // fields from the 3rd: state, ppid, pgrp, …, starttime is the 22nd
-    const pgrp = Number(f[2]), start = Number(f[19])
-    const key = `${m[1]}/${m[2]}`
-    if (out.has(key) && out.get(key).pid === pgrp) continue
-    const ageMin = bootMs ? (Date.now() - (bootMs + (start / TICKS) * 1000)) / 60_000 : 0
-    if (!out.has(key) || pgrp === Number(pid)) out.set(key, { project: m[1], n: Number(m[2]), pid: pgrp, ageMin })
-  }
-  return [...out.values()]
-}
-
-function folders(root) {
-  const live = liveSessions(root)
+// review: git and du on each worktree run without blocking the loop (one after another they held it past the watchdog),
+// the loop given its turn between worktrees
+async function folders(root) {
+  const running = live(root)
   const out = []
   for (const p of projects) {
     let names = []; try { names = readdirSync(join(root, p.name)).filter((x) => /^request-\d+$/.test(x)) } catch { continue }
+    const remade = envFilesOf(p.dir)
     for (const name of names) {
       const dir = join(root, p.name, name)
-      const clean = run(dir, 'git', ['status', '--porcelain']) === ''
-      const unpushed = run(dir, 'git', ['rev-list', '--count', 'HEAD', '--not', '--remotes'])
-      const bytes = Number((run(dir, 'du', ['-sb', '.'], 120_000) ?? '0').split(/\s/)[0]) || 0
-      out.push({ name: `${p.name}/${name}`, project: p.name, dir, running: live.some((s) => s.project === p.name && `request-${s.n}` === name), settled: clean && unpushed === '0', bytes, at: statSync(dir).mtimeMs })
+      const settled = (await unsavedInAsync(dir, { pushed: true, remade })) === '' // git-ignored files count too (review 1), but not what is made again
+      let at; try { at = statSync(dir).mtimeMs } catch { continue } // gone meanwhile
+      out.push({ name: `${p.name}/${name}`, project: p.name, dir, running: running.some((s) => s.project === p.name && `request-${s.n}` === name), settled, bytes: await bytesOfAsync(dir), at })
+      await new Promise((r) => setImmediate(r))
     }
   }
   return out
 }
 
-function tail(file, bytes = 8192) {
-  if (!file) return ''
-  try { const fd = openSync(file, 'r'); try { const size = fstatSync(fd).size; const b = Buffer.alloc(Math.min(bytes, size)); readSync(fd, b, 0, b.length, size - b.length); return b.toString('utf8') } finally { closeSync(fd) } } catch { return '' }
-}
-const latestLog = (project, n) => { const d = join(stateDir, 'logs', project); try { const f = readdirSync(d).filter((x) => x.startsWith(`request-${n}-`)).sort().at(-1); return f ? join(d, f) : null } catch { return null } }
-
 const sys = {
   freeBytes: (root) => { mkdirSync(root, { recursive: true }); const s = statfsSync(root); return s.bavail * s.bsize },
   folders,
-  removeFolder: (project, f) => {
+  // A7 review: without blocking the loop (git status over node_modules, and the removal, can take minutes)
+  removeFolder: async (project, f) => {
     const repo = projects.find((p) => p.name === project).dir
-    if (run(f.dir, 'git', ['status', '--porcelain']) !== '' || run(f.dir, 'git', ['rev-list', '--count', 'HEAD', '--not', '--remotes']) !== '0') return // looked again: never unsaved work
-    execFileSync('git', ['worktree', 'remove', '--force', f.dir], { cwd: repo, timeout: 120_000, stdio: 'ignore' })
+    if ((await unsavedInAsync(f.dir, { pushed: true, remade: envFilesOf(repo) })) !== '' || live(join(stateDir, 'worktrees')).some((s) => s.project === project && `${project}/request-${s.n}` === f.name)) return // looked again: never unsaved work, never one in use
+    const r = await execAsync(repo, 'git', ['worktree', 'remove', '--force', f.dir], 120_000)
+    if (r.code !== 0) throw new Error(`git worktree remove ${f.name}: ${r.err.split('\n')[0] || `exit ${r.code}`}`)
     say(`cleared ${f.name} for disk`)
   },
-  runnerSettings, worktreeFor,
+  // a project's folder not there: no worktrees; one that cannot be listed is unknown (A2), and the adoption waits
+  busy: (root) => live(root), // A7 review: processes working in each worktree, records aside (src/machine.mjs liveSessions)
+  trees: (root) => projects.flatMap((p) => { let xs; try { xs = readdirSync(join(root, p.name)) } catch (e) { if (e.code === 'ENOENT') return []; throw new Error(`${join(root, p.name)} cannot be listed (${e.code ?? e.message})`) } return xs.map((x) => /^request-(\d+)$/.exec(x)).filter(Boolean).map((m) => ({ project: p.name, n: Number(m[1]) })) }),
+  runnerSettings: (dir) => { fetchSoon(dir); return runnerSettings(dir) }, // from origin's main: fetched now and then
+  worktreeFor,
+  identity: (dir, settings) => gitIdentity(dir, settings),
+  procStart: startOf,
+  logAt,
+  readyList: async (dir) => readReady(dir, { fetchEvery: FETCH_EVERY, log: say }), // the fetch shared with fetchSoon's
   startSession: (o) => { mkdirSync(dirname(o.log), { recursive: true }); mkdirSync(join(stateDir, 'bodies'), { recursive: true }); return startSession(o) },
-  liveSessions, alive,
-  stop: (pid) => { try { process.kill(-pid, 'SIGTERM') } catch { /* gone */ } setTimeout(() => { try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ } }, 15_000).unref() },
-  sessionDeps: (project, job, log) => {
-    const repo = projects.find((p) => p.name === project).dir
-    return {
-      tail: async () => tail(log ?? latestLog(project, job.n)),
-      pushedSha: async () => (run(repo, 'git', ['ls-remote', 'origin', `refs/heads/${job.branch}`]) ?? '').split(/\s/)[0] || null,
-      pullCount: async () => { const out = run(repo, 'gh', ['pr', 'list', '--head', job.branch, '--state', 'all', '--json', 'number']); try { return out === null ? null : JSON.parse(out).length } catch { return null } },
-      savedBody: async () => { try { return readFileSync(join(stateDir, 'bodies', project, prBodyFile(job.n)), 'utf8') } catch { return null } },
-      openPull: async ({ branch, base, title, body }) => {
-        const url = execFileSync('gh', ['pr', 'create', '--head', branch, '--base', base, '--title', title, '--body', body], { cwd: repo, encoding: 'utf8', timeout: 60_000 }).trim().split('\n').at(-1)
-        return { number: Number(/\/pull\/(\d+)/.exec(url)?.[1]), url }
-      },
-    }
-  },
+  // the session and every process under it, each process group, each only while still the same process (src/procTree.mjs)
+  stop: (pid, start) => stopTree(pid, start).then((r) => { if (!r.stopped) say(`process ${pid} was already gone (or is another process now): nothing stopped`) }, (e) => say(`stopping ${pid}: ${e.message}`)),
+  readStream: (log) => readStream(logText(log)), // A4: its model and tokens
+  endMarker,
+  // A7 re-review: settings not read throw (repositoryOf) — gh never aimed at a guessed repository
+  sessionDeps: (project, job, log) => { const repo = projects.find((p) => p.name === project).dir; return sessionDeps({ repo, project, job, log, stateDir, repository: repositoryOf(runnerSettings(repo)) }) },
+  // A6: the env files the project lists, its setup command, the GitHub sign-in that works (checked at each start)
+  copyEnvFiles,
+  runSetup: (o) => { mkdirSync(dirname(o.log), { recursive: true }); return runSetup(o) },
+  githubToken: () => githubToken({ env }),
+  // A7: the requests the project's pull requests name (all of them for the sweep at start; a job's own at its end)
+  pullsNaming: async (project, only) => { const repo = projects.find((p) => p.name === project).dir; return pullsNaming({ repo, repository: repositoryOf(runnerSettings(repo)), only }) },
 }
 
 // ── the loop ──
-const runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, log: say })
-let loopAt = Date.now(), stopping = false
+let runner = null, stops = 0, loopAt = Date.now()
+process.on('exit', () => { const n = stopSetups(); if (n) say(`stopped ${n} setup command(s) still running`) }) // never left running without the runner
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
+  stops++
+  if (!runner || stops >= 3) { say(stops >= 3 ? 'stopped a third time: exiting now' : 'stopped before it began: exiting'); process.exit(0) }
+  if (stops === 1) {
+    say('stopping gently: nothing more is claimed; the pass under way finishes, and running sessions are left for the next runner (stop again to hand them back)')
+    // A7 review: a setup may run 40 minutes, past systemd's stop timeout: stopped now, its request handed back by the pass
+    const n = stopSetups({ refuseNew: true }); if (n) say(`stopped ${n} setup command(s); their requests go back to be built`) // and none starts after
+    runner.drain(); return
+  }
+  say('stopped again: stopping its sessions and handing their requests back')
+  runner.handBack().then((ns) => { say(`handed back ${ns.join(', ') || 'nothing'}`); process.exit(0) }, (e) => { say(`handing back: ${e.message}`); process.exit(1) })
+})
+
+// systemd's watchdog (src/watchdog.mjs): a keepalive while the loop comes round — and while it waits for the runner turn
+const watchdogMs = watchdogEveryMs()
+if (watchdogMs) { const t = setInterval(() => { keepAlive({ loopAt: runner ? loopAt : null, log: say }) }, watchdogMs); t.unref(); keepAlive({ loopAt: null, log: say }) }
+const giveTurn = await takeRunnerTurn({ file: runnerTurnFile(stateDir), say })
+// a long step begins (the GitHub sign-in, a worktree's fetch, a setup up to 40 minutes): the loop is alive — the stall
+// timer counts from here, and the watchdog hears it now, before a step that may hold the loop (review)
+const beat = () => { loopAt = Date.now(); if (watchdogMs) keepAlive({ loopAt, log: say }) }
+runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, runnerRoot: RUNNER_ROOT, log: say, beat })
 setInterval(() => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); process.exit(70) } }, 60_000)
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { say('stopping: nothing new starts; running sessions are left for the next runner'); stopping = true; process.exit(0) })
 
 say(`ready on ${machine}: ${projects.map((p) => p.name).join(', ')}; state in ${stateDir}`)
-try { const a = await runner.adopt(); if (a.adopted.length + a.stopped.length + a.ended.length) say(`at start: adopted ${a.adopted.join(', ') || 'none'}, stopped ${a.stopped.join(', ') || 'none'}, handed back ${a.ended.join(', ') || 'none'}`) } catch (e) { say(`at start: ${e.message}`) }
-while (!stopping) {
-  try { const r = await runner.pass(); if (r.did === 'started') say(`started request ${r.n} in ${r.project}`) } catch (e) { say(`a pass failed: ${e.message}`) }
-  loopAt = Date.now()
-  await new Promise((r) => setTimeout(r, 60_000))
+runner.noteStart()
+try { const a = await runner.adopt(); if (a.adopted.length + a.stopped.length + a.ended.length) say(`at start: adopted ${a.adopted.join(', ') || 'none'}, stopped ${a.stopped.join(', ') || 'none'}, handed back ${a.ended.join(', ') || 'none'}`) } catch (e) { say(`at start: ${e.message} — tried again by each pass; nothing new starts until then`) }
+await runner.run({ everyMs: 60_000, onPass: () => { loopAt = Date.now() } })
+if (stops < 2) { // drained: its sessions run on, recorded for the next runner
+  say(`stopped: ${runner.live.size ? `${runner.live.size} session(s) left running for the next runner to adopt` : 'no session running'}`)
+  giveTurn()
+  process.exit(0)
 }

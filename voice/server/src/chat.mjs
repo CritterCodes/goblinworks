@@ -109,7 +109,7 @@ export function chatItemsFrom(rows, turn = { tools: null }, imageUrl = () => nul
     for (const b of contentOf(r)) {
       if (b.type === 'text' && String(b.text ?? '').trim()) texts.push(String(b.text).trim())
       else if (isReply(b)) {
-        const t = String(b.input?.text || b.input?.speak || '').trim()
+        const t = String(b.input?.text?.trim() || b.input?.speak || '').trim()
         if (t && b.id) out.push({ id: b.id, role: 'claude', text: t, ts })
         if (turn.voice) {
           turn.replied = true

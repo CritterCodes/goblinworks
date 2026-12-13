@@ -1,0 +1,22 @@
+{
+  "name": "goblinworks-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Goblinworks MCP: one remote MCP server for every project's questions board and build requests, a thin client of the dev team hub's API.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "goblinworks-mcp": "bin/mcp.mjs"
+  },
+  "scripts": {
+    "start": "node bin/mcp.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

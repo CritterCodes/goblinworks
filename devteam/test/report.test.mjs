@@ -116,15 +116,13 @@ test('a hub address that is not http(s) is said at once; a password in it is nev
 
 test('what the command sends is what the store takes', async (t) => {
   const { RequestStore } = await import('../src/store.mjs')
-  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path')
-  const { rmSync } = await import('node:fs')
-  const dir = mkdtempSync(join(tmpdir(), 'gw-rep-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const s = new RequestStore({ file: join(dir, 'r.json') })
-  const r = s.file({ words: 'x', byName: 'a' }); s.claim(r.id, { machine: 'box' })
+  const { openStorage } = await import('../src/storage/index.mjs')
+  const storage = await openStorage({ kind: 'memory' })
+  t.after(() => storage.close())
+  const s = new RequestStore({ storage, project: 'demo' })
+  const r = await s.file({ words: 'x', byName: 'a' }); await s.claim(r.id, { machine: 'box' })
   for (const argv of [[r.id, 'working', 'step'], [r.id, 'blocked', 'Which?'], [r.id, 'blocked', 'needs', '--waiting-on=#4'], [r.id, 'ready', 'done', 'abc1234']]) {
     const p = parseArgs(argv); assert.ok(!p.error, p.error)
-    assert.equal(s.report(p.id, p.body).state, argv[1])
+    assert.equal((await s.report(p.id, p.body)).state, argv[1])
   }
-  s.close()
 })

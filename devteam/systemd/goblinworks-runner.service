@@ -4,6 +4,8 @@
 # Install:  cp devteam/systemd/goblinworks-runner.service ~/.config/systemd/user/
 #           (edit the paths below if the repo is not in ~/goblinworks)
 #           systemctl --user daemon-reload && systemctl --user enable --now goblinworks-runner
+#           loginctl enable-linger "$USER"   # once per machine: without it a user service stops when you log out
+#                                            # and does not start at boot until you log in (DECISIONS 44: started at boot)
 # Its log:  journalctl --user -u goblinworks-runner -f
 [Unit]
 Description=Goblinworks runner: builds the hub's requests on this machine
@@ -18,6 +20,13 @@ Restart=always
 RestartSec=30
 # Stopping or restarting the runner must not stop its build sessions: the next runner adopts them.
 KillMode=process
+# A stop drains: the pass under way finishes (a claimed request is started, never left) before the runner exits.
+TimeoutStopSec=300
+# A hung runner is restarted: it sends a keepalive (systemd-notify WATCHDOG=1, src/watchdog.mjs) every few minutes while
+# its loop comes round; none for ten minutes (its event loop stuck) and systemd restarts it. NotifyAccess=all because
+# the keepalive comes from systemd-notify, a child of the runner. Its sessions never get the watchdog's settings.
+WatchdogSec=600
+NotifyAccess=all
 
 [Install]
 WantedBy=default.target

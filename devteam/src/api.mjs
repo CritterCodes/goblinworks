@@ -5,16 +5,27 @@
 //   GET  /requests/queue              filed and shipping, oldest first   owner, runner
 //   GET  /requests/<id or n>          one                           owner, filer, runner, its session
 //   POST /requests                    file one {words, byName?, via?}    owner, filer (a filer files as itself)
+//                                     a ready-list row {row}: its words from main   runner (S1e: the row filed once)
 //   POST /requests/<ref>/claim        take a filed one; answers its session token   runner (as its own machine)
 //   POST /requests/<ref>/report       {state: working|blocked|ready, words, commit?, stop?, onlyFrom?}   owner, runner, its session
 //   POST /requests/<ref>/ship         ready → shipping              owner
 //   POST /requests/<ref>/withdraw     {words?}                      owner, the filer that filed it
 //   POST /requests/<ref>/refile       {words}                       owner, runner
 //   POST /requests/<ref>/move-on      {pull, commit}                runner
+//   POST /requests/<ref>/row-check    a ready row, on main again, before its session    runner (its holder)
+//   POST /requests/<ref>/session      {key, model, kind?, startedAt | endedAt, exitCode, tokens, costUsd, turns}: a build
+//                                     session noted on it (A4; merged by key, never a move)   runner (its holder)
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
+//   POST /runner/notice               {speak, text?}: told to the owner through the hub (A6; `notice`, the voice piece's)   runner
 //
-// The questions board (S1b; the register is read from the project's main, answers kept until recorded in the docs):
+// The projects (S1c, for the Goblinworks MCP; S1d, for the app's Questions page):
+//   GET  /projects                    the projects this token may act on, each with whether it keeps a questions board
+//                                     here, and who it is: { you, projects: [{ name, board }] }
+//                                     owner, filer, runner (a session: no)
+//
+// The questions board (S1b; the register is read from the project's main, answers kept until recorded in the docs;
+// each answer says whether it is `yours`, the caller's to take back):
 //   GET  /questions                   open and parked, each with its answers     owner, filer, runner
 //   GET  /questions/<Q n>             one (a closed one too)                     owner, filer, runner
 //   POST /questions/<Q n>/answers     {stance?, words, via?}                     owner (teammates: not decided — OPEN-QUESTIONS)
@@ -22,18 +33,22 @@
 //   POST /answers/<id>/take-back      before it is written into the docs         its giver
 //
 // Errors: 400 a bad ask, 401 no or a withdrawn token (or a session's claim that is over), 408 a body too slow, 403 not this caller's to do, 404 no such project or request, 409 the
-// request moved on (a claim another runner won), 413 too big, 429 too many, 503 the store cannot serve (broken, locked,
-// closed). A report sent again with the same x-report-id and the same words (the report command's retries) is saved once
+// request moved on (a claim another runner won), 413 too big, 429 too many, 503 the store cannot serve (broken: a storage
+// that cannot be reached or read whole; locked: an older hub still holds the project's file being imported). A report sent again with the same x-report-id and the same words (the report command's retries) is saved once
 // and answered with the request as it is — for ten minutes, in this hub's memory (a retry after a hub restart can repeat
 // an update). A runner acts only on what its own machine holds.
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { checkSessionToken, sessionToken, validProject } from './tokens.mjs'
 import { recordsPrompt } from './records.mjs'
 import { RequestError } from './store.mjs'
+import { StorageError } from './storage/index.mjs'
+import { readyFromBoard, readyWords } from './readyList.mjs'
 
-const STATUS = { invalid: 400, missing: 404, forbidden: 403, conflict: 409, broken: 503, locked: 503, closed: 503 }
+const STATUS = { invalid: 400, missing: 404, forbidden: 403, conflict: 409, broken: 503, locked: 503, down: 503, closed: 503 }
 const BODY_LIMIT = 64 * 1024
+const CANNOT_SERVE = 'The hub\'s storage cannot serve just now; try again later (the cause is in the hub\'s log).'
 const REPORT_STATES = ['working', 'blocked', 'ready']
+const ROW_ID = /^[A-Za-z0-9][\w.-]{0,31}$/
 const DEDUP_MS = 10 * 60_000, DEDUP_MAX = 2000
 // writes per caller: 120 a minute; a filer's new requests: 30 an hour (a runaway program, not a person, hits these)
 const WRITES = { per: 60_000, max: 120 }, READS = { per: 60_000, max: 600 }, FILES = { per: 3_600_000, max: 30 }
@@ -66,25 +81,39 @@ function readBody(req, res) {
 }
 
 /**
- * `book`: the TokenBook; `storeFor(project)`: that project's RequestStore, or null when the hub has no such project
+ * `book`: the TokenBook; `listProjects()`: the hub's projects, [{ name, dir }] (the folder is never sent);
+ * `storeFor(project)`: that project's RequestStore (or a promise of it), or null when the hub has no such project
  * (it may throw the store's errors); `owner`: { token, name }; `secret`: the hub's secret for session tokens.
  * Returns `handle(req, res, url)`: true when it answered (the path is under /projects/), false to leave it to others.
  */
-export function createRequestsApi({ book, storeFor, boardFor = () => null, owner, secret, now = () => Date.now(), log = () => {} }) {
+export function createRequestsApi({ book, listProjects = () => [], storeFor, boardFor = () => null, owner, secret, now = () => Date.now(), log = () => {}, notice = null }) {
   if (!owner?.token || !secret) throw new Error('The request API needs the owner token and the hub secret.')
   const ownerHash = sha(owner.token)
   const seen = new Map() // x-report-id → the answer given
   const counts = new Map() // caller → times of its writes / files
 
-  const tooMany = (key, rule) => {
+  const tooMany = (key, rule, { count = true } = {}) => {
     const t = now(), xs = (counts.get(key) ?? []).filter((x) => t - x < rule.per)
     if (xs.length >= rule.max) { counts.set(key, xs); return true }
-    xs.push(t); counts.set(key, xs)
+    if (count) xs.push(t)
+    counts.set(key, xs)
     if (counts.size > 5000) for (const [k, v] of counts) if (!v.length || t - v.at(-1) > FILES.per) counts.delete(k)
     return false
   }
+  /**
+   * A place under `rule` held for `key` before an await (S1e review 3), so calls in flight together cannot pass the cap:
+   * null when it is full; else a function that gives the place back (the call filed nothing). In this hub process's
+   * memory, like every cap here: hubs sharing one storage each keep their own (the storage holds no counts).
+   */
+  const hold = (key, rule) => {
+    if (tooMany(key, rule, { count: false })) return null
+    const t = now(), xs = counts.get(key) ?? []
+    xs.push(t); counts.set(key, xs)
+    return () => { const ys = counts.get(key) ?? [], i = ys.lastIndexOf(t); if (i >= 0) ys.splice(i, 1) }
+  }
+  const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x))
 
-  function caller(req, project) {
+  async function caller(req, project) {
     const h = req.headers.authorization
     const token = typeof h === 'string' && h.startsWith('Bearer ') ? h.slice(7).trim() : null
     if (!token) no(401, 'A token: Authorization: Bearer <token>.')
@@ -92,85 +121,232 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     if (token.startsWith('gws_')) {
       const s = checkSessionToken(secret, token)
       if (!s) no(401, 'That token is not one this hub gave.')
+      if (project === null) no(403, 'A build session reports on its own request; it lists no projects.')
       if (s.project !== project) no(403, 'That session token is for another project.')
       return { role: 'session', name: 'its build session', id: s.id, k: s.k, by: s.by, key: `session:${s.id}:${s.k}` }
     }
     let t
-    try { t = book.check(token) } catch (e) { no(503, e.message) }
+    try { t = await book.check(token) } catch (e) { no(503, e.message) } // said plainly to the caller, in full in the log
     if (!t) no(401, 'That token is not one this hub knows, or it was withdrawn.')
-    if (!t.projects.includes('*') && !t.projects.includes(project)) no(403, `The token ${t.name} is not for ${project}.`)
-    return { role: t.role, name: t.name, machine: t.machine, tokenId: t.id, key: `token:${t.id}` }
+    if (project !== null && !t.projects.includes('*') && !t.projects.includes(project)) no(403, `The token ${t.name} is not for ${project}.`)
+    return { role: t.role, name: t.name, machine: t.machine, tokenId: t.id, projects: t.projects, key: `token:${t.id}` }
   }
   const only = (who, roles, what) => { if (!roles.includes(who.role)) no(403, `${what} is not for ${who.role === 'session' ? 'a build session' : `a ${who.role} token`}.`) }
   const refOf = (s) => (/^\d{1,9}$/.test(s) ? Number(s) : /^req_[0-9a-f]{12}$/.test(s) ? s : no(400, 'A request: its number or its id.'))
 
+  /** The project's main as the hub reads it (board.mjs: origin fetched first, at most once a minute) and its ready list. */
+  async function mainOf(project, readOptions) {
+    let board
+    try { board = boardFor(project) } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
+    if (!board) no(404, `The hub reads no docs for ${project}: it has no ready list.`)
+    let view
+    try { view = await (readOptions ? board.read(readOptions) : board.read()) } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e }
+    return readyFromBoard(view)
+  }
+  const waitWords = (row) => `Ready-list row ${row.id} names ${row.needs.join(', ')}, open in the questions register; a build session never answers an open question. It is built once ${row.needs.length > 1 ? 'they are' : 'it is'} closed.`
+  const rowArgs = (row, ready, who) => ({
+    words: readyWords(row, ready.file, ready.commit), byName: `the ready list (${row.id})`, via: `runner:${who.machine}`, key: row.key, openKey: row.openKey,
+    ...(row.needs.length ? { waiting: waitWords(row), waitsOn: row.needs } : {}),
+  })
+  const editedWhy = (row) => `Its row ${row.id} was edited on main; the new words are filed as the next request.`
+  const editedNote = (row) => `Its row ${row.id} was edited on main since this session ran; the open branch or pull request was built on the old words. It is left as it is: the owner decides whether to build the new words.`
+  const backWords = (id) => `Its row ${id} is back to the words it was built on; the earlier note of an edit no longer holds.`
+  const toldAlready = (e) => e instanceof RequestError && e.code === 'conflict' && / has been told of that edit already\.$/.test(e.message)
+
+  /**
+   * S1e (reviews 1–2): a runner names only a row of the project's ready list. The hub reads that list from main itself
+   * (the board's read), takes the row's words and keys from there, and refuses a row that is not ready on main — a runner
+   * token never chooses what a session builds. A row naming an open question is filed already stopped for the owner, with
+   * the hub's own mark (waitsOn). A row already filed: 409 — unless its mark's questions are closed on main (sent back, by
+   * any runner) or its words were edited on main while the old request waits unbuilt (replaced: both or neither).
+   * Only filings count toward the runner's cap (30 an hour, in this hub process's memory: each hub sharing a storage
+   * keeps its own).
+   */
+  async function fileRow(project, store, who, body) {
+    if (body.row === undefined) no(403, 'A runner files only ready-list rows: { row }.')
+    if (Object.keys(body).some((k) => k !== 'row')) no(400, 'A runner names only the row: { row }. Its words come from main.')
+    if (typeof body.row !== 'string' || !ROW_ID.test(body.row)) no(400, 'row: the ready-list row\'s id (R5).')
+    const giveBack = hold(`f:${who.key}`, FILES) ?? no(429, 'Thirty rows filed in an hour by this runner; the rest wait an hour.')
+    let filed = false // only a filing keeps its place under the cap
+    try { const out = await fileRowHeld(project, store, who, body); filed = out[0] === 201; return out } finally { if (!filed) giveBack() }
+  }
+
+  async function fileRowHeld(project, store, who, body) {
+    const heldOf = async (row) => (await store.list()).find((x) => x.openKey === row.openKey && x.state !== 'shipped' && x.state !== 'withdrawn')
+    let ready = await mainOf(project)
+    if (ready.problem) no(404, ready.problem)
+    let row = ready.rows.find((x) => x.id === body.row) ?? no(404, `${body.row} is not a ready row on main (${ready.file}).`)
+    let held = await heldOf(row)
+    if (held?.editedOnMain) { // a row its request was told is edited: main read afresh (a fetch now) before anything is
+      // decided, so a read behind main neither keeps a mark main no longer bears nor clears one a newer read set (S1e final checks 1–2)
+      ready = await mainOf(project, { waitFetchMs: 10_000 })
+      if (ready.problem) no(404, ready.problem)
+      row = ready.rows.find((x) => x.id === body.row) ?? no(404, `${body.row} is not a ready row on main (${ready.file}).`)
+      held = await heldOf(row)
+    }
+    // From here the store is awaited, so other hubs and runners may move the request between the read above and a write:
+    // every write checks its rule again on the request as it is, inside its compare-and-set (a replacement only while the
+    // request still holds the row with the words read here; a clearing only of the mark read here), and two filings of
+    // one row at once are decided by the row's reservations (store.mjs): one files, the other is a conflict.
+    if (held) {
+      let noted = null
+      if (held.key !== row.key && held.editedOnMain !== row.key) { // the row's words changed on main
+        if (held.startedAt) { // its session has run (S1e reviews 5–6): never withdrawn, in any open state — the owner is told, once per new words
+          noted = await store.noteEdited(held.id, { key: row.key, words: editedNote(row) })
+          log(`request #${noted.n} in ${project}: ready-list row ${row.id} edited on main after its session ran — noted, not replaced`)
+        } else {
+          if (held.state !== 'blocked' && held.state !== 'filed') no(409, `Row ${row.id} was edited on main, but request ${held.n} is being built or done; the edit waits for it.`)
+          const r = await store.fileReplacing(held.id, rowArgs(row, ready, who), editedWhy(row), { expectKey: held.key ?? null })
+          log(`request #${r.n} filed in ${project} from edited ready-list row ${row.id} (replacing #${held.n}) by the runner on ${who.machine}`)
+          return [201, { request: r, replaced: held.n }]
+        }
+      }
+      let unedited = null
+      if (held.key === row.key && held.editedOnMain) { // edited back to the words it was built on, on main read afresh above (S1e review 7)
+        unedited = await store.clearEdited(held.id, { words: backWords(row.id), mark: held.editedOnMain })
+        if (!unedited) no(409, `Request ${held.n}'s mark changed while main was read; ask again.`)
+        log(`request #${unedited.n} in ${project}: ready-list row ${row.id} back to its built words — the edit's mark cleared`)
+      }
+      // the question rules, by the row's words now on main (the new words, when they were noted: S1e review 6)
+      const cur = noted ?? unedited ?? held
+      const also = noted ? { noted: true } : unedited ? { unedited: true } : {}
+      if (cur.state === 'blocked' && Array.isArray(cur.waitsOn) && cur.waitsOn.length && !row.needs.length) {
+        const r = await store.refile(cur.id, { words: `The questions row ${row.id} waited on (${cur.waitsOn.join(', ')}) are closed on main; it goes back to be built.`, questionClosed: true })
+        log(`request #${r.n} in ${project}: ready-list row ${row.id}'s questions closed — refiled by the runner on ${who.machine}`)
+        return [200, { request: r, did: 'refiled', ...also }]
+      }
+      if (cur.state === 'blocked' && Array.isArray(cur.waitsOn) && row.needs.length && !sameSet(row.needs, cur.waitsOn)) {
+        const r = await store.waitOn(cur.id, { waitsOn: row.needs, words: waitWords(row) }) // its open questions changed on main
+        log(`request #${r.n} in ${project}: ready-list row ${row.id} now waits on ${r.waitsOn.join(', ')} (was ${cur.waitsOn.join(', ')}) — named by the runner on ${who.machine}`)
+        return [200, { request: r, did: 'rewaited', ...also }]
+      }
+      if (noted) return [200, { request: noted, did: 'noted' }]
+      if (unedited) return [200, { request: unedited, did: 'unedited' }]
+      no(409, held.key === row.key ? `It is filed already: request ${held.n}.` : `Row ${row.id} was edited on main; request ${held.n} has been told.`)
+    }
+    const r = await store.file(rowArgs(row, ready, who))
+    log(`request #${r.n} filed in ${project} from ready-list row ${row.id} by the runner on ${who.machine}${r.state === 'blocked' ? ', stopped on an open question' : ''}`)
+    return [201, { request: r }]
+  }
+
+  /**
+   * S1e review 2: before a ready-row request's session starts, its holder asks the hub, which reads the row on its own
+   * fetched main — the one truth, so a runner whose own copy of main differs never strands a row. go (with the ready
+   * list's path); or the hub has moved it: stopped on open questions (its mark), replaced by edited words, or gone from
+   * main (stopped for the owner). Main not readable: 503 (the runner stops it for later). Every write here checks, inside
+   * the store's compare-and-set, that the request is still this runner's same claim, working.
+   */
+  async function rowCheck(project, store, ref, who) {
+    const r = await store.get(ref)
+    if (typeof r.openKey !== 'string' || !r.openKey.startsWith('ready:')) no(400, 'It is not a ready-list row\'s request.')
+    // the route lets only the claim's holder in, so it is working; the claim is read again after the wait below
+    if (r.state !== 'working' || r.claim?.machine !== who.machine) no(409, `It is ${r.state}, not held by ${who.machine}.`)
+    const k = r.claim.k
+    const holds = (x) => { if (x.state !== 'working' || x.claim?.machine !== who.machine || x.claim?.k !== k) no(409, `It moved while main was read: it is ${x.state}${x.claim ? `, held by ${x.claim.machine}` : ''}.`) }
+    const markBefore = r.editedOnMain ?? null // a mark set while main is read below came from a newer read: kept
+    const id = r.openKey.slice(6)
+    const giveBack = hold(`f:${who.key}`, FILES) // a replacement is a filing: its place held before the wait
+    let replaced = false
+    try {
+      const ready = await mainOf(project, { waitFetchMs: 10_000 }) // a fetch running now, waited for briefly (the runner's call times out at 30 s)
+      if (ready.problem) no(503, ready.problem)
+      const row = ready.rows.find((x) => x.id === id)
+      const fresh = await store.get(ref) // read again after the wait: it may have moved, or another runner may hold it now
+      holds(fresh)
+      if (!row) return [200, { go: false, did: 'gone', request: await store.report(ref, { state: 'blocked', words: `Row ${id} is no longer a ready row on main (${ready.file}); it is not built.`, stop: { for: 'owner', why: 'other' }, onlyFrom: ['working'], check: holds }) }]
+      let noted = false
+      if (row.key === fresh.key && fresh.editedOnMain && fresh.editedOnMain === markBefore) await store.clearEdited(ref, { words: backWords(id), mark: markBefore, check: holds }) // S1e review 7; a mark changed meanwhile is kept
+      if (row.key !== fresh.key && fresh.startedAt) { // a session ran on the old words: it goes on with them; the owner told once
+        if (fresh.editedOnMain !== row.key) await store.noteEdited(ref, { key: row.key, words: editedNote(row), check: holds }).catch((e) => { if (!toldAlready(e)) throw e })
+        noted = true
+      } else if (row.key !== fresh.key) {
+        if (!giveBack) no(429, `Row ${id} was edited on main, but this runner has filed thirty rows in the last hour; the new words wait.`)
+        const n = await store.fileReplacing(fresh.id, rowArgs(row, ready, who), editedWhy(row), { working: true, expectKey: fresh.key ?? null, check: holds })
+        replaced = true
+        return [200, { go: false, did: 'replaced', request: n, replaced: fresh.n }]
+      }
+      // the question rules by the row's words on main — the new ones too, when they were only noted (S1e review 6)
+      if (row.needs.length) return [200, { go: false, did: 'waiting', request: await store.waitOn(ref, { waitsOn: row.needs, words: waitWords(row), check: holds }), ...(noted ? { noted } : {}) }]
+      const begun = await store.started(ref, { check: holds }) // the request as it now is: its session is told of an edit noted just now (S1e final check)
+      return [200, { go: true, file: ready.file, commit: ready.commit, request: begun, ...(noted ? { noted } : {}) }]
+    } finally { if (giveBack && !replaced) giveBack() }
+  }
+
   async function route(req, res, url, project, rest) {
-    const who = caller(req, project)
+    const who = await caller(req, project)
     const write = req.method === 'POST'
     if (write && tooMany(`w:${who.key}`, WRITES)) no(429, 'Too many in a minute; wait a little.')
     if (!write && tooMany(`r:${who.key}`, READS)) no(429, 'Too many reads in a minute; wait a little.')
     const [a0] = rest
     if (a0 === 'questions' || a0 === 'answers') {
       let board
-      try { board = boardFor(project) } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
+      try { board = boardFor(project) } catch (e) { no(503, e.message) } // the hub's own (its settings, its storage): never the caller's ask
       if (!board) no(404, `The hub has no questions board for ${project}.`)
       return await boardRoute(req, url, project, rest, who, board, write ? await readBody(req, res) : {})
     }
     let store
-    try { store = storeFor(project) } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
+    try { store = await storeFor(project) } catch (e) { no(503, e.message) } // the hub's own (its settings, its storage): never the caller's ask
     if (!store) no(404, `The hub has no project ${project}.`)
     const body = write ? await readBody(req, res) : {}
     const [a, b, c] = rest
 
     if (a === 'requests' && b === undefined) {
-      if (req.method === 'GET') { only(who, ['owner', 'filer', 'runner'], 'The list'); return [200, { requests: store.list() }] }
+      if (req.method === 'GET') {
+        only(who, ['owner', 'filer', 'runner'], 'The list')
+        // the owner also hears of an old requests file left unimported (its note), until an import succeeds
+        const note = who.role === 'owner' && typeof store.importNote === 'function' ? await store.importNote() : null
+        return [200, { requests: await store.list(), ...(note ? { note } : {}) }]
+      }
       if (write) {
-        only(who, ['owner', 'filer'], 'Filing')
+        only(who, ['owner', 'filer', 'runner'], 'Filing')
+        if (who.role !== 'runner' && ['key', 'openKey', 'row', 'waiting'].some((k) => body[k] !== undefined)) no(400, 'A ready-list row is filed only by a runner.')
+        if (who.role === 'runner') return await fileRow(project, store, who, body)
         if (who.role === 'filer' && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
         const r = who.role === 'owner'
-          ? store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null })
-          : store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}` })
+          ? await store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null })
+          : await store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}` })
         log(`request #${r.n} filed in ${project} by ${r.byName}`)
         return [201, { request: r }]
       }
     }
-    if (a === 'requests' && b === 'queue' && c === undefined && req.method === 'GET') { only(who, ['owner', 'runner'], 'The queue'); return [200, { requests: store.queue() }] }
+    if (a === 'requests' && b === 'queue' && c === undefined && req.method === 'GET') { only(who, ['owner', 'runner'], 'The queue'); return [200, { requests: await store.queue() }] }
     if (a === 'requests' && b !== undefined) {
       const ref = refOf(b)
       // a session: its own request, while the claim that made its token lasts and that runner's token is not withdrawn
-      // a runner: a request another machine holds is that machine's
-      const own = () => {
+      // a runner: a request another machine holds is that machine's. Checked on the request as it is: before a read, and
+      // for a change inside the store's compare-and-set (`check`), so a claim that moves on meanwhile is never written over
+      const ownRule = async (r) => {
         if (who.role === 'session') {
-          const r = store.get(ref)
           if (r.id !== who.id) no(403, 'A session reports only on its own request.')
-          let live; try { live = book.live(who.by) } catch (e) { no(503, e.message) }
-          if (!r.claim || r.claim.k !== who.k || r.claim.by !== who.by || !live) no(401, 'That session\'s claim is over (the request was handed back, closed, or its runner withdrawn).')
+          if (!r.claim || r.claim.k !== who.k || r.claim.by !== who.by || !(await book.live(who.by))) no(401, 'That session\'s claim is over (the request was handed back, closed, or its runner withdrawn).')
         }
         if (who.role === 'runner' && write) { // reading is any runner's; acting is the holder's while its token lives
-          const r = store.get(ref)
-          let held = false
-          try { held = !!r.claim && r.claim.machine !== who.machine && (r.claim.by === null || book.live(r.claim.by)) } catch (e) { no(503, e.message) }
+          const held = !!r.claim && r.claim.machine !== who.machine && (r.claim.by === null || await book.live(r.claim.by))
           if (held) no(403, `The runner on ${r.claim.machine} holds it.`)
         }
       }
-      if (c === undefined && req.method === 'GET') { only(who, ['owner', 'filer', 'runner', 'session'], 'Reading it'); own(); return [200, { request: store.get(ref) }] }
+      const own = async () => ownRule(await store.get(ref))
+      const check = who.role === 'session' || who.role === 'runner' ? ownRule : null
+      if (c === undefined && req.method === 'GET') { only(who, ['owner', 'filer', 'runner', 'session'], 'Reading it'); await own(); return [200, { request: await store.get(ref) }] }
       if (!write || rest.length !== 3) no(404, 'No such address.')
       if (c === 'claim') {
         only(who, ['runner'], 'Claiming')
         if (body.machine !== undefined && body.machine !== who.machine) no(403, `This token is the runner on ${who.machine}; it claims only as that machine.`)
-        const r = store.claim(ref, { machine: who.machine, by: who.tokenId })
+        // its token still live when the claim is written: checked inside the store's compare-and-set
+        const live = async () => { if (!(await book.live(who.tokenId))) no(401, 'That token was withdrawn.') }
+        const r = await store.claim(ref, { machine: who.machine, by: who.tokenId, check: live })
         log(`request #${r.n} in ${project} claimed by ${who.machine}`)
         return [200, { request: r, sessionToken: sessionToken(secret, { project, id: r.id, k: r.claim.k, by: who.tokenId }) }]
       }
       if (c === 'report') {
         only(who, ['owner', 'runner', 'session'], 'Reporting')
-        own()
+        await own()
         if (!REPORT_STATES.includes(body.state)) no(400, `A report's state: ${REPORT_STATES.join(', ')}.`)
         const rid = req.headers['x-report-id']
         // the same id with the same words is the same report; the same id with other words is a new one
         const key = typeof rid === 'string' && /^[\w-]{8,64}$/.test(rid) ? `${project}\n${ref}\n${who.key}\n${rid}\n${sha(JSON.stringify(body)).toString('hex')}` : null
-        if (key && seen.has(key) && now() - seen.get(key).at < DEDUP_MS) return [200, { request: store.get(ref) }]
-        const r = store.report(ref, { state: body.state, words: body.words, commit: body.commit ?? null, stop: body.stop ?? null, onlyFrom: body.onlyFrom ?? null })
+        if (key && seen.has(key) && now() - seen.get(key).at < DEDUP_MS) return [200, { request: await store.get(ref) }]
+        const r = await store.report(ref, { state: body.state, words: body.words, commit: body.commit ?? null, stop: body.stop ?? null, onlyFrom: body.onlyFrom ?? null, check })
         const answer = [200, { request: r }]
         if (key) {
           seen.set(key, { at: now() })
@@ -178,21 +354,37 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
         }
         return answer
       }
-      if (c === 'ship') { only(who, ['owner'], 'Ship it'); const r = store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); return [200, { request: r }] }
+      if (c === 'ship') { only(who, ['owner'], 'Ship it'); const r = await store.shipIt(ref, { by: owner.name }); log(`request #${r.n} in ${project}: ship it`); return [200, { request: r }] }
       if (c === 'withdraw') {
         only(who, ['owner', 'filer'], 'Withdrawing')
-        if (who.role === 'filer' && store.get(ref).via !== `token:${who.tokenId}`) no(403, 'A filer withdraws only what it filed.')
-        return [200, { request: store.withdraw(ref, { by: who.name, words: body.words ?? null }) }]
+        if (who.role === 'filer' && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, 'A filer withdraws only what it filed.')
+        return [200, { request: await store.withdraw(ref, { by: who.name, words: body.words ?? null }) }]
       }
-      if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); own(); return [200, { request: store.refile(ref, { words: body.words }) }] }
-      if (c === 'move-on') { only(who, ['runner'], 'Moving it on'); own(); return [200, { request: store.moveOnWithPull(ref, { pull: body.pull, commit: body.commit }) }] }
+      if (c === 'refile') { only(who, ['owner', 'runner'], 'Building it again'); await own(); return [200, { request: await store.refile(ref, { words: body.words, check }) }] }
+      if (c === 'row-check') { only(who, ['runner'], 'Checking a row'); await own(); const r = await store.get(ref); if (!r.claim || r.claim.machine !== who.machine) no(403, 'Only the runner holding it checks it.'); return await rowCheck(project, store, ref, who) }
+      if (c === 'session') { // A4: a build session noted on the request it builds — only by the runner holding it
+        only(who, ['runner'], 'Noting a session')
+        const holds = async (r) => { await ownRule(r); if (!r.claim || r.claim.machine !== who.machine) no(403, 'Only the runner holding it notes its sessions.') }
+        return [200, { request: await store.noteSession(ref, body, { check: holds }) }]
+      }
+      if (c === 'move-on') { only(who, ['runner'], 'Moving it on'); await own(); return [200, { request: await store.moveOnWithPull(ref, { pull: body.pull, commit: body.commit, check }) }] }
     }
     if (a === 'runner' && write && rest.length === 2) {
       only(who, ['runner'], 'The runner\'s tidying')
-      if (b === 'tidy') return [200, { done: store.tidy({ merged: body.merged ?? undefined, usagePaused: body.usagePaused === true }) }]
+      if (b === 'tidy') return [200, { done: await store.tidy({ merged: body.merged ?? undefined, usagePaused: body.usagePaused === true }) }]
+      if (b === 'notice') { // A6: what a person must fix on a runner's machine, told to the owner through the hub's voice piece
+        if (!notice) no(501, 'This hub has no way to tell the owner (its voice piece is not here); the runner\'s own log has it.')
+        const speak = typeof body.speak === 'string' ? body.speak.trim() : ''
+        const text = typeof body.text === 'string' ? body.text.trim() : ''
+        if (!speak || speak.length > 300 || /[\x00-\x1f]/.test(speak)) no(400, 'speak: what the owner hears, one line of up to 300 characters.')
+        if (text.length > 4000) no(400, 'text: up to 4000 characters.')
+        notice({ speak, text: `The runner on ${who.machine}, ${project}: ${text || speak}`, from: 'runner' })
+        log(`runner on ${who.machine} told the owner: ${speak}`)
+        return [200, { told: true }]
+      }
       if (b === 'close-finished') {
         if (!body.pulled || typeof body.pulled !== 'object' || !Array.isArray(body.pulled.ids) || !Array.isArray(body.pulled.ns)) no(400, 'pulled: { ids: [...], ns: [...] }.')
-        return [200, { closed: store.closeFinished({ pulled: body.pulled, only: body.only ?? null }) }]
+        return [200, { closed: await store.closeFinished({ pulled: body.pulled, only: body.only ?? null }) }]
       }
     }
     no(404, 'No such address.')
@@ -220,7 +412,8 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
     const step = async (fn) => { try { return await fn() } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e } }
     const view = await step(() => board.read())
     const rec = view.recorded
-    const shown = (x) => ({ id: x.id, question: x.question, stance: x.stance, words: x.words, byName: x.byName, via: x.via, at: x.at, recorded: x.recorded, ...(x.flag ? { flag: x.flag } : {}) })
+    const mine = who.role === 'owner' ? 'owner' : who.key
+    const shown = (x) => ({ id: x.id, question: x.question, stance: x.stance, words: x.words, byName: x.byName, via: x.via, at: x.at, recorded: x.recorded, yours: x.by === mine, ...(x.flag ? { flag: x.flag } : {}) })
     const answersOf = async (question = null) => (await step(() => board.answers.list({ recorded: rec, question }))).filter((x) => !x.takenBackAt).map(shown)
     const find = (id) => view.questions.find((q) => q.id === id) ?? (view.closed.some((q) => q.id === id) ? { ...view.closed.find((q) => q.id === id), state: 'closed' } : null)
     if (route === 'board') {
@@ -245,23 +438,39 @@ export function createRequestsApi({ book, storeFor, boardFor = () => null, owner
       const list = await step(() => board.answers.list({ recorded: rec, unrecorded }))
       return [200, { answers: list.map(shown), ...(unrecorded ? { prompt: list.length ? recordsPrompt({ project, board: view, answers: list }) : null } : {}) }]
     }
-    const back = await step(() => board.answers.takeBack(b, who.role === 'owner' ? 'owner' : who.key, rec))
+    const back = await step(() => board.answers.takeBack(b, mine, rec))
     return [200, { answer: shown({ ...back, recorded: false }) }]
   }
 
+  // the projects a caller may act on (the MCP's list_projects): names only, and whether each has a board. Awaited
+  // throughout, so a caller check that becomes async (the storage's token book) still answers its refusals here.
+  async function projectsRoute(req) {
+    if (req.method !== 'GET') no(405, 'GET.')
+    const who = await caller(req, null)
+    if (tooMany(`r:${who.key}`, READS)) no(429, 'Too many reads in a minute; wait a little.')
+    let all
+    try { all = await listProjects() } catch (e) { no(STATUS[e.code] ?? 503, e.message) }
+    const mine = all.filter((p) => validProject(p?.name) && (who.role === 'owner' || who.projects.includes('*') || who.projects.includes(p.name)))
+    return [200, { you: { name: who.name, role: who.role }, projects: mine.map((p) => ({ name: p.name, board: !!p.dir })) }]
+  }
+
   return async function handle(req, res, url) {
+    const list = url.pathname === '/projects' || url.pathname === '/projects/'
     const m = /^\/projects\/([^/]+)((?:\/[^/]+)+)\/?$/.exec(url.pathname)
-    if (!m) return false
+    if (!m && !list) return false
     const send = (status, obj) => { if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) } }
     try {
+      if (list) { const [status, body] = await projectsRoute(req); send(status, body); return true }
       if (!validProject(m[1])) no(404, 'No such project.')
       if (req.method !== 'GET' && req.method !== 'POST') no(405, 'GET or POST.')
       const [status, body] = await route(req, res, url, m[1], m[2].split('/').slice(1).map((x) => { try { return decodeURIComponent(x) } catch { no(400, 'A bad address.') } }))
       send(status, body)
     } catch (e) {
-      const status = e instanceof ApiError ? e.status : STATUS[e.code] ?? 500
+      const status = e instanceof ApiError ? e.status : e instanceof StorageError ? 503 : STATUS[e.code] ?? 500 // a storage's error is never the caller's
       if (status === 500) log(`request API: ${e.stack ?? e}`)
-      send(status, { error: status === 500 ? 'The hub failed; it is logged.' : e.message })
+      // a storage's own words (a database's host, a file's path) are for the hub's log, never for a caller
+      if (status === 503) log(`request API: the storage cannot serve: ${e.message}`)
+      send(status, { error: status === 500 ? 'The hub failed; it is logged.' : status === 503 ? CANNOT_SERVE : e.message })
     }
     return true
   }
