@@ -1,0 +1,4 @@
+{"note":"A made-up sample of a collector's runner feed: where the runner is installed and running.",
+"fetchedAt":"2026-12-13T04:44:04.496Z","hub":{"reachable":true,"status":200,"inCall":false},"runners":[
+{"machine":"server","reachable":true,"installed":true,"active":true,"running":0},
+{"machine":"laptop","reachable":true,"installed":false,"active":false}]}

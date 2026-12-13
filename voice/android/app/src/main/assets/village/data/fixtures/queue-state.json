@@ -1,0 +1,21 @@
+{
+ "note": "A made-up sample of a collector's queue-state feed: the shipping queue and its open pull requests.",
+ "queueFileAt": "2026-12-13T04:43:47.602Z",
+ "current": "0000000000000000000000000000000000000001",
+ "pending": null,
+ "train": null,
+ "batches": 10,
+ "open": [
+  {
+   "pr": 42,
+   "title": "Example: the settings page keeps its scroll place",
+   "draft": true,
+   "updatedAt": "2026-12-10T20:18:56Z",
+   "head": "0000000abc",
+   "labels": [],
+   "gated": null,
+   "red": null,
+   "troubleSince": null
+  }
+ ]
+}

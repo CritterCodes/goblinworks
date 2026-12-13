@@ -59,8 +59,9 @@ import dev.crittercodes.goblinworks.voice.core.Workshop
  * The world (DECISIONS 78, app 0.28.0): the app's background, a placeholder workshop drawn from live data. THE SEAM:
  * everything it knows comes in through World(rooms, onPick) — a list of rooms (Workshop.Room: a project, or Bolin's)
  * holding goblins (Workshop.Goblin: a session, its state working / waiting / idle, selected or not) — and everything it
- * does goes out through onPick (Workshop.Pick: a session, Bolin, a room). Bolin's pixel compound replaces this file's
- * drawing and keeps that signature; MainActivity and core/World.kt stay as they are.
+ * does goes out through onPick (Workshop.Pick: a session, Bolin, a room). Since app 0.30.0 the goblin village
+ * (VillageView.kt, DECISIONS 83) is the world; this drawn one is its fallback (no WebView, the page failing, or the
+ * village turned off in Settings › World).
  */
 
 /** The world's own colours: dark green-black whatever the app's theme (it is a place, not a page). */

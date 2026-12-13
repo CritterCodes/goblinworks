@@ -1,0 +1,5 @@
+{"note":"A made-up sample in the shape of the hub's usage reading (accounts by number).","accounts":[
+{"number":1,"active":false,"fiveHour":{"pct":0,"resetsAt":null},"sevenDay":{"pct":97,"resetsAt":"2026-12-16T06:59:59Z","willLastToReset":false}},
+{"number":2,"active":false,"fiveHour":{"pct":0,"resetsAt":null},"sevenDay":{"pct":94,"resetsAt":"2026-12-17T09:59:59Z","willLastToReset":false}},
+{"number":3,"active":true,"fiveHour":{"pct":4,"resetsAt":"2026-12-13T08:40:00Z"},"sevenDay":{"pct":15,"resetsAt":"2026-12-16T10:00:00Z","willLastToReset":true}}],
+"autoSwitch":{"threshold":90}}

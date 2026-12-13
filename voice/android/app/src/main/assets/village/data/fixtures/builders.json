@@ -1,0 +1,4 @@
+{"note":"A made-up sample of a collector's builders feed: each machine's builder service and its active jobs.",
+"fetchedAt":"2026-12-13T04:44:02.835Z","builders":[
+{"machine":"server","reachable":true,"service":"active","running":0,"sessions":[],"lastHubOk":{"at":"2026-12-13T04:43:37.883Z","state":"ok"},"staleClaims":{"count":0,"list":[]}},
+{"machine":"laptop","reachable":true,"service":"active","running":4,"sessions":[{"n":106,"ageMin":40},{"n":62,"ageMin":39},{"n":125,"ageMin":37},{"n":152,"ageMin":28}],"lastHubOk":{"at":"2026-12-13T04:42:50.502Z","state":"ok"},"staleClaims":{"count":0,"list":[]}}]}
