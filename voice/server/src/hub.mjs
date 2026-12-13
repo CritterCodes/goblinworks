@@ -1064,7 +1064,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   const keyed = ws => !!ws.phoneKey && !!phoneKeys?.has(ws.phoneKey)
   /** `own`: this connection has its key; `offered`: it sent one (held or not); `canUpgrade`: the one-tap upgrade would work. */
   const keyStateOf = ws => ({ type: 'keyState', own: keyed(ws), offered: !!ws.keyOffered,
-    canUpgrade: !keyed(ws) && !!phoneKeys && !phoneKeys.broken && phoneKeys.count === 0 })
+    canUpgrade: !keyed(ws) && !!phoneKeys && phoneKeys.upgradeOpen })
   const publishKeyState = () => { for (const ws of phones) send(ws, keyStateOf(ws)) }
   /** A phone-only action from a socket without the phone's key: refused, said plainly, the app offers the upgrade. */
   const refuseUnkeyed = (ws, what) => { log(`${what} without the phone's own key: refused`); send(ws, { type: 'error', error: PHONE_KEY_NEEDED, needsPhoneKey: true }) }
@@ -1079,7 +1079,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function upgradeKey(ws, label) {
     if (keyed(ws)) return send(ws, { type: 'phoneKey', already: true })
     if (!phoneKeys) throw new Error('This hub keeps no phone keys.')
-    if (phoneKeys.count > 0) throw new Error('This hub already gave a phone its own key. Another phone gets one by pairing: on the hub, at a terminal, npm run pair.')
+    if (!phoneKeys.upgradeOpen) throw new Error('This hub already gave a phone its own key once, so the one-tap upgrade is closed. A phone gets a key by pairing: on the hub, at a terminal, npm run pair.')
     const { id, key } = phoneKeys.issue({ label, via: 'upgrade' })
     ws.phoneKey = id
     ws.keyOffered = true
@@ -1138,8 +1138,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             // prompt opens Claude Code's rewind menu, which would look like a hang.
             const name = f.session || registry.active
             if (!name || !registry.get(name)) throw new Error(`There is no session called ${name}`)
-            const busy = stateOf(name) === 'thinking' || /^needs_/.test(activities.get(name) || '')
+            const waitsOnHim = /^needs_/.test(activities.get(name) || '')
+            const busy = stateOf(name) === 'thinking' || waitsOnHim
             if (!busy || !control.interrupt) break
+            // Escape at a permission prompt is Deny: the owner's answer, so the phone's own key (the security review)
+            if (waitsOnHim && !keyed(ws)) { refuseUnkeyed(ws, `stopping ${name} while it waits on the owner`); break }
             if (!await control.interrupt(name)) throw new Error(`Couldn't stop it: ${name} didn't take the key`)
             setState(name, 'idle'); setActivity(name, null); log(`stopped ${name}'s turn`)
             break

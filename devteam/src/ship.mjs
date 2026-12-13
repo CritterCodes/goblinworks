@@ -9,7 +9,7 @@ import { dirname } from 'node:path'
 import { randomBytes } from 'node:crypto'
 
 export const HOLD_LABEL = 'hold'
-export const PR_FIELDS = 'number,title,url,author,body,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,labels,updatedAt,state'
+export const PR_FIELDS = 'number,title,url,author,body,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,labels,updatedAt,state'
 const OK_RUN = ['SUCCESS', 'NEUTRAL', 'SKIPPED']
 const RED_STATE = ['FAILURE', 'ERROR']
 const RUNNING_STATE = ['PENDING', 'EXPECTED']
@@ -41,17 +41,22 @@ const hasHoldLabel = (pr) => (pr.labels ?? []).some((l) => String(l?.name ?? '')
 /**
  * The verdict: { safe, line, waitingOn: [{ kind, words }] }. `hold`: the hub's record ({ by, reason }) or null. Safe needs
  * checks green (or none), mergeable, no hold; also not a draft, no review asking for changes, nothing else GitHub blocks it
- * on — each of those would make the merge fail, so each is said as what it waits on.
+ * on — each of those would make the merge fail, so each is said as what it waits on. `trusted`: the logins with write
+ * access to the repository (null: not known). No checks at all is safe only from one of them, never from a fork (the
+ * security review, 2026-12-13: an outside contributor's checks may simply not have been let run). BEHIND: GitHub says it
+ * only when the repository wants branches up to date with their base, so it waits.
  */
-export function verdict(pr, hold) {
+export function verdict(pr, hold, { trusted = null } = {}) {
   const waits = []
   const add = (kind, words) => waits.push({ kind, words })
   const checks = checksOf(pr.statusCheckRollup)
   if (pr.isDraft) add('draft', 'it being a draft')
   if (checks.state === 'red') add('checks-red', `checks red: ${checks.failing.join(', ')}`)
   else if (checks.state === 'running') add('checks-running', 'checks running')
+  else if (checks.state === 'none' && (pr.isCrossRepository === true || !trusted || !trusted.has(pr.author?.login))) add('checks-outside', 'checks not run (outside contributor)')
   if (pr.mergeable === 'CONFLICTING') add('conflicts', 'conflicts')
   else if (pr.mergeable !== 'MERGEABLE') add('mergeable-unknown', 'GitHub working out whether it merges')
+  if (pr.mergeStateStatus === 'BEHIND') add('behind', `behind ${pr.baseRefName || 'main'} (the repository wants branches up to date)`)
   if (hold) add('hold', `a hold: ${hold.by}, ${hold.reason}`)
   else if (hasHoldLabel(pr)) add('hold', 'a hold: the hold label on GitHub (no reason given on the hub)')
   if (pr.reviewDecision === 'CHANGES_REQUESTED') add('review', 'changes asked for in a review')
@@ -62,11 +67,11 @@ export function verdict(pr, hold) {
 }
 
 /** What the phone gets for one pull request: the fields read, the verdict, the hold. */
-export function card(pr, hold) {
-  const v = verdict(pr, hold)
+export function card(pr, hold, { trusted = null } = {}) {
+  const v = verdict(pr, hold, { trusted })
   const checks = checksOf(pr.statusCheckRollup)
   return {
-    number: pr.number, title: String(pr.title ?? ''), url: pr.url ?? null, author: pr.author?.login ?? null, request: requestOf(pr.body),
+    number: pr.number, title: String(pr.title ?? ''), url: pr.url ?? null, author: pr.author?.login ?? null, fork: pr.isCrossRepository === true, request: requestOf(pr.body),
     branch: pr.headRefName ?? null, head: pr.headRefOid ?? null, draft: !!pr.isDraft, checks, review: pr.reviewDecision ?? '',
     mergeable: pr.mergeable ?? 'UNKNOWN', hold: hold ?? (hasHoldLabel(pr) ? { by: 'the hold label on GitHub', reason: null, token: null, at: null } : null),
     safe: v.safe, line: v.line, waitingOn: v.waitingOn, updatedAt: pr.updatedAt ?? null,
@@ -78,16 +83,23 @@ export class ShipHolds {
   constructor({ file = null } = {}) {
     this.file = file
     this.holds = {}
+    // a broken file stops Ship only (the security review, 2026-12-13): every use says so; the rest of the API serves
+    this.broken = null
     if (file) {
-      try { this.holds = JSON.parse(readFileSync(file, 'utf8')).holds ?? {} } catch (e) {
-        if (e.code !== 'ENOENT') throw Object.assign(new Error(`${file} is broken (${e.message}); look at it, then fix or remove it`), { code: 'broken' })
+      try {
+        const v = JSON.parse(readFileSync(file, 'utf8'))
+        if (!v || typeof v !== 'object' || (v.holds !== undefined && (typeof v.holds !== 'object' || v.holds === null))) throw new Error('no holds in it')
+        this.holds = v.holds ?? {}
+      } catch (e) {
+        if (e.code !== 'ENOENT') this.broken = `Ship is off: its holds file ${file} is broken (${e.message}); look at it, then fix or remove it.`
       }
     }
   }
+  ok() { if (this.broken) throw new ShipError('broken', this.broken) }
   key(project, n) { return `${project}#${n}` }
-  get(project, n) { return this.holds[this.key(project, n)] ?? null }
-  set(project, n, hold) { this.holds[this.key(project, n)] = hold; this.write() }
-  delete(project, n) { if (this.holds[this.key(project, n)]) { delete this.holds[this.key(project, n)]; this.write() } }
+  get(project, n) { this.ok(); return this.holds[this.key(project, n)] ?? null }
+  set(project, n, hold) { this.ok(); this.holds[this.key(project, n)] = hold; this.write() }
+  delete(project, n) { this.ok(); if (this.holds[this.key(project, n)]) { delete this.holds[this.key(project, n)]; this.write() } }
   write() {
     if (!this.file) return
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
@@ -115,6 +127,18 @@ export class Ship {
     this.cache = new Map() // project → { at, pulls }
   }
 
+  /** The logins with write access to the repository, or null when GitHub would not say (then no-checks is never safe). */
+  async trusted(dir) {
+    try {
+      const out = await this.gh(['api', 'repos/{owner}/{repo}/collaborators?affiliation=all&per_page=100', '--paginate', '--jq', '.[] | select(.permissions.push or .permissions.admin or .permissions.maintain) | .login'], { cwd: dir })
+      const set = new Set(String(out).split('\n').map((s) => s.trim()).filter(Boolean))
+      return set.size ? set : null
+    } catch { return null }
+  }
+
+  /** The hub's hold on #n (null: none); Ship off with a broken holds file. */
+  holdOf(project, n) { return this.holds.get(project, n) }
+
   async call(args, dir, what) {
     try { return await this.gh(args, { cwd: dir }) } catch (e) { throw new ShipError('github', `GitHub could not be read for ${what}: ${e.message}`) }
   }
@@ -125,11 +149,13 @@ export class Ship {
 
   /** The open pull requests of the project (its folder `dir`), as cards, newest first as GitHub lists them. */
   async list(project, dir) {
+    this.holds.ok()
     const c = this.cache.get(project)
     if (c && this.now() - c.at < this.cacheMs) return c.pulls
     const raw = await this.json(['pr', 'list', '--state', 'open', '--limit', '100', '--json', PR_FIELDS], dir, `${project}'s pull requests`)
     if (!Array.isArray(raw)) throw new ShipError('github', `GitHub's list of ${project}'s pull requests could not be read.`)
-    const pulls = raw.filter((p) => Number.isInteger(p?.number)).map((p) => card(p, this.holds.get(project, p.number)))
+    const trusted = await this.trusted(dir)
+    const pulls = raw.filter((p) => Number.isInteger(p?.number)).map((p) => card(p, this.holds.get(project, p.number), { trusted }))
     this.cache.set(project, { at: this.now(), pulls })
     return pulls
   }
@@ -142,6 +168,7 @@ export class Ship {
 
   /** A hold: the hub's record first (it stops the app's Merge by itself), then the label; a label that failed is said. */
   async hold(project, dir, n, { by, reason, token }) {
+    this.holds.ok()
     const p = await this.view(project, dir, n)
     if (p.state !== 'OPEN') throw new ShipError('conflict', `#${n} is ${String(p.state).toLowerCase()}, not open.`)
     this.holds.set(project, n, { by, reason, token, at: new Date(this.now()).toISOString() })
@@ -181,8 +208,9 @@ export class Ship {
   async merge(project, dir, n, { anyway = false } = {}) {
     const p = await this.view(project, dir, n)
     if (p.state !== 'OPEN') throw new ShipError('conflict', `#${n} is ${String(p.state).toLowerCase()}, not open.`)
-    const v = verdict(p, this.holds.get(project, n))
-    if (!v.safe && !anyway) throw new ShipError('conflict', `Not safe to merge: ${v.line.replace(/^Waiting on/, 'waiting on')}. Merge anyway only if you mean to.`, { card: card(p, this.holds.get(project, n)) })
+    const trusted = await this.trusted(dir)
+    const v = verdict(p, this.holds.get(project, n), { trusted })
+    if (!v.safe && !anyway) throw new ShipError('conflict', `Not safe to merge: ${v.line.replace(/^Waiting on/, 'waiting on')}. Merge anyway only if you mean to.`, { card: card(p, this.holds.get(project, n), { trusted }) })
     const method = await this.method(project, dir)
     await this.call(['pr', 'merge', String(n), `--${method}`, '--match-head-commit', p.headRefOid], dir, `merging ${project} #${n}`)
     this.holds.delete(project, n)

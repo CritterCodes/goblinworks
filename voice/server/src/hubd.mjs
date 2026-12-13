@@ -293,7 +293,8 @@ async function requestsApi() {
     notice: n => hub.notice(n),
     // Ship (DECISIONS 80): each project's open pull requests through this machine's own gh sign-in; the holds' who and
     // why beside the dev team's files (0600). Merge and Close take the phone's own key (src/phone-keys.mjs).
-    ship: new Ship({ holds: new ShipHolds({ file: join(f.dir, 'ship-holds.json') }) }),
+    // A broken holds file turns off Ship only, said on each call (the security review, 2026-12-13).
+    ship: new Ship({ holds: (h => { if (h.broken) log(h.broken); return h })(new ShipHolds({ file: join(f.dir, 'ship-holds.json') })) }),
     phoneKey: req => !!phoneKeys.check(req.headers[PHONE_KEY_HEADER]),
     log,
   })

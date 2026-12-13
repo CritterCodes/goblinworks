@@ -10,16 +10,17 @@ import { Registry } from '../src/sessions.mjs'
 import { createHub } from '../src/hub.mjs'
 import { startHttp } from '../src/http.mjs'
 import { until, sync, closeAfter } from './support.mjs'
+import { PhoneKeys, PHONE_KEY_HEADER } from '../src/phone-keys.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
 
-async function setup(names = ['demo', 'goblin'], control = {}) {
+async function setup(names = ['demo', 'goblin'], control = {}, { phoneKeys = undefined } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hub-'))
   const uploadsDir = join(dir, 'uploads')
   const store = new MessageStore()
   const registry = new Registry(join(dir, 'sessions.json'))
   for (const name of names) registry.add({ name, dir })
-  const hub = createHub({ store, registry, control })
+  const hub = createHub({ store, registry, control, phoneKeys })
   const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0, uploadsDir }))
   return { store, registry, hub, srv, base: `127.0.0.1:${srv.port}`, uploadsDir }
 }
@@ -36,7 +37,7 @@ function open(url, headers) {
   ws.opened = new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); ws.on('unexpected-response', (_, r) => reject(new Error(String(r.statusCode)))) })
   return ws
 }
-const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); return ws }
+const phone = async (base, key = null) => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}`, ...(key ? { [PHONE_KEY_HEADER]: key } : {}) }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); return ws }
 /** A fake session: answers every delivery with reply. */
 const bridge = async (base, name, answer = t => `${name} heard ${t}.`) => {
   const ws = open(`ws://${base}/bridge`, { authorization: `Bearer ${TOKEN}`, 'x-goblin-session': name })
@@ -323,8 +324,10 @@ test('stop is ignored for an idle session (two Escapes there open Claude Code\'s
 
 test('stop at a permission prompt clears "needs approval"; a key press that fails says so', async () => {
   let works = true
-  const { srv, base, hub } = await setup(['demo'], { interrupt: async () => works })
-  const p = await phone(base)
+  // Escape at a permission prompt is Deny: the phone's own key (DECISIONS 80, the security review)
+  const keys = new PhoneKeys()
+  const { srv, base, hub } = await setup(['demo'], { interrupt: async () => works }, { phoneKeys: keys })
+  const p = await phone(base, keys.issue({ label: 'Galaxy' }).key)
   const act = () => p.frames.filter(f => f.type === 'sessions').at(-1).list[0]
   hub.setState('demo', 'thinking'); hub.setActivity('demo', 'needs_approval')
   p.send(JSON.stringify({ type: 'interrupt', session: 'demo' }))

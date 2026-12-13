@@ -193,7 +193,11 @@ this phone's own, beside the server's shared key, which sessions on the hub hold
 phone's own key*). The pairing link from `npm run pair` carries it (`&key=gwp_…`); the app keeps it beside the token,
 the same way, and sends it on the socket and the board's calls (header `X-Goblin-Phone-Key`). A phone paired before
 0.29 works as before for everything else; Settings › Server says which it has, and while the hub holds no phone key yet
-offers **Upgrade this phone's key** (one tap; the hub gives only its first key this way, later ones by `npm run pair`).
+offers **Upgrade this phone's key** (one tap, only while no phone key was ever made on that hub; after that, unpairing
+included, keys come only from `npm run pair`). The key stops a session using the hub's API as the owner, not a session
+set on getting round it (same user: files, shell, `gh`; `voice/server/README.md`, *The phone's own key*).
+A prompt's or proposal's notification stays until the hub takes the answer; without the key its buttons don't send, and
+the notification comes back with **Upgrade this phone's key**.
 The same card shows above Needs you while this phone can't approve or merge. **Disconnect** (the switcher) asks the hub
 to remove this phone's key before forgetting the server. Saving a new address in Settings drops the key (it belonged to
 the old hub). Code: `core/PhoneKey.kt`, `core/Pairing.kt`, `KeyBanner` in `MainActivity.kt`. Tests: `PhoneKeyTest`.

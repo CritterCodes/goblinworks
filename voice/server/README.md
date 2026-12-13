@@ -277,8 +277,16 @@ bridges, hooks and scripts read the same `.env`), so the hub could not tell the 
 session could Approve a proposal or answer another session's permission prompt. Now the phone also holds a **key of its
 own**, and the **phone-only actions** take it: answering a proposal (Approve / Deny), answering a session's permission
 prompt or question (the app's buttons send the same `answer` frame, so both are phone-only — Claude's choice), and
-Ship's Merge and Close (`devteam/README.md`, *Ship*: the hub checks the key on those routes too). Everything else works
-as before with the shared token alone.
+Ship's Merge and Close (`devteam/README.md`, *Ship*: the hub checks the key on those routes too), "ship it" on a
+request, taking off a hold another token put, and **stopping a session's turn while it waits on the owner** (the app's
+stop button sends Escape, which at a permission prompt is Deny). Everything else works as before with the shared token
+alone.
+
+**What it does not do** (the security review, 2026-12-13): the key stops a session from using **the hub's API** to
+act as the owner. It does not stop a session **set on getting round it**: a session runs as the same user, so it can
+read the hub's files, run the shell, and use `gh`, signed in with the repository's scope, to merge on GitHub directly.
+What stops a session merging today is the harness guard refusing merges, plus this key; real protection needs the
+sessions sealed off from the owner's files and sign-ins (DECISIONS 79 B) or GitHub's branch protection.
 
 - **Where it lives.** The hub keeps only a SHA-256 of each key, in `phone-keys.json` in its state folder (mode 0600,
   written whole through a temp file; `src/phone-keys.mjs`), never the key. The phone keeps it beside the token, the same
@@ -304,13 +312,15 @@ as before with the shared token alone.
 - **Migration: a phone paired before keys** keeps working for everything else and gets a **one-tap "Upgrade this
   phone's key"** (Settings › Server, and above Needs you): it sends `{type:"phoneKey?", label}` and the hub answers that
   socket only with `{type:"phoneKey", id, key}`; the socket counts as keyed at once and the app keeps the key. **The
-  upgrade is given only while the hub holds no phone key at all** (the first key); after that a key is made only by
-  `npm run pair` at the hub's terminal, and the upgrade says so. Every phone is told when the upgrade made one (a quiet
+  upgrade opens once**: only while no phone key was ever made on this hub. The first key made, by either way, leaves a
+  flag in `phone-keys.json` and a marker beside it (`phone-keys.json.used`), so unpairing, `--unpair-all` or deleting
+  the keys file never opens it again (the security review, 2026-12-13); after that a key is made only by `npm run pair`
+  at the hub's terminal, and the upgrade says so. Every phone is told when the upgrade made one (a quiet
   notice: "A phone key was made for … If that wasn't you, remove it: npm run pair -- --unpair <id>"), so a key that
   something else took first would be seen. A phone that has its key and asks again gets `{type:"phoneKey",
   already:true}`. **Why not upgrade on connect by itself** (Claude's choice): anything holding the shared token
   connects to `/ws` the way the phone does — `npm run test-client`, a session's script — so an automatic upgrade would
-  give the first such connection the key; the one tap is the owner's, and only the first key is given that way.
+  give the first such connection the key; the one tap is the owner's, and it is there only until the first key.
 - **Never logged or printed.** The hub logs a key's id and name only; the key goes to the asking socket and the QR code,
   nowhere else (tested: `test/phone-key.test.mjs`).
 

@@ -588,4 +588,12 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     `voice/android/README.md`, *Ship*): the hub reads pull requests with its own `gh` sign-in; a pull request with no
     checks at all counts as safe (said on its card); a draft, a review asking for changes and branch protection are
     waited on too, as each would make the merge fail; "merge anyway" goes past a hold as well; Needs you shows only
-    those safe to merge. Claude's choices, to be changed by use.
+    those safe to merge. Claude's choices, to be changed by use. **Security review** (2026-12-13), fixed: the key stops
+    a session using the hub's API as the owner, **not** a session set on getting round it (the same user: shell, files,
+    `gh` signed in with the repository's scope); what stops a session merging today is the harness guard refusing
+    merges plus this key, and real protection needs sealing (79 B) or GitHub's branch protection. The one-tap upgrade
+    opens once ever per hub (a flag and a marker file outlive unpairing and the keys file); stopping a session that
+    waits on the owner (Escape is Deny), "ship it" and taking off another's hold need the key; a hold's who is the
+    token's name; no checks is safe only from someone with write access (never a fork), and "behind main" waits; a
+    broken holds file turns off Ship only; the app's prompt notifications stay until the hub takes the answer. Board
+    answers stay unkeyed (Claude's choice: the Claude app's MCP answers with the same owner token and no phone key).

@@ -317,6 +317,9 @@ class VoiceService : Service() {
                     // that session (review, 2026-12-12); otherwise the stale notification just goes.
                     if (P.isProposal(id) && (intent.dataString != P.answerUri(s, id, c) || !P.stillWaiting(AppState.proposals.toList(), id, s)))
                         Notifications.cancelProposal(this, id)
+                    // without this phone's own key the hub would refuse it (DECISIONS 80, the security review): nothing
+                    // is sent, the notification stays, and one more says how to get the key
+                    else if (!dev.crittercodes.goblinworks.voice.core.PhoneKey.mayAct(AppState.keyState.value)) Notifications.keyNeeded(this)
                     else answerPrompt(s, id, c)
                 }
             }
@@ -426,10 +429,9 @@ class VoiceService : Service() {
      * shows it. Buttons only: his voice never answers a prompt (DECISIONS 56).
      */
     fun answerPrompt(session: String, id: String, choice: String) {
-        if (!send(Protocol.answer(session, id, choice))) return
-        // Bolin's proposal (DECISIONS 66): the same answer frame; its own notification goes, not the session's prompt's.
-        if (dev.crittercodes.goblinworks.voice.core.Proposals.isProposal(id)) Notifications.cancelProposal(this, id)
-        else Notifications.cancelPrompt(this, session)
+        // Its notification stays until the hub takes the answer (the security review, 2026-12-13): it goes when the
+        // hub's list no longer has the prompt or proposal (the Sessions / Proposals frames), never on sending.
+        send(Protocol.answer(session, id, choice))
     }
 
     /** The one-tap upgrade (DECISIONS 80): the hub gives this phone a key of its own while it holds none. */
@@ -743,6 +745,7 @@ class VoiceService : Service() {
             // A hub not yet restarted for crash reports (2026-12-11) doesn't know the frame: no banner for that; sent again later.
             is Protocol.Frame.Error -> if (!f.error.startsWith("unknown type \"crash\"")) {
                 if (f.final && f.id != null) replyRefused(f.id)
+                if (f.needsPhoneKey) Notifications.keyNeeded(this)
                 AppState.error.value = f.error; AppState.projectBusy.value = false
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
             }

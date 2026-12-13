@@ -291,6 +291,23 @@ object Notifications {
         context.getSystemService(NotificationManager::class.java).notify(PROMPT_TAG, promptId(session), n)
     }
 
+    /**
+     * An answer the hub refused (or the app held back) for want of this phone's own key: the prompt's notification stays,
+     * and this one says so, with **Upgrade this phone's key** (Settings › Server).
+     */
+    fun keyNeeded(context: Context) = safely("keyNeeded") {
+        val n = Notification.Builder(context, MESSAGE_CHANNEL)
+            .setContentTitle("Not sent: this needs this phone's own key")
+            .setContentText("The prompt still waits. Upgrade this phone's key, or pair again.")
+            .setSmallIcon(R.drawable.ic_mic)
+            .setContentIntent(pairIntent(context))
+            .addAction(Notification.Action.Builder(null, "Upgrade this phone's key", pairIntent(context)).build())
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify("phone-key", 9001, n)
+    }
+
     fun cancelPrompt(context: Context, session: String) =
         context.getSystemService(NotificationManager::class.java).cancel(PROMPT_TAG, promptId(session))
 

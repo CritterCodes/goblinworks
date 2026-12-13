@@ -4,8 +4,11 @@
 // only. The hub keeps a SHA-256 of each, in `phone-keys.json` in its state folder (0600), never the key; the phone-only
 // actions (Approve / Deny, a prompt's answer, Merge, Close) take it, beside the shared token, never instead of it.
 // The pairing script and the hub both write the file (whole, through a temp file); each reads it again when it changed.
+// The one-tap upgrade opens once (the security review, 2026-12-13): the first key ever made, by either way, leaves a
+// marker beside the file (`phone-keys.json.used`) and a flag in it, so unpairing, removing every key or deleting the
+// file never opens it again: after that a key comes only from `npm run pair` at a terminal.
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
-import { readFileSync, writeFileSync, renameSync, mkdirSync, statSync, chmodSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, renameSync, mkdirSync, statSync, chmodSync, rmSync, existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** The header a phone sends its key in, beside `Authorization: Bearer <shared token>`. */
@@ -29,6 +32,7 @@ export class PhoneKeys {
     this.keys = []          // [{ id, hash (hex), label, at, via }]
     this.broken = null      // why the file could not be read: then no key counts and none is made
     this.seen = null        // the file's mtime and size when last read
+    this.used = false       // a key was made here once (the file's flag, or its marker): no more one-tap upgrades
     this.read()
   }
 
@@ -47,6 +51,7 @@ export class PhoneKeys {
       const v = JSON.parse(readFileSync(this.file, 'utf8'))
       if (!Array.isArray(v?.keys)) throw new Error('no key list')
       this.keys = v.keys.filter(k => k && /^pk_[0-9a-f]{8}$/.test(k.id) && /^[0-9a-f]{64}$/.test(k.hash))
+      if (v.upgradeUsed === true || this.keys.length) this.used = true
       this.broken = null
     } catch (e) {
       this.keys = []
@@ -59,7 +64,7 @@ export class PhoneKeys {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
     const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
     try {
-      writeFileSync(tmp, JSON.stringify({ keys: this.keys }, null, 2) + '\n', { mode: 0o600 })
+      writeFileSync(tmp, JSON.stringify({ keys: this.keys, ...(this.used ? { upgradeUsed: true } : {}) }, null, 2) + '\n', { mode: 0o600 })
       chmodSync(tmp, 0o600)
       renameSync(tmp, this.file)
     } catch (e) { rmSync(tmp, { force: true }); throw e }
@@ -69,10 +74,33 @@ export class PhoneKeys {
 
   get count() { this.read(); return this.keys.length }
 
+  /** The marker that outlives the keys file: written before the first key, never removed by the hub. */
+  get marker() { return this.file ? `${this.file}.used` : null }
+
+  /**
+   * Whether the app's one-tap upgrade may make a key: never once any key was made here (the file's flag or its marker),
+   * nor while the file is broken. An unreadable state reads as used.
+   */
+  get upgradeOpen() {
+    this.read()
+    if (this.broken || this.used || this.keys.length) return false
+    if (this.marker) { try { if (existsSync(this.marker)) { this.used = true; return false } } catch { return false } }
+    return true
+  }
+
+  markUsed() {
+    if (this.marker && !existsSync(this.marker)) {
+      mkdirSync(dirname(this.marker), { recursive: true, mode: 0o700 })
+      writeFileSync(this.marker, 'A phone key was made on this hub: the one-tap upgrade stays closed. Keys: npm run pair.\n', { mode: 0o600 })
+    }
+    this.used = true
+  }
+
   /** A new key, kept as its hash. Returns { id, key }: the key is given to the phone once and never again. */
   issue({ label = 'phone', via = 'pair' } = {}) {
     this.read()
     if (this.broken) throw new Error(this.broken)
+    this.markUsed()
     const key = newPhoneKey()
     let id
     do id = `pk_${randomBytes(4).toString('hex')}`; while (this.keys.some(k => k.id === id))
