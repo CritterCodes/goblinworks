@@ -75,11 +75,12 @@ const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().repla
  * down, and his note_day.
  * `briefs`: the chief's briefs (src/chief-briefs.mjs, DECISIONS 76), or null: what he sends with his `brief` tool.
  * `phoneKeys`: the phones' own keys (src/phone-keys.mjs, DECISIONS 80), or null: then no phone-only action is taken.
+ * `feeds`: the chief's project feeds (src/chief-feeds.mjs, DECISIONS 87), or null: what he PUTs at /chief/feeds/<name>.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null, phoneKeys = null }) {
+  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null, phoneKeys = null, feeds = null }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -874,6 +875,27 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     return { brief: b, message: m }
   }
 
+  /**
+   * His project feeds (DECISIONS 87): one he PUT (src/http.mjs: his token, from his address), kept and sent to the
+   * phones ({type:"chiefFeed", feed}). Throws with `status` (400, 409) on a bad name or body, or too many. Returns
+   * {feed, trimmed}.
+   */
+  function putFeed(name, body) {
+    if (!chief || !feeds) throw Object.assign(new Error('This hub keeps no feeds for the chief.'), { status: 404 })
+    const r = feeds.put(name, body)
+    toPhones({ type: 'chiefFeed', feed: r.feed })
+    log(`${chief}'s feed ${name} updated${r.trimmed.length ? ` (cut: ${r.trimmed.slice(0, 5).join(', ')})` : ''}`)
+    return r
+  }
+
+  /** The owner deleted one: gone from the phones too ({type:"chiefFeed", name, removed:true}). False: there was none. */
+  function removeFeed(name) {
+    if (!chief || !feeds || !feeds.remove(name)) return false
+    toPhones({ type: 'chiefFeed', name, removed: true })
+    log(`${chief}'s feed ${name} deleted`)
+    return true
+  }
+
   /** A session the chief may address (ask, propose, nudge): on the list and not himself; else an error naming those there are. */
   function chiefTarget(session) {
     const name = typeof session === 'string' ? session.trim() : ''
@@ -1114,6 +1136,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, chief ? chiefFrame() : { type: 'chief', name: null })
             // the chief's proposals waiting for his OK (an empty list too: the app forgets ones answered elsewhere)
             send(ws, proposalsFrame())
+            // his project feeds (DECISIONS 87), all of them (an empty list too: the app forgets deleted ones)
+            send(ws, { type: 'chiefFeeds', feeds: chief && feeds ? feeds.all() : [] })
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
             // Claude usage (src/usage.mjs), when the hub has a source and a reading
             if (usage?.enabled && usage.frame) send(ws, usage.frame)
@@ -1382,7 +1406,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, putFeed, removeFeed, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice, known,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,
@@ -1391,6 +1415,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     get lastAnswered() { return lastAnswered },
     get inCall() { return inCall.size > 0 },
     get chief() { return chief },
+    /** The chief's project feeds, for the owner's GET (src/http.mjs); null without a chief. */
+    get feeds() { return chief ? feeds : null },
     get phoneKeys() { return phoneKeys },
   }
 }
