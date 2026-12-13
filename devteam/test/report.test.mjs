@@ -76,7 +76,8 @@ test('a refusal is said with its reason and not tried again; a hub that is down 
 test('the forms the prompt gives work through a real shell; words may start with a dash', async () => {
   const h = await hub(() => [200, { request: { n: 3, state: 'blocked' } }])
   try {
-    const env = { ...process.env, GOBLIN_HUB_URL: h.url, GOBLIN_HUB_TOKEN: 'tok', GOBLIN_REPORT_WAIT_MS: '20' }
+    // A10: never the GOBLIN_* settings these tests run under (inside a build session, its own request's)
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GOBLIN_'))), GOBLIN_HUB_URL: h.url, GOBLIN_HUB_TOKEN: 'tok', GOBLIN_REPORT_WAIT_MS: '20' }
     const sh = (line) => new Promise((resolve) => { const k = spawn('bash', ['-c', line], { env }); let stderr = ''; k.stderr.on('data', (d) => { stderr += d }); k.on('close', (status) => resolve({ status, stderr })) })
     assert.equal((await sh(`node ${BIN} ${ID} blocked 'needs it' --waiting-on='#34'`)).status, 0)
     assert.equal((await sh(`node ${BIN} ${ID} blocked 'needs it' --waiting-on=12`)).status, 0)
