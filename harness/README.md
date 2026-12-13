@@ -157,8 +157,8 @@ it) of `core.sshCommand`, `core.gitProxy`, `core.hooksPath`, `core.askPass`, `co
 `remote.<name>.receivepack`/`uploadpack`/`vcs`, `protocol.*.allow` or `credential.*helper`; `GIT_SSH`,
 `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_EXEC_PATH`, `GIT_ALLOW_PROTOCOL`, `GIT_ASKPASS`, `SSH_ASKPASS`, or config
 moved (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG`, `HOME`, `XDG_CONFIG_HOME`) set by the command; an `ext::`
-address; and `remote.<name>.receivepack`, `uploadpack` or `core.sshCommand` in this repository's own config (set by an
-earlier command). Under moved config a git or gh subcommand neither has a command for is refused, since it may be an
+address; and `core.sshCommand`, or the pushed-to remote's `receivepack` or `uploadpack`, in this repository's own config
+(set by an earlier command). Under moved config a git or gh subcommand neither has a command for is refused, since it may be an
 alias there; aliases set earlier (git's and gh's) are read as what they run, through xargs and wrappers too. The guard stopped by
 SIGTERM, SIGINT or SIGHUP kills what it started and refuses. The empty-repository check runs `git ls-remote` in a process group the
 hook kills when its time is up or it exits; if the hook is killed outright (by Claude Code's own timeout), only a GNU

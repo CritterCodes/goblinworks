@@ -983,7 +983,7 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
   const RECEIVE = 'This push runs a command of its own on the receiving side (--receive-pack, --exec, or remote.<name>.receivepack), which could do anything there: a session never does that. Push without it, e.g. `git push origin HEAD:work/<topic>`.'
   const runTimeMsg = what => `This ${what}'s destination is known only when it runs, so it cannot be checked: name your own branch, e.g. \`git push -u origin HEAD:work/<topic>\`.`
   const RUNS = 'This push would have git run a command of its own (an ssh or proxy command, a receive-pack or upload-pack, the ext:: transport, a credential helper or hooks given in the command, or git config moved by GIT_CONFIG_GLOBAL, HOME or the like, or set in this repository\'s config), which could do anything: a session never does that. Push plainly, e.g. `git push origin HEAD:work/<topic>`.'
-  let mapped, ranBy
+  let mapped
   for (const w of parsed) {
     if (deadline != null && Date.now() > deadline) return TOO_LARGE
     if (['cd', 'pushd', 'popd'].includes(w[0])) continue
@@ -1052,7 +1052,7 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
       if (opts.some(o => ['receive-pack', 'exec'].includes(o.name) && !o.neg) || /receivepack/i.test(command)) return RECEIVE
       // a command git runs for the push, given in its own text (an ssh command, ext::, config moved elsewhere …), or set
       // earlier in the repository's config (R7 review 6)
-      if (runsOwnCommand(A, w, i) || /^ext::/i.test(parsePush(rest).pos[0] ?? '') || (pushRuns && (ranBy ??= pushRuns()))) {
+      if (runsOwnCommand(A, w, i) || /^ext::/i.test(parsePush(rest).pos[0] ?? '') || (pushRuns && pushRuns(parsePush(rest).pos[0] ?? null))) {
         const named = parsePush(rest).pos.slice(1).map(dest).find(isProtected)          // one that names main: said as such
         return named ? refuse(named) : RUNS
       }

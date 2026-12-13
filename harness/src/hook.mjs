@@ -181,23 +181,25 @@ function decideIn(input, { runDetached = null } = {}) {
   }
   // a command git runs for a push, set in this repository's own config by an earlier command (git config
   // remote.origin.receivepack …, core.sshCommand), or in git config the session's environment carries (R7 review 6)
+  // Per remote: one remote's receive-pack does not run for a push to another; an address, or no remote named: any.
   let runsSet = null
-  const pushRuns = () => {
-    if (runsSet !== null) return runsSet
+  const pushRuns = remote => {
     const KEY = /^(remote\..+\.(receivepack|uploadpack)|core\.sshcommand)$/i
     const n = Number(process.env.GIT_CONFIG_COUNT || 0)
-    for (let k = 0; k < n; k++) if (KEY.test(process.env[`GIT_CONFIG_KEY_${k}`] ?? '')) return (runsSet = true)
-    if (/receivepack|uploadpack|sshcommand/i.test(process.env.GIT_CONFIG_PARAMETERS ?? '')) return (runsSet = true)
-    if (!repo) return (runsSet = false)
-    try {
-      execFileSync('git', ['config', '--local', '--includes', '--get-regexp', '^(remote\\..*\\.(receivepack|uploadpack)|core\\.sshcommand)$'], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: cleanGitEnv() })
-      runsSet = true
-    } catch (e) {
-      if (e.status === 1) runsSet = false
-      else if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })
-      else runsSet = true                                                 // cannot tell: as if it were
+    for (let k = 0; k < n; k++) if (KEY.test(process.env[`GIT_CONFIG_KEY_${k}`] ?? '')) return true
+    if (/receivepack|uploadpack|sshcommand/i.test(process.env.GIT_CONFIG_PARAMETERS ?? '')) return true
+    if (!repo) return false
+    if (runsSet === null) {
+      try {
+        runsSet = execFileSync('git', ['config', '--local', '--includes', '--get-regexp', '^(remote\\..*\\.(receivepack|uploadpack)|core\\.sshcommand)$'], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: cleanGitEnv() }).split('\n').filter(Boolean).map(l => l.split(' ')[0])
+      } catch (e) {
+        if (e.status === 1) runsSet = []
+        else if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })
+        else runsSet = ['?']                                               // cannot tell: as if one were set
+      }
     }
-    return runsSet
+    const named = typeof remote === 'string' && /^[A-Za-z0-9][\w.-]*$/.test(remote)
+    return runsSet.some(k => !/^remote\./i.test(k) || !named || k.slice(7, k.lastIndexOf('.')) === remote)
   }
   // gh's aliases (gh alias set p '…'): what each stands for, asked of gh once; no gh here: none (R7 review 6)
   let ghAliases = null
