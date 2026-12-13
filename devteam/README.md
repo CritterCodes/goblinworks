@@ -92,6 +92,7 @@ rest). Install it as a user service ([systemd/goblinworks-runner.service](system
 
 ```sh
 node bin/hub.mjs token issue <machine>-runner --runner <machine>   # on the hub's machine; put it in this machine's .env
+node bin/runner-start.mjs --install                                # once: the runner's own pinned copy of main (below)
 cp systemd/goblinworks-runner.service ~/.config/systemd/user/      # edit its paths if the repo is not in ~/goblinworks
 systemctl --user daemon-reload && systemctl --user enable --now goblinworks-runner
 loginctl enable-linger "$USER"   # once: else the service stops when you log out and waits for a login after a boot
@@ -106,6 +107,33 @@ updating the unit file: `systemctl --user daemon-reload && systemctl --user rest
 Its settings are in `.env` (see [../.env.example](../.env.example)): `GOBLIN_RUNNER_HUB` (scheme, host and port only),
 `GOBLIN_RUNNER_TOKEN`, `GOBLIN_RUNNER_PROJECTS` (`name=/path,…`), and optionally `GOBLIN_RUNNER_MACHINE`,
 `GOBLIN_RUNNER_STATE` (default `~/.local/state/goblinworks-runner`: worktrees, logs, its state) and `GOBLIN_RUNNER_MAX`.
+
+### Its own code: a pinned copy of main, updated by itself
+
+The runner never runs from your working checkout (a session there, or your own edit, would change the code under it).
+It runs from a pinned copy: a git worktree of main at one commit, `<state>/code/<commit>`, with `<state>/code/current`
+naming the one the service starts (`--install` makes the first, from origin's main, or the local main with no remote).
+The service starts `bin/runner-start.mjs` from that copy, a small launcher that starts the runner beside it.
+
+- **When the runner's own code changes on main** (`devteam/bin`, `devteam/src`, the harness's `src`, or their package
+  files; docs and tests do not count), looked at after each pass with main fetched at most every five minutes: nothing
+  new is claimed, its sessions finish, and then it installs that commit in a new copy (`git worktree add`, `npm ci`, the
+  new copy's `--self-test`), points `current` at it and exits; `Restart=always` starts it on the new code. The copy it
+  ran from is kept as the way back; older ones are removed.
+- **A drain that takes over 20 minutes** (a long session still running) is said once to the owner, through the hub.
+- **An install that fails** (npm, the self-test) is said; the runner goes on building on the code it has, and that
+  commit is not tried again. The next change to the runner's code on main is.
+- **Three crashes on start** (the runner exiting before its first pass, not stopped and not cleanly) on a new copy:
+  the launcher points `current` back at the previous copy, and that commit is never installed again. The owner is told
+  by the runner once it is back on the previous copy.
+- **Local edits in the runner's copy** (changed or new files, or commits made there) are kept before an update: as a
+  commit on a new branch, `kept/runner-<machine>-<time>`, in the repository the copies come from (your checkout's, so
+  `git branch` there shows it), and said to the owner. The new copy does not have them; put them in a pull request.
+
+What it keeps is in `<state>/code/copies.json` (the current and previous copies, failed and bad commits, crash counts).
+A copies file that cannot be read stops the self-update, said, until a person fixes or removes it. Run from a checkout
+instead (`node bin/runner.mjs`), the runner says its self-update is off and never touches the copies. The updates need
+the service: a runner run by hand exits to update and nothing starts it again.
 
 ### A project's runner settings: `.goblinworks/runner.json`
 
