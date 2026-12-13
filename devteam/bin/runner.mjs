@@ -12,6 +12,10 @@
 // again. Stopped once (SIGTERM or SIGINT), it drains: nothing more is claimed, the pass under way finishes, and it exits
 // with its sessions running — the next runner adopts them. Stopped twice, it hands back: its sessions are stopped and
 // their requests told, then it exits. A third stop exits at once.
+// A9: it runs from a pinned copy of main, started by bin/runner-start.mjs (its launcher, which counts crashes on start);
+// between passes its self-update (src/selfUpdate.mjs) looks at main: its own code changed there, nothing new starts,
+// and once its sessions end it installs the new code in a new copy, switches to it and exits for systemd to start it
+// again. `--self-test`: every module it imports loaded whole, "ok", and nothing else (the install checks a new copy so).
 import { existsSync, mkdirSync, readdirSync, statSync, statfsSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -26,6 +30,10 @@ import { fetchOrigin } from '../src/board.mjs'
 import { stopTree, startOf } from '../src/procTree.mjs'
 import { takeRunnerTurn, runnerTurnFile } from '../src/runnerLock.mjs'
 import { watchdogEveryMs, keepAlive } from '../src/watchdog.mjs'
+import { createSelfUpdater, stateDirOf, codeDirOf } from '../src/selfUpdate.mjs'
+import { setGroupsDir, killRecordedGroups, groupsDirOf } from '../src/groups.mjs'
+
+if (process.argv.includes('--self-test')) { process.stdout.write('ok\n'); process.exit(0) } // the imports above loaded
 
 const say = (m) => process.stderr.write(`[goblinworks runner] ${m}\n`)
 const quit = (m) => { say(m); process.exit(2) }
@@ -42,7 +50,7 @@ const projects = String(env.GOBLIN_RUNNER_PROJECTS ?? '').split(',').map((s) => 
 })
 if (!projects.length) quit('GOBLIN_RUNNER_PROJECTS: at least one project, name=/path.')
 const machine = env.GOBLIN_RUNNER_MACHINE || hostname().split('.')[0]
-const stateDir = resolve((env.GOBLIN_RUNNER_STATE || join(env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'goblinworks-runner')).replace(/^~(?=\/|$)/, homedir()))
+const stateDir = stateDirOf(env)
 const max = Number.parseInt(env.GOBLIN_RUNNER_MAX ?? '1', 10)
 if (!Number.isSafeInteger(max) || max < 1 || max > 8) quit('GOBLIN_RUNNER_MAX: 1 to 8.')
 mkdirSync(stateDir, { recursive: true, mode: 0o700 })
@@ -140,7 +148,7 @@ const sys = {
 }
 
 // ── the loop ──
-let runner = null, stops = 0, loopAt = Date.now()
+let runner = null, stops = 0, loopAt = Date.now(), restarting = null
 process.on('exit', () => { const n = stopSetups(); if (n) say(`stopped ${n} setup command(s) still running`) }) // never left running without the runner
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   stops++
@@ -155,22 +163,41 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   runner.handBack().then((ns) => { say(`handed back ${ns.join(', ') || 'nothing'}`); process.exit(0) }, (e) => { say(`handing back: ${e.message}`); process.exit(1) })
 })
 
+// A9: its launcher gone (killed, or stopped past its time): stopped once, so it drains and exits; sessions run on
+if (process.connected) process.on('disconnect', () => { if (!runner) { say('its launcher is gone: exiting'); process.exit(0) } if (!stops) process.emit('SIGTERM') })
+
 // systemd's watchdog (src/watchdog.mjs): a keepalive while the loop comes round — and while it waits for the runner turn
 const watchdogMs = watchdogEveryMs()
 if (watchdogMs) { const t = setInterval(() => { keepAlive({ loopAt: runner ? loopAt : null, log: say }) }, watchdogMs); t.unref(); keepAlive({ loopAt: null, log: say }) }
 const giveTurn = await takeRunnerTurn({ file: runnerTurnFile(stateDir), say })
+// A9 re-review: setups and git fetches run in groups of their own, recorded while they run (src/groups.mjs), so a
+// watchdog kill of a hung runner stops them too; any a runner that died left behind are stopped now, with the turn
+// held, before a worktree is taken up again
+{ const n = killRecordedGroups(groupsDirOf(stateDir)); if (n) say(`stopped ${n} setup or fetch group(s) a runner before this one left running`) }
+setGroupsDir(groupsDirOf(stateDir))
 // a long step begins (the GitHub sign-in, a worktree's fetch, a setup up to 40 minutes): the loop is alive — the stall
 // timer counts from here, and the watchdog hears it now, before a step that may hold the loop (review)
 const beat = () => { loopAt = Date.now(); if (watchdogMs) keepAlive({ loopAt, log: say }) }
-runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, runnerRoot: RUNNER_ROOT, log: say, beat })
+// A9: the self-update, told to the owner through the hub (the first project's notice, as the state file's words are)
+const updater = createSelfUpdater({ runnerRoot: RUNNER_ROOT, codeDir: codeDirOf(stateDir), machine, log: say, stopping: () => stops > 0, tell: async (speak, text) => (await hub.notice(projects[0].name, { speak, text })).status })
+runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, runnerRoot: RUNNER_ROOT, log: say, beat, holdNew: () => updater.holding })
 setInterval(() => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); process.exit(70) } }, 60_000)
 
 say(`ready on ${machine}: ${projects.map((p) => p.name).join(', ')}; state in ${stateDir}`)
 runner.noteStart()
 try { const a = await runner.adopt(); if (a.adopted.length + a.stopped.length + a.ended.length) say(`at start: adopted ${a.adopted.join(', ') || 'none'}, stopped ${a.stopped.join(', ') || 'none'}, handed back ${a.ended.join(', ') || 'none'}`) } catch (e) { say(`at start: ${e.message} — tried again by each pass; nothing new starts until then`) }
-await runner.run({ everyMs: 60_000, onPass: () => { loopAt = Date.now() } })
+let told = false
+await runner.run({ everyMs: 60_000, onPass: async (r) => {
+  loopAt = Date.now()
+  if (!told && process.send) { told = true; try { process.send({ runner: 'healthy' }) } catch { /* its launcher is gone */ } } // the launcher's count: started whole
+  // idle: no session of its own running or recorded, its sessions known, and not being stopped
+  const idle = !stops && r !== null && r.did !== 'unknown' && runner.live.size === 0 && Object.keys(runner.mem.sessions).length === 0
+  const u = await updater.tick({ idle })
+  if (u.did === 'restart' && !stops) { restarting = u.sha; runner.drain() }
+  loopAt = Date.now()
+} })
 if (stops < 2) { // drained: its sessions run on, recorded for the next runner
-  say(`stopped: ${runner.live.size ? `${runner.live.size} session(s) left running for the next runner to adopt` : 'no session running'}`)
+  say(restarting ? `restarting on its new code (${restarting.slice(0, 8)}): exiting for its service to start it` : `stopped: ${runner.live.size ? `${runner.live.size} session(s) left running for the next runner to adopt` : 'no session running'}`)
   giveTurn()
   process.exit(0)
 }

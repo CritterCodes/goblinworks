@@ -25,7 +25,7 @@ import { readState, writeState } from '../../harness/src/state.mjs'
 import { branchOf, pickedUpOn } from './requests.mjs'
 import { buildPrompt, sessionEnv } from './session.mjs'
 import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, ADOPT_MAX_MIN, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
-import { afterSession } from './afterSession.mjs'
+import { afterSession, outcomeWords } from './afterSession.mjs'
 import { insideRunner, jobEnvOf } from './launch.mjs'
 
 const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
@@ -37,7 +37,8 @@ const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !=
 
 /**
  * `o`: { machine, projects: [{ name, dir }], stateDir, hubUrl, reportCommand, maxSessions = 1, env = process.env,
- *        hub, sys, now = () => new Date(), log, beat(what) — a long step begins: the loop is alive (bin/runner.mjs: its stall timer and watchdog) }
+ *        hub, sys, now = () => new Date(), log, beat(what) — a long step begins: the loop is alive (bin/runner.mjs: its stall timer and watchdog),
+ *        holdNew() — why nothing new may start now (A9: the runner's own code waits to be installed), or null }
  * hub (as this machine's runner): queue(p), list(p), claim(p, n) → { status, request?, sessionToken? },
  *   report(p, id, body) → { status }, tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
  * sys: freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
@@ -144,7 +145,7 @@ export function createRunner(o) {
         now,
       }, f.words ? { said: f.words } : { stopped: f.stopped ?? null })
       delete mem.finishing[id]; save()
-      log(`request ${f.job.n} in ${f.project}: session ended${f.said ? ` (${f.said})` : ''} — ${r.did}`)
+      log(`request ${f.job.n} in ${f.project}: session ended${f.said ? ` (${f.said})` : ''} — ${outcomeWords(r)}`)
       // A7: it said where it got to — if that was done, with no pull request, it is closed now (not after the sweep's two hours)
       if (r.did === 'left') closeSoon.set(f.job.id, { project: f.project, job: f.job }) // at the next pass: a pull request just opened may not be searchable yet
     } catch (e) {
@@ -497,6 +498,9 @@ export function createRunner(o) {
       if (await closeFinished(p.name)) swept.add(p.name); else sweepAt.set(p.name, t + 3_600_000)
     }
     if (draining) return { did: 'draining' }
+    // A9: the runner's own code changed on main: nothing new starts, so its sessions end and it can update itself
+    const holding = o.holdNew?.() ?? null
+    if (holding) return { did: 'updating', words: holding }
     if (live.size >= max) return { did: 'busy' }
     if (usagePaused) return { did: 'usage', until: new Date(mem.pausedUntil) }
     const free = sys.freeBytes(root)
@@ -610,11 +614,15 @@ export function createRunner(o) {
     return out
   }
 
-  /** The loop: a pass every `everyMs` until drained (then once more for what the hub is still owed). `onPass` after each. */
+  /**
+   * The loop: a pass every `everyMs` until drained (then once more for what the hub is still owed). `onPass(result)`
+   * after each, awaited (A9: the self-update runs there, between passes); the result is null when the pass failed.
+   */
   async function run({ everyMs = 60_000, onPass = () => {} } = {}) {
     while (!draining) {
-      try { const r = await pass(); if (r.did === 'started') log(`started request ${r.n} in ${r.project}`) } catch (e) { log(`a pass failed: ${e.message}`) }
-      onPass()
+      let r = null
+      try { r = await pass(); if (r.did === 'started') log(`started request ${r.n} in ${r.project}`) } catch (e) { log(`a pass failed: ${e.message}`) }
+      try { await onPass(r) } catch (e) { log(`after a pass: ${e.message}`) }
       if (draining) break
       await new Promise((r) => { const t = setTimeout(r, everyMs); wake = () => { clearTimeout(t); r() } })
       wake = null

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterSession } from '../src/afterSession.mjs'
+import { afterSession, outcomeWords } from '../src/afterSession.mjs'
 import { RequestStore } from '../src/store.mjs'
 import { storageKinds } from './kinds.mjs'
 
@@ -14,7 +14,7 @@ function deps(o = {}) {
   const sent = [], paused = [], opened = []
   return {
     sent, paused, opened,
-    hub: { report: async (id, body) => { sent.push({ id, body }); return { status: o.status ?? 200 } } },
+    hub: { report: async (id, body) => { sent.push({ id, body }); return { status: o.status ?? 200, ...(o.error ? { error: o.error } : {}) } } },
     tail: async () => o.tail ?? 'working…\nDone.',
     pushedSha: async () => o.sha ?? null,
     pullCount: async () => ('pulls' in o ? o.pulls : 0), // null: the count failed (never read as 0)
@@ -124,4 +124,13 @@ test('A7 review: usage ran out after the session opened its pull request — rea
   // pushed, no pull request and no body: the usage stop as before (tried again when usage is back)
   const u = deps({ tail: usage, sha: 'abc1234', pulls: 0 })
   assert.equal((await afterSession(JOB, 1, u)).did, 'usage'); assert.deepEqual(u.sent[0].body.stop, { for: 'runner', why: 'usage' })
+})
+
+test('A10: a session that had reported itself reads so in the runner\'s log — "already reported", with where the hub says it is', async () => {
+  const said = deps({ status: 409, error: 'It is no longer being built: it is ready to ship.' })
+  const r = await afterSession(JOB, 0, said)
+  assert.equal(r.did, 'left')
+  assert.equal(outcomeWords(r), 'already reported ready to ship by its session')
+  assert.equal(outcomeWords({ did: 'left' }), 'already reported by its session')
+  assert.equal(outcomeWords({ did: 'handedBack' }), 'handedBack')
 })

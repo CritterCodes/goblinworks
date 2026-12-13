@@ -1,21 +1,28 @@
 # Goal: Bolin, the always-on Chief of Staff, with his own place in the app
 
 **Kind:** plan
-**Status:** approved 2026-12-11 (DECISIONS 64: *"do it"*); building.
+**Status:** approved 2026-12-11 (DECISIONS 64: *"do it"*); in use. As of 2026-12-13 jobs 1 and 2 are built, reviewed
+and merged into the voice branch (`work/2026-12-11-voice-qol`; app 0.29.2), job 3 runs on his machine but is not in
+this repository, and the owner uses him (job 4). Next for him: the hub's event history (DECISIONS 82, READY R9,
+being built) and his village as the app's world (DECISIONS 83, R10).
 
 **Why:** the owner, 2026-12-11, about Bolin (IDEAS 12): *"I want him to be my second in command … keeping things healthy …
 problems being caught as soon as they're happening"*; then *"no I want to make him always on"* and *"yes chief of staff"*
 (DECISIONS 63, 64).
 
-## What exists today (2026-12-11)
+## What exists today (2026-12-13)
 
-- **Bolin's machine** (DECISIONS 63): a small board on the owner's Tailscale. On it: a heartbeat (main machine and hub up?),
-  the rule-only watcher (`voice/server/src/watch.mjs`, DECISIONS 62) reading the main machine through a read-only SSH
-  window, alerts through ntfy, and Claude Code (both of the owner's accounts, claude-swap) that looks into each new alert
-  once and sends a short "what and why". None of that glue is in the repo yet (the owner's machine notes hold it).
-- **The hub** accepts a session's bridge only from its own machine (`voice/server/src/http.mjs`, `/bridge`, loopback only).
-- **The app** has three plain tabs, Chat · Dashboard · Waiting (`MainActivity.kt`, `Tab`, `TabBar()`); sessions live in
-  the sidebar by project; Bolin the animated mascot is hidden (DECISIONS 60).
+- **Bolin's machine** (DECISIONS 63, 67, 68): a small board on the owner's private network. On it: a heartbeat (main
+  machine and hub up?), the rule-only watcher (`voice/server/src/watch.mjs`, DECISIONS 62) reading the main machine
+  through a read-only SSH window, alerts through ntfy, his always-on Claude Code session, and his workshop. None of that
+  glue is in the repo yet (the owner's machine notes hold it).
+- **The hub** (job 1, `voice/server/README.md` *The chief*): his bridge joins from his machine with his own token; his
+  tools `ask_session`, `propose_to_session`, `sessions_now`, `nudge_session`, `note_day`, `brief` and `usage`; every
+  session's `tell_bolin`; his live line from his hooks; his day and his briefs kept on the hub.
+- **The app** (job 2, `voice/android/README.md` *The map*): the world is home, with Chat · Bolin · Ops floating over it
+  (DECISIONS 78, replacing the bar of 64 and 77); his sheet is Chat | Today | Briefs, with a mic; his proposals wait in
+  Ops' *Needs you* for Approve / Deny; his goblin is in the world.
+  Before 2026-12-11 the hub took bridges only from its own machine and the app had three plain tabs (DECISIONS 60).
 
 ## Decided
 
@@ -24,7 +31,8 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
   he knows the why (DECISIONS 64).
 - He is **not a session in the sidebar**: he has a **place in the bottom nav**, which is **redesigned**: a floating bar with
   a raised goblin in the middle, **Chat · Dashboard · [Bolin] · Waiting · Projects**; Projects = every project and its
-  sessions, each with what it is doing now (DECISIONS 64).
+  sessions, each with what it is doing now (DECISIONS 64). That bar was replaced by the owner on 2026-12-13: first by
+  Chat · Inbox · Bolin · Project (DECISIONS 77), then by the world with Chat · Bolin · Ops (DECISIONS 78).
 
 ## To decide (later, one at a time, never by Claude)
 
@@ -56,7 +64,7 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
 
 1. **Hub: the chief session** — remote bridge for the one name, its token and addresses (tests first); the chief left out
    of the session list and given to the app as `chief`; `tell_bolin` for every session.
-   **Built 2026-12-12, awaiting review** (branch `work/2026-12-12-chief-hub`): who may open `/bridge` in
+   **Built 2026-12-12; reviewed, fixed and merged** (branch `work/2026-12-12-chief-hub`): who may open `/bridge` in
    `voice/server/src/auth.mjs` (`bridgeAccess`), settings in `src/config.mjs` (`loadChief`, `bridgeSettings`), the
    chief in `src/hub.mjs` (`chief` frame, `tell`), the bridge's `tell_bolin` and remote hub in `src/bridge.mjs` and
    `src/link.mjs`; tests `voice/server/test/chief.test.mjs`; how to set it up: `voice/server/README.md` "The chief".
@@ -69,9 +77,9 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
    **He may ask sessions questions** (DECISIONS 65; the owner, 2026-12-12, option A: *"a i need him to get caught up on [another
    project]"*): `ask_session`, his bridge only; sessions answer with `tell_bolin` and change nothing for it; built
    2026-12-12 on `work/2026-12-12-chief-ask` (`voice/server/src/bridge-tools.mjs`, `src/hub.mjs` `ask`; a session's turn
-   for a question is never read to the owner, `src/transcript.mjs`). Awaiting review.
+   for a question is never read to the owner, `src/transcript.mjs`). Reviewed, fixed and merged.
    **His upgrades** (DECISIONS 66, 2026-12-12: *"I want all of it. plus a path for me to give him explicit permission on
-   a plan"*), built on `work/2026-12-12-bolin-upgrades`, awaiting review:
+   a plan"*), built on `work/2026-12-12-bolin-upgrades`; reviewed, fixed and merged:
    - *The owner's OK on a plan:* `propose_to_session({session, message, why})`, his bridge only; waits on the phones with
      the prompts (Approve / Deny, a notification), 24 h; Approve sends it to the session as the owner's word
      (`[The owner approved, via Bolin] …`, kind `approved`; at most 1200 characters), and he hears `[approved]` / `[declined]` / `[expired]`
@@ -85,7 +93,7 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
    - *Voice to Bolin:* "Bolin, …" / "hey Bolin …" / "tell Bolin …" at the start of what he says, in any session, goes
      to Bolin as the owner's words (`voice/server/src/commands.mjs`); the app's Bolin tab gets a mic (app 0.24.0).
    **See what he is doing** (DECISIONS 74, 2026-12-13: *"yes to bolin upgrades"*, to Claude's options 1 and 2; the
-   pixel office later), built on `work/2026-12-13-bolin-live`, awaiting review:
+   pixel office later), built on `work/2026-12-13-bolin-live`; reviewed, fixed and merged:
    - *His live line:* his hooks on his machine post his turn's start, each step and its end to the hub's `/state` with
      his own token (`GOBLIN_VOICE_HUB_URL` set: `voice/server/src/config.mjs` `hookTarget`); the hub takes his token there
      only — that one route, his own session's name, his listed addresses (`src/auth.mjs` `chiefHttpAccess`, tests first
@@ -101,14 +109,14 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
      minutes with no word from his hooks, and his Stop post is tried three times; his hooks never send the phones'
      token off his machine.
    **His briefs** (DECISIONS 76, 2026-12-13: the owner's *"Yes."* to Claude's proposal), built on
-   `work/2026-12-13-bolin-briefs`, awaiting review: his bridge's `brief({kind: morning | evening | other, spoken, text})`
+   `work/2026-12-13-bolin-briefs`; reviewed, fixed and merged: his bridge's `brief({kind: morning | evening | other, spoken, text})`
    (his instructions: morning and evening briefs with `brief`, not `reply`); the hub sends it as his reply (`spoken` in
    the glasses, `text` the full markdown), keeps it 30 days (`voice/server/src/chief-briefs.mjs`, beside his day), notes
    it in his day, and phones list it (`briefs`) and mark it opened on every phone (`briefOpened`). App 0.26.0: his tab is
    Chat | Today | Briefs; Briefs dated, tapped open in full; the newest unopened pinned at the top of Today until opened.
 2. **App: the new nav + Bolin page + Projects page** — the floating bar; Bolin's page (his conversation with the owner,
    what he watches and what fired); Projects (projects → sessions → what each is doing, tap to open).
-   *Built 2026-12-12, app 0.23.0 (branch `work/2026-12-12-chief-app`, not yet reviewed or published):* the bar, Bolin's tab
+   *Built 2026-12-12, app 0.23.0 (branch `work/2026-12-12-chief-app`; reviewed and merged; the bar since replaced by DECISIONS 77, then 78, app 0.28.0):* the bar, Bolin's tab
    (his chat and a typed composer, from the hub's `chief` frame) and Projects (`MainActivity.kt`, `core/Overview.kt`).
    Claude's calls there: on Bolin's tab he is typed to only (no pictures or mic: both go to the active session); the goblin's
    dot is an answer of his not seen yet; "what he watches and what fired" waits for the hub to send it. After review
@@ -118,5 +126,6 @@ problems being caught as soon as they're happening"*; then *"no I want to make h
    they are said as another session's line (held over a barge, never ending the active session's turn).
 3. **Bolin's machine** — his session as a service (tmux, resume, restart), his `CLAUDE.md` (role: Chief of Staff; reads
    through the window; changes nothing until the owner sets limits; keeps notes), the watcher handing alerts to him.
+   *Set up on his machine (DECISIONS 63, 67, 68); none of it is in this repository yet.*
 4. **Live check** — the owner talks to Bolin from the Bolin tab; a session tells him something; an alert reaches him and he
-   decides.
+   decides. *In use: the owner approved Bolin's first plan with one tap (DECISIONS 67, 2026-12-12).*

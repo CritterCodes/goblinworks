@@ -20,6 +20,13 @@ start of what you say goes to him instead of the active session.
 Based on the channel-server idea of [VisionClaude](https://github.com/mrdulasolutions/visionclaude) (MIT), rewritten for
 Node and Android.
 
+**What else the hub carries** (as of 2026-12-13, each optional): the [dev team's](../../devteam/README.md) routes
+(requests, the runner's claims, the questions board, Ship) under `/projects/<name>/…`; [the phone's own
+key](#the-phones-own-key-decisions-80-2026-12-13), which merging, approving and a session's permission prompts need;
+[a project watcher](#watching-a-project-optional-2026-12-11); and [the chief](#the-chief-optional-2026-12-12), an
+always-on session on another machine with his live line, his day (`note_day`), his briefs (`brief`) and Claude usage
+(`usage`). Being built next: one event history on the hub (DECISIONS 82, READY R9).
+
 ## Set up
 
 Needs Node 20+, Claude Code, tmux, Tailscale.

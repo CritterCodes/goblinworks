@@ -2,7 +2,9 @@
 
 **Kind:** plan
 
-**Built 2026-12-09 (unattended run), waiting for the owner's tests with the glasses: see [`RUN-2026-12-09.md`](RUN-2026-12-09.md).**
+**Built 2026-12-09 (unattended run, [`RUN-2026-12-09.md`](RUN-2026-12-09.md)); in use since: most of the owner's
+rulings from 2026-12-11 on were given by voice through it (DECISIONS 60 on). The battery test against v3 (below) has
+no recorded result. What the app does now (0.29.2): [voice/android/README.md](../voice/android/README.md).**
 
 **Status: approved in direction by the owner 2026-12-09 ("Okay this all sounds good"); details below are Claude's proposal from the
 review — confirm anything not in DECISIONS.md with him before building it.** About 2 days of work (the review's estimate).

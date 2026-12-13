@@ -4,6 +4,11 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
+**Version 0.29.2** (2026-12-13). Android only; side-loaded, built from this folder (*Build* below). The app is also the
+owner's surface for the other pieces: every session's chat, Bolin the chief, the questions board, the runner's
+requests and Ship. Decided next for the app: the chief's goblin village in place of today's drawn world (DECISIONS 83,
+READY R10), once the hub keeps an event history (R9).
+
 ## The map: where things are (0.29.0, DECISIONS 78, 80)
 
 **The world is home.** The app's background is the **world**: the workshop, drawn from live data — each project a
@@ -262,6 +267,8 @@ What changed on 2026-12-11 (branch `work/2026-12-11-ui-fixes`):
 - **What Claude is doing**: *Running tests…*, *Editing code…*, *Running a command…* while the session says so; the
   playful words only when nothing specific is known.
 - **Code blocks** (``` or ~~~ fences, any length of three or more) in answers are boxes in a fixed-width font that scroll sideways, lines and indentation as written.
+  From 0.29.2 (the owner, 2026-12-13: *"code blocks need a copy button"*) each has a copy button at its top right; it
+  shows a tick once copied.
 - **Load earlier**: scroll to the top of the chat and the conversation before it loads above.
 - **Badges**: an answer counts as seen once you go to its session or its chat is on screen, so its dot doesn't come back.
 - **Small things**: Settings has a back arrow (and the back gesture works); *Start listening for taps* comes back after

@@ -30,7 +30,7 @@ test('settings: the project\'s user picks the permission mode; no silent default
   settingsIn(d, { permissionMode: 'plan', model: 'a b' }); assert.match(runnerSettings(d).problem, /model/)
   settingsIn(d, { permissionMode: 'plan', base: '../x' }); assert.match(runnerSettings(d).problem, /base/)
   settingsIn(d, { permissionMode: 'acceptEdits' })
-  const A6_NONE = { repository: null, setup: null, envFiles: [], check: null, env: {} }
+  const A6_NONE = { repository: null, setup: null, envFiles: [], check: null, env: {}, deny: [] }
   assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'acceptEdits', model: null, models: {}, fallbackModel: null, base: 'main', identity: null, readyList: false, ...A6_NONE })
   settingsIn(d, { permissionMode: 'bypassPermissions', model: 'opus', base: 'develop' })
   assert.deepEqual(runnerSettings(d).settings, { permissionMode: 'bypassPermissions', model: 'opus', models: {}, fallbackModel: null, base: 'develop', identity: null, readyList: false, ...A6_NONE })
@@ -367,4 +367,17 @@ test('A7 re-review: a git identity git could not read is unknown (tried later), 
   writeFileSync(join(d, '.git', 'config'), '[core\nbroken')
   const got = gitIdentity(d, { identity: null })
   assert.equal(got.unread, true); assert.match(got.problem, /could not read/)
+})
+
+test('A10: the project denies its sessions tools or paths ("deny", Claude Code rules) — passed as --disallowedTools, last', () => {
+  const d = repo()
+  settingsIn(d, { permissionMode: 'bypassPermissions', model: 'opus', deny: ['Edit(~/.config/goblinworks/**)', 'Read(~/goblinworks/.env)', 'Bash(systemctl:*)'] })
+  const s = runnerSettings(d).settings
+  assert.deepEqual(s.deny, ['Edit(~/.config/goblinworks/**)', 'Read(~/goblinworks/.env)', 'Bash(systemctl:*)'])
+  assert.deepEqual(sessionArgs('go', s), ['-p', 'go', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus', '--disallowedTools', 'Edit(~/.config/goblinworks/**)', 'Read(~/goblinworks/.env)', 'Bash(systemctl:*)'])
+  settingsIn(d, { permissionMode: 'plan' }); assert.deepEqual(runnerSettings(d).settings.deny, [])
+  assert.deepEqual(sessionArgs('go', runnerSettings(d).settings), ['-p', 'go', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan'])
+  for (const deny of ['Edit(x)', [3], ['edit(x)'], ['Edit(a\nb)'], ['-Edit'], ['Edit(x'], Array(101).fill('Bash'), [`Edit(${'x'.repeat(400)})`]]) {
+    settingsIn(d, { permissionMode: 'plan', deny }); assert.match(runnerSettings(d).problem, /"deny"/, JSON.stringify(deny).slice(0, 40))
+  }
 })
