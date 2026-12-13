@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequestsApi } from '../src/api.mjs'
-import { TokenBook, hubSecret, CODE_MS, GRANT_MS, ACCESS_MS, REFRESH_MS, REFRESH_GRACE_MS, refreshLifetimeFromEnv, refreshGraceFromEnv } from '../src/tokens.mjs'
+import { TokenBook, hubSecret, CODE_MS, GRANT_MS, ACCESS_MS, REFRESH_MS, REFRESH_GRACE_MS, RACE_EXTRA_USES, refreshLifetimeFromEnv, refreshGraceFromEnv } from '../src/tokens.mjs'
 import { RequestStore } from '../src/store.mjs'
 import { AnswerStore } from '../src/answers.mjs'
 import { storageKinds } from './kinds.mjs'
@@ -35,7 +35,7 @@ async function hub(o = {}) {
   // how often the API asked the book to refresh (R8 review 2: never for junk before a limit applies)
   const asked = { refresh: 0 }
   const refreshOf = book.refresh.bind(book)
-  book.refresh = (...a) => { asked.refresh++; return refreshOf(...a) }
+  book.refresh = async (...a) => { asked.refresh++; if (o.slowMs) await new Promise((r) => setTimeout(r, o.slowMs)); return refreshOf(...a) } // slowMs: calls in flight together
   const stores = new Map()
   const answers = new AnswerStore({ storage, project: 'demo' })
   const view = { ref: 'refs/heads/main', commit: 'c0ffee0123456789c0ffee0123456789c0ffee01', questions: [{ id: 'Q1', title: 'Which licence?', state: 'open' }], closed: [], recorded: new Set(), problems: [] }
@@ -192,10 +192,14 @@ test(`${kind}: a refresh token used again after it was rotated out withdraws the
   assert.equal((await h.refresh('gwr_000000000000_' + 'a'.repeat(43))).status, 400)
 })
 
-// R8 review 2 (2026-12-13): two refreshes at once with the same token, or a retry whose answer was lost, are not a copy:
-// within the grace window after the rotation, the token rotated out is refused without withdrawing; after it, withdrawn
-test(`${kind}: two refreshes at once with one token: one gets the pair, the other a refusal; the app stays signed in`, async (t) => {
+// R8 review 2 (2026-12-13): two refreshes at once with the same token, or a retry whose answer was lost, are not a copy.
+// R8 review 3 (2026-12-13): a refusal there made the MCP's client drop its sign-in and start over, so within the grace
+// window the token just rotated out is accepted for a few more uses (RACE_EXTRA_USES), each giving a sibling pair that
+// stays good as current; past the cap it is refused without withdrawing; after the window it withdraws. Each such use is
+// logged ("racing"), so a copied token racing the app stays visible.
+test(`${kind}: two refreshes at once with one token: both get a pair, both stay good; the app stays signed in`, async (t) => {
   assert.equal(REFRESH_GRACE_MS, 60_000)
+  assert.equal(RACE_EXTRA_USES, 2)
   assert.equal(refreshGraceFromEnv({}), REFRESH_GRACE_MS)
   assert.equal(refreshGraceFromEnv({ GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: '0' }), 0)
   assert.equal(refreshGraceFromEnv({ GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: '300' }), 300_000)
@@ -203,28 +207,53 @@ test(`${kind}: two refreshes at once with one token: one gets the pair, the othe
   const h = await hub(); t.after(h.close)
   const first = await h.signIn('phone')
   const both = await Promise.all([h.refresh(first.refresh_token), h.refresh(first.refresh_token)])
-  const ok = both.filter((x) => x.status === 200), no = both.filter((x) => x.status === 400)
-  assert.equal(ok.length, 1, JSON.stringify(both)); assert.equal(no.length, 1, JSON.stringify(both))
-  assert.equal(no[0].body.error, 'invalid_grant'); assert.doesNotMatch(no[0].body.error_description, /withdrawn/)
-  assert.equal((await h.call('GET', '/projects', ok[0].body.access_token)).status, 200, 'still signed in')
+  assert.deepEqual(both.map((x) => x.status), [200, 200], JSON.stringify(both))
+  assert.notEqual(both[0].body.refresh_token, both[1].body.refresh_token)
+  for (const x of both) assert.equal((await h.call('GET', '/projects', x.body.access_token)).status, 200, 'each access token works')
   assert.equal((await h.book.list()).find((x) => x.name === 'phone').revokedAt, null)
   assert.equal(h.notices.length, 0, 'nothing told')
-  // a retry whose answer was lost, inside the window: refused, still signed in
+  assert.ok(h.logs.some((m) => /racing/.test(m) && /phone/.test(m)), h.logs.join('\n'))
+  // a retry whose answer was lost, inside the window: one more use, then the cap — refused, nothing withdrawn
   h.clock.at += REFRESH_GRACE_MS - 1_000
-  assert.equal((await h.refresh(first.refresh_token)).status, 400)
-  const next = await h.refresh(ok[0].body.refresh_token)
-  assert.equal(next.status, 200, 'the newest refresh token works')
-  // after the window (counted from that last rotation): the one before it presented again withdraws
+  const retry = await h.refresh(first.refresh_token)
+  assert.equal(retry.status, 200, JSON.stringify(retry.body))
+  const over = await h.refresh(first.refresh_token)
+  assert.equal(over.status, 400); assert.doesNotMatch(over.body.error_description, /withdrawn/)
+  assert.ok(h.logs.filter((m) => /racing/.test(m)).length >= 3, h.logs.join('\n'))
+  // every sibling stays good as current: whichever the app kept refreshes, and the others race within that window
+  const next = await h.refresh(both[1].body.refresh_token)
+  assert.equal(next.status, 200, JSON.stringify(next.body))
+  assert.equal((await h.refresh(both[0].body.refresh_token)).status, 200, 'a sibling, just rotated out with it, races')
+  assert.equal((await h.call('GET', '/projects', next.body.access_token)).status, 200)
+  // after the window (counted from that last rotation): one rotated out presented again withdraws
   h.clock.at += REFRESH_GRACE_MS + 1
-  const late = await h.refresh(ok[0].body.refresh_token)
+  const late = await h.refresh(retry.body.refresh_token)
   assert.equal(late.status, 400); assert.match(late.body.error_description, /withdrawn/)
   assert.ok((await h.book.list()).find((x) => x.name === 'phone').revokedAt, 'withdrawn')
+  assert.equal((await h.call('GET', '/projects', next.body.access_token)).status, 401)
   assert.equal(h.notices.length, 1)
   // the window is a setting: 0 withdraws at once
   const strict = await hub({ graceMs: 0 }); t.after(strict.close)
   const s = await strict.signIn('phone')
   assert.equal((await strict.refresh(s.refresh_token)).status, 200)
   assert.match((await strict.refresh(s.refresh_token)).body.error_description, /withdrawn/)
+})
+
+// R8 review 3: a token two or more rotations old was refused quietly (only the one before was kept): now a short list of
+// earlier hashes is kept, so its late reuse is seen and withdraws the sign-in
+test(`${kind}: a refresh token two rotations old, presented again, withdraws the sign-in`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const r0 = await h.signIn('phone')
+  const r1 = await h.refresh(r0.refresh_token); assert.equal(r1.status, 200)
+  h.clock.at += REFRESH_GRACE_MS + 1
+  const r2 = await h.refresh(r1.body.refresh_token); assert.equal(r2.status, 200)
+  h.clock.at += REFRESH_GRACE_MS + 1
+  const r3 = await h.refresh(r2.body.refresh_token); assert.equal(r3.status, 200)
+  const old = await h.refresh(r0.refresh_token)
+  assert.equal(old.status, 400); assert.match(old.body.error_description, /withdrawn/)
+  assert.ok((await h.book.list()).find((x) => x.name === 'phone').revokedAt, 'withdrawn')
+  assert.equal((await h.call('GET', '/projects', r3.body.access_token)).status, 401)
+  assert.equal(h.notices.length, 1)
 })
 
 test(`${kind}: a refresh token lasts at most the refresh lifetime from the sign-in (90 days by default, a setting)`, async (t) => {
@@ -285,6 +314,38 @@ test(`${kind}: junk shaped like a known app's refresh token does not use up that
   // an app seen to refresh here still refreshes while the address is full
   const r2 = await h.refresh(r.body.refresh_token)
   assert.equal(r2.status, 200, JSON.stringify(r2.body))
+})
+
+// R8 review 3: an app seen to refresh here skipped every limit, so junk carrying its id reached the storage without one.
+// Now only a token whose hash is one this process last gave that app (or the one before) passes a full address budget
+test(`${kind}: junk carrying a known app's id is limited and stops reaching the storage`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const tk = await h.signIn('phone')
+  const id = /^gwr_([0-9a-f]{12})_/.exec(tk.refresh_token)[1]
+  const junk = `gwr_${id}_` + 'b'.repeat(43)
+  const got = []
+  for (let i = 0; i < 300; i++) got.push((await h.refresh(junk)).status)
+  assert.ok(got.filter((x) => x === 429).length >= 150, `limited: ${got.filter((x) => x === 429).length} × 429`)
+  assert.ok(h.asked.refresh <= 120, `reached the storage ${h.asked.refresh} times`)
+  // the app's own token still refreshes while the address is full, and so does the one it got
+  const before = h.asked.refresh
+  const r = await h.refresh(tk.refresh_token)
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  const r2 = await h.refresh(r.body.refresh_token)
+  assert.equal(r2.status, 200, JSON.stringify(r2.body))
+  assert.equal((await h.refresh(junk)).status, 429)
+  assert.equal(h.asked.refresh, before + 2, 'junk does not reach the storage once the address is full')
+})
+
+// R8 review 3: limits were looked at before the storage call and charged after, so calls at once overshot them; a place
+// is now held before the call and given back when it is not to be charged
+test(`${kind}: junk sent all at once stays within the address's budget`, async (t) => {
+  const h = await hub({ slowMs: 300 }); t.after(h.close)
+  const got = await Promise.all(Array.from({ length: 200 }, (_, i) => h.refresh(`gwr_${'0'.repeat(10)}${String(i % 100).padStart(2, '0')}_` + 'a'.repeat(43))))
+  const refused = got.filter((x) => x.status === 400).length
+  assert.ok(refused <= 120, `${refused} reached the book`)
+  assert.ok(h.asked.refresh <= 120, `reached the storage ${h.asked.refresh} times`)
+  assert.equal(got.filter((x) => x.status === 429).length + refused, 200)
 })
 
 // R8 review 1: a sign-in code can be bound to the host the app sends access to (--host); the host it signed in to is kept

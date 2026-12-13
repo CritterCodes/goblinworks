@@ -78,6 +78,8 @@ export function refreshLifetimeFromEnv(env = process.env) {
   return d * DAY
 }
 export const REFRESH_GRACE_MS = 60_000
+/** How many more times the refresh token just rotated out is accepted within the grace window (R8 review 3). */
+export const RACE_EXTRA_USES = 2
 /** The grace window (ms) from GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: whole seconds from 0 to 3600, else 60. A bad value
  *  throws (code settings). */
 export function refreshGraceFromEnv(env = process.env) {
