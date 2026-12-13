@@ -11,10 +11,10 @@ export const NOTE_KINDS = ['looked', 'quiet', 'built', 'other']
 /**
  * Every kind of entry, by where it came from. Written by the hub: `tell` (a session's line to him, whatever it says:
  * often the answer to his ask), `ask`, `nudge`, `proposal`, `outcome` (approved, declined, expired, undelivered), `reply`
- * (his answer to the owner, its first line). Then his own NOTE_KINDS (his watcher's alerts among them: they reach his
+ * (his answer to the owner, its first line), `brief` (one of his briefs, DECISIONS 76: its kind and spoken words). Then his own NOTE_KINDS (his watcher's alerts among them: they reach his
  * session on his machine, never the hub).
  */
-export const DAY_KINDS = ['tell', 'ask', 'nudge', 'proposal', 'outcome', 'reply', ...NOTE_KINDS]
+export const DAY_KINDS = ['tell', 'ask', 'nudge', 'proposal', 'outcome', 'reply', 'brief', ...NOTE_KINDS]
 export const DAY_KEEP_MS = 7 * 24 * 60 * 60_000
 export const DAY_MAX = 1000
 /** An entry's text: one line on the phone, the rest when tapped. */
@@ -26,21 +26,10 @@ export class ChiefDay {
   /** `file`: where it is kept (null: memory only, for tests). `log`: said once if the file can't be read. */
   constructor({ file = null, now = Date.now, keepMs = DAY_KEEP_MS, max = DAY_MAX, log = () => {} } = {}) {
     Object.assign(this, { file, now, keepMs, max })
-    this.entries = []           // as written (oldest first, unless a clock moved)
-    if (file && existsSync(file)) {
-      let text = null
-      try {
-        text = readFileSync(file, 'utf8')
-        const j = JSON.parse(text)
-        this.entries = (Array.isArray(j?.entries) ? j.entries : []).filter(e => e && typeof e.id === 'string' && Number.isFinite(e.at)
-          && DAY_KINDS.includes(e.kind) && typeof e.text === 'string')
-      } catch (e) {
-        // set aside, never wiped: the day starts again, and the old file stays for a look (review, 2026-12-13)
-        const aside = `${file}.corrupt-${new Date(this.now()).toISOString().replace(/[:.]/g, '-')}`
-        try { renameSync(file, aside); log(`chief's day: ${file} is corrupt (${e.message}); kept as ${aside}, starting again`) }
-        catch (e2) { log(`chief's day: ${file} is corrupt (${e.message}) and could not be set aside (${e2.message})`) }
-      }
-    }
+    const j = readKept(file, now, log, "chief's day")
+    // as written (oldest first, unless a clock moved)
+    this.entries = (Array.isArray(j?.entries) ? j.entries : []).filter(e => e && typeof e.id === 'string' && Number.isFinite(e.at)
+      && DAY_KINDS.includes(e.kind) && typeof e.text === 'string')
     this.prune()
   }
 
@@ -73,16 +62,34 @@ export class ChiefDay {
       .sort((a, b) => b[0].at - a[0].at || b[1] - a[1]).slice(0, DAY_PAGE).map(([e]) => e)
   }
 
-  save() {
-    if (!this.file) return
-    try {
-      mkdirSync(dirname(this.file), { recursive: true })
-      const tmp = `${this.file}.tmp`
-      writeFileSync(tmp, JSON.stringify({ entries: this.entries }), { mode: 0o600 })
-      chmodSync(tmp, 0o600)   // a leftover tmp keeps its old mode otherwise
-      renameSync(tmp, this.file)
-    } catch {}
+  save() { writePrivate(this.file, { entries: this.entries }) }
+}
+
+/**
+ * A JSON file of the hub's state folder, read (null: none, or `file` null). One that can't be read is set aside as
+ * `<file>.corrupt-<time>`, never wiped, said once in the log (`what`: whose file), and null: start again (review, 2026-12-13).
+ */
+export function readKept(file, now, log, what) {
+  if (!file || !existsSync(file)) return null
+  try { return JSON.parse(readFileSync(file, 'utf8')) }
+  catch (e) {
+    const aside = `${file}.corrupt-${new Date(now()).toISOString().replace(/[:.]/g, '-')}`
+    try { renameSync(file, aside); log(`${what}: ${file} is corrupt (${e.message}); kept as ${aside}, starting again`) }
+    catch (e2) { log(`${what}: ${file} is corrupt (${e.message}) and could not be set aside (${e2.message})`) }
+    return null
   }
+}
+
+/** Written whole and atomically, the owner's only (0600); a failure is never thrown. */
+export function writePrivate(file, obj) {
+  if (!file) return
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    const tmp = `${file}.tmp`
+    writeFileSync(tmp, JSON.stringify(obj), { mode: 0o600 })
+    chmodSync(tmp, 0o600)   // a leftover tmp keeps its old mode otherwise
+    renameSync(tmp, file)
+  } catch {}
 }
 
 /**

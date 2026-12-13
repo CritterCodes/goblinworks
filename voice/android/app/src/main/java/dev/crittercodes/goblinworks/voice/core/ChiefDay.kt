@@ -49,6 +49,7 @@ object ChiefDay {
         "proposal" -> "Proposed to you"
         "outcome" -> "Your answer"
         "reply" -> "Told you"
+        "brief" -> "Brief"
         "looked" -> "Looked into"
         "quiet" -> "Stayed quiet"
         "built" -> "Built"

@@ -25,6 +25,7 @@ import { UsageMonitor, usageCommand } from './usage.mjs'
 import { CrashStore } from './crashes.mjs'
 import { startWatch } from './watch.mjs'
 import { ChiefDay } from './chief-day.mjs'
+import { ChiefBriefs } from './chief-briefs.mjs'
 import { homedir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -149,6 +150,8 @@ hub = createHub({
   savedProposals: new SavedPrompts({ file: join(config.stateDir, 'proposals.json') }),
   // Bolin's day (DECISIONS 74): what passes through the hub for him, and his note_day; 7 days, on disk
   day: chiefName ? new ChiefDay({ file: join(config.stateDir, 'chief-day.json'), log }) : null,
+  // Bolin's briefs (DECISIONS 76): what he sends with his brief tool, in full; 30 days, on disk beside his day
+  briefs: chiefName ? new ChiefBriefs({ file: join(config.stateDir, 'chief-briefs.json'), log }) : null,
   // say ids already handled, kept on disk: a phone re-sending one after a restart does not run it again (2026-12-11)
   seen: new SeenIds({ file: join(config.stateDir, 'said-ids.json') }),
   // Claude Code's own word on whether the session is mid-turn, for the "thinking" watchdog (item 3)

@@ -69,6 +69,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Add
@@ -175,6 +176,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.crittercodes.goblinworks.voice.core.ChatText
+import dev.crittercodes.goblinworks.voice.core.Briefs
 import dev.crittercodes.goblinworks.voice.core.ChiefDay
 import dev.crittercodes.goblinworks.voice.core.NavLayout
 import dev.crittercodes.goblinworks.voice.core.Overview
@@ -1887,7 +1889,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         BolinViews()
-        if (AppState.chiefDayShown.value) BolinDay(now) else ChatThread(c.name, working = false, activity = null, tab = Tab.BOLIN, top = 8, empty = {
+        val view = AppState.chiefView.value
+        if (view == "today") BolinDay(now) else if (view == "briefs") BolinBriefs() else ChatThread(c.name, working = false, activity = null, tab = Tab.BOLIN, top = 8, empty = {
             Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Your Chief of Staff", style = MaterialTheme.typography.headlineSmall, color = p.foreground, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
@@ -1900,17 +1903,23 @@ class MainActivity : ComponentActivity() {
         Spacer(Modifier.height(navPad()))
     }
 
-    /** Chat | Today on his tab (DECISIONS 74): his conversation, or his day. Today asks the hub for it each time it opens. */
+    /**
+     * Chat | Today | Briefs on his tab (DECISIONS 74, 76): his conversation, his day, or his briefs. Today and Briefs ask
+     * the hub for theirs each time they open; Briefs opens on its list.
+     */
     @Composable
     private fun BolinViews() {
         val p = LocalPalette.current
-        val day = AppState.chiefDayShown.value
-        LaunchedEffect(day) { if (day) service?.loadChiefDay() }
+        val view = AppState.chiefView.value
+        LaunchedEffect(view) {
+            if (view == "today") service?.loadChiefDay()
+            if (view == "briefs") service?.loadBriefs()
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((label, today) in listOf("Chat" to false, "Today" to true)) {
-                val on = day == today
+            for ((label, key) in listOf("Chat" to "chat", "Today" to "today", "Briefs" to "briefs")) {
+                val on = view == key
                 Box(Modifier.clip(RoundedCornerShape(50)).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, RoundedCornerShape(50))
-                    .clickable { AppState.chiefDayShown.value = today }.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    .clickable { AppState.chiefView.value = key; AppState.briefOpen.value = null; AppState.briefFrom.value = null }.padding(horizontal = 14.dp, vertical = 6.dp)) {
                     Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground)
                 }
             }
@@ -1922,6 +1931,22 @@ class MainActivity : ComponentActivity() {
     private fun ColumnScope.BolinDay(now: Instant) {
         val p = LocalPalette.current
         val list = ChiefDay.today(AppState.chiefDay.toList(), now)
+        // his newest brief not yet opened, pinned at the top until opened (DECISIONS 76)
+        Briefs.pinned(AppState.briefs.toList())?.let { b ->
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.card)
+                .border(1.dp, p.accent, RoundedCornerShape(14.dp))
+                .clickable { AppState.chiefView.value = "briefs"; AppState.briefOpen.value = b.id; AppState.briefFrom.value = "today"; service?.openBrief(b.id) }
+                .padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
+                Icon(Icons.Outlined.Description, null, tint = p.accentInk, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(Briefs.title(b), style = MaterialTheme.typography.labelLarge, color = p.foreground, fontWeight = FontWeight.SemiBold)
+                    Text(b.spoken, style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp))
+                    Text("Tap to read", style = MaterialTheme.typography.labelMedium, color = p.accentInk, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
         if (list.isEmpty()) {
             Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Nothing yet today", style = MaterialTheme.typography.titleMedium, color = p.foreground, textAlign = TextAlign.Center)
@@ -1957,6 +1982,62 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * His briefs (DECISIONS 76): newest first, dated ("Morning brief · Sat Dec 13, 8:00 AM"), unopened ones marked; a tap
+     * opens the whole brief (markdown) and marks it opened on every phone.
+     */
+    @Composable
+    private fun ColumnScope.BolinBriefs() {
+        val p = LocalPalette.current
+        val list = AppState.briefs.toList()
+        val shown = AppState.briefOpen.value?.let { id -> list.firstOrNull { it.id == id } }
+        if (shown != null) {
+            // back: to Today when opened from its card there, else to the list
+            val back = { AppState.chiefView.value = Briefs.backTo(AppState.briefFrom.value); AppState.briefOpen.value = null; AppState.briefFrom.value = null }
+            BackHandler { back() }
+            Column(Modifier.weight(1f).fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { back() }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = p.foreground, modifier = Modifier.size(20.dp))
+                    }
+                    Text(Briefs.title(shown), style = MaterialTheme.typography.titleSmall, color = p.foreground, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    val text = shown.text
+                    if (text != null) MessageBody(text)
+                    else Text(shown.spoken, style = MaterialTheme.typography.bodyLarge, color = p.mutedForeground)   // the rest is on its way
+                }
+            }
+            return
+        }
+        if (list.isEmpty()) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("No briefs yet", style = MaterialTheme.typography.titleMedium, color = p.foreground, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text("Bolin's morning and evening briefs are kept here for 30 days.",
+                    style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, textAlign = TextAlign.Center)
+            }
+            return
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+            items(list, key = { it.id }) { b ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .clickable { AppState.briefOpen.value = b.id; AppState.briefFrom.value = null; service?.openBrief(b.id) }
+                    .padding(vertical = 10.dp, horizontal = 4.dp), verticalAlignment = Alignment.Top) {
+                    Icon(Icons.Outlined.Description, null, tint = if (b.opened) p.mutedForeground else p.accentInk, modifier = Modifier.size(18.dp).padding(top = 2.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(Briefs.title(b), style = MaterialTheme.typography.bodyMedium, color = p.foreground,
+                            fontWeight = if (b.opened) FontWeight.Normal else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(b.spoken, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (!b.opened) Box(Modifier.padding(start = 8.dp, top = 6.dp).size(8.dp).clip(CircleShape).background(p.accent))
+                }
+            }
+        }
+    }
+
     private fun dayIcon(kind: String) = when (kind) {
         "alert" -> Icons.Outlined.NotificationImportant
         "tell" -> Icons.Outlined.Forum
@@ -1964,6 +2045,7 @@ class MainActivity : ComponentActivity() {
         "nudge" -> Icons.Outlined.TaskAlt
         "proposal", "outcome" -> Icons.Outlined.Gavel
         "reply" -> Icons.Outlined.RecordVoiceOver
+        "brief" -> Icons.Outlined.Description
         "looked" -> Icons.Outlined.Visibility
         "quiet" -> Icons.Outlined.VolumeOff
         "built" -> Icons.Outlined.Build

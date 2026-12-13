@@ -82,7 +82,7 @@ export function turnToSpeak(rows, lastText = '') {
   return null
 }
 
-const isReply = b => b.type === 'tool_use' && /goblin-voice__reply$/.test(b.name || '')
+const isReply = b => b.type === 'tool_use' && /goblin-voice__(reply|brief)$/.test(b.name || '')
 
 /**
  * Whether a turn was answered with the voice reply. Then the final text is the same answer written for the terminal:

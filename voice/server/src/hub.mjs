@@ -7,9 +7,10 @@ import { withAttachments } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
 import { Outbox, SeenIds, SavedPrompts, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
-import { REPLACED } from './link.mjs'
+import { REPLACED, CHIEF_ONLY } from './link.mjs'
 import { validName } from './sessions.mjs'
 import { NOTE_KINDS } from './chief-day.mjs'
+import { BRIEF_KINDS, BRIEF_PAGE, listed } from './chief-briefs.mjs'
 import { fromSession } from './delivery.mjs'
 import { wire } from './chat.mjs'
 import { samePrompt, wirePrompt, spokenPrompt, paneShows, parsePane, keysFor, dialogText } from './approvals.mjs'
@@ -71,11 +72,12 @@ const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().repla
  * `savedProposals`: the chief's proposals waiting for the owner's OK, on disk (same shape of store as `savedPrompts`).
  * `day`: the chief's day log (src/chief-day.mjs, DECISIONS 74), or null: what passes through the hub for him is written
  * down, and his note_day.
+ * `briefs`: the chief's briefs (src/chief-briefs.mjs, DECISIONS 76), or null: what he sends with his `brief` tool.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null }) {
+  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -693,10 +695,10 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    * Code gives it, else made by the bridge) and is kept when the bridge sends it again (a slow ack, a hub restart):
    * one already stored is not stored or shown again (item 4). Stored as `src`, which the phone matches with the history.
    */
-  function reply(name, args, replyId = null) {
+  function reply(name, args, replyId = null, { brief = null } = {}) {
     const seen = replyId ? store.messages.find(m => m.src === replyId && m.session === name) : null
     if (seen) { log(`→ ${name}: a repeat of ${replyId}, ignored`); return seen }
-    const r = normalizeReply(args)
+    const r = { ...normalizeReply(args), ...(brief ? { brief } : {}) }
     // In a call its words may have been heard already as Claude wrote them: shown, not said again (`said`).
     // Matched as Claude wrote them: the transcript holds the words before they were shaped for the ear (src/ear.mjs).
     const written = (typeof args?.speak === 'string' && args.speak.trim()) || firstSentences(r.text)
@@ -708,8 +710,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}) })
     recordAnswer(name, m)
     toChat(name, { id: replyId || `r-${m.seq}`, role: 'claude', text: m.text, ts: m.ts })
-    // his answer to the owner, its first line, in his day (DECISIONS 74)
-    if (chief && name === chief) dayAdd('reply', firstLine(m.text) || m.speak)
+    // his answer to the owner, its first line, in his day (DECISIONS 74); a brief is written down as one (DECISIONS 76)
+    if (chief && name === chief && !brief) dayAdd('reply', firstLine(m.text) || m.speak)
     log(`→ ${name}: ${m.speak.slice(0, 80)}`)
     return m
   }
@@ -844,6 +846,30 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     toPhones({ type: 'chiefDay', entries: [e], added: true })
     log(`${chief} noted (${kind}): ${e.text.slice(0, 80)}`)
     return e
+  }
+
+  /**
+   * brief (DECISIONS 76), the chief's bridge only: a morning, evening or other brief. Sent to the phones like his reply
+   * (`spoken` said in the glasses, by his replies' speaking rules; `text` the full markdown), kept in full for 30 days
+   * (`briefs`), pushed to the phones' list without its text ({type:"briefs", list:[b], added:true}) and written in his day. `src`: the
+   * tool call's id; the same call sent again is kept once. Returns {brief, message}.
+   */
+  function brief(from, { kind, spoken, text } = {}, src = null) {
+    if (!chief || from !== chief) throw new Error('Only the chief sends briefs.')
+    if (!briefs) throw new Error('This hub keeps no briefs for the chief.')
+    if (!BRIEF_KINDS.includes(kind)) throw new Error(`kind is one of ${BRIEF_KINDS.join(', ')}`)
+    const body = typeof text === 'string' ? text.trim() : ''
+    if (!body) throw new Error('a brief needs its text')
+    const kept = briefs.bySrc(src)
+    if (kept) { log(`${chief}: a repeat of brief ${kept.id}, ignored`); return { brief: kept, message: store.messages.find(m => m.brief === kept.id) ?? null } }
+    // shaped for the ear as his reply is; the same words are kept with the brief
+    const said = normalizeReply({ speak: typeof spoken === 'string' ? spoken : '', text: body })
+    const b = briefs.add({ kind, spoken: said.speak, text: body, src })
+    const m = reply(from, { speak: said.speak, text: b.text }, src, { brief: b.id })
+    toPhones({ type: 'briefs', list: [listed(b)], added: true })
+    dayAdd('brief', `${kind === 'other' ? 'Brief' : `${kind[0].toUpperCase()}${kind.slice(1)} brief`}: ${b.spoken}`)
+    log(`${chief} sent a ${kind} brief (${b.id})`)
+    return { brief: b, message: m }
   }
 
   /** A session the chief may address (ask, propose, nudge): on the list and not himself; else an error naming those there are. */
@@ -1137,6 +1163,20 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           case 'chiefDay':
             send(ws, { type: 'chiefDay', entries: chief && day ? day.list({ since: f.since ?? null }) : [], ...(f.since != null ? { since: f.since } : {}) })
             break
+          // Bolin's briefs (DECISIONS 76): newest first; empty with no chief
+          case 'briefs':
+            send(ws, { type: 'briefs', list: chief && briefs ? briefs.list().slice(0, BRIEF_PAGE).map(listed) : [] })
+            break
+          // one in full, when opened (the list carries no text)
+          case 'brief':
+            send(ws, { type: 'brief', id: f.id, brief: chief && briefs ? briefs.get(f.id) : null })
+            break
+          // opened on one phone: opened on every phone, and kept so
+          case 'briefOpened': {
+            const b = chief && briefs ? briefs.open(f.id) : null
+            if (b) toPhones({ type: 'briefOpened', id: b.id })
+            break
+          }
           case 'search':
             // the chief's chat is left out: he has his own page, never a session to open (review, 2026-12-12)
             send(ws, { type: 'search', q: f.q, ...(f.session ? { session: f.session } : {}),
@@ -1150,9 +1190,16 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   /** `withReceipts`: the bridge confirms each delivery; until it does, the words stay in the outbox (item 2). */
-  function attachBridge(ws, name, { withReceipts = false, started = 0 } = {}) {
+  function attachBridge(ws, name, { withReceipts = false, started = 0, access = 'local' } = {}) {
     if (!known(name)) { send(ws, { type: 'error', error: `unknown session ${name}` }); return ws.close() }
     const isChief = !!chief && name === chief
+    // The chief's name only on his own sign-in (src/auth.mjs bridgeAccess 'chief'): a bridge from this machine with the
+    // phones' token naming him is refused before it touches his (review, 2026-12-13: it could send briefs as him and
+    // knock his real bridge off with "replaced"). And his sign-in names only him.
+    if (isChief !== (access === 'chief')) {
+      log(`bridge for ${name}: refused (${isChief ? "the chief's name without his sign-in" : "the chief's sign-in for another name"})`)
+      return ws.close(CHIEF_ONLY, "the chief's name opens only with the chief's own sign-in")
+    }
     // One bridge per session: the newer process's (its start time; unknown counts as new) is kept, whatever order they
     // connect in; the other is told it was replaced, so it does not reconnect and take it back (test drive, review).
     const held = bridges.get(name)
@@ -1226,6 +1273,14 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         try { send(ws, { type: 'noted', call: j.call, id: noteDay(name, j.text, j.kind).id }) }
         catch (e) { send(ws, { type: 'noted', call: j.call, error: e.message }) }
       }
+      // brief, the chief's bridge only: {type:'brief', call, replyId, kind, spoken, text} → {type:'briefed', call, id, seq, phones | error}
+      if (j.type === 'brief') {
+        const src = typeof j.replyId === 'string' && j.replyId ? j.replyId.slice(0, 80) : null
+        try {
+          const r = brief(name, { kind: j.kind, spoken: j.spoken, text: j.text }, src)
+          send(ws, { type: 'briefed', call: j.call, id: r.brief.id, seq: r.message?.seq ?? null, phones: phones.size })
+        } catch (e) { send(ws, { type: 'briefed', call: j.call, error: e.message }) }
+      }
       // sessions_now, the chief's bridge only: {type:'sessions?', call} → {type:'sessionsNow', call, sessions | error}
       if (j.type === 'sessions?') {
         try { send(ws, { type: 'sessionsNow', call: j.call, sessions: sessionsNow(name) }) }
@@ -1264,7 +1319,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,
