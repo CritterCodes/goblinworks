@@ -58,10 +58,15 @@ class WorldTest {
         assertTrue(rooms[3].goblins.isEmpty())   // a hub project no session works in: an empty room
     }
 
-    @Test fun `with no Bolin there is no room for him, and the chief's session is never a goblin in a project`() {
-        val rooms = Workshop.rooms(Workshop.Sources(sessions, null, false, projects))
+    @Test fun `with no Bolin there is no room for him`() {
+        val rooms = Workshop.rooms(Workshop.Sources(sessions.filter { it.name != "bolin" }, null, false, projects))
         assertEquals(listOf("alpha", "beta", "gamma"), rooms.map { it.key })
-        assertTrue(rooms.none { r -> r.goblins.any { it.name == "bolin" } })
+    }
+
+    @Test fun `the chief's session is never a goblin in a project's room, nor a room of its own`() {
+        val rooms = Workshop.rooms(Workshop.Sources(sessions, Protocol.Chief("bolin", true, null), false, projects))
+        assertEquals(listOf("bolin", "alpha", "beta", "gamma"), rooms.map { it.key })
+        assertTrue(rooms.filter { !it.chief }.none { r -> r.goblins.any { it.name == "bolin" } })
     }
 
     @Test fun `a session whose project is not known yet still gets a room`() {
