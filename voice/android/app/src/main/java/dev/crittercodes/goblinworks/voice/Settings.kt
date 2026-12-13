@@ -21,6 +21,11 @@ class Settings(context: Context) {
         get() = dev.crittercodes.goblinworks.voice.core.HeldReplies.decode(p.getString("heldReplies", null))
         set(v) { p.edit().putString("heldReplies", dev.crittercodes.goblinworks.voice.core.HeldReplies.encode(v)).apply() }
 
+    /** His unsent words, by session and question (core/Drafts.kt): small, kept across app restarts (2026-12-13). */
+    var drafts: Map<String, String>
+        get() = dev.crittercodes.goblinworks.voice.core.Drafts.decode(p.getString("drafts", null))
+        set(v) { p.edit().putString("drafts", dev.crittercodes.goblinworks.voice.core.Drafts.encode(v)).apply() }
+
     /**
      * Bolin's session name, as the hub last named him (null: none): known on a cold start before the hub's frames, so
      * his answers caught up are said like his, and a notification of his opens his tab.

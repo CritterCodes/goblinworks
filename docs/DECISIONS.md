@@ -555,6 +555,15 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     balanced round Bolin; the swipe up for the switcher stays; the Desk's icon an inbox tray, its badge the count of
     what needs him. The world is a placeholder, drawn from live data behind one composable (`World(rooms, onPick)`), so
     Bolin's pixel compound can replace it. Built in app 0.28.0 (`voice/android/README.md`, *The map*).
+    Added by the owner on 0.28 (2026-12-13, by voice, through the build's coordinator): *"the switcher doesn't need to
+    be in the desk … dashboard should be the default tab for desk. usage can move into the switcher like settings. also
+    bolin needs access to usage data"*, and on drafts: *"if I go to a chat, type, then switch to another chat, type and
+    send, then go back to the other chat my message should still be there"*. Then the Desk's name (a rename being
+    brainstormed): *"let's do ops"*. So in app 0.28.2 the Desk is labelled **Ops** (in code still `Desk`, the label one
+    constant), has no project pill among its chips, opens on its Dashboard (Needs you a chip with its count, the badge
+    kept; Claude's reading of "default": from the bar it always opens there), Claude usage is a page in the switcher
+    beside Settings, unsent words are kept per session and per question, across app restarts, and Bolin reads usage
+    with a `usage` tool (`voice/server/README.md`, *The chief*).
 79. **The runner starts building Goblinworks now, under the guard** (2026-12-13, by voice). Its sessions are kept off the
     owner's settings, secrets, the hub's state and service controls by the `deny` list in `.goblinworks/runner.json`
     and the harness guard, and get no owner or runner token; a shell command could still reach those folders, and real

@@ -1281,6 +1281,14 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           send(ws, { type: 'briefed', call: j.call, id: r.brief.id, seq: r.message?.seq ?? null, phones: phones.size })
         } catch (e) { send(ws, { type: 'briefed', call: j.call, error: e.message }) }
       }
+      // usage, the chief's bridge only (2026-12-13): {type:'usage?', call} → {type:'usageNow', call, usage | error}; the
+      // phones' usage frame (src/usage.mjs: labels, never emails or tokens), read-only
+      if (j.type === 'usage?') {
+        if (!chief || name !== chief) send(ws, { type: 'usageNow', call: j.call, error: 'Only the chief may read Claude usage here.' })
+        else Promise.resolve(usage ? usage.ask() : { type: 'usage', available: false })
+          .then(u => send(ws, { type: 'usageNow', call: j.call, usage: u }))
+          .catch(e => send(ws, { type: 'usageNow', call: j.call, error: String(e?.message || e) }))
+      }
       // sessions_now, the chief's bridge only: {type:'sessions?', call} → {type:'sessionsNow', call, sessions | error}
       if (j.type === 'sessions?') {
         try { send(ws, { type: 'sessionsNow', call: j.call, sessions: sessionsNow(name) }) }

@@ -119,6 +119,11 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     if (r.error) return { content: [{ type: 'text', text: `sessions_now: ${r.error}` }], isError: true }
     return { content: [{ type: 'text', text: JSON.stringify(r.sessions ?? [], null, 1) }] }
   }
+  if (req.params.name === 'usage' && settings.isChief) {
+    const r = await link.usage()
+    if (r.error) return { content: [{ type: 'text', text: `usage: ${r.error}` }], isError: true }
+    return { content: [{ type: 'text', text: JSON.stringify(r.usage ?? { type: 'usage', available: false }, null, 1) }] }
+  }
   if (req.params.name !== 'reply') return { content: [{ type: 'text', text: `unknown tool ${req.params.name}` }], isError: true }
   // Claude Code gives each tool call its tool-use id; the history finds the same id in the transcript. One id per call,
   // kept when the link sends it again, so the hub stores it once.

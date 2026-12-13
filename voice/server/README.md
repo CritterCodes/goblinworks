@@ -498,6 +498,16 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   opens the full text (markdown) and marks it opened; the newest brief, while unopened, is pinned as a card at the top
   of Today (never an older one), and back from a brief opened there returns to Today (app 0.26.0).
 
+- **`usage`** (the owner, 2026-12-13: *"also bolin needs access to usage data"*): his bridge only, no arguments,
+  read-only. The hub answers with exactly what the phones' usage page gets (`src/usage.mjs` `UsageMonitor.ask`, the
+  same once-a-minute reading): per account its label (alias, or the email before the @), plan, in use or not, the
+  5-hour and weekly windows (percent, reset, pace), today and the last 7 days, the reading's age, and Claude Swap's
+  auto-switch point; `{available:false}` when the hub has no usage source. Never an email, organization or token: the
+  frame is built field by field from Claude Swap's listing. Bridge frame `{type:"usage?", call}` →
+  `{type:"usageNow", call, usage | error}`; any other bridge is refused (`src/hub.mjs`; tests
+  `test/chief-usage.test.mjs`). Allowed without a prompt by default; a `.env` that sets `GOBLIN_VOICE_ALLOWED_TOOLS`
+  itself must add `mcp__goblin-voice__usage`.
+
 Restart needed: the hub (for the settings), and each session (for the tools).
 
 ## Tests

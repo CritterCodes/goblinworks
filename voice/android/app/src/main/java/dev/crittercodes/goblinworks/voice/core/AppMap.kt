@@ -202,6 +202,10 @@ object Inbox {
 
 /** The switcher (swipe up on the bar): projects and their sessions, most recent first. */
 object Switcher {
+    /** The rows under the projects, in order: global and rare (DECISIONS 77); Usage beside Settings (the owner, 2026-12-13). */
+    enum class Footer { SETTINGS, USAGE, NOTIFICATIONS, THEME, DISCONNECT }
+    val FOOTER: List<Footer> = Footer.entries.toList()
+
     data class Group(val dir: String, val sessions: List<Protocol.Session>)
 
     /**
