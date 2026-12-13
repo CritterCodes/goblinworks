@@ -224,6 +224,10 @@ test('API: the board with each question\'s answers; one question; who may read',
   assert.equal(b.body.closed, 1); assert.match(b.body.commit, /^[0-9a-f]{40}$/)
   assert.equal((await h.call('GET', '/projects/demo/questions', runner)).status, 200)
   assert.equal((await h.call('GET', '/projects/demo/questions', filer)).status, 200)
+  const reader = (await h.book.issue({ name: 'window', role: 'reader' })).token // DECISIONS 82: a reader reads the board
+  assert.equal((await h.call('GET', '/projects/demo/questions', reader)).status, 200)
+  assert.equal((await h.call('GET', '/projects/demo/questions/Q2', reader)).status, 200)
+  assert.equal((await h.call('GET', '/projects/demo/answers', reader)).status, 403) // the answers' list is the owner's and the runner's
   assert.equal((await h.call('GET', '/projects/demo/questions/Q2', OWNER)).body.question.title, 'Who pays?')
   assert.equal((await h.call('GET', '/projects/demo/questions/Q9', OWNER)).status, 404)
   assert.equal((await h.call('GET', '/projects/demo/questions/bad', OWNER)).status, 400)
@@ -237,6 +241,9 @@ test('review 1: who may ask is checked before main is read', async (t) => {
   const filer = (await h.book.issue({ name: 'Sam', role: 'filer' })).token
   assert.equal((await h.call('GET', '/projects/demo/answers', filer)).status, 403)
   assert.equal((await h.call('POST', '/projects/demo/questions/Q1/answers', filer, { words: 'x' })).status, 403)
+  const reader = (await h.book.issue({ name: 'window', role: 'reader' })).token
+  assert.equal((await h.call('POST', '/projects/demo/questions/Q1/answers', reader, { words: 'x' })).status, 403)
+  assert.equal((await h.call('POST', '/projects/demo/answers/ans_000000000000/take-back', reader, {})).status, 403)
   assert.equal(reads, 0)
 })
 

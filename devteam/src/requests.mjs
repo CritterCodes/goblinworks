@@ -273,3 +273,70 @@ export function leftPullNote(cannot) {
   const names = ns.length === 1 ? `request ${ns[0]} — its branch is` : `requests ${ns.slice(0, -1).join(', ')} and ${ns.at(-1)} — their branches are`
   return `The runner could not open the pull request of ${names} pushed. ${ns.map((n) => `Request ${n}: ${cannot.get(n)}.`).join(' ')}`
 }
+
+// DECISIONS 85 (owner, 2026-12-13, by voice): "Yes, review fixes should go on the same pull request." A request that
+// fixes an open pull request is built on that pull request's branch and pushed there, so it updates; it opens no new one.
+// Which one, from its words (review 1 of #18): every "PR #13", "pull request #13" and "#13's" outside quotations is
+// counted, and more than one is not knowing which. The one fixed has the fix word right before it — "fixes for/on/to
+// PR #13", "fix PR #13", "branch from/on #13's head" — and no "not", "never" or "don't" before it in its clause: "the
+// crash PR #13 introduced", "a regression from PR #13" and "do not branch from #13's head" fix nothing. Quotations of
+// every kind are passed over — double, single and curly quotes, backticks, fenced code, "> " blockquote lines: an
+// example quoted is not a request to fix it. An apostrophe ("#13's", "don't") is not a quotation mark.
+const QUOTED = [
+  /```[\s\S]*?(?:```|$)/g, // fenced code
+  /^[ \t]*>.*$/gm, // blockquote lines
+  /`[^`\n]*`/g,
+  /"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’/g,
+  /(^|[\s([{])'[^'\n]*'(?=$|[\s.,;:!?)\]}])/gm, // a single quote opens after a space, never inside a word
+]
+const MENTION = /(?:\b(?:PR|pull request)\s*#(\d{1,7})\b)|(?:(?:^|[^\w#])#(\d{1,7})['’]s\b)/gi
+// review 2: the common wordings too — "fix the review comments on PR #13" (a few words, then for/on/to/in right before
+// it), "fixes for #13" (the number alone after for/on/to/in). Never across a sentence or a clause: no "that", "from"
+const FIX_OF = /\bfix(?:es|ing)?(?:(?:\s+(?!(?:that|which|from)\b)[\w'’-]+){0,4}?\s+(?:for|on|to|in))?\s+(?:(?:PR|pull request)\s*)?#(\d{1,7})\b/gi
+const HEAD_OF = /\b(?:from|on|onto)\s+(?:(?:PR|pull request)\s*)?#(\d{1,7})['’]s\s+(?:head|branch)\b/gi
+const NEGATED = /\b(?:not|never|no|without)\b|n['’]t\b/i
+/** The pull request request words fix: { pull }, { many: [n, …] } when they name more than one, or null for none. */
+export function pullFixed(words) {
+  let t = String(words ?? '')
+  // review 2: a word stands where the quotation was, never a space — 'Fix "the" PR #13 introduced' does not read "Fix PR #13"
+  for (const q of QUOTED) t = t.replace(q, (m, lead) => (typeof lead === 'string' ? lead : '') + ' quoted ')
+  const named = new Set()
+  for (const m of t.matchAll(MENTION)) { const n = Number(m[1] ?? m[2]); if (posInt(n)) named.add(n) }
+  let fixed = null
+  for (const re of [FIX_OF, HEAD_OF]) {
+    for (const m of t.matchAll(re)) {
+      const clause = t.slice(0, m.index).split(/[.;:!?\n]/).at(-1)
+      if (NEGATED.test(clause)) continue
+      const n = Number(m[1]); if (posInt(n)) fixed = n
+    }
+  }
+  if (fixed === null) return null
+  named.add(fixed)
+  const all = [...named].sort((a, b) => a - b)
+  return all.length === 1 ? { pull: all[0] } : { many: all }
+}
+
+// a branch git takes and no option can be read from (as launch.mjs and session.mjs check)
+const HEAD_BRANCH = /^(?![-/.])(?!.*(?:\.\.|\/\/|@\{|\/\.|\.lock(?:\/|$)))[A-Za-z0-9._/-]{1,100}(?<![/.])$/
+const NEVER_PUSHED = new Set(['main', 'master'])
+/**
+ * DECISIONS 85: whether the fixes go onto pull request `pull` — `pr` as GitHub has it ({ number, state, headRefName,
+ * isCrossRepository }, or null when there is none), `base` the project's base branch. { on: { pull, branch } }, or
+ * { fallback: why } — built as before, a new pull request, saying why. Never the base or main, whatever a head says.
+ */
+/** Review 1 nit: GitHub's (or git's) own words, one line and cut at `max`, before they reach a note or a prompt. */
+export const shortWords = (w, max = 160) => { const t = String(w ?? '').replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t }
+
+export function fixPlan({ pull, pr, base }) {
+  if (!pr) return { fallback: 'it was not found on GitHub' }
+  if (pr.number !== pull) return { fallback: `GitHub answered for another pull request (#${pr.number})` }
+  const state = String(pr.state ?? '').toUpperCase()
+  if (state === 'MERGED') return { fallback: 'it is merged already' }
+  if (state === 'CLOSED') return { fallback: 'it is closed' }
+  if (state !== 'OPEN') return { fallback: `it is not open (${shortWords(state, 40) || 'its state not said'})` }
+  if (pr.isCrossRepository !== false) return { fallback: 'its branch is in another repository (a fork), which the runner does not push to' }
+  const head = pr.headRefName
+  if (typeof head !== 'string' || !HEAD_BRANCH.test(head)) return { fallback: 'its branch name is not one the runner takes' }
+  if (head === base || NEVER_PUSHED.has(head)) return { fallback: `its branch is ${head}, which is never pushed to` }
+  return { on: { pull, branch: head } }
+}

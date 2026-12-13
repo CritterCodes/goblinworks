@@ -70,6 +70,42 @@ for (const [kind, settings] of KINDS) {
     assert.equal(await c.get('a'), null)
   })
 
+  test(`${kind} (DECISIONS 82): find by a range — gt, gte, lt, lte on numbers and on ISO times; a bad range refused`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    const c = s.collection('events')
+    for (let n = 1; n <= 6; n++) await c.insert({ id: `ev_${n}`, n, at: `2026-12-1${n}T00:00:00.000Z`, type: n % 2 ? 'odd' : 'even' })
+    const ids = async (q) => (await c.find({ sort: [['n', 1]], ...q })).map((d) => d.n)
+    assert.deepEqual(await ids({ where: { n: { gt: 4 } } }), [5, 6])
+    assert.deepEqual(await ids({ where: { n: { gte: 4 } } }), [4, 5, 6])
+    assert.deepEqual(await ids({ where: { n: { lt: 3 } } }), [1, 2])
+    assert.deepEqual(await ids({ where: { n: { gt: 1, lte: 3 } } }), [2, 3])
+    assert.deepEqual(await ids({ where: { at: { gte: '2026-12-15T00:00:00.000Z' } } }), [5, 6])
+    assert.deepEqual(await ids({ where: { n: { gt: 1 }, type: 'odd' }, limit: 1 }), [3])
+    assert.deepEqual(await ids({ where: { n: { gt: '2' } } }), []) // a string never ranges over numbers
+    assert.deepEqual(await ids({ where: { missing: { lt: 5 } } }), []) // a missing field is in no range
+    for (const bad of [{ gt: 1, in: [1] }, { gt: null }, { gt: [1] }, { above: 1 }, {}]) await assert.rejects(c.find({ where: { n: bad } }), (e) => e.code === 'invalid', JSON.stringify(bad))
+  })
+
+  test(`${kind} (event review 1): removeMany takes every match in one go, answers how many; an empty where is refused`, async (t) => {
+    const s = await open(); t.after(() => s.close({ drop: true }))
+    for (const opts of [{}, { appendOnly: true }]) {
+      const c = s.collection(opts.appendOnly ? 'log_things' : 'things', opts)
+      for (let n = 1; n <= 30; n++) await c.insert({ id: `x_${n}`, n, kind: n % 3 ? 'keep' : 'old' })
+      assert.equal(await c.removeMany({ n: { lte: 10 } }), 10)
+      assert.equal(await c.removeMany({ kind: 'old' }), 7) // 12, 15 … 30
+      assert.equal(await c.removeMany({ n: { gt: 1000 } }), 0)
+      assert.deepEqual((await c.find({ sort: [['n', 1]] })).map((d) => d.n), [11, 13, 14, 16, 17, 19, 20, 22, 23, 25, 26, 28, 29])
+      await assert.rejects(c.removeMany({}), (e) => e.code === 'invalid')
+      await assert.rejects(c.removeMany({ n: { above: 1 } }), (e) => e.code === 'invalid')
+      // an append-only collection keeps the rest of the contract
+      const u = await c.update('x_11', 1, { id: 'x_11', n: 11, kind: 'changed' })
+      assert.equal(u.v, 2); assert.equal(await c.update('x_11', 1, { id: 'x_11', n: 11 }), null)
+      assert.equal(await c.remove('x_13', 1), true)
+      await assert.rejects(c.insert({ id: 'x_14', n: 0 }), (e) => e.code === 'duplicate')
+      assert.equal((await c.get('x_11')).kind, 'changed')
+    }
+  })
+
   test(`${kind}: counters count up once each, even when asked at once`, async (t) => {
     const s = await open(); t.after(() => s.close({ drop: true }))
     const got = await Promise.all(Array.from({ length: 20 }, () => s.next('requests:demo')))
@@ -151,6 +187,35 @@ test('review 4: a storage that cannot even open says so as a StorageError', asyn
   await assert.rejects(openStorage({ kind: 'mongo', uri: 'not-a-mongo-address' }), (e) => e instanceof StorageError && e.code === 'down')
 })
 
+test('files (event review 1): an append-only collection is a JSON-lines file, added to one line at a time, never rewritten for an insert', async () => {
+  const dir = join(TOP, `log${n++}`)
+  const s = await openStorage({ kind: 'files', dir })
+  const c = s.collection('events', { appendOnly: true })
+  for (let i = 1; i <= 3; i++) await c.insert({ id: `ev_${i}`, n: i })
+  const file = join(dir, 'events.jsonl')
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  const ino = statSync(file).ino
+  await c.insert({ id: 'ev_4', n: 4 })
+  assert.equal(statSync(file).ino, ino) // appended to, not written over
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l).n), [1, 2, 3, 4])
+  assert.equal(await c.removeMany({ n: { lte: 2 } }), 2)
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l).n), [3, 4])
+  await s.close()
+  // a last line cut short (killed mid-write: never answered) is let go, and the next one starts on its own line
+  writeFileSync(file, readFileSync(file, 'utf8') + '{"id":"ev_5","n')
+  const s2 = await openStorage({ kind: 'files', dir })
+  const c2 = s2.collection('events', { appendOnly: true })
+  assert.deepEqual((await c2.find({ sort: [['n', 1]] })).map((d) => d.n), [3, 4])
+  await c2.insert({ id: 'ev_6', n: 6 })
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l).n), [3, 4, 6])
+  await s2.close()
+  // a broken line in the middle is broken, never read past
+  writeFileSync(file, '{"id":"ev_3","n":3,"v":1}\n{"broken\n{"id":"ev_4","n":4,"v":1}\n')
+  const s3 = await openStorage({ kind: 'files', dir })
+  await assert.rejects(s3.collection('events', { appendOnly: true }).find({}), (e) => e.code === 'broken')
+  await s3.close({ drop: true })
+})
+
 // The files adapter's lock (fileLock.mjs): its takeover tests, from the request store's file before S1f.
 // Each process holds what it took until every one has answered (its standard input closed), so two "opened" means two
 // holders at once — never one that started late, after the first had let go (a timing the test once assumed, 2026-12-10).
@@ -186,4 +251,64 @@ test('fileLock: a takeover whose maker died leaves a marker; the next takeover c
   assert.equal(readFileSync(lock, 'utf8'), String(process.pid))
   assert.deepEqual(readdirSync(dir).filter((f) => f.includes('takeover')), [])
   releaseLock(lock)
+})
+
+test('files (event review 2): temp files a crash left beside an append-only file are removed when it is first read', async () => {
+  const { existsSync, mkdirSync } = await import('node:fs')
+  const dir = join(TOP, `log${n++}`)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'events.jsonl'), '{"id":"ev_1","n":1,"v":1}\n')
+  const left = [join(dir, 'events.jsonl.4242.k3j2h1.tmp'), join(dir, 'events.jsonl.17.a.tmp')]
+  for (const f of left) writeFileSync(f, 'half a rewrite')
+  const other = [join(dir, 'other.jsonl.4242.k3j2h1.tmp'), join(dir, 'events.jsonl.keep')] // not this collection's temp files
+  for (const f of other) writeFileSync(f, 'x')
+  const s = await openStorage({ kind: 'files', dir })
+  assert.deepEqual((await s.collection('events', { appendOnly: true }).find({})).map((d) => d.n), [1])
+  for (const f of left) assert.equal(existsSync(f), false, f)
+  for (const f of other) assert.equal(existsSync(f), true, f)
+  await s.close({ drop: true })
+})
+
+// ── event history review 3 (2026-12-13) ──
+test('files (event review 3): only a line that cannot be read is unreadable; a failed append is a write error, not a broken file', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root writes through a read-only file')
+  const { chmodSync } = await import('node:fs')
+  const dir = join(TOP, `log${n++}`)
+  const s = await openStorage({ kind: 'files', dir })
+  const c = s.collection('events', { appendOnly: true })
+  await c.insert({ id: 'ev_1', n: 1 })
+  const file = join(dir, 'events.jsonl')
+  chmodSync(file, 0o400)
+  try {
+    await assert.rejects(c.insert({ id: 'ev_2', n: 2 }), (e) => e instanceof StorageError && e.code === 'broken' && !e.unreadable)
+  } finally { chmodSync(file, 0o600) }
+  await s.close()
+  writeFileSync(file, '{"id":"ev_1","n":1,"v":1}\n{"broken\n{"id":"ev_3","n":3,"v":1}\n')
+  const s2 = await openStorage({ kind: 'files', dir })
+  await assert.rejects(s2.collection('events', { appendOnly: true }).find({}), (e) => e.code === 'broken' && e.unreadable === true && /line 2/.test(e.message))
+  await s2.close({ drop: true })
+})
+
+test('files (event review 3): a broken file is not read again on every ask — only once it has changed (its mtime)', async () => {
+  const { utimesSync } = await import('node:fs')
+  const dir = join(TOP, `log${n++}`)
+  const { mkdirSync } = await import('node:fs')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'events.jsonl')
+  writeFileSync(file, '{"id":"ev_1","n":1,"v":1}\n{"broken\n{"id":"ev_3","n":3,"v":1}\n')
+  const old = new Date(Math.floor(statSync(file).mtimeMs / 1000) * 1000) // a whole second, so it can be put back exactly
+  utimesSync(file, old, old)
+  const s = await openStorage({ kind: 'files', dir })
+  const c = s.collection('events', { appendOnly: true })
+  await assert.rejects(c.find({}), (e) => e.unreadable === true)
+  // mended in place, its mtime put back: the remembered failure is given again, the file not read
+  writeFileSync(file, '{"id":"ev_1","n":1,"v":1}\n{"id":"ev_3","n":3,"v":1}\n')
+  utimesSync(file, old, old)
+  await assert.rejects(c.find({}), (e) => e.unreadable === true && /line 2/.test(e.message))
+  await assert.rejects(c.insert({ id: 'ev_4', n: 4 }), (e) => e.unreadable === true)
+  // its mtime moves on (a person saved it): read again, and whole
+  const later = new Date(old.getTime() + 5000)
+  utimesSync(file, later, later)
+  assert.deepEqual((await c.find({ sort: [['n', 1]] })).map((d) => d.n), [1, 3])
+  await s.close({ drop: true })
 })
