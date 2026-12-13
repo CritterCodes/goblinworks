@@ -258,3 +258,64 @@ test('review 2: a broken events file is told to the owner, once, with where to l
   assert.match(told[0].text, /devteam\/README\.md/)
   assert.equal(said.filter((m) => /not kept/.test(m)).length, 2)
 })
+
+// ── event history review 3 (2026-12-13) ──
+// a storage whose events collection fails, or holds each insert until let through, as the test says
+const rigged = async ({ insert }) => {
+  const { openStorage } = await import('../src/storage/index.mjs')
+  const real = await openStorage({ kind: 'memory' })
+  return {
+    next: (name) => real.next(name),
+    collection: (name, o) => {
+      const c = real.collection(name, o)
+      return { get: (...a) => c.get(...a), find: (...a) => c.find(...a), update: (...a) => c.update(...a), remove: (...a) => c.remove(...a), removeMany: (...a) => c.removeMany(...a), insert: async (d) => { await insert(d); return c.insert(d) } }
+    },
+  }
+}
+
+test('review 3: a failed append is said and counted, never told as a broken history; a broken file later is still told', async () => {
+  let fails = 'write'
+  const storage = await rigged({
+    insert: async () => {
+      if (fails === 'write') throw Object.assign(new StorageError('broken', '/store/events.jsonl could not be added to (ENOSPC); nothing was kept.'), { file: '/store/events.jsonl' })
+      if (fails === 'line') throw Object.assign(new StorageError('broken', '/store/events.jsonl line 7 cannot be read whole; look at it.'), { file: '/store/events.jsonl', unreadable: true })
+    },
+  })
+  const told = [], said = []
+  const log = new EventLog({ storage, log: (m) => said.push(m), tell: (x) => told.push(x) })
+  assert.equal(await log.record('notice', { data: {} }), null)
+  assert.equal(await log.record('notice', { data: {} }), null)
+  assert.deepEqual(told, [])
+  assert.equal(log.lost, 2) // counted like a drop
+  assert.equal(said.filter((m) => /not kept.*ENOSPC/.test(m)).length, 2, said.join('\n'))
+  fails = null
+  assert.equal((await log.record('notice', { data: {} })).type, 'notice')
+  fails = 'line'
+  assert.equal(await log.record('notice', { data: {} }), null)
+  assert.equal(await log.record('notice', { data: {} }), null)
+  assert.equal(told.length, 1, JSON.stringify(told))
+  assert.match(told[0].text, /line 7/)
+})
+
+test('review 3: a slow storage (not a stopped one) is said once for the stall, not once per event let through', async () => {
+  const gates = []
+  const storage = await rigged({ insert: () => new Promise((r) => gates.push(r)) })
+  const said = []
+  const log = new EventLog({ storage, log: (m) => said.push(m), maxWaiting: 10 })
+  const turn = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)) }
+  for (let i = 0; i < 10; i++) log.record('notice', { data: { i } })
+  await turn()
+  // the storage keeps one event ahead of the cap: one let through, two more asked (one waits, one is let go), over and over
+  for (let round = 0; round < 20; round++) {
+    gates.shift()()
+    await turn()
+    log.record('notice', {}); log.record('notice', {})
+    await turn()
+  }
+  assert.equal(said.length, 1, said.join('\n'))
+  // it catches up: said once more, with the count, when the waiting is down to about half
+  while (gates.length) { gates.shift()(); await turn() }
+  await log.settled()
+  assert.equal(said.length, 2, said.join('\n'))
+  assert.match(said[1], /answering again: 2\d events/)
+})

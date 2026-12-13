@@ -268,3 +268,46 @@ test('files (event review 2): temp files a crash left beside an append-only file
   for (const f of other) assert.equal(existsSync(f), true, f)
   await s.close({ drop: true })
 })
+
+// ── event history review 3 (2026-12-13) ──
+test('files (event review 3): only a line that cannot be read is unreadable; a failed append is a write error, not a broken file', async (t) => {
+  if (process.getuid?.() === 0) return t.skip('root writes through a read-only file')
+  const { chmodSync } = await import('node:fs')
+  const dir = join(TOP, `log${n++}`)
+  const s = await openStorage({ kind: 'files', dir })
+  const c = s.collection('events', { appendOnly: true })
+  await c.insert({ id: 'ev_1', n: 1 })
+  const file = join(dir, 'events.jsonl')
+  chmodSync(file, 0o400)
+  try {
+    await assert.rejects(c.insert({ id: 'ev_2', n: 2 }), (e) => e instanceof StorageError && e.code === 'broken' && !e.unreadable)
+  } finally { chmodSync(file, 0o600) }
+  await s.close()
+  writeFileSync(file, '{"id":"ev_1","n":1,"v":1}\n{"broken\n{"id":"ev_3","n":3,"v":1}\n')
+  const s2 = await openStorage({ kind: 'files', dir })
+  await assert.rejects(s2.collection('events', { appendOnly: true }).find({}), (e) => e.code === 'broken' && e.unreadable === true && /line 2/.test(e.message))
+  await s2.close({ drop: true })
+})
+
+test('files (event review 3): a broken file is not read again on every ask — only once it has changed (its mtime)', async () => {
+  const { utimesSync } = await import('node:fs')
+  const dir = join(TOP, `log${n++}`)
+  const { mkdirSync } = await import('node:fs')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'events.jsonl')
+  writeFileSync(file, '{"id":"ev_1","n":1,"v":1}\n{"broken\n{"id":"ev_3","n":3,"v":1}\n')
+  const old = statSync(file).mtime
+  const s = await openStorage({ kind: 'files', dir })
+  const c = s.collection('events', { appendOnly: true })
+  await assert.rejects(c.find({}), (e) => e.unreadable === true)
+  // mended in place, its mtime put back: the remembered failure is given again, the file not read
+  writeFileSync(file, '{"id":"ev_1","n":1,"v":1}\n{"id":"ev_3","n":3,"v":1}\n')
+  utimesSync(file, old, old)
+  await assert.rejects(c.find({}), (e) => e.unreadable === true && /line 2/.test(e.message))
+  await assert.rejects(c.insert({ id: 'ev_4', n: 4 }), (e) => e.unreadable === true)
+  // its mtime moves on (a person saved it): read again, and whole
+  const later = new Date(old.getTime() + 5000)
+  utimesSync(file, later, later)
+  assert.deepEqual((await c.find({ sort: [['n', 1]] })).map((d) => d.n), [1, 3])
+  await s.close({ drop: true })
+})
