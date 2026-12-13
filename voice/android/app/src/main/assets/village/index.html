@@ -10,6 +10,8 @@
 <style>
 body.embed header,body.embed footer,body.embed #day{display:none!important}
 body.embed{background:#526d40}
+/* In the app's WebView 100dvh came out as 0 (the phone's check, 2026-12-13: canvas 384x0, window 384x832): fill the viewport. */
+body.embed canvas{position:fixed;left:0;top:0;width:100%;height:100%;flex:none}
 *{box-sizing:border-box}
 body{margin:0;height:100dvh;display:flex;flex-direction:column;background:#201923;color:#ffebc2;font:14px monospace}
 header,footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 3vw;flex-wrap:wrap}
