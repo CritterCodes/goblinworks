@@ -9,6 +9,7 @@ import { Outbox, SeenIds, SavedPrompts, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
 import { REPLACED } from './link.mjs'
 import { validName } from './sessions.mjs'
+import { NOTE_KINDS } from './chief-day.mjs'
 import { fromSession } from './delivery.mjs'
 import { wire } from './chat.mjs'
 import { samePrompt, wirePrompt, spokenPrompt, paneShows, parsePane, keysFor, dialogText } from './approvals.mjs'
@@ -62,11 +63,13 @@ const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().repla
  * bridgeAccess); he is not in the registry or the sessions list: phones get him in a `chief` frame, talk to him with say
  * addressed to his name, and every other session can tell him things (`tell`, the bridges' tell_bolin).
  * `savedProposals`: the chief's proposals waiting for the owner's OK, on disk (same shape of store as `savedPrompts`).
+ * `day`: the chief's day log (src/chief-day.mjs, DECISIONS 74), or null: what passes through the hub for him is written
+ * down, and his note_day.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts() }) {
+  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -90,6 +93,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   // call nothing of it is spoken. Cleared when the turn ends or his own words go in (review, 2026-12-12).
   const sessionTurn = new Set()
   let chiefHeard = null       // when the chief last answered (a reply), for the phones' chief frame
+  let chiefAt = null          // when his hooks last changed his state or step (DECISIONS 74: his live line)
 
   /** A session words may go to and a bridge may name: one in the registry, or the chief. */
   const known = name => !!registry.get(name) || (!!chief && name === chief)
@@ -125,10 +129,25 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       })),
     }
   }
-  /** The chief: his name, whether his bridge is up, when he last answered (ms; null: not since the hub started). */
-  const chiefFrame = () => ({ type: 'chief', name: chief, connected: bridges.get(chief)?.readyState === 1, lastActivity: chiefHeard })
+  /**
+   * The chief: his name, whether his bridge is up, when he last answered (ms; null: not since the hub started), and his
+   * live line from his hooks (DECISIONS 74): `state` (thinking | idle; null until his hooks first report), `activity`
+   * (his current step, as a session's) and `activityAt` (when either last changed: "Idle since 6:05 PM").
+   */
+  const chiefFrame = () => ({ type: 'chief', name: chief, connected: bridges.get(chief)?.readyState === 1, lastActivity: chiefHeard,
+    state: states.get(chief) ?? null, activity: activities.get(chief) ?? null, activityAt: chiefAt })
   // Sent with every sessions list (and so on each change: his bridge up or down, his answer).
   const publishSessions = () => { toPhones(sessionsFrame()); if (chief) toPhones(chiefFrame()) }
+
+  /** Bolin's day (DECISIONS 74): one entry written down and sent to the phones as it happens. Never stops what it records. */
+  function dayAdd(kind, text, session = null) {
+    if (!chief || !day) return null
+    try {
+      const e = day.add({ kind, text, session })
+      toPhones({ type: 'chiefDay', entries: [e], added: true })
+      return e
+    } catch (err) { log(`chief's day: ${err.message}`); return null }
+  }
 
   // What each session is doing, from its hooks (src/activity.mjs), for Bolin; cleared when a turn ends.
   const activities = new Map()
@@ -215,6 +234,13 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    */
   function setActivity(name, activity, { prompt = null, at = null } = {}) {
     if (!name) return
+    // The chief's step (DECISIONS 74): shown on his line only. His dialogs and pane are on his machine: no prompts here.
+    if (chief && name === chief) {
+      if ((activities.get(name) ?? null) === activity) return
+      if (activity) activities.set(name, activity); else activities.delete(name)
+      chiefAt = now()
+      return publishSessions()
+    }
     const q = prompts.get(name)
     if (/^needs_/.test(activity || '')) {
       if (prompt) openPrompt(name, prompt, at)
@@ -309,8 +335,10 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
    * mid-turn): a prompt open in it stays (round 4, 2026-12-11).
    */
   function setState(name, state, { found = false } = {}) {
-    if (!name || stateOf(name) === state) return
+    // (the chief's first report counts even when it is "idle": his line shows it, DECISIONS 74)
+    if (!name || (stateOf(name) === state && !(chief && name === chief && !states.has(name)))) return
     states.set(name, state)
+    if (chief && name === chief) chiefAt = now()
     sessionTurn.delete(name)
     idleSeen.delete(name); busySeen.delete(name)
     if (state === 'idle') idleAt.set(name, now())
@@ -577,8 +605,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (!connected) announce(now() - (madeAt.get(name) ?? -Infinity) < NEW_SESSION_GRACE_MS ? `${name} is starting; it gets this in a moment.`
       : now() - startedAt < startGraceMs ? `Reconnecting to ${name}; it gets this in a moment.`
       : `${name} isn't running; it gets this when it's back.`, { kind: 'queued', session: name }, ws)
-    // The chief: his Stop hook is on his machine, so the hub never sees his turns end; it keeps no state for him (no
-    // "thinking", no "Queued for"): his answer says he is done.
+    // The chief: his turns are reported by his own hooks from his machine (DECISIONS 74: turn start, steps, the end), not
+    // started here; no "Queued for" either: he takes words mid-turn, and his answer says he is done.
     else if (!toChief) {
       // Held behind a prompt (round 3): his words wait for its buttons.
       if (frontOf(name)) announce(`${name} needs your OK first; it gets this after.`, { kind: 'queued', session: name }, ws)
@@ -671,6 +699,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}) })
     recordAnswer(name, m)
     toChat(name, { id: replyId || `r-${m.seq}`, role: 'claude', text: m.text, ts: m.ts })
+    // his answer to the owner, its first line, in his day (DECISIONS 74)
+    if (chief && name === chief) dayAdd('reply', firstLine(m.text) || m.speak)
     log(`→ ${name}: ${m.speak.slice(0, 80)}`)
     return m
   }
@@ -722,6 +752,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // marked: a session's line, not the owner's words (the chief's bridge says so to Claude, src/delivery.mjs)
     deliver(chief, { id, text: line, kind: 'tell', from })
     toChat(chief, { id, role: 'note', text: line })
+    dayAdd(/^\[alert\]/i.test(t) ? 'alert' : 'tell', t, from)
     log(`${from} → ${chief}${queued ? ' (kept: he is away)' : ''}: ${t.slice(0, 80)}`)
     return { id, queued }
   }
@@ -763,6 +794,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     deliver(name, { id, text: line, kind: 'ask', from: chief })
     toChat(name, { id, role: 'note', text: line })
     toChat(chief, { id, role: 'note', text: `[asked ${name}] ${q}` })
+    dayAdd('ask', q, name)
     log(`${chief} asks ${name}${queued ? ' (kept: it is away)' : ''}: ${q.slice(0, 80)}`)
     return { id, queued }
   }
@@ -784,9 +816,24 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     deliver(name, { id, text: line, kind: 'nudge', from: chief })
     toChat(name, { id, role: 'note', text: line })
     toChat(chief, { id, role: 'note', text: `[requested of ${name}] ${r}` })
+    dayAdd('nudge', r, name)
     toPhones({ type: 'nudge', id, from: chief, session: name, request: r })
     log(`${chief} requests of ${name}${queued ? ' (kept: it is away)' : ''}: ${r.slice(0, 80)}`)
     return { id, queued }
+  }
+
+  /**
+   * note_day (DECISIONS 74), the chief's bridge only: what the hub can't see, for the owner to read later on his tab —
+   * what he looked at, an alert he chose not to raise and why, a workshop build. `kind`: one of NOTE_KINDS.
+   */
+  function noteDay(from, text, kind) {
+    if (!chief || from !== chief) throw new Error('Only the chief keeps a day.')
+    if (!NOTE_KINDS.includes(kind)) throw new Error(`kind is one of ${NOTE_KINDS.join(', ')}`)
+    if (!day) throw new Error('This hub keeps no day for the chief.')
+    const e = day.add({ kind, text })
+    toPhones({ type: 'chiefDay', entries: [e], added: true })
+    log(`${chief} noted (${kind}): ${e.text.slice(0, 80)}`)
+    return e
   }
 
   /** A session the chief may address (ask, propose, nudge): on the list and not himself; else an error naming those there are. */
@@ -824,6 +871,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const id = `o-${randomUUID().slice(0, 8)}`
     deliver(chief, { id, text, kind: 'outcome', from: about })
     toChat(chief, { id, role: 'note', text })
+    dayAdd('outcome', text, about)
   }
 
   /**
@@ -847,6 +895,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     publishProposals()
     announce(`${chiefTitle()} asks your OK for ${name}.`, { kind: 'proposal', session: name, prompt: wireProposal(p) })
     toChat(chief, { id: p.id, role: 'note', text: `[proposed to ${name}] ${text}${w ? ` (why: ${w})` : ''}` })
+    dayAdd('proposal', `${text}${w ? `\nWhy: ${w}` : ''}`, name)
     log(`${chief} proposes to ${name}: ${text.slice(0, 80)}`)
     return { id: p.id }
   }
@@ -1070,6 +1119,10 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
               ...(f.fromSeq ? { fromSeq: f.fromSeq } : {}), more: !Array.isArray(h) && !!h.more, ...(h.store ? { store: true } : {}) })
             break
           }
+          // Bolin's day (DECISIONS 74): newest first, from `since` (the phone's midnight); empty with no chief
+          case 'chiefDay':
+            send(ws, { type: 'chiefDay', entries: chief && day ? day.list({ since: f.since ?? null }) : [], ...(f.since != null ? { since: f.since } : {}) })
+            break
           case 'search':
             // the chief's chat is left out: he has his own page, never a session to open (review, 2026-12-12)
             send(ws, { type: 'search', q: f.q, ...(f.session ? { session: f.session } : {}),
@@ -1154,6 +1207,11 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         try { send(ws, { type: 'nudged', call: j.call, queued: nudge(name, j.session, j.request).queued }) }
         catch (e) { send(ws, { type: 'nudged', call: j.call, error: e.message }) }
       }
+      // note_day, the chief's bridge only: {type:'note', call, text, kind} → {type:'noted', call, id | error}
+      if (j.type === 'note') {
+        try { send(ws, { type: 'noted', call: j.call, id: noteDay(name, j.text, j.kind).id }) }
+        catch (e) { send(ws, { type: 'noted', call: j.call, error: e.message }) }
+      }
       // sessions_now, the chief's bridge only: {type:'sessions?', call} → {type:'sessionsNow', call, sessions | error}
       if (j.type === 'sessions?') {
         try { send(ws, { type: 'sessionsNow', call: j.call, sessions: sessionsNow(name) }) }
@@ -1192,7 +1250,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,

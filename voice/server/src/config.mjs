@@ -93,6 +93,21 @@ export function loadChief(env = process.env) {
 }
 
 /**
+ * Where a session's hooks post (bin/turn-start.mjs, activity.mjs, speak-turn.mjs): the hub on this machine with
+ * GOBLIN_VOICE_TOKEN; with GOBLIN_VOICE_HUB_URL (the chief's machine, DECISIONS 74), that hub's address over http(s)
+ * with GOBLIN_CHIEF_TOKEN when set, as the bridge signs in (bridgeSettings). `remote`: the hub is elsewhere, so the
+ * hooks report state only (the hub takes his token on /state alone). null: a hub URL that can't be read.
+ */
+export function hookTarget(env = process.env) {
+  const hubUrl = String(env.GOBLIN_VOICE_HUB_URL ?? '').trim()
+  if (!hubUrl) return { base: `http://127.0.0.1:${Number(env.GOBLIN_VOICE_PORT || 8790)}`, token: env.GOBLIN_VOICE_TOKEN, remote: false }
+  let u
+  try { u = new URL(hubUrl) } catch { return null }
+  if (u.protocol !== 'ws:' && u.protocol !== 'wss:') return null
+  return { base: `${u.protocol === 'wss:' ? 'https' : 'http'}://${u.host}`, token: env.GOBLIN_CHIEF_TOKEN || env.GOBLIN_VOICE_TOKEN, remote: true }
+}
+
+/**
  * A session bridge's settings (src/bridge.mjs). The hub on this machine by default; GOBLIN_VOICE_HUB_URL names another
  * (the chief's bridge, on his machine: ws://<the hub's Tailscale address>:8790/bridge), and then the bridge signs in with
  * GOBLIN_CHIEF_TOKEN when it is set, and reconnects at a remote link's pace. `tell`: the chief's name, when this session

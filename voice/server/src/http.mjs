@@ -3,7 +3,7 @@ import { ACTIVITIES } from './activity.mjs'
 import { sanitizePrompt } from './approvals.mjs'
 import http from 'node:http'
 import { WebSocketServer } from 'ws'
-import { checkBearer, bridgeAccess } from './auth.mjs'
+import { checkBearer, bridgeAccess, chiefHttpAccess } from './auth.mjs'
 import { releaseRoutes } from './app-release.mjs'
 import { saveImages } from './uploads.mjs'
 import { createReadStream, existsSync } from 'node:fs'
@@ -24,14 +24,19 @@ function readJson(req, limit = 16_384) {
 }
 
 // requestsApi: the dev team's request API (devteam/src/api.mjs), when that piece is installed: /projects/… with its own tokens.
-export function createHttpHandler({ hub, store, token, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null }) {
+// chief: his settings (src/config.mjs loadChief), or null: his hooks may post his own state (chiefHttpAccess).
+export function createHttpHandler({ hub, store, token, chief = null, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null }) {
   const app = appDir ? releaseRoutes(appDir) : null
   return async (req, res) => {
     const url = new URL(req.url, 'http://x')
     // inCall: a phone is in a call, so whoever restarts the hub can wait for it to end (round 3, 2026-12-11)
     if (url.pathname === '/health') return json(res, 200, { ok: true, inCall: !!hub.inCall })
     if (requestsApi && url.pathname.startsWith('/projects/') && await requestsApi(req, res, url)) return
-    if (!checkBearer(req.headers.authorization, token)) return json(res, 401, { error: 'unauthorized' })
+    // The chief's hooks, from his machine (DECISIONS 74): his token on /state only, for his own session (below).
+    const asChief = !checkBearer(req.headers.authorization, token)
+    if (asChief && !chiefHttpAccess({ address: req.socket?.remoteAddress, authorization: req.headers.authorization, method: req.method, path: url.pathname }, chief)) {
+      return json(res, 401, { error: 'unauthorized' })
+    }
     try {
       if (url.pathname === '/messages' && req.method === 'GET') {
         return json(res, 200, { lastSeq: store.lastSeq, log: store.logId, state: hub.state, messages: store.since(url.searchParams.get('since')) })
@@ -63,6 +68,9 @@ export function createHttpHandler({ hub, store, token, appDir = null, sessions =
       }
       if (url.pathname === '/state' && req.method === 'POST') {
         const b = await readJson(req)
+        if (asChief && b.session !== chief.session) return json(res, 401, { error: 'unauthorized' })
+        // his permission dialogs are on his machine: never shown on the phones with buttons that could not answer them
+        if (asChief) delete b.prompt
         if (b.state !== undefined && !['idle', 'thinking'].includes(b.state)) return json(res, 400, { error: 'state is idle or thinking' })
         if (b.activity !== undefined && b.activity !== null && !ACTIVITIES.includes(b.activity)) return json(res, 400, { error: 'unknown activity' })
         // prompt: what a PermissionRequest hook read; at: when the hook ran (src/approvals.mjs)
@@ -93,7 +101,7 @@ export function createHttpHandler({ hub, store, token, appDir = null, sessions =
 
 /** `chief`: the chief's settings (src/config.mjs loadChief), or null: his bridge alone may connect from off this machine. */
 export async function startHttp({ hub, store, token, chief = null, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null, log = () => {} }) {
-  const handler = createHttpHandler({ hub, store, token, appDir, sessions, uploadsDir, requestsApi, usage, crashes, watch })
+  const handler = createHttpHandler({ hub, store, token, chief, appDir, sessions, uploadsDir, requestsApi, usage, crashes, watch })
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
   const servers = []
   for (const host of hosts) {

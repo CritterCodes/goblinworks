@@ -6,7 +6,7 @@
 // and it posts only when the activity changed (item 8, 2026-12-11) — a dialog opening always.
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { loadEnvFile } from './env.mjs'
+import { loadEnvFile, hubPost, hookTarget } from './env.mjs'
 import { activityOf, clearsActivity, shouldPost, forgetPosted } from '../src/activity.mjs'
 import { promptOf } from '../src/approvals.mjs'
 
@@ -24,12 +24,9 @@ try {
   if (h.hook_event_name === 'Stop') forgetPosted(last)
   else if ((activity || clearsActivity(h)) && (shouldPost(last, activity, at) || prompt)) {
     loadEnvFile()
-    await fetch(`http://127.0.0.1:${process.env.GOBLIN_VOICE_PORT || 8790}/state`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${process.env.GOBLIN_VOICE_TOKEN}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ session, activity, at, ...(prompt ? { prompt } : {}) }),
-      signal: AbortSignal.timeout(1500),
-    })
+    // a remote hub (the chief's machine, DECISIONS 74) shows his step only: his dialogs are answered on his machine
+    const withPrompt = prompt && !hookTarget()?.remote
+    await hubPost('/state', { session, activity, at, ...(withPrompt ? { prompt } : {}) }, 1500)
   }
 } catch {}
 process.exit(0)

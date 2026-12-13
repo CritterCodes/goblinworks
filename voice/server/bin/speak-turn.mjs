@@ -5,7 +5,7 @@
 import { readFileSync, appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { loadEnvFile } from './env.mjs'
+import { loadEnvFile, hubPost, hookTarget } from './env.mjs'
 import { turnFromFile } from '../src/history.mjs'
 import { normalizeReply } from '../src/protocol.mjs'
 
@@ -18,16 +18,18 @@ const note = msg => {
   } catch {}
 }
 
-const post = (path, body) => fetch(`http://127.0.0.1:${process.env.GOBLIN_VOICE_PORT || 8790}${path}`, {
-  method: 'POST',
-  headers: { authorization: `Bearer ${process.env.GOBLIN_VOICE_TOKEN}`, 'content-type': 'application/json' },
-  body: JSON.stringify(body),
-  signal: AbortSignal.timeout(3000),
-})
+const post = (path, body) => hubPost(path, body, 3000)
 const session = process.env.GOBLIN_VOICE_SESSION_NAME || null
 
 try {
   loadEnvFile()
+  // The chief's machine (GOBLIN_VOICE_HUB_URL, DECISIONS 74): his turn's end is reported, never spoken. He speaks with
+  // reply when the owner needs to hear something; a turn spent on an alert he chose to keep quiet stays quiet.
+  if (hookTarget()?.remote) {
+    const res = await post('/state', { session, state: 'idle' })
+    note(`remote hub: turn ended (${res.status}), nothing spoken`)
+    process.exit(0)
+  }
   const input = JSON.parse(readFileSync(0, 'utf8') || '{}')
   if (!input.transcript_path) { note('skip: no transcript_path'); process.exit(0) }
   // Only the end of the transcript (a long session's file is 100 MB or more), back as far as the turn's start.

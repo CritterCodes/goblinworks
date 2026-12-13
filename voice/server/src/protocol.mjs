@@ -27,6 +27,8 @@ import { parseCrash } from './crashes.mjs'
 //                  {type:"search", q, session?}                           items holding all of q's words, newest first
 //                  {type:"project", dir}                                  the project's dashboard facts
 //                  {type:"newProject", name, github}  {type:"importRepo", url}     start or bring in a project
+//                  {type:"chiefDay", since?}                              Bolin's day (DECISIONS 74): his entries from
+//                                                       `since` (ms; the phone's midnight for "Today"), newest first
 //                  {type:"usage?", zone?}                                Claude usage now (src/usage.mjs; a fresh read
 //                                                       at most once a minute); zone: the phone's time zone, for "today"
 // server → phone   {type:"log", id}                     first after hello: the message log's id. A phone whose hello named
@@ -44,9 +46,19 @@ import { parseCrash } from './crashes.mjs'
 //                                                       activity, prompt}]}  prompt: a permission or question waiting,
 //                                                       {id, kind:"approval", tool, detail} | {id, kind:"question", tool,
 //                                                       question, options:[label]} (no options: open the chat), or null
-//                  {type:"chief", name, connected, lastActivity}   the chief (Bolin, DECISIONS 64), when the hub has one:
-//                                                       never in the sessions list; sent after hello and with every
-//                                                       sessions list. lastActivity: when he last answered (ms) or null.
+//                  {type:"chief", name, connected, lastActivity, state, activity, activityAt}   the chief (Bolin,
+//                                                       DECISIONS 64), when the hub has one: never in the sessions list;
+//                                                       sent after hello and with every sessions list. lastActivity: when
+//                                                       he last answered (ms) or null. His live line (DECISIONS 74), from
+//                                                       his hooks on his machine: state "thinking" | "idle" (null: not
+//                                                       reported since the hub started), activity: his current step (as
+//                                                       a session's, or null), activityAt: when either last changed (ms).
+//                  {type:"chiefDay", entries:[{id, at, kind, text, session?}], since?, added?}   Bolin's day
+//                                                       (DECISIONS 74, kept 7 days): the answer to chiefDay (newest first;
+//                                                       empty with no chief), and each new entry as it is written
+//                                                       (added:true). kind: alert | tell | ask | nudge | proposal |
+//                                                       outcome | reply (written by the hub) | looked | quiet | built |
+//                                                       other (his note_day). text: one line to show, more after a newline.
 //                                                       The phone talks to him with say, session: his name (never a
 //                                                       voice command); his answers are messages with session: his name.
 //                                                       No chief: {type:"chief", name:null} after hello (forget him).
@@ -100,6 +112,10 @@ import { parseCrash } from './crashes.mjs'
 // sessions_now (the chief's bridge only; DECISIONS 66): {type:"sessions?", call} → {type:"sessionsNow", call, sessions:
 // [{name, dir, running, active, state:"thinking"|"idle"|"waiting", activity, now, lastAnswer, lastAnswerAt,
 // waiting:{prompt, proposals:[{id, text}]}}] | error}: what the phones' Projects tab shows, never the chief himself.
+// note_day (the chief's bridge only; DECISIONS 74): {type:"note", call, text, kind} → {type:"noted", call, id | error};
+// kind looked | quiet | built | other; phones get it as a chiefDay entry.
+// The chief's hooks (DECISIONS 74) post POST /state from his machine with his token, naming his session only
+// (src/auth.mjs chiefHttpAccess); every other HTTP route refuses his token.
 // The chief's bridge may come from another machine (src/auth.mjs bridgeAccess); every other bridge, this machine only.
 
 import { forEar, REST_ON_PHONE } from './ear.mjs'
@@ -162,6 +178,11 @@ export function parseClientFrame(raw) {
     case 'back':
     case 'projects':
       return { type: j.type }
+    case 'chiefDay': {
+      // Bolin's day (DECISIONS 74): since: ms, the phone's local midnight for "Today"
+      const since = Number.isSafeInteger(j.since) && j.since >= 0 ? j.since : null
+      return since == null ? { type: 'chiefDay' } : { type: 'chiefDay', since }
+    }
     case 'usage?':
       // zone: the phone's IANA time zone, where "today" starts (2026-12-11)
       return typeof j.zone === 'string' && /^[A-Za-z0-9_+\-/]{1,64}$/.test(j.zone) ? { type: j.type, zone: j.zone } : { type: j.type }
