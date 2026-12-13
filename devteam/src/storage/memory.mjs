@@ -1,6 +1,6 @@
 // The memory adapter: the storage contract (index.mjs) in this process only — for tests, and the smallest example of an
 // adapter. Every document is kept as JSON text, so nothing a caller holds can change what is stored.
-import { StorageError, NAME, checkDoc, checkQuery, checkCounter, matches, sorter } from './index.mjs'
+import { StorageError, NAME, checkDoc, checkQuery, checkRemoveWhere, checkCounter, matches, sorter } from './index.mjs'
 
 const fail = (code, message) => { throw new StorageError(code, message) }
 
@@ -30,6 +30,12 @@ export function collectionOf(mapOf) {
       if (t === undefined || JSON.parse(t).v !== v) return false
       m().delete(id)
       return true
+    },
+    async removeMany(where) {
+      const w = checkRemoveWhere(where), map = m()
+      let gone = 0
+      for (const [id, t] of [...map]) if (matches(JSON.parse(t), w)) { map.delete(id); gone++ }
+      return gone
     },
     async find(q = {}) {
       const { where, sort, limit } = checkQuery(q)

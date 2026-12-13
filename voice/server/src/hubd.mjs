@@ -242,9 +242,11 @@ async function requestsApi() {
   const { AnswerStore } = await import('../../../devteam/src/answers.mjs')
   const { readBoard } = await import('../../../devteam/src/board.mjs')
   const { openStorage, storageFromEnv } = await import('../../../devteam/src/storage/index.mjs')
+  const { EventLog, eventSettingsFromEnv } = await import('../../../devteam/src/events.mjs')
   const { Ship, ShipHolds } = await import('../../../devteam/src/ship.mjs')
   const f = files.hubFiles()
   const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting turns the request API off (said), voice stays
+  const eventBounds = eventSettingsFromEnv(process.env) // GOBLIN_EVENTS_DAYS, GOBLIN_EVENTS_MAX: likewise
   // the hub's storage (DECISIONS 47-48): GOBLIN_STORE / GOBLIN_MONGO_URI in its .env, else files beside the hub's own.
   // Opened when first needed, and again after a failure: a database that is down leaves the rest of the hub working.
   let opening = null
@@ -291,6 +293,9 @@ async function requestsApi() {
     },
     // a runner's notice (POST /projects/<p>/runner/notice): what a person must fix on its machine, said to the owner's phone
     notice: n => hub.notice(n),
+    // the event history (DECISIONS 82): what the request API sees and the runners tell it, in the same storage
+    // a history file that is broken is told to the owner once (event review 2), beside the hub's log line per event
+    events: new EventLog({ storage, ...eventBounds, log: m => log(`events: ${m}`), tell: n => hub.notice({ ...n, from: 'hub' }) }),
     // Ship (DECISIONS 80): each project's open pull requests through this machine's own gh sign-in; the holds' who and
     // why beside the dev team's files (0600). Merge and Close take the phone's own key (src/phone-keys.mjs).
     // A broken holds file turns off Ship only, said on each call (the security review, 2026-12-13).
