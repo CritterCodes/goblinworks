@@ -14,21 +14,29 @@ something → an **Inbox** item; it is about one project → a **Project** secti
 - **Inbox** (Waiting, grown): one list, newest first, of everything that needs you across projects — sessions asking
   (a permission prompt or a question, answered on their cards), Bolin's proposals (Approve / Deny on their cards),
   sessions with an answer you haven't heard, open questions on a board you haven't answered, the runner's requests
-  ready to ship or stopped for you, and Bolin's briefs not opened yet. Each item says its project (Bolin's briefs say
-  "Bolin"); the chip row at the top filters by project; a tap goes to the place: the session's chat, the question, the
-  project's requests, the brief. The tab's badge is the count. Items with no time of their own are placed by when this
-  phone first saw them. Pull requests to merge are **not** listed yet: the hub doesn't keep them (`Inbox.Kind.PULL` is
-  the hook); requests "ready to ship" stand in for them.
+  ready to ship or stopped for you, and Bolin's newest brief while it is unopened (older unopened ones are in his
+  Briefs list). A prompt of Bolin's own shows too, tagged Bolin, answered on its card — though the hub does not send
+  his prompts yet (his pane is on his own machine). Each item says its project (Bolin's say "Bolin"); the chip row at
+  the top filters by project (with one chip or none left, the filter goes and all are shown); a tap goes to the place:
+  the session's chat, the question, the project's requests, the brief. The tab's badge is the count. Items with no time
+  of their own are placed by when this phone first saw them. A failed read of the hub says so, with Try again. Pull
+  requests to merge are **not** listed yet: the hub doesn't keep them (`Inbox.Kind.PULL` is the hook); requests
+  "ready to ship" stand in for them.
 - **Bolin** (the raised goblin): his Chat | Today | Briefs, as before.
 - **Project**: the current project's home. The tab is labelled with the project's name (cut with an ellipsis when long;
-  "Project" when there is none). The current project is the active session's, unless you picked another in the
-  switcher (switching session, from the screen or by voice, takes it back to the session's). Its sections are chips in
-  a row at the bottom, just above the bar, in thumb reach, scrolling sideways: **Dashboard** (the old Dashboard tab:
-  usage, sessions, code, recent answers) · **Questions** (the board) · **Requests** (the runner's, from the hub) ·
+  "Project" when there is none). The projects are the voice sessions' and the hub's own (`/projects`), one each,
+  matched by name (the hub sends no folders; a session's folder named like a hub project is that project). A hub
+  project with no voice session has its home too: its Questions and Requests, and its Dashboard when the server has a
+  folder of its name. The current project is the active session's, unless you picked another in the switcher
+  (switching session, from the screen or by voice, takes it back to the session's). Its sections are chips in a row at
+  the bottom, just above the bar, in thumb reach, scrolling sideways: **Dashboard** (the old Dashboard tab: usage,
+  sessions, code, recent answers) · **Questions** (the board; a project without `docs/OPEN-QUESTIONS.md` on main says
+  calmly that it has no board and how to add one, `docs init`) · **Requests** (the runner's, from the hub) ·
   **Sessions** · **Decisions** (not served by the hub yet: a placeholder). Tap the project's name at the top to switch.
-- **Switcher**: **swipe up on the bar** (or tap the chat's session pill). Projects with their sessions, most recent
-  first, with status dots; tap a project for its home, a session to talk to it; "+" for a new session in a project; a
-  new project; then Settings, notifications on/off, theme and Disconnect (what the sidebar's footer had).
+- **Switcher**: **swipe up on the bar** — from the bar itself, not the notch round Bolin or the clear strip above it
+  (or tap the chat's session pill). Projects with their sessions, most recent first, with status dots, then the hub's
+  projects no session works in; tap a project for its home, a session to talk to it; "+" for a new session in a
+  project; a new project; then Settings, notifications on/off, theme and Disconnect (what the sidebar's footer had).
 
 The sidebar and its top-left button, and the Dashboard, Projects, Waiting and Questions tabs, are gone.
 

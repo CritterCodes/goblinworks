@@ -29,6 +29,9 @@ object AppState {
     /** Why a project's requests couldn't be read, by hub project name. */
     val requestsProblem = mutableStateMapOf<String, String>()
     val inboxFilter = mutableStateOf<String?>(null)
+    /** The hub's side of the Inbox: a read under way, and why the last one failed (shown with Try again), or null. */
+    val inboxLoading = mutableStateOf(false)
+    val inboxProblem = mutableStateOf<String?>(null)
     /** When this phone first saw each inbox item (ms by key): the order of items with no time of their own. Not observed. */
     var inboxSeen: Map<String, Long> = emptyMap()
     val lastAnswered = mutableStateOf<String?>(null)

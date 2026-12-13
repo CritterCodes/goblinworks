@@ -33,6 +33,20 @@ object NavLayout {
     /** The notch runs through the bar's whole height: the bar is two pieces, not one with a dent. */
     val splits: Boolean get() = notchHalfWidth(0f) > 0f && notchHalfWidth(BAR) > 0f
 
+    /**
+     * Whether ([x], [y]), in dp from the bar's top-left (the bar [width] wide, [BAR] high), is on the bar's visible shape:
+     * inside the pill (its round ends included) and outside Bolin's notch. A swipe up counts only from there.
+     */
+    fun onBar(x: Float, y: Float, width: Float): Boolean {
+        if (x < 0f || x > width || y < 0f || y > BAR) return false
+        val r = BAR / 2
+        val cx = x.coerceIn(r, width - r)   // nearest point on the pill's middle line
+        val dx = x - cx; val dy = y - r
+        if (dx * dx + dy * dy > r * r) return false
+        val nx = x - width / 2; val ny = y - centreY
+        return nx * nx + ny * ny >= notchRadius * notchRadius
+    }
+
     /** The widest the notch gets inside the bar: room the tabs leave in the middle. */
     val middle: Float get() = 2 * (if (centreY in 0f..BAR) notchRadius else maxOf(notchHalfWidth(0f), notchHalfWidth(BAR)))
 }

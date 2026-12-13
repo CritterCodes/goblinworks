@@ -18,34 +18,61 @@ object ProjectKey {
     fun name(dirOrName: String): String = dirOrName.trimEnd('/').substringAfterLast('/').ifBlank { dirOrName }
 }
 
-/** The Project tab: which project is current, its name on the tab, and its name on the hub. */
+/**
+ * A project, as the app knows it: [key] (ProjectKey.of), [name] to show, [dir] its folder (a voice session's, else a
+ * server folder of the same name; null when neither is known), [hub] its name on the hub (its board and requests; null
+ * when the hub keeps nothing for it).
+ */
+data class ProjectRef(val key: String, val name: String, val dir: String?, val hub: String?)
+
+/** The Project tab: the projects, which is current, its name on the tab. */
 object ProjectHome {
-    /** A project he picked in the switcher, and the session that was active then. */
-    data class Picked(val dir: String, val activeWhenPicked: String?)
+    /** A project he picked (by key), and the session that was active then. */
+    data class Picked(val key: String, val activeWhenPicked: String?)
+
+    /**
+     * Every project (review of 0.27.0, 2026-12-13): the voice sessions' (in the hub's session order) and the hub's own
+     * (from /projects, in its order), one each, matched by name — the hub sends no folders. A hub project with no session
+     * takes the server folder of its name from [folders] when there is one. Never the chief's.
+     */
+    fun projects(sessions: List<Protocol.Session>, chief: String?, hub: List<Board.Project>, folders: List<String>): List<ProjectRef> {
+        val out = LinkedHashMap<String, ProjectRef>()
+        for (s in sessions) {
+            if (s.name == chief) continue
+            val k = ProjectKey.of(s.dir)
+            if (k !in out) out[k] = ProjectRef(k, ProjectKey.name(s.dir), s.dir, hub.firstOrNull { ProjectKey.of(it.name) == k }?.name)
+        }
+        for (h in hub) {
+            val k = ProjectKey.of(h.name)
+            if (k !in out) out[k] = ProjectRef(k, h.name, folders.firstOrNull { ProjectKey.of(it) == k }, h.name)
+        }
+        return out.values.toList()
+    }
+
+    /** The project [nameOrDir] is (a folder, a hub name), or null. */
+    fun find(projects: List<ProjectRef>, nameOrDir: String): ProjectRef? = ProjectKey.of(nameOrDir).let { k -> projects.firstOrNull { it.key == k } }
 
     /**
      * The current project: the one he picked, while the active session is still the one it was picked under (a session
      * switched since, by voice say, takes the project back); else the active session's; else the picked one or the first.
      */
-    fun current(picked: Picked?, active: Protocol.Session?, dirs: List<String>): String? {
-        val p = picked?.takeIf { it.dir in dirs }
+    fun current(picked: Picked?, active: Protocol.Session?, projects: List<ProjectRef>): ProjectRef? {
+        val p = picked?.let { pk -> projects.firstOrNull { it.key == pk.key } }
+        val a = active?.let { find(projects, it.dir) }
         return when {
-            p != null && p.activeWhenPicked == active?.name -> p.dir
-            active != null -> active.dir
-            p != null -> p.dir
-            else -> dirs.firstOrNull()
+            p != null && picked.activeWhenPicked == active?.name -> p
+            a != null -> a
+            p != null -> p
+            else -> projects.firstOrNull()
         }
     }
 
     /** The tab's label (the owner, 2026-12-13): the current project's name, its first letter capital; "Project" with none. */
-    fun tabLabel(dir: String?): String {
-        val n = dir?.trimEnd('/')?.substringAfterLast('/')?.trim().orEmpty()
+    fun tabLabel(p: ProjectRef?): String {
+        val n = p?.name?.trim().orEmpty()
         return if (n.isEmpty()) "Project" else n.replaceFirstChar { it.uppercase() }
     }
 
-    /** The hub's name for the project in [dir] (its board, its requests), or null when the hub keeps none for it. */
-    fun hubProject(dir: String, projects: List<Board.Project>): String? =
-        projects.firstOrNull { ProjectKey.of(it.name) == ProjectKey.of(dir) }?.name
 }
 
 /** The runner's requests, as the hub's GET /projects/<p>/requests answers them (devteam/src/api.mjs, requests.mjs). */
@@ -124,9 +151,8 @@ object Inbox {
         val dirOf = src.sessions.associate { it.name to it.dir }
         val out = mutableListOf<Item>()
         for (s in src.sessions) {
-            if (s.name == src.chief) continue
             val pr = s.prompt ?: continue
-            out += Item("prompt:${s.name}:${pr.id}", Kind.PROMPT, ProjectKey.name(s.dir), Prompts.title(s.name, pr), Prompts.body(pr), null, Target.Chat(s.name))
+            out += Item("prompt:${s.name}:${pr.id}", Kind.PROMPT, if (s.name == src.chief) null else ProjectKey.name(s.dir), Prompts.title(s.name, pr), Prompts.body(pr), null, Target.Chat(s.name))
         }
         for (p in src.proposals) out += Item("proposal:${p.id}", Kind.PROPOSAL, dirOf[p.session]?.let(ProjectKey::name),
             Proposals.title(p), Proposals.body(p), null, Target.Proposal(p.id, p.session))
@@ -143,7 +169,8 @@ object Inbox {
             val what = if (r.state == "ready") "ready to ship" else "needs your answer"
             out += Item("request:$project:${r.n}", Kind.REQUEST, project, "Request #${r.n} · $what", Board.brief(r.words, 120), time(r.updatedAt), Target.Request(project, r.n))
         }
-        for (b in src.briefs) if (!b.opened) out += Item("brief:${b.id}", Kind.BRIEF, null, Briefs.title(b), b.spoken, time(b.at), Target.Brief(b.id))
+        // only his newest brief, while it is unopened (as pinned on Today); older unopened ones are in his Briefs list
+        Briefs.pinned(src.briefs)?.let { b -> out += Item("brief:${b.id}", Kind.BRIEF, null, Briefs.title(b), b.spoken, time(b.at), Target.Brief(b.id)) }
         return out.sortedWith(compareByDescending<Item> { it.at?.toEpochMilli() ?: seen[it.key] ?: nowMs }.thenBy { it.kind.ordinal }.thenBy { it.key })
     }
 
@@ -161,6 +188,16 @@ object Inbox {
 
     /** The tab's badge. */
     fun count(items: List<Item>) = items.size
+
+    /** The filter in force: [filter] while its chip is there and there is more than one chip; else none (all shown). */
+    fun effectiveFilter(filter: String?, chips: List<String>): String? =
+        filter?.takeIf { f -> chips.size > 1 && chips.any { ProjectKey.of(it) == ProjectKey.of(f) } }
+
+    /**
+     * Whether read number [read] may replace what is shown: only when it is newer than the last one kept ([applied]) — a
+     * newer read that was cancelled (its page left) never makes an older one's result be dropped.
+     */
+    fun takes(read: Int, applied: Int): Boolean = read > applied
 }
 
 /** The switcher (swipe up on the bar): projects and their sessions, most recent first. */
