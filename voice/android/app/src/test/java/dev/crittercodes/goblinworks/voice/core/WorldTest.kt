@@ -139,4 +139,51 @@ class WorldTest {
         assertEquals("requests", Desk.sectionOnOpen("requests", 0))
         assertEquals(Desk.NEEDS, Desk.sectionOnOpen(Desk.NEEDS, 0))
     }
+
+    // ---------------------------------------------------------------- 0.28.1 review fixes
+
+    @Test fun `with the hub not connected every goblin is dimmed and grey, whatever it last said`() {
+        val rooms = Workshop.rooms(Workshop.Sources(sessions, Protocol.Chief("bolin", true, null, state = "thinking"), true, projects,
+            active = "one", hubConnected = false))
+        val all = rooms.flatMap { it.goblins }
+        assertTrue(all.isNotEmpty())
+        assertTrue(all.all { it.state == State.IDLE && !it.connected })
+    }
+
+    @Test fun `only working goblins animate, and none while a sheet is open`() {
+        val working = Workshop.Goblin("a", State.WORKING, true, false)
+        assertTrue(Workshop.animates(working, sheetOpen = false))
+        assertFalse(Workshop.animates(working, sheetOpen = true))
+        assertFalse(Workshop.animates(Workshop.Goblin("b", State.WAITING, true, false), sheetOpen = false))
+        assertFalse(Workshop.animates(Workshop.Goblin("c", State.IDLE, true, false), sheetOpen = false))
+    }
+
+    @Test fun `a new user gets the hint while there is no project's room, even when Bolin has his`() {
+        assertTrue(Workshop.needsHint(emptyList()))
+        assertTrue(Workshop.needsHint(Workshop.rooms(Workshop.Sources(chief = Protocol.Chief("bolin", true, null)))))
+        assertFalse(Workshop.needsHint(Workshop.rooms(Workshop.Sources(sessions, null, false, projects))))
+    }
+
+    @Test fun `the system bars' icons are light whenever paired (the world is always behind), else they follow the theme`() {
+        assertTrue(Home.lightBars(paired = true, themeDark = false))
+        assertTrue(Home.lightBars(paired = false, themeDark = true))
+        assertFalse(Home.lightBars(paired = false, themeDark = false))
+    }
+
+    @Test fun `over the world a pill says the hub is not connected, and another that a call is on`() {
+        assertEquals(emptyList<Home.Pill>(), Home.pills(connected = true, calling = false))
+        assertEquals(listOf(Home.Pill.OFFLINE), Home.pills(connected = false, calling = false))
+        assertEquals(listOf(Home.Pill.CALL), Home.pills(connected = true, calling = true))
+        assertEquals(listOf(Home.Pill.OFFLINE, Home.Pill.CALL), Home.pills(connected = false, calling = true))
+    }
+
+    @Test fun `a draft is kept per session across the sheet closing, and an empty one is dropped`() {
+        var d = Drafts.keep(emptyMap(), "one", "half a thought")
+        d = Drafts.keep(d, "two", "other")
+        assertEquals("half a thought", Drafts.of(d, "one"))
+        assertEquals("other", Drafts.of(d, "two"))
+        assertEquals("", Drafts.of(d, "three"))
+        d = Drafts.keep(d, "one", "")
+        assertFalse("one" in d)
+    }
 }

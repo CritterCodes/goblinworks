@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,13 +80,15 @@ object WorldLook {
 
 /**
  * The workshop: Bolin's room across the top, then the projects' rooms two by two on a faint grid. A goblin tapped is
- * picked (Workshop.pick: a session, or Bolin); a room tapped elsewhere picks the room. [empty]: said when there are no
- * rooms. [contentPadding]: room kept clear round the edges (the status bar above, the floating bar below).
+ * picked (Workshop.pick: a session, or Bolin); a room tapped elsewhere picks the room. [empty]: the new user's hint,
+ * said while there is no project's room (Workshop.needsHint), Bolin's or not. [contentPadding]: room kept clear at the
+ * edges besides the system bars (which the world keeps clear itself, never the keyboard's: no recomposing per keyboard
+ * frame) — the floating bar below. [still]: nothing moves (a sheet covers the world); else only working goblins do.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun World(rooms: List<Workshop.Room>, onPick: (Workshop.Pick) -> Unit, modifier: Modifier = Modifier,
-          contentPadding: PaddingValues = PaddingValues(0.dp), empty: String = "No projects yet.") {
+          contentPadding: PaddingValues = PaddingValues(0.dp), empty: String = "No projects yet.", still: Boolean = false) {
     Box(modifier.background(WorldLook.ground).drawBehind {
         val step = 24.dp.toPx()
         var x = 0f
@@ -91,7 +96,8 @@ fun World(rooms: List<Workshop.Room>, onPick: (Workshop.Pick) -> Unit, modifier:
         var y = 0f
         while (y < size.height) { drawLine(WorldLook.grid, Offset(0f, y), Offset(size.width, y), 1f); y += step }
     }) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(contentPadding).padding(horizontal = 14.dp, vertical = 12.dp),
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.systemBars)
+            .padding(contentPadding).padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val goblins = rooms.flatMap { it.goblins }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -101,12 +107,12 @@ fun World(rooms: List<Workshop.Room>, onPick: (Workshop.Pick) -> Unit, modifier:
                 val waiting = goblins.count { it.state == Workshop.State.WAITING }
                 Text("$working working · $waiting waiting", color = WorldLook.dim, fontFamily = WorldLook.pixel, fontSize = 11.sp)
             }
-            if (rooms.isEmpty()) Text(empty, color = WorldLook.dim, fontFamily = WorldLook.pixel, fontSize = 12.sp, textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 48.dp))
             rooms.filter { it.chief }.forEach { ChiefRoom(it, onPick) }
+            if (Workshop.needsHint(rooms)) Text(empty, color = WorldLook.dim, fontFamily = WorldLook.pixel, fontSize = 12.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 48.dp))
             for (pair in rooms.filter { !it.chief }.chunked(2)) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    for (r in pair) ProjectRoom(r, onPick, Modifier.weight(1f).fillMaxHeight())
+                    for (r in pair) ProjectRoom(r, onPick, still, Modifier.weight(1f).fillMaxHeight())
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
@@ -138,14 +144,14 @@ private val roomShape = RoundedCornerShape(4.dp)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProjectRoom(r: Workshop.Room, onPick: (Workshop.Pick) -> Unit, modifier: Modifier) {
+private fun ProjectRoom(r: Workshop.Room, onPick: (Workshop.Pick) -> Unit, still: Boolean, modifier: Modifier) {
     Column(modifier.clip(roomShape).background(WorldLook.room).border(if (r.current) 1.5.dp else 1.dp, if (r.current) WorldLook.lime.copy(alpha = 0.7f) else WorldLook.roomEdge, roomShape)
         .clickable { onPick(Workshop.Pick.Room(r.key)) }) {
         RoomHeader(r.name, "${r.goblins.size}", r.current)
         if (r.goblins.isEmpty()) Text("empty", color = WorldLook.dim, fontFamily = WorldLook.pixel, fontSize = 10.sp,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp))
         else FlowRow(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (g in r.goblins) GoblinBlock(g) { onPick(Workshop.pick(g)) }
+            for (g in r.goblins) GoblinBlock(g, Workshop.animates(g, still)) { onPick(Workshop.pick(g)) }
         }
     }
 }
@@ -156,17 +162,27 @@ private fun colorOf(s: Workshop.State) = when (s) {
     Workshop.State.IDLE -> WorldLook.idle
 }
 
+/**
+ * A working goblin's lime glow. Breathing only while [animate] (Workshop.animates), the animation read in the draw phase
+ * (drawBehind), so it redraws each frame without recomposing; held still at a steady glow otherwise.
+ */
+@Composable
+private fun Glow(animate: Boolean) {
+    val m = Modifier.size(34.dp).blur(8.dp, BlurredEdgeTreatment.Unbounded)
+    if (!animate) { Box(m.background(WorldLook.lime.copy(alpha = 0.6f), RoundedCornerShape(3.dp))); return }
+    val pulse = rememberInfiniteTransition(label = "work").animateFloat(0.35f, 0.9f,
+        infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "glow")
+    Box(m.drawBehind { drawRoundRect(WorldLook.lime.copy(alpha = pulse.value), cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx())) })
+}
+
 /** A session: a coloured block (lime glowing and breathing while it works, amber waiting on you, grey idle) and its name. */
 @Composable
-private fun GoblinBlock(g: Workshop.Goblin, onTap: () -> Unit) {
+private fun GoblinBlock(g: Workshop.Goblin, animate: Boolean, onTap: () -> Unit) {
     val c = colorOf(g.state)
-    val pulse by rememberInfiniteTransition(label = "work").animateFloat(0.35f, 0.9f,
-        infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "glow")
     Column(Modifier.width(58.dp).clip(RoundedCornerShape(4.dp)).clickable(onClick = onTap).padding(vertical = 4.dp)
         .alpha(if (g.connected) 1f else 0.5f), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-            if (g.state == Workshop.State.WORKING) Box(Modifier.size(34.dp).blur(8.dp, BlurredEdgeTreatment.Unbounded)
-                .background(WorldLook.lime.copy(alpha = pulse), RoundedCornerShape(3.dp)))
+            if (g.state == Workshop.State.WORKING) Glow(animate)
             if (g.selected) Box(Modifier.size(36.dp).border(2.dp, WorldLook.ink, RoundedCornerShape(4.dp)))
             Box(Modifier.size(28.dp).background(c, RoundedCornerShape(2.dp))) {
                 // two pixel eyes
