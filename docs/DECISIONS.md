@@ -268,3 +268,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     only as a labelled "API-equivalent", and, on the owner's word, in dollars first. The owner, through the chief:
     *"our subscriptions cost $40 each, we have 3"* — one weekly point of one account is about $40 × 12 ÷ 52 ÷ 100 ≈
     $0.09; the price and the count are one setting he can change.
+89. **Merge once no review finds a must-fix** (2026-12-13, by voice). The owner: *"I feel like were moving really
+    slow"*. Nothing had merged since the morning: each pull request was held until a review came back fully clean, and
+    each round of should-fix items and nits was a new request in the queue (the MCP's OAuth took four rounds). Claude
+    proposed lifting the hold once a fresh review finds no must-fix, the should-fix items and nits going to the runner
+    as a follow-up after the merge; a real bug or security hole still blocks it. The owner: *"approved"*.
