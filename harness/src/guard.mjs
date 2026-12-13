@@ -821,6 +821,8 @@ function movesRulesRef(sub, args, isProtected, localRules) {
 }
 
 export const MAX_COMMAND = 200_000
+/** A session fixing another's pull request (its runner set GOBLIN_GUARD_NO_FORCE=1): a forced push would overwrite whoever pushed there meanwhile. */
+export const NO_FORCE = 'This session pushes onto a pull request others may push to, so it never forces or deletes (no --force, -f, --force-with-lease, +refspec, --delete or :branch): if the push is rejected, `git fetch` the branch, rebase or merge onto it, check again, and push again.'
 const UNKNOWN = '\0unknown branch', HEAD_DST = '\0HEAD'
 /** The branch a command leaves checked out, when it switches (git checkout/switch <branch>, -b/-c <new>, rebase <upstream>
  *  <branch>, branch -m <new>): the name, UNKNOWN when it cannot be told (-, --detach, gh pr checkout, a name known only when
@@ -1020,6 +1022,8 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
         if (inner) return `\`git ${w[i]}\` is an alias for \`${value}\`: ${inner}`
       }
     }
+    // goblinworks review 2 of #18: no forced send-pack in a session that never forces
+    if (i > 0 && w[i] === 'send-pack' && cfg.noForce && w.slice(i + 1).some(a => a === '--force' || a === '-f' || a.startsWith('+') || a.startsWith(':') || a === '--mirror')) return NO_FORCE
     // git send-pack and git subtree push send to a remote's refs as push does (R7 review 5)
     if (i > 0 && (w[i] === 'send-pack' || (w[i] === 'subtree' && w.slice(i + 1).includes('push'))) && prot.length) {
       if (runsOwnCommand(A, w, i)) return RUNS
@@ -1041,13 +1045,17 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
       const hit = specs.map(dest).map(x => x === HEAD_DST ? cur : x).find(x => x === UNKNOWN || isProtected(x))
       if (hit) return refuse(hit === UNKNOWN ? anyProtected : hit)
     }
-    if (i > 0 && w[i] === 'push' && (prot.length || unverifiedRemote)) {
+    if (i > 0 && w[i] === 'push' && (prot.length || unverifiedRemote || cfg.noForce)) {
       const rest = w.slice(i + 1)
       // the options as git reads them (R7): unique starts of long options, values taken as git takes them
       const parsedPush = parsePush(rest)
       if (parsedPush.error) return `The guard reads a push's options as git does and cannot read \`${parsedPush.error}\` (unknown, ambiguous, or its value missing or not allowed; git would refuse it too): write the options out in full.`
       const { opts } = parsedPush
       if (parsedPush.help || lastSays(opts, 'dry-run')) continue                                          // changes nothing
+      // a session fixing another's pull request never forces or deletes (goblinworks review 2 of #18): --force, -f,
+      // --force-with-lease, a +refspec, --delete, :branch, --mirror, --prune
+      if (cfg.noForce && (['force', 'force-with-lease', 'delete', 'mirror', 'prune'].some(n => lastSays(opts, n))
+        || parsedPush.pos.slice(1).some(sp => sp.startsWith('+') || sp.startsWith(':')))) return NO_FORCE
       // a receive-pack of its own runs any command on the receiving side, whatever the destination (R7 review 5)
       if (opts.some(o => ['receive-pack', 'exec'].includes(o.name) && !o.neg) || /receivepack/i.test(command)) return RECEIVE
       // a command git runs for the push, given in its own text (an ssh command, ext::, config moved elsewhere …), or set

@@ -300,7 +300,8 @@ const gitOk = (cwd, ...a) => { try { git(cwd, ...a); return true } catch { retur
  * built again keeps what its earlier session committed), else a new one from the base — origin's when the project has
  * that remote (fetched first), else the local branch. A leftover folder is cleared only when nothing in it would be
  * lost; otherwise this throws and a person looks. A project under the harness gets it in the worktree too, or no worktree.
- * Returns { dir, branch, from, guarded }.
+ * `onto` (DECISIONS 85): a pull request's head branch — the new branch is made from origin's copy of it instead, and
+ * `head` (the sha it began at) is returned too. Returns { dir, branch, from, guarded, head? }.
  */
 /**
  * A7 review: a process whose working folder is `dir` or under it (/proc), or null — the first found. Processes that
@@ -321,9 +322,10 @@ export function processIn(dir, { proc = '/proc', maxMin = 8 * 60, now = Date.now
   return null
 }
 
-export function worktreeFor({ repo, n, branch, base, root, envFiles = [] }) {
+export function worktreeFor({ repo, n, branch, base, root, envFiles = [], onto = null }) {
   if (!Number.isSafeInteger(n) || n < 1) throw new Error('Which request: its number.')
   if (!BRANCH.test(branch) || !BRANCH.test(base)) throw new Error('A branch name.')
+  if (onto !== null && (typeof onto !== 'string' || !BRANCH.test(onto))) throw new Error('A branch name for the pull request\'s head.')
   const dir = join(root, `request-${n}`)
   const harness = harnessOf(repo) // before anything is made: a hooks file not read stops here (A2), never a worktree unguarded
   mkdirSync(root, { recursive: true })
@@ -336,10 +338,27 @@ export function worktreeFor({ repo, n, branch, base, root, envFiles = [] }) {
     if (dirty) throw new Error(`${dir} is left from before and ${dirty}; a person looks at it (nothing was removed).`)
     git(repo, 'worktree', 'remove', '--force', dir)
   }
+  // DECISIONS 85: a fix starts from the pull request's head as origin has it now (fetched before anything is made), on a
+  // branch of its own — the head may be checked out in the earlier request's worktree. Gone from origin: `gone`, so the
+  // runner falls back; not fetched for another reason: a throw like any other (tried again, never a new pull request)
+  let head = null
+  if (onto) {
+    if (!hasOrigin(repo)) throw new Error(`The project has no remote named origin, so the pull request's branch ${onto} cannot be fetched.`)
+    const f = gitRun(repo, ['fetch', '-q', 'origin', `+refs/heads/${onto}:refs/remotes/origin/${onto}`])
+    if (f.code !== 0) {
+      const l = gitRun(repo, ['ls-remote', '--exit-code', 'origin', `refs/heads/${onto}`])
+      if (l.code === 2) throw Object.assign(new Error(`origin has no branch ${onto} (deleted?)`), { gone: true })
+      throw new Error(`git could not fetch the pull request's branch ${onto} from origin (${String(f.err || f.out).trim().split('\n')[0] || `exit ${f.code}`})`)
+    }
+    head = git(repo, 'rev-parse', '--verify', `refs/remotes/origin/${onto}^{commit}`)
+  }
   let from
   if (gitOk(repo, 'rev-parse', '--verify', '-q', `refs/heads/${branch}`)) {
     from = branch
     git(repo, 'worktree', 'add', '-q', dir, branch)
+  } else if (onto) {
+    from = `origin/${onto}`
+    git(repo, 'worktree', 'add', '-q', '--no-track', '-b', branch, dir, from)
   } else {
     const remote = hasOrigin(repo) // not known: a throw, and no worktree (review: a failed read had meant "no remote")
     if (remote) git(repo, 'fetch', '-q', 'origin', base)
@@ -353,7 +372,7 @@ export function worktreeFor({ repo, n, branch, base, root, envFiles = [] }) {
       throw new Error(`The project is under the Goblinworks harness, but it could not be installed in ${dir} (${String(e.stderr || e.message).trim().split('\n')[0]}); no session starts there unguarded.`)
     }
   }
-  return { dir, branch, from, guarded: !!harness }
+  return { dir, branch, from, guarded: !!harness, ...(onto ? { head } : {}) }
 }
 
 /** The command line a build session starts with: its output streamed (A4, stream.mjs). */
