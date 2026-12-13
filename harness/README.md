@@ -121,6 +121,21 @@ and `$"…"` are read as the shell reads them, and a destination known only when
 protected branch. Making a local branch a symbolic ref to a protected one is refused too. A command too large to read
 within the guard's time is refused as such: split it.
 
+**Review 5 (2026-12-13).** A destination holding a shell glob (`?`, `[`, `*`) or braces counts as protected: a real ref
+name never holds one, and `HEAD:[m]ain` becomes `HEAD:main` when a file of that name is there. git's other
+repository-location variables (`GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+`GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM`) make a push "elsewhere", as `GIT_DIR` does
+(`GIT_INDEX_FILE` does not). A push with a receive-pack of its own (`--receive-pack`, `--exec`, or
+`remote.<name>.receivepack` anywhere in the command) is refused whatever its destination. `git send-pack` and `git subtree
+push` are judged as a push is: refused to a protected branch, with `--all`, `--mirror`, `--stdin` or no ref (matching),
+or a destination known only when it runs. `gh` writes to a protected branch are refused: `gh api` with a write method
+(`-X`, or fields given) naming one in its path (`git/refs/heads/main`, `branches/main/…`) or in a `base`, `branch`, `ref`
+or `default_branch` field (or an `--input` file's; a pull request's `base` is not one), a GraphQL mutation that moves refs
+(`updateRef`, `updateRefs`, `deleteRef`) or names a protected branch, and `gh repo sync` of one, or without `--branch`.
+A git subcommand git has no command for is looked up as an alias (`git config --get alias.<name>`, in the project's
+config and the user's) and what it stands for is checked as the command. A `cd` into a folder that is not there, when
+nothing else in the command names it, fails and leaves the push where it was.
+
 **Known limits.** Like the rest of the guard it stops careless sessions, not determined ones: a session runs as the same
 user and could change the machine's git setup by routes the guard does not see. Among those it does not read: a script
 file, `eval`, a variable holding a command; aliases and functions the shell has from elsewhere (`shopt -s
@@ -128,7 +143,9 @@ expand_aliases` with an `alias` defined earlier in the command, a profile); proc
 >(sh)`); positional parameters in a `-c` string (`bash -c 'git push origin HEAD:$0' main`); a command printed and piped
 to a shell; git run under another name (a copy or link not called `git`), or commands git runs through its config
 (`core.sshCommand`, `core.pager`, `sequence.editor`, hooks) or `git difftool -x`/`mergetool`; a `case` pattern's `)` inside
-`$( … )`; a git alias set by an earlier command; an interpreter's inline code (`node -e`, `python -c`, `perl -e`) and `make -f
+`$( … )`; a git alias set only in another checkout's own config (one in this project's or the user's is read); a
+receive-pack set in a config file by an earlier command (`git config remote.<name>.receivepack`); `gh api` writes whose
+branch is in a field other than those named above, or in a body read from standard input; an interpreter's inline code (`node -e`, `python -c`, `perl -e`) and `make -f
 /dev/stdin`; a checkout inside a function or loop whose push the command runs earlier in its text. The guard stopped by
 SIGTERM, SIGINT or SIGHUP kills what it started and refuses. The empty-repository check runs `git ls-remote` in a process group the
 hook kills when its time is up or it exits; if the hook is killed outright (by Claude Code's own timeout), only a GNU

@@ -150,7 +150,27 @@ function decideIn(input, { runDetached = null } = {}) {
     }
     return seen.get(dir)
   }
-  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs, root: repo?.root ?? null, deadline })
+  // a git alias set earlier (git config alias.p push): what it stands for, asked of git where the session runs, for a name
+  // git has no command for (a built-in or a git-<name> on the PATH wins over an alias). null: not an alias (R7 review 5)
+  let commands = null
+  const aliases = new Map()
+  const gitAlias = name => {
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) return null
+    if (!aliases.has(name)) {
+      const ask = args => execFileSync('git', args, { cwd: repo?.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: process.env })
+      let v = null
+      try {
+        commands ??= new Set(ask(['--list-cmds=main,others,nohelpers']).split('\n'))
+        if (!commands.has(name)) v = ask(['config', '--get', `alias.${name}`]).replace(/\n$/, '')
+      } catch (e) {
+        if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })
+        if (e.status !== 1) throw new Error(`git could not say whether \`git ${name}\` is an alias`)   // cannot tell: refused
+      }
+      aliases.set(name, v)
+    }
+    return aliases.get(name)
+  }
+  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs, root: repo?.root ?? null, deadline, gitAlias })
   if (problem) return refuse(problem)
   // DECISIONS 39: with no remote the rules come from the local main itself; a session committing a settings change
   // there would change its own guard's rules at once. Only a person does that.

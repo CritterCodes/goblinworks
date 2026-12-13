@@ -7,15 +7,15 @@
 // `sudo`, `timeout`, `xargs`, variable prefixes, `bash -c "…"`, `if …; then …`, `$(…)`, backticks, `2>&1`, and
 // heredocs (their bodies are text unless a shell reads them as its script); in a command it does not know, every later
 // word that would start a command (git, a shell, a wrapper) is read as one (expand). It is not a sandbox: a session set
-// on getting round it can (a script file, `eval`, a git alias set by an earlier command — one given in the command itself
-// is refused —, shell aliases (`shopt -s expand_aliases`), process substitution into a shell, positional parameters in a
+// on getting round it can (a script file, `eval`, a git alias in another checkout's own config — one given in the command
+// itself is refused, and one in this checkout's or the user's config is read as what it runs —, shell aliases (`shopt -s expand_aliases`), process substitution into a shell, positional parameters in a
 // -c string, a variable holding a command, a body piped in with `--body-file -`, git under another name, a CDPATH set
 // only in the user's profile, a command printed and piped to a shell — `echo "git push …" | sh`; README "Known
 // limits"). A push whose destination is known only when it runs
 // ("$BR", "$(…)") is refused from a protected branch, and from any branch when its text names a protected one.
 import { posix } from 'node:path'
 import { homedir } from 'node:os'
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 
 /** A shell command as its simple commands, each a list of words, what runs it peeled off (see expand). */
 let DEPTH = 0
@@ -638,6 +638,51 @@ const GH_BODY_FILE = new Set(['-F', '--body-file'])
 const WRITES = new Set(['create', 'edit', 'comment', 'review'])
 
 /**
+ * The protected branch a gh command writes to on GitHub, or null (R7 review 5): `gh api` with a write method naming one
+ * in its path (git/refs/heads/main, branches/main/…) or in a field that picks a branch (base, branch, ref, default_branch;
+ * not a pull request's base), a GraphQL mutation that moves refs or names one, and `gh repo sync` of one (or of the
+ * default branch, when none is named). `w[k]` is gh's command.
+ */
+function ghWrites(w, k, sub, action, method, isProtected, anyProtected, readFile) {
+  const branchIn = v => { v = String(v ?? '').replace(/^refs\/heads\//, ''); return isProtected(v) ? v : null }
+  if (sub === 'repo' && action === 'sync') {
+    let b
+    for (let n = k + 2; n < w.length; n++) { const m = /^(?:-b|--branch)(?:=(.*))?$/.exec(w[n]); if (m) b = m[1] ?? w[++n] }
+    return b === undefined ? anyProtected : branchIn(b)
+  }
+  if (sub !== 'api') return null
+  const VALUE = new Set(['-X', '--method', '-H', '--header', '-f', '-F', '--field', '--raw-field', '--input', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview', '--hostname', '-R', '--repo'])
+  const fields = [], pos = []; let input
+  for (let n = k + 1; n < w.length; n++) {
+    const a = w[n], m = /^(-f|-F|--field|--raw-field|--input)(?:=?(.+))?$/s.exec(a)
+    if (m) { const v = m[2] ?? w[++n]; if (m[1] === '--input') input = v; else fields.push(v ?? ''); continue }
+    if (VALUE.has(a)) { n++; continue }
+    if (a.startsWith('-') && a !== '-') continue
+    pos.push(a)
+  }
+  const verb = method !== 'GET' ? method : fields.length || input !== undefined ? 'POST' : 'GET'
+  if (verb === 'GET' || verb === 'HEAD') return null
+  const endpoint = (pos[0] ?? '').replace(/[?#].*$/, '')
+  const pr = /(^|\/)pulls(\/|$)/.test(endpoint)                                     // a pull request's base is not a write to it
+  const pairs = fields.map(f => { const e = f.indexOf('='); return e < 0 ? [f, ''] : [f.slice(0, e), f.slice(e + 1)] })
+  if (input !== undefined && readFile && input !== '-') {
+    let body; try { body = JSON.parse(readFile(input) ?? 'null') } catch { body = null }
+    if (body && typeof body === 'object') for (const [key, v] of Object.entries(body)) if (typeof v === 'string') pairs.push([key, v])
+  }
+  const m = /(?:^|\/)(?:heads|branches)\/(.+)$/.exec(endpoint)
+  if (m) { const parts = m[1].split('/'); for (let n = 1; n <= parts.length; n++) { const b = branchIn(parts.slice(0, n).join('/')); if (b) return b } }
+  for (const [key, v] of pairs) {
+    if (!pr && /^(base|branch|ref|default_branch)$/.test(key)) { const b = branchIn(v); if (b) return b }
+    if (key === 'query' && /\bmutation\b/.test(v)) {
+      if (/\b(updateRefs?|deleteRef)\b/.test(v)) return 'a ref'
+      const named = [...v.matchAll(/"(?:refs\/heads\/)?([^"]+)"/g)].map(x => branchIn(x[1])).find(Boolean)
+      if (named) return named
+    }
+  }
+  return null
+}
+
+/**
  * Why a session may not run this command, or null. `branch` is the branch checked out where it runs; `cfg` the
  * project's settings; `readFile(path)` (optional) returns a file's text or null, for bodies given as files.
  */
@@ -790,7 +835,7 @@ export function commandProblem(command, branch, cfg, opts = {}) {
     throw e
   }
 }
-function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null, pushMapped = null, unverifiedRemote = null, unverifiedNoMain = false, cwd = null, sameCheckoutAs = null, root = null, cdpath = process.env.CDPATH, deadline = null } = {}) {
+function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null, pushMapped = null, unverifiedRemote = null, unverifiedNoMain = false, cwd = null, sameCheckoutAs = null, root = null, cdpath = process.env.CDPATH, deadline = null, gitAlias = null, aliasDepth = 0 } = {}) {
   if (String(command).length > MAX_COMMAND) return `This command is too long for the guard to check (over ${MAX_COMMAND} characters): put it in a script file, or split it.`
   const A = analyse(command), parsed = A.parsed
   const prot = (cfg.protectedBranches || []).map(branchTest)
@@ -819,6 +864,7 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
   }
   const TOPLEVEL = /^(?:\$\(|\x60)\s*git\s+rev-parse\s+--show-toplevel\s*(?:\)|\x60)(\/.*)?$/
   const hereAt = new Map(), cdTargets = []
+  const nothingMakes = (x, name) => parsed.every(y => y === x || y.every(a => !a.includes(name) && !/[$`*?[]/.test(a))) && A.targets.every(t => !t.includes(name))
   if (pushes) {
     let here = START, prev = null; const stack = []
     const go = (cmd, args) => {
@@ -835,7 +881,10 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
       hereAt.set(x, here)
       if (x[0] === 'cd' || x[0] === 'pushd') {
         // run in a folder of its own (env -C sh -c "cd …"): where it goes is not followed
-        const next = /^[+-]\d+$/.test(x[1] ?? '') || x.chdir !== undefined ? null : go(x[0], x.slice(1))
+        let next = /^[+-]\d+$/.test(x[1] ?? '') || x.chdir !== undefined ? null : go(x[0], x.slice(1))
+        // a cd into a folder that is not there fails and leaves the shell where it was, when nothing else in the command
+        // could make it (no other word names it, nor anything known only when it runs) (R7 review 5)
+        if (next !== null && cwd != null && next !== here && !existsSync(next) && nothingMakes(x, posix.basename(next))) next = here
         if (x[0] === 'pushd') stack.push(here)
         prev = here; here = next; cdTargets.push(next)
       } else if (x[0] === 'popd') { prev = here; here = x.length > 1 ? null : stack.length ? stack.pop() : null }
@@ -854,11 +903,26 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
   // loop may run a push after it (R7 review 2)
   let cdAway
   const cdElsewhere = () => (cdAway ??= cdTargets.some(t => ['other', 'unknown'].includes(checkoutOf(t))))
-  const gitMoves = setsGitEnv(A, /^GIT_(DIR|WORK_TREE)$/)
+  // git's repository-location variables (R7 review 5: GIT_COMMON_DIR brings another config, and its remote.<name>.push)
+  const gitMoves = setsGitEnv(A, /^GIT_(DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)$/)
   // a git alias given in the command itself could run a push the guard does not see as one (R7 review 1)
   const aliasInEnv = setsGitEnv(A, /^GIT_CONFIG\w*$/) && /alias\./i.test(command)
   // git commands run here: not a "git" word a scan found in another program's words (apt-get install git …, R7 review 3)
   const gitWords = parsed.filter(x => !x.via && gitSub(x) > 0).length
+  const anyProtected = (cfg.protectedBranches || [])[0]
+  const dstText = sp => sp.slice(specColon(sp) + 1)                                  // the whole spec when it has no colon
+  /** A push spec's destination branch (HEAD_DST for HEAD or @), or a protected one when it is a pattern. */
+  const dest = s => {
+    let d = s.replace(/^\+/, ''); const k = specColon(d), mapped = k >= 0; if (mapped) d = d.slice(k + 1)
+    if (mapped && d === '') return anyProtected                                     // ':' pushes every matching branch
+    // a pattern, braces the shell expands, or a glob (? [ *) the shell may expand to a file named HEAD:main: a real ref
+    // name never holds one (R7 review 5)
+    if (/[*?[{]/.test(d)) return anyProtected
+    d = d.replace(/^refs\/heads\//, '').replace(/^heads\//, '')                    // git finds heads/main on the remote too
+    return d === 'HEAD' || d === '@' ? HEAD_DST : d
+  }
+  const RECEIVE = 'This push runs a command of its own on the receiving side (--receive-pack, --exec, or remote.<name>.receivepack), which could do anything there: a session never does that. Push without it, e.g. `git push origin HEAD:work/<topic>`.'
+  const runTimeMsg = what => `This ${what}'s destination is known only when it runs, so it cannot be checked: name your own branch, e.g. \`git push -u origin HEAD:work/<topic>\`.`
   let mapped
   for (const w of parsed) {
     if (deadline != null && Date.now() > deadline) return TOO_LARGE
@@ -880,6 +944,37 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
     // with a remote (the rules from origin), local branches are not the rules; unknown: as if no remote (strictest)
     const localRules = !(typeof cfg.source === 'string' && /^origin\//.test(cfg.source))
     if (i > 0) { const moved = movesRulesRef(w[i], w.slice(i + 1), isProtected, localRules); if (moved) return moved }
+    // a git alias set by an earlier command (git config alias.p push; git p origin HEAD:main): what it runs is read as the
+    // command (R7 review 5). Only a name git has no command for is an alias; the hook asks git (gitAlias).
+    if (i > 0 && gitAlias && aliasDepth < 8 && !w.via) {
+      const value = gitAlias(w[i])
+      if (value != null) {
+        const q = a => `'${a.replaceAll("'", "'\\''")}'`, rest = w.slice(i + 1).map(q).join(' ')
+        const text = value.startsWith('!') ? `${value.slice(1)} ${rest}` : `${w.slice(0, i).map(q).join(' ')} ${value} ${rest}`
+        const inner = problemIn(text, branchAt.get(w) ?? branch, cfg, { readFile, remoteIsEmpty: null, pushMapped, unverifiedRemote, unverifiedNoMain, cwd, sameCheckoutAs, root, cdpath, deadline, gitAlias, aliasDepth: aliasDepth + 1 })
+        if (inner) return `\`git ${w[i]}\` is an alias for \`${value}\`: ${inner}`
+      }
+    }
+    // git send-pack and git subtree push send to a remote's refs as push does (R7 review 5)
+    if (i > 0 && (w[i] === 'send-pack' || (w[i] === 'subtree' && w.slice(i + 1).includes('push'))) && prot.length) {
+      const cur = branchAt.get(w) ?? branch, a = w.slice(i + 1), pos = []
+      let every = false
+      for (let k = 0; k < a.length; k++) {
+        const o = a[k]
+        if (o === '--') { pos.push(...a.slice(k + 1)); break }
+        if (!o.startsWith('-') || o === '-') { pos.push(o); continue }
+        if (w[i] === 'send-pack') {
+          if (/^--(receive-pack|exec)(=|$)/.test(o)) return RECEIVE
+          if (/^--(all|mirror|stdin)$/.test(o)) every = true                        // every branch, or refs from its input
+        } else if (/^(-P|--prefix|-m|--message|-b|--branch|--onto|--annotate)$/.test(o)) k++
+      }
+      if (/receivepack/i.test(command)) return RECEIVE
+      const specs = w[i] === 'send-pack' ? pos.slice(1) : pos.slice(pos.indexOf('push') + 2)   // after the remote
+      if (every || specs.length === 0) return refuse(anyProtected)                    // matching or every ref: main too
+      if (specs.some(sp => /[$`]/.test(sp))) return runTimeMsg(w[i] === 'send-pack' ? 'send-pack' : 'subtree push')
+      const hit = specs.map(dest).map(x => x === HEAD_DST ? cur : x).find(x => x === UNKNOWN || isProtected(x))
+      if (hit) return refuse(hit === UNKNOWN ? anyProtected : hit)
+    }
     if (i > 0 && w[i] === 'push' && (prot.length || unverifiedRemote)) {
       const rest = w.slice(i + 1)
       // the options as git reads them (R7): unique starts of long options, values taken as git takes them
@@ -887,34 +982,27 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
       if (parsedPush.error) return `The guard reads a push's options as git does and cannot read \`${parsedPush.error}\` (unknown, ambiguous, or its value missing or not allowed; git would refuse it too): write the options out in full.`
       const { opts } = parsedPush
       if (parsedPush.help || lastSays(opts, 'dry-run')) continue                                          // changes nothing
+      // a receive-pack of its own runs any command on the receiving side, whatever the destination (R7 review 5)
+      if (opts.some(o => ['receive-pack', 'exec'].includes(o.name) && !o.neg) || /receivepack/i.test(command)) return RECEIVE
       // those that push every branch are refused however written (--mirr, --al, --b, -c remote.<name>.mirror below)
       if (opts.some(o => ['all', 'mirror'].includes(o.name) && !o.neg)) return refuse((cfg.protectedBranches).join(' or ') || 'a protected branch')
       const pos = parsedPush.pos
       const specs = pos.slice(1)                                                       // after the remote
       const tagsOnly = lastSays(opts, 'tags') && specs.length === 0
-      const anyProtected = cfg.protectedBranches[0]
       // run in another checkout (cd, pushd, git -C/--git-dir/--work-tree, GIT_DIR, env -C): its branch and config are not
       // the ones read here, so only src:dst specs with a destination that is not protected go (R7 review 1)
       let where = hereAt.has(w) ? hereAt.get(w) : START
       if (w.chdir !== undefined) where = w.chdir === null ? null : at(where, w.chdir, { raw: true })   // env -C, sudo -D: this command only
       for (let k = 1; k < i; k++) if (w[k] === '-C') where = at(where, w[++k], { raw: true }); else if (GIT_VALUE_OPTS.has(w[k])) k++
       const elsewhere = gitMoves || w.slice(1, i).some(o => /^--(git-dir|work-tree)(=|$)/.test(o)) || checkoutOf(where) !== 'same' || cdElsewhere()
-      const dstText = sp => sp.slice(specColon(sp) + 1)                                // the whole spec when it has no colon
       // the branch checked out when this push runs (a checkout or switch earlier in the command moves it, R7 review 4)
       const cur = branchAt.has(w) ? branchAt.get(w) : branch, curUnknown = cur === UNKNOWN
       const curProtected = curUnknown || isProtected(cur)
-      const dest = s => {
-        let d = s.replace(/^\+/, ''); const k = specColon(d), mapped = k >= 0; if (mapped) d = d.slice(k + 1)
-        if (mapped && d === '') return anyProtected                                   // ':' pushes every matching branch
-        if (d.includes('*') || d.includes('{')) return anyProtected                   // a pattern, or braces the shell expands
-        d = d.replace(/^refs\/heads\//, '').replace(/^heads\//, '')                  // git finds heads/main on the remote too
-        return d === 'HEAD' || d === '@' ? HEAD_DST : d
-      }
       const named0 = specs.map(dest).find(isProtected)                                  // a protected destination: said as such
       if (elsewhere && named0) return refuse(named0)
       // HEAD, @ or nothing there: that checkout's branch, which the guard does not read (R7 review 4: said as such)
       if (elsewhere && !tagsOnly && (specs.length === 0 || specs.some(sp => specColon(sp) < 0 || /[$`]/.test(dstText(sp)) || dest(sp) === HEAD_DST)))
-        return 'This push runs in another folder or checkout (cd, pushd, git -C, --git-dir, GIT_DIR or env -C), whose branch and git config the guard does not read: name the destination, e.g. `git push origin HEAD:work/<topic>`, or run the push from the project\'s own folder.'
+        return 'This push runs in another folder or checkout (cd, pushd, git -C, --git-dir, GIT_DIR, GIT_COMMON_DIR or env -C), whose branch and git config the guard does not read: name the destination, e.g. `git push origin HEAD:work/<topic>`, or run the push from the project\'s own folder.'
       const onWhat = curUnknown ? 'the branch checked out then is not known (a checkout or switch earlier in the command)' : `you are on ${cur}`
       // xargs adds its input to the push's words: its destination is known only when it runs (R7 review 4)
       const runTime = sp => /[$`]/.test(dstText(sp))
@@ -976,6 +1064,8 @@ function problemIn(command, branch, cfg, { readFile = null, remoteIsEmpty = null
       const merges = (sub === 'pr' && action === 'merge') ||
         (sub === 'api' && ((method === 'PUT' && w.some(a => /\/pulls\/[^/\s]+\/merge\b/.test(a))) || w.some(a => /\bmergePullRequest\b/.test(a))))
       if (merges && !cfg.sessionsMayMerge) return 'Merging is the merge queue\'s: open the pull request and leave it.'
+      const written = prot.length ? ghWrites(w, k, sub, action, method, isProtected, anyProtected, readFile) : null
+      if (written) return `This gh command writes to ${written} on GitHub (a ref, a merge, a file or a sync on it): a session never does that. Push your own branch and open a pull request with \`gh pr create\`.`
       if ((sub === 'pr' || sub === 'issue') && WRITES.has(action) && phrases.length) {
         const texts = [...w.slice(k + 2)]
         const read = f => { if (!readFile || f === '-') return; try { const t = readFile(f); if (t) texts.push(t) } catch { /* unreadable: not seen */ } }

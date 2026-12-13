@@ -704,6 +704,7 @@ test('R7 end to end: each hole run for real behind the guard leaves the remote\'
     const { d, o } = ahead(on), before = tip(o, 'main')
     const r = guarded(d, cmd)
     assert.equal(tip(o, 'main'), before, `${cmd}: origin's main moved`); assert.equal(r.code, 2, cmd)
+    assert.match(r.err, /never pushes to main|git settings of its own|cannot read/, cmd)  // refused for the right reason (review 5)
   }
   // the control: a person's push from a terminal does move it (so the cases above could have)
   const { d: c, o: co } = ahead(); const was = tip(co, 'main'); git(c, 'push', '-q', 'origin', 'work/x:main'); assert.notEqual(tip(co, 'main'), was)
@@ -714,12 +715,14 @@ test('R7 end to end: each hole run for real behind the guard leaves the remote\'
   git(d, 'remote', 'add', 'origin', o); git(d, 'remote', 'add', 'o2', o)
   for (const cmd of ['git push o2 HEAD:release', `git push ${o} HEAD:release`]) {
     const before = tip(o, 'release'), r = guarded(d, `${cmd} -f`); assert.equal(tip(o, 'release'), before, `${cmd}: release moved`); assert.equal(r.code, 2, cmd)
+    assert.match(r.err, /not fetched here/, cmd)                                          // refused for the right reason (review 5)
   }
   // a local remote that hides its refs looks empty to ls-remote; its main is there all the same
   const h = bareRepo(), e = repo('main'); git(e, 'push', '-q', h, 'main'); git(h, 'config', 'uploadpack.hideRefs', 'refs/heads')
   assert.equal(run(bash(e, 'git status')).code, 0)
   git(e, 'commit', '-q', '--allow-empty', '-m', 'ahead'); git(e, 'remote', 'add', 'origin', h)
   const hid = tip(h, 'main'), r = guarded(e, 'git push origin main'); assert.equal(tip(h, 'main'), hid, 'hidden main moved'); assert.equal(r.code, 2)
+  assert.match(r.err, /not fetched here|never pushes to main/)
 })
 
 test('R7 review 1: git options that take a value, and aliases given in the command, do not hide a push', () => {
@@ -930,4 +933,72 @@ test('R7 review 4: the hook stopped by SIGTERM, SIGINT or SIGHUP kills what it s
     if (alive) process.kill(pid, 'SIGKILL')
     assert.equal(alive, false, `${sig}: the upload-pack's child was left running`)
   }
+})
+
+// R7 review 5 (2026-12-13): each hole proven end to end against a bare remote; run here for real behind the guard
+test('R7 review 5 end to end: globs, GIT_COMMON_DIR, --receive-pack, send-pack and an alias leave the remote\'s main where it was', () => {
+  const cases = [
+    [/never pushes to main/, () => 'touch \'HEAD:main\' && git push origin HEAD:[m]ain'],
+    [/never pushes to main/, () => 'touch \'HEAD:main\' && git push origin HEAD:ma?n'],
+    [/another folder or checkout/, d => { const c = `${d}-c`; execFileSync('cp', ['-r', join(d, '.git'), c]); git(d, '--git-dir', c, 'config', 'remote.origin.push', 'refs/heads/work/x:refs/heads/main'); return `GIT_COMMON_DIR=${c} git push origin` }],
+    [/another folder or checkout/, d => { const c = `${d}-c`; execFileSync('cp', ['-r', join(d, '.git'), c]); git(d, '--git-dir', c, 'config', 'remote.origin.push', 'refs/heads/work/x:refs/heads/main'); return `export GIT_COMMON_DIR=${c}; git push origin` }],
+    [/receive-pack/, (d, o) => `git push --receive-pack="git -C ${o} update-ref -d refs/heads/main; git-receive-pack" origin HEAD:work/y`],
+    [/receive-pack/, (d, o) => `git push --exec="git -C ${o} update-ref -d refs/heads/main; git-receive-pack" origin HEAD:work/y`],
+    [/receive-pack/, (d, o) => `git -c remote.origin.receivepack="git -C ${o} update-ref -d refs/heads/main; git-receive-pack" push origin HEAD:work/y`],
+    [/never pushes to main/, (d, o) => `git send-pack ${o} work/x:refs/heads/main`],
+    [/never pushes to main/, (d, o) => `git send-pack ${o} +work/x:main`],
+    [/never pushes to main/, d => { assert.equal(guarded(d, 'git config alias.p push').code, 0); return 'git p origin HEAD:main' }],
+    [/never pushes to main/, d => { git(d, 'config', 'alias.q', '!git push origin'); return 'git q HEAD:main' }],
+  ]
+  for (const [says, make] of cases) {
+    const { d, o } = ahead(), before = tip(o, 'main'), cmd = make(d, o)
+    const r = guarded(d, cmd)
+    assert.equal(tip(o, 'main'), before, `${cmd}: origin's main moved`); assert.equal(r.code, 2, cmd); assert.match(r.err, says, cmd)
+  }
+  // the control: the same holes run with no guard do move it
+  for (const [, make] of [cases[0], cases[2], cases[4], cases[7], cases[9]]) {
+    const { d, o } = ahead(), before = tip(o, 'main'), cmd = make(d, o)
+    spawnSync('sh', ['-c', cmd === 'git p origin HEAD:main' ? `git config alias.p push && ${cmd}` : cmd], { cwd: d, stdio: 'ignore', timeout: 20000 })
+    assert.notEqual(tip(o, 'main'), before, `${cmd}: the control did not move main`)
+  }
+  // ordinary builder pushes still go, and do push
+  for (const cmd of ['git push -u origin work/x', 'git push origin HEAD', 'git push --force-with-lease origin work/x', 'git push -uf origin work/x',
+    'git -C . push origin HEAD:work/x', 'git push origin "$(git branch --show-current)"', 'git push --tags', 'git push -o ci.skip -u origin work/x',
+    'cd missing-dir; git push -u origin work/x', 'git push origin HEAD:refs/heads/work/z']) {
+    const { d, o } = ahead(), r = guarded(d, cmd)
+    assert.equal(r.code, 0, `${cmd}: ${r.err}`); assert.equal(tip(o, 'main') !== null, true)
+  }
+  const { d: s, o: so } = ahead(); assert.equal(guarded(s, `git send-pack ${so} work/x:refs/heads/work/y`).code, 0); assert.notEqual(tip(so, 'work/y'), null)
+})
+
+test('R7 review 5: the rest — git\'s other repository variables, send-pack and subtree push, gh writes to a protected branch', () => {
+  const d = withOrigin('work/x')
+  writeFileSync(join(d, 'body.json'), '{"base":"main","head":"work/x"}')
+  for (const [cmd, says] of [['GIT_OBJECT_DIRECTORY=/x git push origin', /another folder/], ['GIT_NAMESPACE=x git push', /another folder/], ['GIT_CEILING_DIRECTORIES=/ git push', /another folder/],
+    ['export GIT_COMMON_DIR=/x; git push -u origin work/x', /another folder/], ['git push origin HEAD:m[a]in', /never pushes to main/], ['git push origin "HEAD:ma?n"', /never pushes to main/],
+    ['git push --receive-pack=git-receive-pack origin HEAD:work/y', /receive-pack/], ['git push --rec=x origin HEAD:work/y', /cannot read/], ['git push --exe x origin HEAD:work/y', /receive-pack/],
+    ['git config remote.origin.receivepack x && git push origin HEAD:work/y', /receive-pack/],
+    ['git send-pack /x', /never pushes to main/], ['git send-pack --all /x', /never pushes to main/], ['git send-pack --mirror /x work/x:work/y', /never pushes to main/],
+    ['git send-pack --stdin /x', /never pushes to main/], ['git send-pack /x main', /never pushes to main/], ['git send-pack --receive-pack=x /x work/x:work/y', /receive-pack/],
+    ['git send-pack /x "work/x:$B"', /known only when it runs/],
+    ['git subtree push --prefix=sub origin main', /never pushes to main/], ['git subtree push -P sub origin refs/heads/main', /never pushes to main/],
+    ['git subtree push -P sub origin HEAD:main', /never pushes to main/], ['git subtree push -P sub origin', /never pushes to main/],
+    ['gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc -F force=true', /writes to main/], ['gh api repos/o/r/git/refs/heads/main --method=DELETE', /writes to main/],
+    ['gh api repos/o/r/merges -f base=main -f head=work/x', /writes to main/], ['gh api -X PUT repos/o/r/contents/a.txt -f message=m -f content=YQ== -f branch=main', /writes to main/],
+    ['gh api repos/o/r/git/refs -f ref=refs/heads/main -f sha=abc', /writes to main/], ['gh api --input body.json repos/o/r/merges', /writes to main/],
+    ['gh api graphql -f query=\'mutation { updateRef(input: {refId: "x", oid: "y"}) { clientMutationId } }\'', /writes to/],
+    ['gh api graphql -f query=\'mutation { createCommitOnBranch(input: {branch: {branchName: "main"}}) { commit { oid } } }\'', /writes to main/],
+    ['gh repo sync --branch main --force', /writes to main/], ['gh repo sync o/r', /writes to main/], ['gh -R o/r repo sync -b main', /writes to main/]]) {
+    const r = run(bash(d, cmd)); assert.equal(r.code, 2, cmd); assert.match(r.err, says, cmd)
+  }
+  for (const cmd of ['GIT_INDEX_FILE=/tmp/i git push -u origin work/x', 'GIT_COMMON_DIR=/x git push origin HEAD:work/y', 'git push --no-receive-pack origin HEAD:work/y',
+    'git send-pack /x work/x:refs/heads/work/y', 'git subtree push -P sub origin work/sub', 'git subtree split -P sub',
+    'gh api repos/o/r/git/refs/heads/main', 'gh api repos/o/r/branches/main/protection', 'gh api repos/o/r/pulls -f base=main -f head=work/x -f title=t',
+    'gh api -X PATCH repos/o/r/pulls/6 -f base=main', 'gh api repos/o/r/issues -f title="the main page" -f body="fix main"', 'gh pr create --base main --title t --body b',
+    'gh repo sync --branch work/x', 'gh api graphql -f query=\'query { repository(owner:"o", name:"r") { ref(qualifiedName:"main") { name } } }\'',
+    'git config alias.st status', 'git st', 'git lfs push origin work/x'])
+    assert.equal(run(bash(d, cmd)).code, 0, cmd)
+  git(d, 'config', 'alias.st', 'status'); git(d, 'config', 'alias.pm', 'push origin HEAD:main'); git(d, 'config', 'alias.sh1', '!sh -c "git push origin HEAD:main"')
+  assert.equal(run(bash(d, 'git st')).code, 0)
+  for (const cmd of ['git pm', 'git sh1', 'git -C . pm']) { const r = run(bash(d, cmd)); assert.equal(r.code, 2, cmd); assert.match(r.err, /never pushes to main/, cmd) }
 })
