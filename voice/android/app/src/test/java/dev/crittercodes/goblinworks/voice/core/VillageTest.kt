@@ -64,17 +64,19 @@ class VillageTest {
 
     @Test fun `calls into the page escape the line separators JSON allows`() {
         val call = Village.hubCall("{\"x\":\"a\u2028b\u2029c\"}")
-        assertTrue(call.startsWith("window.GoblinTown&&GoblinTown.hub("))
+        assertTrue(call.startsWith("window.GoblinTown&&GoblinTown.hub(JSON.parse(\""))
+        // a "__proto__" project stays an ordinary key: the bundle goes in as a string the page parses
+        assertTrue(Village.hubCall("{\"__proto__\":1}").contains("JSON.parse(\"{\\\"__proto__\\\":1}\")"))
         assertFalse(call.contains(" ")); assertFalse(call.contains(" "))
         assertTrue(call.contains("\\u2028"))
         assertEquals("window.GoblinTown&&GoblinTown.setRunning&&GoblinTown.setRunning(false)", Village.runningCall(false))
     }
 
-    @Test fun `the event history's cursor - from when the world showed, then after the last id`() {
+    @Test fun `the event history's cursor - from the hub's newest id, then after the last id`() {
         val page = Village.parseEvents("""{"events":[{"id":5,"at":"2026-12-13T10:00:00Z","type":"pr.merged","data":{"number":2}}],"last":5,"more":true}""")!!
         assertEquals(1, page.count); assertEquals(5L, page.last); assertTrue(page.more); assertTrue(page.touchesWork)
-        assertEquals("2026-12-13T10:00:00Z", Village.since(null, "2026-12-13T10:00:00Z"))
-        assertEquals("5", Village.since(Village.next(null, page), "2026-12-13T10:00:00Z"))
+        assertNull(Village.since(null))
+        assertEquals("5", Village.since(Village.next(null, page)))
         // nothing new after a time: last is null, the cursor stays
         val empty = Village.parseEvents("""{"events":[],"last":null,"more":false}""")!!
         assertNull(Village.next(null, empty)); assertEquals(9L, Village.next(9L, empty)); assertFalse(empty.touchesWork)

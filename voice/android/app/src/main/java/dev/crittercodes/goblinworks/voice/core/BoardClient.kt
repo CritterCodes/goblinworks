@@ -47,8 +47,9 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
         call(url("projects", project, "answers", answerId, "take-back"), "{}") { Board.parseOneAnswer(it) }
 
     /** The hub's event history after [since] (an id, or an ISO time with its zone), oldest first (DECISIONS 82). */
-    fun events(since: String, limit: Int = 100): Reply<Village.EventPage> =
-        call(url("events")?.newBuilder()?.addQueryParameter("since", since)?.addQueryParameter("limit", limit.toString())?.build(), null,
+    /** GET /events: after [since] (an id); with no since, the latest [limit] (limit 1: the hub's newest id, to start from). */
+    fun events(since: String?, limit: Int = 100): Reply<Village.EventPage> =
+        call(url("events")?.newBuilder()?.apply { if (since != null) addQueryParameter("since", since) }?.addQueryParameter("limit", limit.toString())?.build(), null,
             eventsRead = true) { Village.parseEvents(it) }
 
     private fun url(vararg parts: String): HttpUrl? {

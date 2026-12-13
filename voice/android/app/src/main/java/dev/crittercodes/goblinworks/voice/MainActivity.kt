@@ -595,21 +595,31 @@ class MainActivity : ComponentActivity() {
             if (!running) return@LaunchedEffect
             launch { while (true) { kotlinx.coroutines.delay(Village.SNAPSHOT_MS); if (AppState.connected.value) refreshInbox() } }
             val io = kotlinx.coroutines.Dispatchers.IO
-            // from now: what happened while the world was still is in the bundle, not replayed as a burst
-            val from = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()
+            // From the hub's newest event: what happened while the world was still is in the bundle, not replayed.
             var last: Long? = null
+            var started = false
             while (true) {
                 val c = boardClient()
                 if (c == null || !AppState.connected.value) { kotlinx.coroutines.delay(Village.EVENTS_MS); continue }
-                val r = kotlinx.coroutines.withContext(io) { c.events(Village.since(last, from)) }
+                if (!started) {
+                    when (val h = kotlinx.coroutines.withContext(io) { c.events(null, 1) }) {
+                        is BoardClient.Reply.Ok -> { last = h.value.last ?: 0L; started = true }
+                        is BoardClient.Reply.Failed -> {
+                            kotlinx.coroutines.delay(if (h.problem.kind == BoardClient.Kind.NO_EVENTS) Village.NO_EVENTS_MS else 30_000L); continue
+                        }
+                    }
+                }
+                val r = kotlinx.coroutines.withContext(io) { c.events(Village.since(last)) }
                 val wait = when (r) {
                     is BoardClient.Reply.Ok -> {
+                        val before = last
                         last = Village.next(last, r.value)
                         if (r.value.count > 0) village.events(r.value.events)
                         if (r.value.touchesWork && System.currentTimeMillis() - villageReadAt > 15_000L) {
                             villageReadAt = System.currentTimeMillis(); launch { refreshInbox() }
                         }
-                        if (r.value.more) 0L else Village.EVENTS_MS
+                        // straight on only while the cursor moves: a "more" that doesn't move it would spin
+                        if (r.value.more && last != before) 0L else Village.EVENTS_MS
                     }
                     // no event history on this hub yet (its piece not merged or not installed): snapshots alone
                     is BoardClient.Reply.Failed -> if (r.problem.kind == BoardClient.Kind.NO_EVENTS) Village.NO_EVENTS_MS else 30_000L

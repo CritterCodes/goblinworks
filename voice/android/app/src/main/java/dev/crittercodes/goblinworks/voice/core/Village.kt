@@ -71,14 +71,13 @@ object Village {
         JSONObject().put("pct", it.pct ?: JSONObject.NULL).put("resetsAt", it.resetsAt ?: JSONObject.NULL)
     } ?: JSONObject.NULL
 
-    /** The page's two calls, with JSON as a JavaScript literal (the two line separators JSON allows, escaped). */
-    fun hubCall(bundle: String): String = "window.GoblinTown&&GoblinTown.hub(${literal(bundle)})"
-    fun eventsCall(events: String): String = "window.GoblinTown&&GoblinTown.hubEvents(${literal(events)})"
+    /** The page's two calls: the JSON as a quoted string (its line separators escaped) the page parses. */
+    // Passed as a quoted string and parsed in the page: an object literal would treat a "__proto__" key specially.
+    fun hubCall(bundle: String): String = "window.GoblinTown&&GoblinTown.hub(JSON.parse(${org.json.JSONObject.quote(bundle)}))"
+    fun eventsCall(events: String): String = "window.GoblinTown&&GoblinTown.hubEvents(JSON.parse(${org.json.JSONObject.quote(events)}))"
     fun runningCall(on: Boolean): String = "window.GoblinTown&&GoblinTown.setRunning&&GoblinTown.setRunning($on)"
     /** Asked once the page has loaded: "true" when the village started (else the drawn world is shown instead). */
     const val READY_CHECK = "typeof window.GoblinTown==='object'&&typeof GoblinTown.hub==='function'&&typeof GoblinTown.setRunning==='function'"
-    private fun literal(json: String) = json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-
     // ---- the event history -------------------------------------------------------------------------------------
 
     /** One answer of GET /events: the events as JSON (passed to the page as they are), the cursor, whether more wait. */
@@ -98,10 +97,11 @@ object Village {
     }
 
     /**
-     * Where the next read starts: after the last id seen; before any, from [startedAt] (ISO with its zone: the hub's
-     * `since` takes a time), so the world shows what happens from when it opened, never the whole history at once.
+     * Where the next read starts: after the last id seen. Before any, null: the first read asks for the hub's newest
+     * event alone (no since, limit 1) and starts after it, so the world shows what happens from when it opened, by the
+     * hub's own ids (never the phone's clock, which may be off from the hub's).
      */
-    fun since(last: Long?, startedAt: String): String = last?.toString() ?: startedAt
+    fun since(last: Long?): String? = last?.toString()
 
     /** The cursor after a read: the page's `last` (the hub gives the since's id back when nothing is new), else as it was. */
     fun next(prev: Long?, page: EventPage): Long? = page.last ?: prev
