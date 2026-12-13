@@ -6,9 +6,12 @@
 // one line (never a rewrite of the whole), and only an update, a remove or a removeMany writes it again — once, off the
 // event loop's back (event review 1, 2026-12-13: a whole-file rewrite per event held the hub ~20 ms each, and a prune of
 // 2000 up to 2.8 s, with a voice call on the same process). A last line cut short by a kill was never answered, and is
-// let go when the file is read; a broken line anywhere else is broken (its error names the file, so the hub tells the
-// owner: devteam/README.md, "A broken events file"). A rewrite's temp file a crash left is removed when it is first read.
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, truncateSync, writeSync } from 'node:fs'
+// let go when the file is read; a broken line anywhere else is broken — its error is `unreadable` and names the file, so
+// the hub tells the owner (devteam/README.md, "A broken events file"), and it is remembered: given again without reading
+// the file until the file's mtime changes or the hub restarts (event review 3: 50 000 events re-read ~63 ms per event).
+// A failed write (a full disk, permissions) is a `broken` error too, but never `unreadable`: the file is as it was.
+// A rewrite's temp file a crash left is removed when it is first read.
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeSync } from 'node:fs'
 import { appendFile, open as openFile, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { readState, writeState } from '../../../harness/src/state.mjs'
@@ -31,7 +34,8 @@ async function writeWhole(file, text) {
 }
 
 const fail = (code, message) => { throw new StorageError(code, message) }
-// a file that is broken, or cannot be read or written: the error names it (`file`), so the hub can tell the owner (events.mjs)
+// a file that cannot be read or written: the error names it (`file`); `unreadable` when a line in it cannot be read, the
+// one the hub tells the owner (events.mjs), is made in load
 const failFile = (file, message) => { throw Object.assign(new StorageError('broken', message), { file }) }
 
 function privateFile(file, value) {
@@ -68,15 +72,23 @@ export function open({ dir }) {
   const appendOnly = (name) => {
     const file = join(dir, `${name}.jsonl`)
     let map = null, dirty = false // dirty: an append failed part-way, so the next write is a whole one
+    let unreadable = null // { error, mtimeMs }: the file had a line that cannot be read, when it had that mtime
     const load = () => {
       if (!open) fail('broken', 'The storage is closed.')
       if (map) return map
+      if (unreadable) {
+        let mtimeMs = null
+        try { mtimeMs = statSync(file).mtimeMs } catch { /* gone: read again */ }
+        if (mtimeMs === unreadable.mtimeMs) throw unreadable.error
+        unreadable = null
+      }
       // a rewrite cut off by a crash leaves its temp file (writeWhole): nobody else's, as this process holds the folder
       // (event review 2) — removed now, before the file is read
       try {
         for (const f of readdirSync(dir)) if (f.startsWith(`${name}.jsonl.`) && f.endsWith('.tmp')) rmSync(join(dir, f), { force: true })
       } catch { /* a temp file left is only space; the history reads the same */ }
-      let text = ''
+      let text = '', mtimeMs = null
+      try { mtimeMs = statSync(file).mtimeMs } catch { /* not there yet */ }
       try { text = readFileSync(file, 'utf8') } catch (e) { if (e.code !== 'ENOENT') failFile(file, `${file} cannot be read (${e.code ?? e.message}).`) }
       const lines = text.split('\n'), torn = lines.pop() // '' when it ends with a newline; else a line cut short
       const m = new Map()
@@ -84,7 +96,11 @@ export function open({ dir }) {
         if (!l) return
         let d
         try { d = JSON.parse(l) } catch { d = null }
-        if (!d || typeof d !== 'object' || typeof d.id !== 'string') failFile(file, `${file} line ${i + 1} cannot be read whole; look at it.`)
+        if (!d || typeof d !== 'object' || typeof d.id !== 'string') {
+          const error = Object.assign(new StorageError('broken', `${file} line ${i + 1} cannot be read whole; look at it.`), { file, unreadable: true })
+          unreadable = { error, mtimeMs }
+          throw error
+        }
         m.set(d.id, { t: l, d })
       })
       if (torn) { try { truncateSync(file, Buffer.byteLength(text) - Buffer.byteLength(torn)) } catch (e) { failFile(file, `${file} ends in a line cut short, and cannot be trimmed (${e.code ?? e.message}).`) } }

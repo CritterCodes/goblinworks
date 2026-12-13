@@ -503,7 +503,8 @@ goes up to 50 000 (event review 2: the whole history is read into memory when fi
 **What recording costs the hub** (event review 1, 2026-12-13; the hub is also the voice hub, so a held event loop is a
 stalled call): no route waits for an event to be kept — a claim, a report or a filing answers at once, and the events
 are kept in the order asked, behind it (at most 1000 waiting; past that, they are let go — said in the hub's log once
-when it starts, and once with the count when the storage answers again). On the
+when it starts, and once with the count when the storage answers again — when the waiting is down to half, so a
+storage that is slow rather than stopped is said once, not on and off with each event let through: event review 3). On the
 files storage the history is its own JSON-lines file, `events.jsonl`: an event is one line appended, never a rewrite. A
 prune runs beside the appends, never inside one: one bulk remove each for the size and the age (`removeMany` in the
 storage contract — one `deleteMany` on MongoDB, one rewrite written off the event loop on files). Measured in
@@ -520,7 +521,7 @@ storage contract — one `deleteMany` on MongoDB, one rewrite written off the ev
 | `request.handedBack` | `n, machine, why` | a report `blocked` with the runner's own stop (it is built again) |
 | `request.refiled`, `request.withdrawn` | `n, by?, machine?` | `refile`, `withdraw`, the runner's tidy |
 | `request.shipping` | `n, by` | `ship` ("ship it" said: on its way, not yet shipped) |
-| `request.shipped` | `n, state` (`shipped`), `machine, how` | `close-finished` (it finished with no pull request); once per request, so a count of these is a count of shipped requests (event review 2) |
+| `request.shipped` | `n, state` (`shipped`), `machine, how` | `close-finished` (it finished with no pull request); once per request, so a count of these is a count of shipped requests (event review 2). Nothing yet moves a request from `shipping` to `shipped`: `close-finished` (from `ready`) is the only move to shipped on main. Whatever adds that step — the merge queue — must record `request.shipped` there too (event review 3) |
 | `session.start`, `session.end` | `n, name` (the session's key), `machine, model, kind?`; at the end `exitCode, tokens, costUsd, turns` when known | `POST /requests/<n>/session` |
 | `notice` | `machine, speak, text?` | `POST /runner/notice` (told to the owner) |
 | `runner.up`, `runner.down`, `runner.updated`, `runner.watchdog` | `machine, commit`, and `why`, `from`, `projects` | the runner (`bin/runner.mjs`) through `POST /runner/event`: at start; when it exits; when it installs new code; when its own 45-minute stall check makes it exit |
@@ -538,7 +539,10 @@ kept within 200 ms, or 202 when it is taken and not yet kept (a slow storage hol
 **A broken events file** (files storage): a line in the middle of `events.jsonl` that cannot be read stops the history —
 nothing more is recorded, `GET /events` answers 503, the hub's log says each event let go, and the owner is told once
 (a notice on the phone) with the file and the line. (A last line cut short by a kill is not broken: it is let go when the
-file is read.) To fix it: stop the hub; open `events.jsonl` in the hub's storage folder (`devteam/store/` in the voice
+file is read.) While it is broken the file is not read again for each event: the failure is remembered until the file's
+mtime changes (a person saved it) or the hub restarts (event review 3). A write that fails — a full disk, permissions —
+is not a broken file: the event is said in the hub's log and counted with those let go, and the owner is not told; a
+broken line found later is still told (event review 3). To fix it: stop the hub; open `events.jsonl` in the hub's storage folder (`devteam/store/` in the voice
 hub's state folder: `~/.local/state/goblinworks-voice/` unless `GOBLIN_VOICE_STATE_DIR` says otherwise); each line is one event as JSON — delete the line the notice names, or mend
 it; start the hub. To start the history afresh instead, move the file aside. Event ids come from the `counters` file, so
 they keep rising either way.

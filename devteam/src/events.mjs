@@ -121,8 +121,9 @@ export class EventLog {
    * past it, an event is said in the log and let go.
    */
   /**
-   * `tell({ speak, text })`: what the owner sees (the voice hub's notice) — once, when the history's own file is broken
-   * and nothing is recorded or read until a person fixes it (event review 2).
+   * `tell({ speak, text })`: what the owner sees (the voice hub's notice) — once, when the history's own file has a line
+   * that cannot be read and nothing is recorded or read until a person fixes it (event review 2). A write that failed
+   * (a full disk, permissions) is not that: it is said in the log and counted in `lost`, as a drop is (event review 3).
    */
   constructor({ storage, now = () => new Date(), maxEvents = 20_000, maxDays = 90, pruneEvery = 50, maxWaiting = 1000, log = (m) => process.stderr.write(`[goblinworks events] ${m}\n`), tell = null }) {
     this.open = typeof storage === 'function' ? storage : () => storage
@@ -130,6 +131,7 @@ export class EventLog {
     this.chain = Promise.resolve()
     this.waiting = 0
     this.dropped = 0 // events let go in this stall
+    this.lost = 0 // events let go in this hub's life: dropped in a stall, or a write that failed
     this.toldBroken = false
     this.pruning = null
   }
@@ -145,6 +147,7 @@ export class EventLog {
     if (!validType(type)) { this.log(`an event not kept: its type ${JSON.stringify(type)} is not one (a.b, letters and digits)`); return Promise.resolve(null) }
     if (project !== null && !validProject(project)) { this.log(`an event not kept: its project ${JSON.stringify(project)} is not one`); return Promise.resolve(null) }
     if (this.waiting >= this.maxWaiting) { // said once for the stall, and its count when it is over (event review 2)
+      this.lost++
       if (this.dropped++ === 0) this.log(`the storage is not keeping up: ${this.waiting} events are waiting for it, and more are let go until it does (a ${type} event first)`)
       return Promise.resolve(null)
     }
@@ -153,14 +156,16 @@ export class EventLog {
     const run = this.chain.then(() => this.#append(type, project, clean))
     this.chain = run.catch(() => {}).finally(() => {
       this.waiting--
-      if (this.dropped) { this.log(`the storage is answering again: ${this.dropped} event${this.dropped === 1 ? ' was' : 's were'} let go while it stalled`); this.dropped = 0 }
+      // over only once the waiting is down to about half, so a storage that is slow, not stopped, is not said on and
+      // off with every event let through (event review 3)
+      if (this.dropped && this.waiting <= this.maxWaiting / 2) { this.log(`the storage is answering again: ${this.dropped} event${this.dropped === 1 ? ' was' : 's were'} let go while it stalled`); this.dropped = 0 }
     })
-    return run.catch((e) => { this.log(`a ${type} event was not kept: ${e.message}`); this.#broken(e); return null })
+    return run.catch((e) => { this.lost++; this.log(`a ${type} event was not kept (${this.lost} let go since the hub started): ${e.message}`); this.#broken(e); return null })
   }
 
-  /** A storage error naming a broken file (the files adapter's `file`): told to the owner once in this hub's life. */
+  /** A storage error saying its file has a line that cannot be read (the files adapter's `unreadable`): told to the owner once in this hub's life. */
   #broken(e) {
-    if (e?.code !== 'broken' || !e.file || this.toldBroken || !this.tell) return
+    if (e?.code !== 'broken' || !e.unreadable || !e.file || this.toldBroken || !this.tell) return
     this.toldBroken = true
     try {
       this.tell({

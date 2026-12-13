@@ -296,7 +296,8 @@ test('files (event review 3): a broken file is not read again on every ask — o
   mkdirSync(dir, { recursive: true })
   const file = join(dir, 'events.jsonl')
   writeFileSync(file, '{"id":"ev_1","n":1,"v":1}\n{"broken\n{"id":"ev_3","n":3,"v":1}\n')
-  const old = statSync(file).mtime
+  const old = new Date(Math.floor(statSync(file).mtimeMs / 1000) * 1000) // a whole second, so it can be put back exactly
+  utimesSync(file, old, old)
   const s = await openStorage({ kind: 'files', dir })
   const c = s.collection('events', { appendOnly: true })
   await assert.rejects(c.find({}), (e) => e.unreadable === true)
