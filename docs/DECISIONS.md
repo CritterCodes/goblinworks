@@ -262,3 +262,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     token for that repository only; others stay read-only, 67); (3) a short sudo list on his machine (installing
     packages, restarting his own services); (4) his money project, Goblin Goods, as a Goblinworks project the runner
     builds in. The owner: *"I want all of it"*.
+88. **A job's cost is what the subscription pays, not the API price** (2026-12-13, through the chief). The runner's
+    logs carry Claude Code's `total_cost_usd`, the API price (the chief reported $29 for one night's 8 jobs); the owner
+    pays flat subscriptions. The chief proposed (p-e723e3ac) showing a job's cost as subscription usage, the API figure
+    only as a labelled "API-equivalent", and, on the owner's word, in dollars first. The owner, through the chief:
+    *"our subscriptions cost $40 each, we have 3"* — one weekly point of one account is about $40 × 12 ÷ 52 ÷ 100 ≈
+    $0.09; the price and the count are one setting he can change.
