@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn, endMarker, copyEnvFiles, runSetup, insideRunner } from '../src/launch.mjs'
+import { runnerSettings, worktreeFor, startSession, sessionArgs, gitIdentity, unsavedIn, endMarker, copyEnvFiles, runSetup, insideRunner, hasOrigin } from '../src/launch.mjs'
 
 const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-launch-')))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -149,6 +149,18 @@ test('A2: a hooks file that cannot be read or is not JSON is unknown — no work
   }
   const none = repo() // no hooks file at all: not under the harness — known, and not guarded
   assert.equal(worktreeFor({ repo: none, n: 1, branch: 'work/a2-none', base: 'main', root: join(TOP, 'wt-a2-none') }).guarded, false)
+})
+
+test('review: whether a project has an origin — only git saying the key is absent (exit 1, nothing out) is none', () => {
+  const r = (code, out = '', err = '') => () => ({ code, out, err })
+  assert.equal(hasOrigin('/x', r(0, 'git@example.invalid:a/b.git')), true)
+  assert.equal(hasOrigin('/x', r(1, '')), false)
+  assert.throws(() => hasOrigin('/x', r(128, '', 'fatal: bad config line 3')), /remote.*bad config line 3/)
+  assert.throws(() => hasOrigin('/x', r(1, 'odd')), /remote/)
+  const d = repo() // the real git: none here, then one
+  assert.equal(hasOrigin(d), false)
+  git(d, 'remote', 'add', 'origin', 'https://example.invalid/a.git')
+  assert.equal(hasOrigin(d), true)
 })
 
 test('A2: a settings file main has that git cannot read is a problem said, never "there is none"', () => {

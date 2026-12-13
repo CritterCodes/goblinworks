@@ -15,6 +15,7 @@ import { realpathSync } from 'node:fs'
 import { parseRegister, parseClosed, parseDocsSettings, proseOf, globTest, GIT_ENV, DOCS_DEFAULTS, DOCS_SETTINGS } from '../../harness/src/docs.mjs'
 import { MAIN_REFS } from '../../harness/src/config.mjs'
 import { RequestError } from './store.mjs'
+import { hasOrigin } from './launch.mjs'
 
 const fail = (code, message) => { throw new RequestError(code, message) }
 const MARK = /<!-- answer:(ans_[0-9a-f]{12}) -->/g
@@ -128,7 +129,7 @@ async function sshFor(dir) {
  * project with no origin is not fetched. When origin cannot be reached, `log` says once (not on every pass) that the
  * last-fetched main is in use, and once more when it is back. Returns { ok, fetched, problem }.
  */
-export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log = (m) => console.error(m), now = Date.now } = {}) {
+export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log = (m) => console.error(m), now = Date.now, origin = hasOrigin } = {}) {
   const last = fetched.get(dir)
   if (last && (last.busy ? now() < last.retryAt : now() - last.at < every)) return { ok: !last.failing && !last.busy, fetched: false, problem: last.failing ?? last.busy ?? null, ...(last.busy ? { busy: true } : {}) }
   if (fetching.has(dir)) return fetching.get(dir)
@@ -137,7 +138,15 @@ export async function fetchOrigin(dir, { every = 60_000, timeoutMs = 60_000, log
     let own = false
     try { own = top !== null && realpathSync(top) === realpathSync(dir) } catch {}
     if (!own) return { ok: false, fetched: false, problem: `${dir} is not a git repository of its own: not fetched` }
-    if ((await gitOut(dir, ['remote', 'get-url', 'origin'])) === null) { fetched.set(dir, { at: now(), failing: null }); return { ok: true, fetched: false, problem: null } }
+    // only git saying there is no origin is "none" (review, A2): a check that failed is said, and nothing is fetched
+    let has
+    try { has = origin(dir) } catch (e) {
+      const problem = e.message
+      if ((last?.failing ?? null) !== problem) log(`${dir}: ${problem} — the last-fetched main (its runner.json and ready list) is used until it is known`)
+      fetched.set(dir, { at: now(), failing: problem })
+      return { ok: false, fetched: false, problem }
+    }
+    if (!has) { fetched.set(dir, { at: now(), failing: null }); return { ok: true, fetched: false, problem: null } }
     const env = fetchEnv(await sshFor(dir))
     const began = now() // a busy fetch is tried again two seconds after this one began
     const attempt = async () => { const x = await gitRun(dir, ['fetch', '-q', 'origin'], timeoutMs, env); return x ?? gitRun(dir, ['remote', 'set-head', 'origin', '-a'], timeoutMs, env) }

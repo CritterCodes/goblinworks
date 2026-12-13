@@ -7,7 +7,7 @@ import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { readBoard, answerMarker } from '../src/board.mjs'
+import { readBoard, answerMarker, fetchOrigin } from '../src/board.mjs'
 import { AnswerStore, STANCES } from '../src/answers.mjs'
 import { openStorage } from '../src/storage/index.mjs'
 import { recordsPrompt } from '../src/records.mjs'
@@ -378,4 +378,16 @@ test('S1d: each answer says whether it is yours to take back', async (t) => {
   const theirs = (await h.call('GET', '/projects/demo/questions', runner)).body.questions.find((q) => q.id === 'Q1').answers
   assert.deepEqual(theirs.map((x) => x.yours), [false])
   assert.equal((await h.call('POST', `/projects/demo/answers/${a.body.answer.id}/take-back`, OWNER)).body.answer.yours, true)
+})
+
+test('review: whether a project has an origin, when git cannot say, is unknown — not fetched, said, never "no origin"', async () => {
+  const d = join(TOP, `noorigin-check${k++}`); mkdirSync(d)
+  git(d, 'init', '-q', '-b', 'main')
+  const said = []
+  const r = await fetchOrigin(d, { every: 0, log: (m) => said.push(m), origin: () => { throw new Error('git could not say whether it has a remote named origin (exit 128: bad config line 3)') } })
+  assert.equal(r.ok, false); assert.equal(r.fetched, false)
+  assert.match(r.problem, /bad config line 3/)
+  assert.match(said.join('\n'), /bad config line 3/)
+  const none = await fetchOrigin(d, { every: 0, log: () => {} }) // the real check: git says there is none
+  assert.deepEqual(none, { ok: true, fetched: false, problem: null })
 })

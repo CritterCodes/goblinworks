@@ -64,6 +64,13 @@ test('A3: a holder gone silent (hung, no beat) is stopped — SIGTERM, then SIGK
   b.kill(); await b.ended
 })
 
+test('review: the runner\'s turn lives in its own state folder — two runners sharing one can never both hold it', async () => {
+  const { runnerTurnFile } = await import('../src/runnerLock.mjs')
+  assert.equal(runnerTurnFile('/var/state/gw-runner'), '/var/state/gw-runner/runner-turn.json')
+  const bin = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'runner.mjs'), 'utf8')
+  assert.match(bin, /takeRunnerTurn\(\{ file: runnerTurnFile\(stateDir\)/)
+})
+
 test('A3: under stress — five runners taking and giving the turn back — never two at once', async () => {
   const f = file(), log = join(TOP, 'stress.log')
   writeFileSync(log, '')

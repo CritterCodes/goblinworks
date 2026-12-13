@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { sessionDeps, liveSessions, tail, logAt, bytesOf, githubToken } from '../src/machine.mjs'
+import { sessionDeps, liveSessions, tail, logAt, bytesOf, githubToken, latestLog } from '../src/machine.mjs'
 
 const TOP = mkdtempSync(join(tmpdir(), 'gw-machine-'))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -77,6 +77,14 @@ test('A6: the GitHub sign-in checked at each start — the first that works, sta
   assert.equal(none.token, undefined)
   assert.match(none.problem, /No GitHub sign-in works.*GH_TOKEN: HTTP 401: Bad credentials.*gh auth token: not logged in/s)
   assert.doesNotMatch(none.problem, /stale/) // a token's value is never said
+})
+
+test('review: a request\'s logs folder that cannot be listed is unknown; one not there is none', async () => {
+  const stateDir = join(TOP, 'state-logs')
+  assert.equal(latestLog(stateDir, 'demo', 1), null)
+  mkdirSync(join(stateDir, 'logs'), { recursive: true }); writeFileSync(join(stateDir, 'logs', 'demo'), 'a file, not a folder')
+  assert.throws(() => latestLog(stateDir, 'demo', 1), /logs\/demo.*cannot be listed/)
+  await assert.rejects(deps({}, { stateDir }).tail(), /cannot be listed/)
 })
 
 test('A2: a folder du cannot measure has no size (null), never 0', () => {

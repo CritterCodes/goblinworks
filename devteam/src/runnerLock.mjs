@@ -1,11 +1,15 @@
 // One runner per machine (A3). Two runners on one machine each believe their sessions are the only ones: each adopts,
 // hands back and claims as if alone. So a runner takes the machine's runner turn before anything else — the harness's
-// heavy-turn code (harness/src/heavyTurn.mjs), a turn named "runner" in the same per-user folder — and holds it while it
+// heavy-turn code (harness/src/heavyTurn.mjs), a turn file in its state folder (runnerTurnFile) — and holds it while it
 // runs, beating every minute. A second runner waits, for as long as it takes, and says so once. The turn is taken over
 // from a holder that is gone (as any turn), or one still running but silent past RUNNER_SILENT_MS: a runner whose loop
 // is blocked so hard that even its own 45-minute stall check did not come round; it is stopped (SIGTERM, then SIGKILL),
 // and its sessions, detached, outlive it and are adopted.
+import { join } from 'node:path'
 import { beat, takeTurn, turnFile } from '../../harness/src/heavyTurn.mjs'
+
+/** The runner's turn file: in its own state folder, so two runners sharing a state folder can never both hold it. */
+export const runnerTurnFile = (stateDir) => join(stateDir, 'runner-turn.json')
 
 /** A holder silent this long is hung (past the runner's own stall exit, runnerRules.mjs STALL_MIN = 45). */
 export const RUNNER_SILENT_MS = 50 * 60_000

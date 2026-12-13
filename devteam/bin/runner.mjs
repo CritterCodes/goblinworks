@@ -25,7 +25,7 @@ import { readStream } from '../src/stream.mjs'
 import { readReady } from '../src/readyList.mjs'
 import { fetchOrigin } from '../src/board.mjs'
 import { stopTree, startOf } from '../src/procTree.mjs'
-import { takeRunnerTurn } from '../src/runnerLock.mjs'
+import { takeRunnerTurn, runnerTurnFile } from '../src/runnerLock.mjs'
 import { watchdogEveryMs, keepAlive } from '../src/watchdog.mjs'
 
 const say = (m) => process.stderr.write(`[goblinworks runner] ${m}\n`)
@@ -141,7 +141,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
 // systemd's watchdog (src/watchdog.mjs): a keepalive while the loop comes round — and while it waits for the runner turn
 const watchdogMs = watchdogEveryMs()
 if (watchdogMs) { const t = setInterval(() => { keepAlive({ loopAt: runner ? loopAt : null, log: say }) }, watchdogMs); t.unref(); keepAlive({ loopAt: null, log: say }) }
-const giveTurn = await takeRunnerTurn({ say })
+const giveTurn = await takeRunnerTurn({ file: runnerTurnFile(stateDir), say })
 runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, runnerRoot: RUNNER_ROOT, log: say })
 setInterval(() => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); process.exit(70) } }, 60_000)
 

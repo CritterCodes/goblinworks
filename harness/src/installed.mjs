@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 /**
  * The Goblinworks harness the project's own checkout is under, from its hooks file (`.claude/settings.local.json`, kept
  * out of git, so a worktree starts without it): { node, installer } — or null when the project is not under it (no such
- * file, or one with no harness hook in it). A file there that cannot be read, or is not JSON, throws (A2, 2026-12-12: it
+ * file, an empty one, or one with no harness hook in it). A file there that cannot be read, or is not JSON, throws (A2, 2026-12-12: it
  * had read as "not under the harness", and a session started unguarded).
  */
 export function harnessOf(repo) {
@@ -17,6 +17,7 @@ export function harnessOf(repo) {
     if (e.code === 'ENOENT') return null
     throw new Error(`${file} cannot be read (${e.code ?? e.message}): whether the project is under the Goblinworks harness is not known, so no session starts there unguarded`)
   }
+  if (text.replace(/^\uFEFF/, '').trim() === '') return null // empty: as no file
   try { hooks = JSON.parse(text.replace(/^\uFEFF/, ''))?.hooks } catch (e) {
     throw new Error(`${file} is not valid JSON (${e.message}): whether the project is under the Goblinworks harness is not known, so no session starts there unguarded`)
   }

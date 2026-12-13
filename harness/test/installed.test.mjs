@@ -17,6 +17,10 @@ test('A2: no hooks file is none; an unreadable or broken one is unknown, said', 
   assert.equal(harnessOf(project((f) => writeFileSync(f, '{"hooks":{}}'))), null)
   assert.throws(() => harnessOf(project((f) => mkdirSync(f))), /settings\.local\.json.*cannot be read/)
   assert.throws(() => harnessOf(project((f) => writeFileSync(f, '{ nope'))), /settings\.local\.json.*not valid JSON/)
+  assert.equal(harnessOf(project((f) => writeFileSync(f, ''))), null) // review: empty is none, like no file
+  assert.equal(harnessOf(project((f) => writeFileSync(f, ' \n'))), null)
+  const notDir = join(TOP, `p${n++}`); mkdirSync(notDir); writeFileSync(join(notDir, '.claude'), 'a file') // ENOTDIR: unknown
+  assert.throws(() => harnessOf(notDir), /cannot be read \(ENOTDIR\)/)
   const ok = project((f) => writeFileSync(f, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ command: '/usr/bin/node', args: ['/opt/h/bin/guard.mjs', '--goblinworks-harness'] }] }] } })))
   assert.deepEqual(harnessOf(ok), { node: '/usr/bin/node', installer: '/opt/h/bin/install-hooks.mjs' })
 })
