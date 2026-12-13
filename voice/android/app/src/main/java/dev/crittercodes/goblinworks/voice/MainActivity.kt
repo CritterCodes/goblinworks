@@ -65,6 +65,8 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.Call
 import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.outlined.Image
@@ -91,6 +93,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.ViewSidebar
+import androidx.compose.material.icons.outlined.QuestionAnswer
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
@@ -142,7 +146,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.crittercodes.goblinworks.voice.core.Board
+import dev.crittercodes.goblinworks.voice.core.BoardClient
 import dev.crittercodes.goblinworks.voice.core.Pairing
+import dev.crittercodes.goblinworks.voice.core.SaveGuard
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
 import java.time.Duration
@@ -156,10 +163,11 @@ import java.time.Instant
  */
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 class MainActivity : ComponentActivity() {
-    /** The bottom bar: the conversation and the overviews; the dev team's pages join here later (DECISIONS 17). */
+    /** The bottom bar: the conversation and the overviews; the dev team's pages join here (DECISIONS 17): Questions (S1d). */
     private enum class Tab(val label: String, val icon: ImageVector) {
         CHAT("Chat", Icons.Outlined.ChatBubbleOutline),
         DASHBOARD("Dashboard", Icons.Outlined.GridView),
+        QUESTIONS("Questions", Icons.Outlined.QuestionAnswer),
         WAITING("Waiting", Icons.Outlined.Info),
     }
 
@@ -168,6 +176,8 @@ class MainActivity : ComponentActivity() {
         data class NewSession(val dir: String) : Page
         data object NewProject : Page
         data object Settings : Page
+        /** One question on the board: its detail, its answers, and answering it. */
+        data class Question(val project: String, val id: String) : Page
     }
 
     private lateinit var settings: Settings
@@ -183,8 +193,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         AppState.themeMode.value = settings.themeMode
+        // a question being answered comes back with its draft when Android makes the activity again
+        val qp = savedInstanceState?.getString("questionProject"); val qi = savedInstanceState?.getString("questionId")
+        if (qp != null && qi != null) page.value = Page.Question(qp, qi)
+        // saves not yet applied outlive the process too: his words, the ids before, the outcome (one under way comes
+        // back to be judged, never resent); only when this process has none of its own (it is a new one)
+        if (AppState.saves.isEmpty()) AppState.saves.putAll(SaveGuard.decode(savedInstanceState?.getString("saves")))
+        if (AppState.unsure.isEmpty()) AppState.unsure.putAll(SaveGuard.decodeSent(savedInstanceState?.getString("unsure")))
         handleLink(intent)
         CatchUpWorker.schedule(this)
+        // the board read again only while the app is in front: on each return to it, then every 15 minutes
+        lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                while (true) { if (settings.server != null && !AppState.boardLoading.value) refreshBoard(); kotlinx.coroutines.delay(15 * 60_000L) }
+            }
+        }
         setContent {
             val mode = AppState.themeMode.value
             val dark = when (mode) { "light" -> false; "dark" -> true; else -> androidx.compose.foundation.isSystemInDarkTheme() }
@@ -199,6 +222,13 @@ class MainActivity : ComponentActivity() {
             GoblinTheme(mode) { App() }
         }
         askPermissions()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        (page.value as? Page.Question)?.let { outState.putString("questionProject", it.project); outState.putString("questionId", it.id) }
+        if (AppState.saves.isNotEmpty()) outState.putString("saves", SaveGuard.encode(AppState.saves.toMap()))
+        if (AppState.unsure.isNotEmpty()) outState.putString("unsure", SaveGuard.encodeSent(AppState.unsure.toMap()))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -269,8 +299,10 @@ class MainActivity : ComponentActivity() {
                             is Page.Main -> when (pg.tab) {
                                 Tab.DASHBOARD -> DashboardPage()
                                 Tab.CHAT -> ChatPage()
+                                Tab.QUESTIONS -> QuestionsPage()
                                 Tab.WAITING -> WaitingPage()
                             }
+                            is Page.Question -> QuestionPage(pg.project, pg.id)
                             is Page.NewSession -> NewSessionPage(pg.dir)
                             Page.NewProject -> ProjectsPage()
                             Page.Settings -> SettingsPage()
@@ -283,6 +315,19 @@ class MainActivity : ComponentActivity() {
         }
         if (sidebarOpen.value) Sidebar()
         Dialogs()
+        // Whether there is a board (the Questions tab) and its dot: read when the hub is reached, on each visit to the
+        // page, and while the app is in front (onCreate: on each return, then every 15 minutes), so the tab appears once
+        // a board does.
+        // on connect, always a fresh read (an older one still loading is dropped by boardReads when it lands)
+        LaunchedEffect(AppState.connected.value) { if (AppState.connected.value) refreshBoard() }
+        // a board read: an "it may have been saved" warning clears once his answer shows in the list
+        LaunchedEffect(AppState.boardView.value) {
+            val v = AppState.boardView.value ?: return@LaunchedEffect
+            // the board says whose it is (hub and project): a warning is never cleared against another's board, and one
+            // for a question no longer on its own project's board goes
+            val left = SaveGuard.stillUnsure(AppState.unsure.toMap(), v).keys
+            AppState.unsure.keys.filter { it !in left }.forEach { AppState.unsure.remove(it) }
+        }
     }
 
     /** S1: 56 dp, the panel icon, the title (14 sp medium, 80 %) and a muted subtitle; nothing else. */
@@ -394,16 +439,20 @@ class MainActivity : ComponentActivity() {
             contentAlignment = Alignment.Center) { Icon(icon, description, Modifier.size(20.dp).graphicsLayer(scaleX = if (flip) -1f else 1f), tint = tint) }
     }
 
-    /** S11: five tabs, 20 dp icon + 10 sp label, the active one in the foreground colour, a top border. */
+    /** S11: the tabs, 20 dp icon + 10 sp label, the active one in the foreground colour, a top border. */
     @Composable
     private fun TabBar() {
         val p = LocalPalette.current
         val current = (page.value as? Page.Main)?.tab
         HorizontalDivider(color = p.border)
         Row(Modifier.fillMaxWidth().background(p.background.copy(alpha = 0.95f))) {
-            for (t in Tab.entries) {
+            // Questions only while the hub keeps a board: Claude's reading of DECISIONS 0 (the owner, 2026-12-09: "all of
+            // it optional").
+            val offered = Board.offered(AppState.boardProjects)
+            for (t in Tab.entries.filter { it != Tab.QUESTIONS || offered || it == current }) {
                 val on = t == current
-                val badge = t == Tab.WAITING && AppState.sessions.any { hasNews(it.name) }
+                val badge = (t == Tab.WAITING && AppState.sessions.any { hasNews(it.name) }) ||
+                    (t == Tab.QUESTIONS && (shownBoard(AppState.boardProject.value)?.waiting ?: 0) > 0)
                 Column(Modifier.weight(1f).clickable { goTab(t) }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box {
                         Icon(t.icon, null, Modifier.size(22.dp), tint = if (on) p.accentInk else p.mutedForeground)
@@ -478,7 +527,7 @@ class MainActivity : ComponentActivity() {
                     onDismissRequest = { confirm = false },
                     title = { Text("Disconnect from the server?") },
                     text = { Text("This phone forgets the server's address and key. Pair again to come back.") },
-                    confirmButton = { TextButton(onClick = { confirm = false; settings.server = null; stopService(Intent(this@MainActivity, VoiceService::class.java)); sidebarOpen.value = false }) { Text("Disconnect") } },
+                    confirmButton = { TextButton(onClick = { confirm = false; pairWith(null); stopService(Intent(this@MainActivity, VoiceService::class.java)); sidebarOpen.value = false }) { Text("Disconnect") } },
                     dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
                 )
             }
@@ -1118,6 +1167,427 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ================================================================ the questions board (S1d, DECISIONS 46)
+
+    private fun boardClient() = settings.server?.let { BoardClient(it) }
+
+    /** Each board read is numbered: a late result (success or failure) that is not the newest is dropped. */
+    private var boardReads = 0
+
+    /** Reads the hub's projects, picks one, then its board; [only]: just this project's board (the project list kept). */
+    private fun loadBoard(only: String? = null) { lifecycleScope.launch { refreshBoard(only) } }
+
+    private suspend fun refreshBoard(only: String? = null) {
+        val c = boardClient() ?: run { AppState.boardProblem.value = BoardClient.Problem(BoardClient.Kind.KEY_REFUSED, "Not paired with a hub yet: pair in Settings."); return }
+        val n = ++boardReads
+        val newest = { n == boardReads }
+        AppState.boardLoading.value = true
+        try {
+            val io = kotlinx.coroutines.Dispatchers.IO
+            val name = only ?: when (val r = kotlinx.coroutines.withContext(io) { c.projects() }) {
+                is BoardClient.Reply.Failed -> {
+                    if (!newest()) return
+                    // no dev team on this hub: the Questions tab goes away (it is optional), and comes back with a board
+                    if (r.problem.kind == BoardClient.Kind.NO_BOARD) { AppState.boardProjects.clear(); AppState.boardView.value = null }
+                    AppState.boardProblem.value = r.problem; return
+                }
+                is BoardClient.Reply.Ok -> {
+                    if (!newest()) return
+                    AppState.boardProjects.clear(); AppState.boardProjects.addAll(r.value)
+                    Board.pick(r.value, AppState.boardProject.value, activeSession()?.dir)
+                }
+            }
+            AppState.boardProject.value = name
+            if (name == null) { AppState.boardView.value = null; AppState.boardProblem.value = null; return }
+            val b = kotlinx.coroutines.withContext(io) { c.board(name) }
+            if (!newest() || AppState.boardProject.value != name) return
+            when (b) {
+                is BoardClient.Reply.Failed -> AppState.boardProblem.value = b.problem
+                // shown only if the pairing did not change meanwhile (the board's hub and project are the current ones)
+                is BoardClient.Reply.Ok -> if (Board.showable(b.value, settings.server?.httpBase, AppState.boardProject.value)) {
+                    AppState.boardView.value = b.value; AppState.boardProblem.value = null
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (newest()) AppState.boardProblem.value = BoardClient.Problem(BoardClient.Kind.HUB_FAILED, "Reading the board failed (${e.message ?: e.javaClass.simpleName}). Try again.")
+        } finally {
+            if (newest()) AppState.boardLoading.value = false
+        }
+    }
+
+    /**
+     * The Questions tab: per project, the open questions on its board (number, title, the question briefly) and
+     * whether the owner's answer to each waits to be recorded or is recorded; parked ones under them; answers taken back
+     * but written into the docs anyway, flagged at the top. A tap opens the question.
+     */
+    @Composable
+    private fun ColumnScope.QuestionsPage() {
+        val p = LocalPalette.current
+        LaunchedEffect(Unit) { loadBoard() }
+        val project = AppState.boardProject.value
+        val view = shownBoard(project)
+        val problem = AppState.boardProblem.value
+        val loading = AppState.boardLoading.value
+        val boards = AppState.boardProjects.filter { it.board }
+        Header("Questions",
+            when {
+                project == null -> if (loading) "Loading…" else "No board yet"
+                view == null -> project
+                else -> "$project · ${view.open.size} open" + if (view.waiting > 0) " · ${view.waiting} waiting for you" else ""
+            },
+            actions = { RoundAction(Icons.Outlined.Refresh, "Read the board again", if (loading) p.mutedForeground else p.foreground) { if (!loading) loadBoard() } })
+        if (boards.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (b in boards) {
+                val on = b.name == project
+                Text(b.name, style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground,
+                    modifier = Modifier.clip(CircleShape).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, CircleShape)
+                        .clickable { if (!on) { AppState.boardProject.value = b.name; AppState.boardView.value = null; AppState.boardProblem.value = null; loadBoard(only = b.name) } }
+                        .padding(horizontal = 14.dp, vertical = 7.dp))
+            }
+        }
+        if (problem != null && view == null) { BoardProblem(problem); return }
+        if (view == null && loading) { Text("Reading the board…", style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(20.dp)); return }
+        if (project == null || view == null) {
+            EmptyPage("No questions board yet", "A project keeps one once the hub knows its folder: on the hub, devteam/bin/hub.mjs project add <name> <folder>.")
+            return
+        }
+        PageBody {
+            if (problem != null) item { BoardProblem(problem, inline = true) }
+            if (view.flagged.isNotEmpty()) item {
+                KCard("Taken back, but in the docs", view.flagged.size) {
+                    Text("These were taken back after a records session had already written them in. Take them out of the docs.",
+                        style = MaterialTheme.typography.bodySmall, color = p.amber, modifier = Modifier.padding(horizontal = 4.dp))
+                    for (a in view.flagged) KRow("${a.question} · ${Board.stanceLabel(a.stance)}", "“${Board.brief(a.words, 120)}” · ${ago(a.at)}",
+                        onClick = if (view.questions.any { it.id == a.question }) ({ go(Page.Question(project, a.question)) }) else null)   // a closed one: all there is, is here
+                }
+            }
+            item {
+                KCard("Open", view.open.size) {
+                    if (view.open.isEmpty()) CardEmpty("No open questions")
+                    for (q in view.open) QuestionRow(project, q)
+                }
+            }
+            if (view.parked.isNotEmpty()) item {
+                KCard("Parked", view.parked.size) { for (q in view.parked) QuestionRow(project, q) }
+            }
+            item {
+                Text(listOfNotNull(
+                    "${view.closed} closed",
+                    view.problems.takeIf { it.isNotEmpty() }?.let { "the register has ${it.size} problem${if (it.size == 1) "" else "s"}: ${it.first()}" },
+                ).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+            }
+        }
+    }
+
+    @Composable
+    private fun QuestionRow(project: String, q: Board.Question) {
+        val p = LocalPalette.current
+        val mine = q.answers.filter { it.yours }
+        val where = when {
+            mine.any { !it.recorded } -> "Your answer waits to be recorded"
+            mine.isNotEmpty() -> "Answered · recorded"
+            else -> listOf(q.kind, q.status).filter { it.isNotBlank() }.joinToString(" · ")
+        }
+        KRow("${q.id} · ${Board.plain(q.title)}", listOf(Board.brief(q.body, 120), where).filter { it.isNotBlank() }.joinToString("\n"),
+            trailing = { if (mine.isEmpty() && q.state == "open") Dot(p.accent) else if (mine.any { !it.recorded }) Dot(p.amber) },
+            onClick = { go(Page.Question(project, q.id)) })
+    }
+
+    /** Why the board can't be shown, plainly, with what to do. */
+    @Composable
+    private fun BoardProblem(problem: BoardClient.Problem, inline: Boolean = false) {
+        val p = LocalPalette.current
+        Column(Modifier.padding(horizontal = if (inline) 0.dp else 16.dp, vertical = 8.dp)) {
+            KCard(when (problem.kind) {
+                BoardClient.Kind.UNREACHABLE -> "The hub is out of reach"
+                BoardClient.Kind.KEY_REFUSED -> "The hub refused this phone"
+                BoardClient.Kind.NOT_SERVING -> "The board isn't available"
+                BoardClient.Kind.NO_BOARD -> "No questions board on this hub"
+                else -> "The board couldn't be read"
+            }) {
+                Text(problem.message, style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                if (inline) Text("Showing the board as it was last read.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                if (problem.kind == BoardClient.Kind.KEY_REFUSED) LimeButton("Open Settings") { go(Page.Settings) }
+                else LimeButton(if (AppState.boardLoading.value) "Trying…" else "Try again", enabled = !AppState.boardLoading.value) { loadBoard() }
+            }
+        }
+    }
+
+    /**
+     * One question: all of it, the answers given (the owner's own, while not recorded, with "Take back"; recorded ones
+     * marked; flagged ones said), and his answer — a stance and his own words, typed or said with the phone's voice
+     * input, read back ("Save this answer?") and saved only on his yes.
+     */
+    @Composable
+    private fun ColumnScope.QuestionPage(project: String, id: String) {
+        val p = LocalPalette.current
+        val back = { goTab(Tab.QUESTIONS) }
+        BackHandler { back() }
+        val view = shownBoard(project).takeIf { AppState.boardProject.value == project }
+        val q = view?.questions?.firstOrNull { it.id == id }
+        val flagged = view?.flagged?.filter { it.question == id }.orEmpty()
+        Header(id, project, onPanel = null, onBack = back, actions = {
+            RoundAction(Icons.Outlined.Refresh, "Read the board again", if (AppState.boardLoading.value) p.mutedForeground else p.foreground) {
+                if (!AppState.boardLoading.value) loadBoard(only = project)
+            }
+        })
+        // the draft outlives the activity being made again (rememberSaveable, with the page kept in onSaveInstanceState)
+        var stance by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("answer") }
+        var words by androidx.compose.runtime.saveable.rememberSaveable(project, id) { mutableStateOf("") }
+        var problem by remember(project, id) { mutableStateOf<String?>(null) }
+        var confirm by remember(project, id) { mutableStateOf(false) }
+        var takeBack by remember(project, id) { mutableStateOf<Board.Answer?>(null) }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val key = saveKey(project, id)
+        // AppState.saves is the one record of a save (kept in saved state too, so it outlives the process)
+        val pending = AppState.saves[key]
+        val saving = pending != null
+        // this question is on screen: an outcome that comes while he is elsewhere is said in the message line instead
+        androidx.compose.runtime.DisposableEffect(key) {
+            AppState.questionOnScreen.value = key
+            onDispose { if (AppState.questionOnScreen.value == key) AppState.questionOnScreen.value = null }
+        }
+        // The guard (core/SaveGuard.kt): a save's outcome is applied here, once — whether it came while this page was on
+        // screen, while the activity was being made again or he was elsewhere, or never (the process died: judged now).
+        LaunchedEffect(key, pending?.outcome, pending?.orphan) {
+            when (val n = SaveGuard.next(pending)) {
+                SaveGuard.Next.Idle, SaveGuard.Next.Waiting -> return@LaunchedEffect
+                is SaveGuard.Next.Check -> {
+                    // the app was gone mid-save: judge it as a lost reply (the board read now, looked at) — never resent
+                    if (!startSave(key, project, id, n.sent, send = false)) {
+                        problem = SaveGuard.UNSURE; AppState.saves.remove(key); AppState.unsure[key] = n.sent
+                        if (words.isBlank()) { words = n.sent.words; stance = n.sent.stance }
+                    }
+                    return@LaunchedEffect
+                }
+                is SaveGuard.Next.Apply -> {
+                    val sentAs = pending!!
+                    val o = n.outcome
+                    when (o) {
+                        is SaveGuard.Outcome.Saved -> {
+                            words = Board.afterSave(words, sentAs.words); problem = null
+                            if (!sentAs.told) AppState.error.value = o.message
+                        }
+                        // not saved, or unsure: said, and his words come back if the draft was lost meanwhile
+                        else -> { problem = o.message; if (words.isBlank()) { words = sentAs.words; stance = sentAs.stance } }
+                    }
+                    // the next read-back says when the last one may have landed (until his answer shows in the list)
+                    if (o is SaveGuard.Outcome.Unsure) AppState.unsure[key] = SaveGuard.Sent(sentAs.stance, sentAs.words, sentAs.before)
+                    else AppState.unsure.remove(key)
+                    // whatever the outcome, the board as it is now
+                    loadBoard(only = project)
+                }
+            }
+            AppState.saves.remove(key)
+        }
+        // come back to after the app was made again: the board read for this project first
+        // run again when a read elsewhere switches the shown project, so this page never stays on "Reading the board…"
+        LaunchedEffect(project, AppState.boardProject.value) {
+            // another project shown: this one again (the effect runs again on that change, and reads it once)
+            if (AppState.boardProject.value != project) { AppState.boardProject.value = project; return@LaunchedEffect }
+            if (view == null) loadBoard(only = project)
+        }
+        if (view == null) {
+            Text(if (AppState.boardLoading.value) "Reading the board…" else AppState.boardProblem.value?.message ?: "Reading the board…",
+                style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, modifier = Modifier.padding(20.dp))
+            return
+        }
+        // the question gone from the board: no dialog left open for it
+        LaunchedEffect(q == null) { if (q == null) { confirm = false; takeBack = null } }
+        if (q == null) {
+            EmptyPage("$id is not on the board now", "It may have been closed: its answer is in the project's docs.")
+            // the board changed under a draft: his words are kept, here to copy
+            if (words.isNotBlank() || saving || problem != null) Column(Modifier.padding(horizontal = 16.dp)) {
+                KCard(if (saving) "Your answer is being saved" else "Your unsent draft") {
+                    if (words.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text("${Board.stanceLabel(stance)}: “${Board.hubTrim(words)}”", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    }
+                    if (saving) Text("Saving… its outcome shows here and in the message line.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                    problem?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 6.dp)) }
+                    Text("This question is no longer on the board, so it can't be answered here.", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+            }
+            return
+        }
+        val speech = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+            val said = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (r.resultCode == RESULT_OK && !said.isNullOrBlank() && !saving) { words = (words.trimEnd() + " " + said.trim()).trim(); problem = null }
+        }
+        PageBody {
+            item {
+                KCard {
+                    Text(Board.plain(q.title), style = MaterialTheme.typography.titleMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    if (q.body.isNotBlank()) Text(markdownLite(q.body, p), style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                    Text(listOfNotNull(
+                        if (q.state == "parked") "Parked" else null,
+                        q.kind.takeIf { it.isNotBlank() }?.let { "for: $it" },
+                        q.status.takeIf { it.isNotBlank() },
+                        Board.plain(q.definedIn).takeIf { it.isNotBlank() }?.let { "in $it" },
+                    ).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+            }
+            if (q.answers.isNotEmpty() || flagged.isNotEmpty()) item {
+                KCard("Answers", q.answers.size + flagged.size) {
+                    for (a in q.answers + flagged) AnswerRow(a) { takeBack = a }
+                }
+            }
+            item {
+                KCard("Your answer") {
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp)) {
+                        for ((key, label) in Board.STANCES) {
+                            val on = key == stance
+                            Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) p.onAccent else p.foreground,
+                                modifier = Modifier.clip(CircleShape).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, CircleShape)
+                                    .clickable(enabled = !saving) { stance = key; problem = null }.padding(horizontal = 14.dp, vertical = 7.dp))
+                        }
+                    }
+                    GwField(words, { words = it; problem = null }, Modifier.fillMaxWidth().heightIn(min = 110.dp), singleLine = false, enabled = !saving,
+                        placeholder = { Text("In your own words") }, shape = RoundedCornerShape(10.dp), textStyle = MaterialTheme.typography.bodyMedium,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+                    OutlinedButton(onClick = {
+                        val ask = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Your answer to ${q.id}")
+                        runCatching { speech.launch(ask) }.onFailure { problem = "This phone has no voice input to open; type it, or use the keyboard's mic." }
+                    }, Modifier.fillMaxWidth().height(44.dp), enabled = !saving, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, p.border)) {
+                        Icon(Icons.Outlined.Mic, null, Modifier.size(18.dp), tint = p.foreground); Spacer(Modifier.width(8.dp)); Text("Say it", color = p.foreground)
+                    }
+                    problem?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 6.dp)) }
+                    LimeButton(if (saving) "Saving…" else "Read it back", enabled = !saving && words.isNotBlank()) {
+                        problem = Board.check(stance, words); if (problem == null) confirm = true
+                    }
+                    Text("Nothing is saved until you say yes. A saved answer waits on the hub until a records session writes it into the docs; until then you can take it back.",
+                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+            }
+        }
+        if (confirm) AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Save this answer?") },
+            // all of his words, however long: the read-back scrolls
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (key in AppState.unsure) Text("Your last answer may have been saved \u2014 check the list above.", color = p.amber,
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 10.dp))
+                Text(Board.readBack(q, stance, words))
+            } },
+            confirmButton = { TextButton(onClick = save@{
+                if (saving || AppState.saves[key] != null) return@save
+                confirm = false
+                // only against this hub's board of this project: never a question read from another hub
+                if (shownBoard(project) == null) { problem = "The board is being read again — try once it shows."; return@save }
+                // recorded in AppState.saves (with the answers there before it) before it goes; the save and its judging
+                // outlive this activity (AppState.scope)
+                val sent = SaveGuard.Sent(stance, Board.hubTrim(words), Board.answerIds(view, id))
+                if (!startSave(key, project, id, sent, send = true)) problem = "Not paired with a hub."
+            }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Change it") } },
+        )
+        takeBack?.let { a ->
+            AlertDialog(
+                onDismissRequest = { takeBack = null },
+                title = { Text("Take back this answer?") },
+                text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text("${Board.stanceLabel(a.stance)}: “${a.words}”\n\nIt is removed before it is written into the docs. You can answer again.") } },
+                confirmButton = { TextButton(onClick = {
+                    takeBack = null
+                    val c = boardClient()
+                    scope.launch {
+                        val r = c?.let { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { it.takeBack(project, a.id) } }
+                        when (r) {
+                            null -> problem = "Not paired with a hub."
+                            is BoardClient.Reply.Failed -> AppState.error.value = r.problem.message
+                            is BoardClient.Reply.Ok -> { AppState.error.value = "Taken back."; loadBoard(only = project) }
+                        }
+                    }
+                }) { Text("Take back") } },
+                dismissButton = { TextButton(onClick = { takeBack = null }) { Text("Keep it") } },
+            )
+        }
+    }
+
+    /** The board to show for [project]: only one read from the current hub, of that project (Board.showable). */
+    private fun shownBoard(project: String?): Board.View? =
+        AppState.boardView.value?.takeIf { Board.showable(it, settings.server?.httpBase, project) }
+
+    /** A save's key: the hub, the project and the question (a save on one hub is never judged on another). */
+    private fun saveKey(project: String, id: String) = SaveGuard.key(settings.server?.httpBase ?: "", project, id)
+
+    /**
+     * A new pairing (or none). Disconnecting drops nothing; a switch to another hub drops that hub's settled saves and
+     * warnings, never a save still in flight or still to be checked (SaveGuard.afterPairing).
+     */
+    private fun pairWith(server: ServerSettings?) {
+        val old = settings.server?.httpBase
+        settings.server = server
+        // the board on screen is the old hub's: gone, and read again from the new one (Board.afterPairing)
+        if (Board.afterPairing(AppState.boardView.value, old, server?.httpBase) == null) {
+            AppState.boardView.value = null; AppState.boardProblem.value = null
+            // the old hub's project list goes too, and a read still under way from it is dropped when it lands (it no
+            // longer the newest); the read on connect then starts afresh
+            AppState.boardProjects.clear()
+            boardReads++
+            AppState.boardLoading.value = false
+        }
+        val keep = SaveGuard.afterPairing(AppState.saves.toMap(), server?.httpBase).keys
+        AppState.saves.keys.filter { it !in keep }.forEach { AppState.saves.remove(it) }
+        val keepUnsure = SaveGuard.unsureAfterPairing(AppState.unsure.toMap(), server?.httpBase).keys
+        AppState.unsure.keys.filter { it !in keepUnsure }.forEach { AppState.unsure.remove(it) }
+    }
+
+    /**
+     * Sends a save ([send]) or, for one whose app was gone mid-save, only judges it — in the process's scope, so it
+     * outlives the activity — and keeps the outcome in AppState for the page; said in the message line when he is not on
+     * that question. False when not paired.
+     */
+    private fun startSave(key: String, project: String, id: String, sent: SaveGuard.Sent, send: Boolean): Boolean {
+        val c = boardClient() ?: return false
+        val hub = settings.server?.httpBase ?: return false
+        AppState.saves[key] = SaveGuard.Pending(sent.stance, sent.words, sent.before, null)
+        AppState.scope.launch {
+            var fresh: Board.View? = null
+            val o = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val r = if (send) c.answer(project, id, sent.stance, sent.words) else SaveGuard.restoredReply
+                // a lost reply is judged on the board read now, straight from the hub (never one in memory)
+                val judged = SaveGuard.judge(r, { c.board(project).also { b -> if (b is BoardClient.Reply.Ok) fresh = b.value } }, id, sent.stance, sent.words, sent.before)
+                // whatever the outcome, the board as it is now, for whichever page is showing it
+                if (fresh == null) fresh = (runCatching { c.board(project) }.getOrNull() as? BoardClient.Reply.Ok)?.value
+                judged
+            }
+            // shown only on the hub and project it is of: a save that finishes after a switch to another hub never
+            // writes its board onto the new hub's page, even with the same project name
+            fresh?.let { if (Board.showable(it, settings.server?.httpBase, AppState.boardProject.value)) AppState.boardView.value = it }
+            val elsewhere = AppState.questionOnScreen.value != key
+            if (elsewhere) AppState.error.value = SaveGuard.told(hub, settings.server?.httpBase, project, id, o.message)
+            AppState.saves[key] = SaveGuard.Pending(sent.stance, sent.words, sent.before, o, told = elsewhere)
+        }
+        return true
+    }
+
+    /** An answer: its stance, the words as said, who and when, where it stands; "Take back" while it is his and not recorded. */
+    @Composable
+    private fun AnswerRow(a: Board.Answer, onTakeBack: () -> Unit) {
+        val p = LocalPalette.current
+        Column(Modifier.fillMaxWidth().background(p.card, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(Board.stanceLabel(a.stance), style = MaterialTheme.typography.labelLarge, color = p.foreground)
+                Spacer(Modifier.width(8.dp))
+                val color = when { a.flag != null -> p.amber; a.recorded -> p.green; else -> p.mutedForeground }
+                Dot(color, 7); Spacer(Modifier.width(5.dp))
+                Text(Board.standing(a), style = MaterialTheme.typography.labelMedium, color = color, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text("“${a.words}”", style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.padding(top = 4.dp))
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(listOfNotNull(if (a.yours) "You" else a.byName.ifBlank { null }, ago(a.at).ifBlank { null }, a.via?.let { "by $it" }).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.weight(1f))
+                if (a.canTakeBack) TextButton(onClick = onTakeBack) { Text("Take back", color = p.accentInk) }
+            }
+            a.flag?.let { Text(it.replaceFirstChar { c -> c.uppercase() } + ".", style = MaterialTheme.typography.bodySmall, color = p.amber) }
+        }
+    }
+
     @Composable
     private fun ColumnScope.NewSessionPage(dir: String) {
         val p = LocalPalette.current
@@ -1169,10 +1639,10 @@ class MainActivity : ComponentActivity() {
                         leadingIcon: (@Composable () -> Unit)? = null, supportingText: (@Composable () -> Unit)? = null, singleLine: Boolean = true,
                         shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(12.dp), textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
                         visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
-                        keyboardOptions: KeyboardOptions = KeyboardOptions.Default) {
+                        keyboardOptions: KeyboardOptions = KeyboardOptions.Default, enabled: Boolean = true) {
         val p = LocalPalette.current
         androidx.compose.material3.OutlinedTextField(value, onValueChange, modifier, placeholder = placeholder, leadingIcon = leadingIcon,
-            supportingText = supportingText, singleLine = singleLine, shape = shape, textStyle = textStyle, visualTransformation = visualTransformation,
+            supportingText = supportingText, singleLine = singleLine, shape = shape, textStyle = textStyle, visualTransformation = visualTransformation, enabled = enabled,
             keyboardOptions = keyboardOptions,
             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = p.muted.copy(alpha = 0.3f), unfocusedContainerColor = p.muted.copy(alpha = 0.3f),
@@ -1261,7 +1731,7 @@ class MainActivity : ComponentActivity() {
                 error?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
                 PrimaryButton("Save") {
                     when (val r = Pairing.check(url, token.ifBlank { settings.server?.token ?: "" })) {
-                        is Pairing.Result.Ok -> { settings.server = r.settings; error = null; restartService() }
+                        is Pairing.Result.Ok -> { pairWith(r.settings); error = null; restartService() }
                         is Pairing.Result.Bad -> error = r.reason
                     }
                 }
@@ -1304,7 +1774,7 @@ class MainActivity : ComponentActivity() {
                 onDismissRequest = { pendingPair.value = null },
                 title = { Text("Connect to this server?") },
                 text = { Text("${s.url}\n\nThis saves the server's address and its key on this phone.") },
-                confirmButton = { TextButton(onClick = { settings.server = s; pendingPair.value = null; goTab(Tab.CHAT); restartService() }) { Text("Connect") } },
+                confirmButton = { TextButton(onClick = { pairWith(s); pendingPair.value = null; goTab(Tab.CHAT); restartService() }) { Text("Connect") } },
                 dismissButton = { TextButton(onClick = { pendingPair.value = null }) { Text("Cancel") } },
             )
         }

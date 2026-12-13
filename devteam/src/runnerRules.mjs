@@ -79,6 +79,36 @@ export function usageResetFrom(line, now, zone = Intl.DateTimeFormat().resolvedO
   return null
 }
 
+// A5: a model per job kind (DECISIONS 42: the project's user's choice), always named, and a fallback only before any output.
+const KIND = /^[a-z][a-z0-9-]{0,31}$/
+/** A request's job kind: its own when it names one; a ready-list row's ("ready"); else "build" (a filed request). */
+export const kindOf = (r) => (typeof r?.kind === 'string' && KIND.test(r.kind) ? r.kind : typeof r?.openKey === 'string' && r.openKey.startsWith('ready:') ? 'ready' : 'build')
+
+/**
+ * The model a job of `kind` runs on, from the project's settings, and where it came from (said in the log and noted on
+ * the request): `models[kind]`, else `model`, else Claude Code's own default (null: the stream names it once it starts).
+ */
+export function modelFor(settings, kind) {
+  const m = settings?.models
+  if (m && Object.hasOwn(m, kind) && typeof m[kind] === 'string') return { model: m[kind], from: `runner.json models.${kind}` }
+  if (typeof settings?.model === 'string' && settings.model) return { model: settings.model, from: 'runner.json model' }
+  return { model: null, from: 'Claude Code\'s default' }
+}
+
+/**
+ * The model a failed session is started again on, or null. Only a session that ended with a known, non-zero exit code
+ * before any output (no model answered, no tool ran: its work is never thrown away), that the runner did not stop, that
+ * did not die of usage (that pauses every session instead), and only once, on a fallback the project names that is not
+ * the model that failed. `o`: { code, output, words (its last words), model, fallback, fellBack, stopped }.
+ */
+export function fallbackModelFor(o) {
+  if (!o?.fallback || o.fellBack || o.stopped || o.output) return null
+  if (!Number.isSafeInteger(o.code) || o.code === 0) return null
+  if (o.model && o.fallback === o.model) return null
+  if (usageLimitLine(o.words ?? '')) return null
+  return o.fallback
+}
+
 /** How long the runner waits after a session ran out of usage when nothing says when it resets, in minutes. */
 export const USAGE_WAIT_MIN = 30
 const USAGE_WAIT_MAX_MS = 8 * 86_400_000
@@ -96,6 +126,12 @@ export function usageWait(now, line, zone) {
 
 /** The one usage guard: no session of any kind starts before `pausedUntil` (ms). */
 export const sessionMayStart = (now, pausedUntil) => now >= (Number.isFinite(pausedUntil) ? pausedUntil : 0)
+
+/** The hub's address: http(s), a host, no user or password, no path, query or fragment (review 1: the check was unanchored). */
+export function hubAddressOk(v) {
+  let u; try { u = new URL(String(v ?? '')) } catch { return false }
+  return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname && !u.username && !u.password && (u.pathname === '/' || u.pathname === '') && !u.search && !u.hash && !/[@\s]/.test(String(v))
+}
 
 /** Minutes without its loop coming round (or a long step's beat) before the runner treats itself as hung and exits. */
 export const STALL_MIN = 45
@@ -133,20 +169,36 @@ export function sessionsOnRestart(working, live, worktrees, watched = new Set(),
   return { adopt, stop, ended }
 }
 
-/** A working request with no session and no pull request, silent this long, is handed back between restarts. */
+/** A working request with no session, silent this long, is an orphan: the runner reads it as a session that ended. */
 export const ORPHAN_HOURS = 2
 /**
- * The working requests a runner hands back between restarts (a lost report of a session's end left one working until the
- * next restart): picked up by this machine, not watched, no session for it here, no pull request open (`openPull` false —
- * unknown is left alone), and not heard from (`since`, ISO) in `hours`.
+ * The working requests a runner takes up between restarts as sessions that ended (a failure after a claim, or a lost
+ * report of a session's end, left one working with nobody watching — review 1, 2026-12-10): picked up by this machine,
+ * not watched, no session for it here, and not heard from (`since`, ISO) in `hours`. Whether it has a pull request is
+ * afterSession's to read (an open one makes it ready), so none is skipped for ever.
  */
 export function workingOrphans(working, o) {
   const limit = (o.hours ?? ORPHAN_HOURS) * 3_600_000
   return working.filter((w) => {
-    if (w.host !== o.host || (o.watched ?? new Set()).has(w.id) || (o.live ?? []).includes(w.n) || w.openPull !== false || !w.since) return false
+    if (w.host !== o.host || (o.watched ?? new Set()).has(w.id) || (o.live ?? []).includes(w.n) || !w.since) return false
     const at = Date.parse(w.since)
     return Number.isFinite(at) && o.now.getTime() - at >= limit
   })
+}
+
+/** Minutes a running session may go without a report or a line in its log before the runner reads it as hung. */
+export const SILENT_MIN = 120
+/**
+ * Why a running session is ended as hung — null while it is not (review 1, 2026-12-10: a hung session was never ended
+ * and held the machine). Past ADOPT_MAX_MIN from its start, or SILENT_MIN with no report (`lastWordAt`) and no new line in
+ * its log (`logAt`), counted from its start at the least. Times in ms; a report not known is NaN or 0. A log whose time
+ * could not be read (`logAt` null) never makes a session silent (A2): only the time limit ends it.
+ */
+export function sessionOverdue({ startedAt, lastWordAt, logAt }, now) {
+  if (now - startedAt > ADOPT_MAX_MIN * 60_000) return `it ran past ${ADOPT_MAX_MIN / 60 === 8 ? 'eight' : ADOPT_MAX_MIN / 60} hours`
+  if (logAt === null) return null
+  const heard = Math.max(startedAt, Number.isFinite(lastWordAt) ? lastWordAt : 0, Number.isFinite(logAt) ? logAt : 0)
+  return now - heard > SILENT_MIN * 60_000 ? 'it said nothing and wrote nothing to its log for two hours' : null
 }
 
 /** The least free disk the runner keeps, in bytes (DECISIONS 43: 20 GB). */

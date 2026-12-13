@@ -16,6 +16,10 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <!-- The Questions page's "Say it": the phone's own voice input (S1d). -->
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
     </queries>
 
     <!-- Cleartext (ws://) is allowed so the app can reach the server over Tailscale, which encrypts it.
