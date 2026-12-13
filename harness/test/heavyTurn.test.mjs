@@ -141,7 +141,7 @@ test('the command: the turn is held while anything the job started still runs', 
 test('the command: exit codes for signals, a missing or unrunnable command, missing option values', () => {
   const env = { ...process.env, GOBLIN_HEAVY_TURN_DIR: join(TOP, 'codes') }
   const run = (...a) => spawnSync(process.execPath, [BIN, ...a], { encoding: 'utf8', env })
-  assert.equal(run('--', 'sh', '-c', 'kill -SEGV $$').status, 139)
+  assert.equal(run('--', 'sh', '-c', 'kill -HUP $$').status, 129)   // not SEGV: that leaves a core dump on every run
   assert.equal(run('--', 'sh', '-c', 'kill -TERM $$').status, 143)
   assert.equal(run('--', 'no-such-command-xyz').status, 127)
   const nx = join(TOP, 'not-exec.sh'); writeFileSync(nx, 'echo hi'); assert.equal(run('--', nx).status, 126)
