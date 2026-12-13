@@ -587,6 +587,13 @@ test('DECISIONS 88: no setting, only points; a failed read is said; no Claude Sw
   assert.equal('usage' in c.calls.filter((x) => x[0] === 'note')[1][3], false)
 })
 
+test('DECISIONS 88: a session that never started leaves no span to share a later job\'s usage', async () => {
+  const w = world({ startFails: true, usage: [swap(0, 10)] })
+  await w.runner.pass()
+  assert.equal(w.children.length, 0)
+  assert.deepEqual(w.runner.mem.usage.spans, {})
+})
+
 test('DECISIONS 88: two sessions at once share the rise over their overlap evenly', async () => {
   const queue = [req(1), req(2)]
   const w = world({ max: 2, queue, stream: STREAM, usage: [swap(0, 10), swap(4, 12), swap(10, 18), swap(12, 19)] })

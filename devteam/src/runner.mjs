@@ -246,6 +246,8 @@ export function createRunner(o) {
       span.to = await readUsage()
       u = jobUsage(job.id, { ...mem.usage, subscriptions })
     } catch (e) { log(`request ${job.n}: its usage was not worked out (${e.message})`) }
+    // an open span with no session recorded (one handed back or lost) runs beside nothing any more
+    for (const k of Object.keys(mem.usage.spans)) if (k !== job.id && !Number.isFinite(mem.usage.spans[k].to) && !mem.sessions[k]) delete mem.usage.spans[k]
     // its span stays while a session that ran beside it still runs: that one's share depends on it
     if (!Object.entries(mem.usage.spans).some(([k, x]) => k !== job.id && !Number.isFinite(x.to) && x.from < span.to)) delete mem.usage.spans[job.id]
     pruneUsage(mem.usage, now().getTime()); save()
@@ -398,6 +400,7 @@ export function createRunner(o) {
       return true
     } catch (e) {
       if (spawned) { log(`request ${r.n} in ${project}: after its session started: ${e.message} (the session is kept)`); return true } // never handed back once a child exists
+      if (mem.usage.spans[r.id] && !Number.isFinite(mem.usage.spans[r.id].to)) { delete mem.usage.spans[r.id]; save() } // DECISIONS 88: no session ran
       log(`request ${r.n} in ${project}: could not start its session: ${e.message}`)
       try { await block(`The runner could not start its build session (${e.message}). It tries once more.`, { for: 'runner', why: 'ended' }) } catch (e2) {
         log(`request ${r.n} in ${project}: the hub was not told (${e2.message}); the orphan check takes it up`)
