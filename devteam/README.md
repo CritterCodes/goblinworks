@@ -190,6 +190,22 @@ cannot be reached, the runner says so once in its log (and once when it is back)
 | `envFiles` | The git-ignored files copied from the project's folder on the runner's machine into each worktree, at the same path (mode 600), e.g. `[".env.local"]`. Only these: a worktree never gets any other. One missing on the machine, tracked by git, or not ignored by git (a session could commit and push it) stops the job for its user | None |
 | `check` | The command a session checks its change with (one line); every session's prompt names it | None named |
 | `env` | Environment for sessions and setup: `{ "*": { "NODE_ENV": "test" }, "ready": { … } }`, everyone's then the job kind's. Names in capitals; never one the runner sets (`GOBLIN_*`, `GIT_*`, `GH_*`, `GITHUB_*`, `CLAUDE*`, `ANTHROPIC_*`, `PATH`, `HOME`, `USER`, `SHELL`, `EMAIL`). This file is on main for anyone who can read the repository: **no secrets here** — those go in an env file | None |
+| `deny` | Claude Code permission rules every session is refused, passed as `--disallowedTools`: `Edit(<path>)` keeps every file tool (Edit, Write, NotebookEdit) off a path, `Read(<path>)` keeps it from being read, `Bash(<prefix>:*)` refuses a command by how it starts. They hold in every permission mode, `bypassPermissions` included (tried 2026-12-13). Paths: `~/…` from home, `//…` absolute. A shell command can still reach a denied path another way (`Bash` rules match the command's start only): for what must never be touched, see the harness's guard and the note below the table | None |
+
+**Keeping sessions off the machine's own folders** (`deny`, A10, 2026-12-13). A build session runs as the same user as
+the hub and the runner, so it can reach their folders unless something stops it. What stops what today:
+
+| What | File tools (Read, Edit, Write) | Shell commands |
+|---|---|---|
+| The guard's lists (`~/.config/goblinworks/`), the harness copies (`~/.local/share/goblinworks/`), Claude Code's settings files | the harness's guard, and `deny` | the harness's guard (a speed bump: see its README) |
+| The hub's and the runner's state (`~/.local/state/goblinworks-voice/`, the runner's `code/`, `logs/`, state files), the live checkout and its `.env` | `deny` | only `Bash(…)` prefixes in `deny`: a speed bump |
+| The live hub's API | a session holds only its own session token (the runner strips every `GOBLIN_*` setting, so no owner or runner token and no database address), which reports on its own request and nothing else | the same |
+| Stopping or restarting the hub (`systemctl`, `tmux kill-…`) | — | `Bash(…)` prefixes in `deny`: a speed bump |
+
+The session's own worktree is inside the runner's state folder (`<state>/worktrees/`), so deny that folder's parts by
+name, never `~/.local/state` whole. Real containment of shell commands (Claude Code's own bash sandbox, with paths it
+may not read or write, or a user of its own for the runner) is not set up: it is the owner's to decide, and a network
+sandbox would also need the session's `git push` and `gh` to work through it.
 
 The identity is put in the session's environment (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`). The runner's own author
 settings never reach a session.
