@@ -10,7 +10,9 @@
 //     .update(id, v, doc)               replaces it only if it is still at version v (compare-and-set): the new document
 //                                       with v + 1, or null when it moved on or is gone — the caller reads it again
 //     .remove(id, v)                    true when removed at version v
-//     .find({ where, sort, limit })     where: { field: value | { in: [values] } } on top-level fields; sort: [[field, 1|-1]]
+//     .find({ where, sort, limit })     where: { field: value | { in: [values] } | { gt?, gte?, lt?, lte? } } on top-level
+//                                       fields (a range's bounds numbers or strings, matching only values of the same type:
+//                                       ISO times compare as strings); sort: [[field, 1|-1]]
 //   storage.next(name)                  a counter: 1, 2, 3 … each number given once, however many ask at once
 //   storage.close({ drop })             let go (drop: remove everything — tests only)
 //
@@ -50,8 +52,12 @@ export function checkQuery({ where = {}, sort = [], limit = null } = {}) {
   const field = (f) => { if (typeof f !== 'string' || !/^[A-Za-z][\w]{0,63}$/.test(f)) fail('invalid', `A field to find or sort by is a top-level name: "${f}".`) }
   for (const [f, v] of Object.entries(where)) {
     field(f)
-    if (v && typeof v === 'object' && !Array.isArray(v)) { if (!Array.isArray(v.in) || Object.keys(v).length !== 1) fail('invalid', `${f}: a value, or { in: [values] }.`) }
-    else if (v !== null && !['string', 'number', 'boolean'].includes(typeof v)) fail('invalid', `${f}: a value, or { in: [values] }.`)
+    const bad = () => fail('invalid', `${f}: a value, { in: [values] }, or a range { gt, gte, lt, lte } of numbers or strings.`)
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const ks = Object.keys(v)
+      if (ks.length === 1 && ks[0] === 'in') { if (!Array.isArray(v.in)) bad() }
+      else if (!ks.length || !ks.every((k) => RANGE.includes(k) && (typeof v[k] === 'string' || (typeof v[k] === 'number' && Number.isFinite(v[k]))))) bad()
+    } else if (v !== null && !['string', 'number', 'boolean'].includes(typeof v)) bad()
   }
   if (!Array.isArray(sort)) fail('invalid', 'sort: [[field, 1 | -1]].')
   for (const s of sort) { if (!Array.isArray(s) || ![1, -1].includes(s[1])) fail('invalid', 'sort: [[field, 1 | -1]].'); field(s[0]) }
@@ -59,11 +65,13 @@ export function checkQuery({ where = {}, sort = [], limit = null } = {}) {
   return { where, sort, limit }
 }
 
+const RANGE = ['gt', 'gte', 'lt', 'lte']
+const inRange = (x, r) => Object.entries(r).every(([k, b]) => typeof x === typeof b && (k === 'gt' ? x > b : k === 'gte' ? x >= b : k === 'lt' ? x < b : x <= b))
 /** Whether a document matches a checked `where` (the in-process adapters' find). */
 export function matches(doc, where) {
   // a missing field matches null, as in every database
   const at = (f) => (doc[f] === undefined ? null : doc[f])
-  return Object.entries(where).every(([f, v]) => (v && typeof v === 'object' ? v.in.some((x) => x === at(f)) : at(f) === v))
+  return Object.entries(where).every(([f, v]) => (v && typeof v === 'object' ? ('in' in v ? v.in.some((x) => x === at(f)) : inRange(at(f), v)) : at(f) === v))
 }
 /** Sorts documents by a checked `sort`, types in MongoDB's order: missing and null, numbers, strings, objects, arrays, booleans. */
 const RANK = (x) => (x === null || x === undefined ? 0 : typeof x === 'number' ? 1 : typeof x === 'string' ? 2 : typeof x === 'boolean' ? 5 : Array.isArray(x) ? 4 : 3)

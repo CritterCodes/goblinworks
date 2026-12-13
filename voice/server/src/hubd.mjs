@@ -161,8 +161,10 @@ async function requestsApi() {
   const { AnswerStore } = await import('../../../devteam/src/answers.mjs')
   const { readBoard } = await import('../../../devteam/src/board.mjs')
   const { openStorage, storageFromEnv } = await import('../../../devteam/src/storage/index.mjs')
+  const { EventLog, eventSettingsFromEnv } = await import('../../../devteam/src/events.mjs')
   const f = files.hubFiles()
   const importHoldMs = tokens.importHoldFromEnv(process.env) // a bad setting turns the request API off (said), voice stays
+  const eventBounds = eventSettingsFromEnv(process.env) // GOBLIN_EVENTS_DAYS, GOBLIN_EVENTS_MAX: likewise
   // the hub's storage (DECISIONS 47-48): GOBLIN_STORE / GOBLIN_MONGO_URI in its .env, else files beside the hub's own.
   // Opened when first needed, and again after a failure: a database that is down leaves the rest of the hub working.
   let opening = null
@@ -209,6 +211,8 @@ async function requestsApi() {
     },
     // a runner's notice (POST /projects/<p>/runner/notice): what a person must fix on its machine, said to the owner's phone
     notice: n => hub.notice(n),
+    // the event history (DECISIONS 82): what the request API sees and the runners tell it, in the same storage
+    events: new EventLog({ storage, ...eventBounds, log: m => log(`events: ${m}`) }),
     log,
   })
 }

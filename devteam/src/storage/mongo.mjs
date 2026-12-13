@@ -48,7 +48,9 @@ export async function open({ uri, prefix = '' }) {
       remove: (id, v) => call(async () => (await c.deleteOne({ _id: id, v })).deletedCount === 1),
       find: (q = {}) => call(async () => {
         const { where, sort, limit } = checkQuery(q)
-        const filter = Object.fromEntries(Object.entries(where).map(([f, v]) => [f === 'id' ? '_id' : f, v && typeof v === 'object' ? { $in: v.in } : v]))
+        // a range: $gt/$gte/$lt/$lte, which MongoDB compares within a type only (a string bound never matches a number)
+        const op = (v) => ('in' in v ? { $in: v.in } : Object.fromEntries(Object.entries(v).map(([k, b]) => [`$${k}`, b])))
+        const filter = Object.fromEntries(Object.entries(where).map(([f, v]) => [f === 'id' ? '_id' : f, v && typeof v === 'object' ? op(v) : v]))
         let cur = c.find(filter)
         if (sort.length) cur = cur.sort(sort.map(([f, d]) => [f === 'id' ? '_id' : f, d]))
         if (limit) cur = cur.limit(limit)

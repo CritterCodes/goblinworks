@@ -98,7 +98,7 @@ test(`${kind} (DECISIONS 82): the hub records what it sees — filed, claimed, s
   assert.equal((await h.call('POST', '/projects/demo/requests/2/report', runner, { state: 'blocked', words: 'The session ended; tried once more', stop: { for: 'runner', why: 'ended' } })).status, 200)
   assert.equal((await h.call('POST', '/projects/demo/requests/2/refile', runner, { words: 'again' })).status, 200)
   const c3 = await h.call('POST', '/projects/demo/requests/2/claim', runner, {})
-  assert.equal((await h.call('POST', '/projects/demo/requests/2/report', c3.body.sessionToken, { state: 'blocked', words: 'Which colour?', stop: { for: 'owner', why: 'question' } })).status, 200)
+  assert.equal((await h.call('POST', '/projects/demo/requests/2/report', c3.body.sessionToken, { state: 'blocked', words: 'Which colour?', stop: { for: 'owner', why: 'asked' } })).status, 200)
   assert.equal((await h.call('POST', '/projects/demo/runner/notice', runner, { speak: 'The disk is nearly full', text: 'about 2 GB free' })).status, 200)
   assert.equal((await h.call('POST', '/projects/demo/runner/event', runner, { type: 'runner.up', data: { commit: 'abc1234', machine: 'not-bench' } })).status, 201)
   assert.equal((await h.call('POST', '/projects/demo/runner/event', runner, { type: 'pr.merged', data: { number: 12, by: 'the merge queue' } })).status, 201)
@@ -117,9 +117,9 @@ test(`${kind} (DECISIONS 82): the hub records what it sees — filed, claimed, s
   assert.deepEqual(one('request.ready').data, { n: 1, machine: 'bench', commit: 'abc1234' })
   assert.deepEqual(one('request.shipped').data, { n: 1, by: 'The owner', state: 'shipping' })
   assert.deepEqual(one('request.handedBack').data, { n: 2, machine: 'bench', why: 'ended' })
-  assert.deepEqual(one('request.stopped').data, { n: 2, machine: 'bench', for: 'owner', why: 'question' })
+  assert.deepEqual(one('request.stopped').data, { n: 2, machine: 'bench', for: 'owner', why: 'asked' })
   assert.deepEqual(one('notice').data, { machine: 'bench', speak: 'The disk is nearly full', text: 'about 2 GB free' })
-  assert.deepEqual(one('runner.up'), { ...one('runner.up'), project: undefined, data: { commit: 'abc1234', machine: 'bench' } }) // its machine is its token's; machine-wide
+  assert.deepEqual(one('runner.up').data, { commit: 'abc1234', machine: 'bench' }) // its machine is its token's; machine-wide
   assert.equal('project' in one('runner.up'), false)
   assert.equal(one('pr.merged').project, 'demo')
   assert.ok(all.every((e) => Number.isSafeInteger(e.id) && !Number.isNaN(Date.parse(e.at))))

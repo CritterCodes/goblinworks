@@ -81,7 +81,17 @@ const hub = {
   noteSession: (p, id, body) => call('POST', `${P(p)}/requests/${id}/session`, body), // A4
   notice: (p, body) => call('POST', `${P(p)}/runner/notice`, body), // A6: what a person must fix here, told to the owner
   closeFinished: (p, body) => call('POST', `${P(p)}/runner/close-finished`, body), // A7: finished with no pull request
+  event: (p, body) => call('POST', `${P(p)}/runner/event`, body), // DECISIONS 82: its own up, down and updates, for the hub's history
 }
+/**
+ * One of its own events for the hub's history (DECISIONS 82): sent through the first project's address (a runner's
+ * event is machine-wide; the hub adds its machine), waited for at most `ms` — an exit never hangs on a hub that is down.
+ * Not kept is said in the log, never a reason to stop.
+ */
+const tellEvent = (type, data = {}, ms = 10_000) => Promise.race([
+  hub.event(projects[0].name, { type, data }).then((r) => { if (r.status !== 201) say(`the ${type} event was not kept (the hub answered ${r.status}${r.error ? `: ${r.error}` : ''})`) }),
+  new Promise((r) => setTimeout(r, ms).unref()),
+]).catch((e) => say(`the ${type} event was not sent (${e.message})`))
 
 // ── this machine (src/machine.mjs) ──
 /**
@@ -160,7 +170,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
     runner.drain(); return
   }
   say('stopped again: stopping its sessions and handing their requests back')
-  runner.handBack().then((ns) => { say(`handed back ${ns.join(', ') || 'nothing'}`); process.exit(0) }, (e) => { say(`handing back: ${e.message}`); process.exit(1) })
+  runner.handBack().then(async (ns) => { say(`handed back ${ns.join(', ') || 'nothing'}`); await tellEvent('runner.down', { commit, why: 'stopped twice: its sessions handed back' }, 5000); process.exit(0) }, (e) => { say(`handing back: ${e.message}`); process.exit(1) })
 })
 
 // A9: its launcher gone (killed, or stopped past its time): stopped once, so it drains and exits; sessions run on
@@ -179,11 +189,13 @@ setGroupsDir(groupsDirOf(stateDir))
 // timer counts from here, and the watchdog hears it now, before a step that may hold the loop (review)
 const beat = () => { loopAt = Date.now(); if (watchdogMs) keepAlive({ loopAt, log: say }) }
 // A9: the self-update, told to the owner through the hub (the first project's notice, as the state file's words are)
-const updater = createSelfUpdater({ runnerRoot: RUNNER_ROOT, codeDir: codeDirOf(stateDir), machine, log: say, stopping: () => stops > 0, tell: async (speak, text) => (await hub.notice(projects[0].name, { speak, text })).status })
+const updater = createSelfUpdater({ runnerRoot: RUNNER_ROOT, codeDir: codeDirOf(stateDir), machine, log: say, stopping: () => stops > 0, tell: async (speak, text) => (await hub.notice(projects[0].name, { speak, text })).status, event: (type, data) => tellEvent(type, data) })
+const commit = updater.pinned ?? null // the code it runs: its pinned copy's commit (null: not a pinned copy)
 runner = createRunner({ machine, projects, stateDir, hubUrl, reportCommand: `node ${REPORT}`, maxSessions: max, hub, sys, runnerRoot: RUNNER_ROOT, log: say, beat, holdNew: () => updater.holding })
-setInterval(() => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); process.exit(70) } }, 60_000)
+setInterval(async () => { if (runnerStalled(loopAt, Date.now())) { say('the loop has not come round in 45 minutes: exiting, for systemd to start the runner again'); await tellEvent('runner.watchdog', { commit, why: 'its loop had not come round in 45 minutes: it exits for systemd to start it again' }, 5000); process.exit(70) } }, 60_000)
 
 say(`ready on ${machine}: ${projects.map((p) => p.name).join(', ')}; state in ${stateDir}`)
+tellEvent('runner.up', { commit, projects: projects.map((p) => p.name) })
 runner.noteStart()
 try { const a = await runner.adopt(); if (a.adopted.length + a.stopped.length + a.ended.length) say(`at start: adopted ${a.adopted.join(', ') || 'none'}, stopped ${a.stopped.join(', ') || 'none'}, handed back ${a.ended.join(', ') || 'none'}`) } catch (e) { say(`at start: ${e.message} — tried again by each pass; nothing new starts until then`) }
 let told = false
@@ -193,11 +205,12 @@ await runner.run({ everyMs: 60_000, onPass: async (r) => {
   // idle: no session of its own running or recorded, its sessions known, and not being stopped
   const idle = !stops && r !== null && r.did !== 'unknown' && runner.live.size === 0 && Object.keys(runner.mem.sessions).length === 0
   const u = await updater.tick({ idle })
-  if (u.did === 'restart' && !stops) { restarting = u.sha; runner.drain() }
+  if (u.did === 'restart' && !stops) { restarting = u.sha; await tellEvent('runner.updated', { commit: u.sha, from: commit }); runner.drain() }
   loopAt = Date.now()
 } })
 if (stops < 2) { // drained: its sessions run on, recorded for the next runner
   say(restarting ? `restarting on its new code (${restarting.slice(0, 8)}): exiting for its service to start it` : `stopped: ${runner.live.size ? `${runner.live.size} session(s) left running for the next runner to adopt` : 'no session running'}`)
+  await tellEvent('runner.down', { commit, why: restarting ? 'restarting on its new code' : 'stopped', sessionsLeft: runner.live.size }, 5000)
   giveTurn()
   process.exit(0)
 }

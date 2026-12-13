@@ -1,7 +1,9 @@
 // Who may use the hub's request API (job 2c; DECISIONS 40, the owner 2026-12-10: his teammates and the automation file
-// requests too, each with a token he issues and can withdraw). Three kinds of caller besides the owner, whose token is the
+// requests too, each with a token he issues and can withdraw). Four kinds of caller besides the owner, whose token is the
 // hub's own:
 // - filer: a teammate or a program (the night shift, a failing check) — files requests, reads them, withdraws its own;
+// - reader (DECISIONS 82, 2026-12-13): a window onto the dev team — reads the requests, the board, the ship list and the
+//   event history, and writes nothing;
 // - runner: one machine's runner — claims, reports and tidies; its machine name is in its token, so it claims only as itself;
 // - session: one build session — reports on its own request only, and only while the claim that made it lasts. Not
 //   stored: made from the hub's secret when the runner claims, naming the claim's count and the runner's token, so it
@@ -43,7 +45,7 @@ import { dirname } from 'node:path'
 import { readState } from '../../harness/src/state.mjs'
 import { mutate, setNote, getNote } from './storage/index.mjs'
 
-export const ROLES = ['filer', 'runner']
+export const ROLES = ['filer', 'runner', 'reader']
 const NAME = /^[A-Za-z0-9][\w .-]{0,47}$/
 const MACHINE = /^[A-Za-z0-9][\w.-]{0,63}$/
 const PROJECT = /^[a-z0-9][a-z0-9-]{0,47}$/

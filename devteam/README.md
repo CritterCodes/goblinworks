@@ -22,6 +22,7 @@ dev team's routes are on at `/projects/<name>/…`.
 cd devteam && npm install                    # only needed for the MongoDB storage
 node bin/hub.mjs project add <name> <folder> # a project the hub takes requests for, and reads questions from
 node bin/hub.mjs token issue <name> --filer  # a token for someone who files requests
+node bin/hub.mjs token issue <name> --reader # a read-only token: requests, board, ship list, events (below)
 ```
 
 ### Storage: a database, or none
@@ -476,14 +477,70 @@ branch (2026-12-10) its store and API were moved onto the storage, following the
 
 | Route | What | Who |
 |---|---|---|
-| `GET /projects` | The projects the token may use (`{ name, board }`, no folders; `board`: whether the hub reads questions for it, added with a folder) and who it is; the [MCP](../mcp/README.md)'s `list_projects` and the app's Questions tab | owner, filer, runner |
-| `GET /projects/<p>/questions` | Open and parked questions, each with its answers (each answer says `yours`: the caller's to take back) | owner, filer, runner |
-| `GET /projects/<p>/questions/Q<n>` | One question | owner, filer, runner |
+| `GET /projects` | The projects the token may use (`{ name, board }`, no folders; `board`: whether the hub reads questions for it, added with a folder) and who it is; the [MCP](../mcp/README.md)'s `list_projects` and the app's Questions tab | owner, filer, runner, reader |
+| `GET /projects/<p>/questions` | Open and parked questions, each with its answers (each answer says `yours`: the caller's to take back) | owner, filer, runner, reader |
+| `GET /projects/<p>/questions/Q<n>` | One question | owner, filer, runner, reader |
 | `POST /projects/<p>/questions/Q<n>/answers` | `{ stance, words, via }`: `stance` is one of answer, agree, disagree, talk or note; `via` is voice, phone or `mcp:<app>` | owner |
 | `GET /projects/<p>/answers?unrecorded=1` | Answers waiting to be written into the docs, with the prompt for the records session | owner, runner |
 | `POST /projects/<p>/answers/<id>/take-back` | Takes an answer back, before it is recorded | whoever gave it |
 
 The phone app's **Questions** tab uses these routes with the paired key (voice/android/README.md).
+
+## The event history
+
+DECISIONS 82 (the owner, 2026-12-13, by voice: *"yes"*; recorded on the voice branch `work/2026-12-11-voice-qol`, not
+yet on main): one event history on the hub — an append-only, timestamped, typed log of what the dev team did, for
+briefs, timelines and a replay of a day. Code: `src/events.mjs`; its routes in `src/api.mjs`.
+
+**An event:** `{ id, at, type, project?, data }`. `id` is a whole number that rises with each event (the storage's
+counter); `at` the hub's time (ISO); `project` absent for a machine-wide event (a runner's own). It is kept through the
+storage interface (collection `events`; memory, files or MongoDB, DECISIONS 47–48) and bounded: events older than
+`GOBLIN_EVENTS_DAYS` (90) and the oldest past `GOBLIN_EVENTS_MAX` (20 000) are let go (checked every 50 events).
+
+**What is recorded, and where** — the hub records what it sees; a runner tells it only its own:
+
+| Type | `data` | Recorded |
+|---|---|---|
+| `request.filed` | `n, by, via?` (the owner's: voice, phone…), `row?, machine?, replaces?, waiting?` (a ready-list row) | `POST /requests`; a row filed, or replaced at its row check |
+| `request.claimed` | `n, machine` | `POST /requests/<n>/claim` |
+| `request.ready` | `n, machine, commit, pull?` | a report `ready`; `move-on` |
+| `request.stopped` | `n, machine, for, why, onRequest?, onPull?` | a report `blocked` for the owner or another job; a row gone or waiting on a question |
+| `request.handedBack` | `n, machine, why` | a report `blocked` with the runner's own stop (it is built again) |
+| `request.refiled`, `request.withdrawn` | `n, by?, machine?` | `refile`, `withdraw`, the runner's tidy |
+| `request.shipped` | `n, by?, state` (`shipping`: "ship it" said; `shipped`: closed with no pull request) | `ship`; `close-finished` |
+| `session.start`, `session.end` | `n, name` (the session's key), `machine, model, kind?`; at the end `exitCode, tokens, costUsd, turns` when known | `POST /requests/<n>/session` |
+| `notice` | `machine, speak, text?` | `POST /runner/notice` (told to the owner) |
+| `runner.up`, `runner.down`, `runner.updated`, `runner.watchdog` | `machine, commit`, and `why`, `from`, `projects` | the runner (`bin/runner.mjs`) through `POST /runner/event`: at start; when it exits; when it installs new code; when its own 45-minute stall check makes it exit |
+| `runner.rolledBack` | `machine, commit` (the copy it went back to), `from` | the runner on its previous copy, with its word to the owner (`src/selfUpdate.mjs`) |
+| `pr.opened`, `pr.held`, `pr.unheld`, `pr.merged`, `pr.closed` | `project, number, by, reason` | accepted from a runner (`POST /runner/event`); nothing on main records them yet — the merge queue that holds and merges pull requests (`ship.mjs`, on the voice branch) is where they belong once it lands |
+| `memory.alert` | — | accepted from a runner; nothing on main records it yet |
+
+Any other well-formed type (`word.word`, letters and digits) is kept and read back as it is. A runner's
+`POST /projects/<p>/runner/event` `{ type, data }` never says what the hub records itself (`request.*`, `session.*`,
+`notice`: refused); its `machine` is always its token's, and a `runner.*` event is machine-wide.
+
+**Never in an event:** a token, a secret, a prompt or a transcript. The hub records no request's words (a session's
+prompt) and no report's words; `data` is cleaned before it is kept (`cleanData`): keys naming secrets, passwords,
+prompts, transcripts, cookies or keys are dropped, a key naming a token is kept only for counts, token-like text
+(this hub's tokens, `Bearer …`, API and GitHub keys, a password in an address) is hidden, each text is cut at 500
+characters, and an event's data at 4 KB. A storage that cannot take an event is said in the hub's log; what the hub was
+doing goes on.
+
+**Reading it:** `GET /events?since=<id or ISO time>&type=<type[,type…]>&project=<p>&limit=<n>` — oldest first, up to
+`limit` (100; at most 1000). `since` an id gives the events after it; a time, those at or after it; none, the latest.
+The answer: `{ events, last, more }` — `last` the highest id given (or the `since` id when there is nothing new),
+`more` whether there were more than `limit`. Who: the owner, and a **reader** token.
+
+**The reader role:** `node bin/hub.mjs token issue <name> --reader [--project <p>]…` — reads the requests (the list, one,
+the queue: the ship list), the questions board and the event history, and writes nothing: every `POST` refuses it
+(403), before any route is looked at (tests: `test/api.test.mjs`, "a reader … every write refuses it"). A reader kept
+to some projects reads only their events; a machine-wide event (a runner's own) is for a reader of every project.
+
+**A live tail, later:** no websocket is needed. A client follows the history by polling: read `GET /events?since=0`
+(or a time) once, keep `last`, then every few seconds ask `GET /events?since=<last>` and keep the new `last`; while
+`more` is true, ask again at once. Ids rise in the order one hub recorded them; when several hubs share one storage,
+an id can land a moment after a higher one from another hub — a follower that must not miss one asks a few ids behind
+its `last` and skips the ids it has.
 
 ## Tests
 
