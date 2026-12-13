@@ -597,3 +597,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     token's name; no checks is safe only from someone with write access (never a fork), and "behind main" waits; a
     broken holds file turns off Ship only; the app's prompt notifications stay until the hub takes the answer. Board
     answers stay unkeyed (Claude's choice: the Claude app's MCP answers with the same owner token and no phone key).
+81. **Branch protection on Goblinworks' main** (2026-12-13, by voice). After a review showed the harness guard, running in
+    the same shell as the sessions, can always be talked round, Claude proposed GitHub's branch protection on main as the
+    real lock: a pull request is required to change main, no bypass for admins, no force pushes or deletion; 0
+    approvals required (the owner merges his own pull requests, from Ship). It does not stop a merge made with the
+    owner's GitHub sign-in (the guard and, later, sealing do). The owner: *"is it free?"* (free on a public repository)
+    *"sure tuen it on"*. Set by Claude with `gh api` the same day.
