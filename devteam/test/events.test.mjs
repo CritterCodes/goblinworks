@@ -87,7 +87,7 @@ for (const [kind, openKind] of storageKinds(DIR)) {
 }
 
 test('types: the starting set; an unknown well-formed type passes through; a malformed one is refused', async () => {
-  for (const t of ['session.start', 'session.end', 'request.filed', 'request.claimed', 'request.ready', 'request.shipped', 'request.stopped', 'request.handedBack',
+  for (const t of ['session.start', 'session.end', 'request.filed', 'request.claimed', 'request.ready', 'request.shipping', 'request.shipped', 'request.stopped', 'request.handedBack',
     'pr.opened', 'pr.held', 'pr.unheld', 'pr.merged', 'pr.closed', 'runner.up', 'runner.down', 'runner.updated', 'runner.rolledBack', 'runner.watchdog', 'notice', 'memory.alert']) assert.ok(EVENT_TYPES.includes(t), t)
   const storage = await (await import('../src/storage/index.mjs')).openStorage({ kind: 'memory' })
   const said = []
@@ -207,4 +207,54 @@ test('review 1: a storage that never answers: the events waiting are capped, and
   for (let i = 0; i < 10; i++) log.record('notice', { data: { i } })
   assert.equal(await within(log.record('notice', { data: { i: 11 } }), 500), null)
   assert.match(said.join('\n'), /waiting/)
+})
+
+// ── event history review 2 (2026-12-13) ──
+test('review 2: GOBLIN_EVENTS_MAX on the files storage goes up to 50 000; past that it needs MongoDB', () => {
+  assert.deepEqual(eventSettingsFromEnv({ GOBLIN_EVENTS_MAX: '50000' }), { maxDays: 90, maxEvents: 50000 })
+  assert.throws(() => eventSettingsFromEnv({ GOBLIN_EVENTS_MAX: '50001' }), /MongoDB/)
+  assert.throws(() => eventSettingsFromEnv({ GOBLIN_STORE: 'files', GOBLIN_EVENTS_MAX: '200000' }), /MongoDB/)
+  assert.deepEqual(eventSettingsFromEnv({ GOBLIN_MONGO_URI: 'mongodb://db.invalid/x', GOBLIN_EVENTS_MAX: '200000' }).maxEvents, 200000)
+  assert.deepEqual(eventSettingsFromEnv({ GOBLIN_STORE: 'mongo', GOBLIN_EVENTS_MAX: '10000000' }).maxEvents, 10_000_000)
+  assert.throws(() => eventSettingsFromEnv({ GOBLIN_STORE: 'mongo', GOBLIN_EVENTS_MAX: '10000001' }))
+})
+
+test('review 2: a storage that stalls: the events let go are said once for the stall, with how many', async () => {
+  const said = []
+  let free
+  const gate = new Promise((r) => { free = r })
+  const storage = await (await import('../src/storage/index.mjs')).openStorage({ kind: 'memory' })
+  const log = new EventLog({ storage: () => gate.then(() => storage), log: (m) => said.push(m), maxWaiting: 5 })
+  for (let i = 0; i < 25; i++) log.record('notice', { data: { i } })
+  assert.equal(said.length, 1, said.join('\n')) // one line when it starts letting go, not twenty
+  assert.match(said[0], /let go/)
+  free()
+  await log.settled()
+  await new Promise((r) => setImmediate(r))
+  assert.equal(said.length, 2, said.join('\n'))
+  assert.match(said[1], /\b20\b/) // and once more when it is over, with the count
+  // a second stall is said again
+  said.length = 0
+  const stuck = new EventLog({ storage: () => new Promise(() => {}), log: (m) => said.push(m), maxWaiting: 2 })
+  for (let i = 0; i < 10; i++) stuck.record('notice', { data: { i } })
+  assert.equal(said.length, 1)
+})
+
+test('review 2: a broken events file is told to the owner, once, with where to look; the hub log keeps saying each event', async (t) => {
+  const { openStorage } = await import('../src/storage/index.mjs')
+  const { writeFileSync, mkdirSync } = await import('node:fs')
+  const dir = join(DIR, 'broken-told')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'events.jsonl'), '{"id":"ev_1","n":1,"v":1}\n{"broken\n{"id":"ev_3","n":3,"v":1}\n')
+  const storage = await openStorage({ kind: 'files', dir }); t.after(() => storage.close({ drop: true }))
+  const told = [], said = []
+  const log = new EventLog({ storage, log: (m) => said.push(m), tell: (n) => told.push(n) })
+  assert.equal(await log.record('notice', { data: {} }), null)
+  assert.equal(await log.record('notice', { data: {} }), null)
+  await assert.rejects(log.read({}), (e) => e.code === 'broken')
+  assert.equal(told.length, 1, JSON.stringify(told))
+  assert.match(told[0].speak, /event history/i)
+  assert.match(told[0].text, /events\.jsonl line 2/)
+  assert.match(told[0].text, /devteam\/README\.md/)
+  assert.equal(said.filter((m) => /not kept/.test(m)).length, 2)
 })

@@ -103,11 +103,11 @@ test(`${kind} (DECISIONS 82): the hub records what it sees — filed, claimed, s
   assert.equal((await h.call('POST', '/projects/demo/runner/event', runner, { type: 'runner.up', data: { commit: 'abc1234', machine: 'not-bench' } })).status, 201)
   assert.equal((await h.call('POST', '/projects/demo/runner/event', runner, { type: 'pr.merged', data: { number: 12, by: 'the merge queue' } })).status, 201)
   // what the hub records itself is never a runner's to say
-  for (const type of ['request.shipped', 'session.end', 'notice', 'Bad Type', 42]) assert.equal((await h.call('POST', '/projects/demo/runner/event', runner, { type, data: {} })).status, 400, String(type))
+  for (const type of ['request.shipped', 'request.shipping', 'session.end', 'notice', 'Bad Type', 42]) assert.equal((await h.call('POST', '/projects/demo/runner/event', runner, { type, data: {} })).status, 400, String(type))
   assert.equal((await h.call('POST', '/projects/demo/runner/event', filer, { type: 'runner.up', data: {} })).status, 403)
 
   const all = (await h.call('GET', '/events', reader)).body.events
-  assert.deepEqual(all.map((e) => e.type), ['request.filed', 'request.filed', 'request.claimed', 'session.start', 'request.ready', 'session.end', 'request.shipped', 'request.claimed', 'request.handedBack', 'request.refiled', 'request.claimed', 'request.stopped', 'notice', 'runner.up', 'pr.merged'])
+  assert.deepEqual(all.map((e) => e.type), ['request.filed', 'request.filed', 'request.claimed', 'session.start', 'request.ready', 'session.end', 'request.shipping', 'request.claimed', 'request.handedBack', 'request.refiled', 'request.claimed', 'request.stopped', 'notice', 'runner.up', 'pr.merged'])
   const one = (type, i = 0) => all.filter((e) => e.type === type)[i]
   assert.deepEqual(one('request.filed').data, { n: 1, by: 'The owner', via: 'voice' })
   assert.equal(one('request.filed', 1).data.by, 'Sam')
@@ -115,7 +115,7 @@ test(`${kind} (DECISIONS 82): the hub records what it sees — filed, claimed, s
   assert.deepEqual(one('session.start').data, { n: 1, name: '0123456789abcdef', machine: 'bench', model: 'claude-opus-5-5', kind: 'build' })
   assert.deepEqual(one('session.end').data, { n: 1, name: '0123456789abcdef', machine: 'bench', model: 'claude-opus-5-5', exitCode: 0, tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, costUsd: 1.5, turns: 9 })
   assert.deepEqual(one('request.ready').data, { n: 1, machine: 'bench', commit: 'abc1234' })
-  assert.deepEqual(one('request.shipped').data, { n: 1, by: 'The owner', state: 'shipping' })
+  assert.deepEqual(one('request.shipping').data, { n: 1, by: 'The owner' })
   assert.deepEqual(one('request.handedBack').data, { n: 2, machine: 'bench', why: 'ended' })
   assert.deepEqual(one('request.stopped').data, { n: 2, machine: 'bench', for: 'owner', why: 'asked' })
   assert.deepEqual(one('notice').data, { machine: 'bench', speak: 'The disk is nearly full', text: 'about 2 GB free' })
@@ -138,6 +138,27 @@ test(`${kind} (DECISIONS 82): the hub records what it sees — filed, claimed, s
   const narrow = (await h.book.issue({ name: 'narrow window', role: 'reader', projects: ['other'] })).token
   assert.deepEqual((await h.call('GET', '/events', narrow)).body.events, []) // only its own project's events
   assert.equal((await h.call('GET', '/events?project=demo', narrow)).status, 403)
+})
+
+// event history review 2 (2026-12-13): request.shipped means shipped — "ship it" is request.shipping, so anyone counting
+// shipped requests counts each once, and never one that is only on its way
+test(`${kind} (event review 2): ship it is request.shipping; request.shipped only when a request is shipped, once each`, async (t) => {
+  const h = await hub({ notice: () => {} }); t.after(h.close)
+  const runner = (await h.book.issue({ name: 'bench runner', role: 'runner', machine: 'bench' })).token
+  const reader = (await h.book.issue({ name: 'window', role: 'reader' })).token
+  for (const words of ['Add a dark mode', 'Tidy the readme']) assert.equal((await h.call('POST', '/projects/demo/requests', OWNER, { words })).status, 201)
+  for (const n of [1, 2]) {
+    const c = await h.call('POST', `/projects/demo/requests/${n}/claim`, runner, {})
+    assert.equal((await h.call('POST', `/projects/demo/requests/${n}/report`, c.body.sessionToken, { state: 'ready', words: 'Done', commit: 'abc1234' })).status, 200)
+  }
+  // #1: the owner says ship it; then the runner closes what finished with no pull request — #1 is shipping, #2 closes
+  assert.equal((await h.call('POST', '/projects/demo/requests/1/ship', OWNER, {})).status, 200)
+  assert.deepEqual((await h.call('POST', '/projects/demo/runner/close-finished', runner, { pulled: { ids: [], ns: [] }, only: 1 })).body, { closed: [] })
+  assert.deepEqual((await h.call('POST', '/projects/demo/runner/close-finished', runner, { pulled: { ids: [], ns: [] }, only: 2 })).body, { closed: [2] })
+  const all = (await h.call('GET', '/events?type=request.shipping,request.shipped', reader)).body.events
+  assert.deepEqual(all.filter((e) => e.type === 'request.shipping').map((e) => e.data), [{ n: 1, by: 'The owner' }])
+  assert.deepEqual(all.filter((e) => e.type === 'request.shipped').map((e) => e.data.n), [2]) // exactly one, and not #1
+  assert.equal(all.find((e) => e.type === 'request.shipped').data.state, 'shipped')
 })
 
 // event history review 1 (2026-12-13): recording never holds up an answer; a runner tells only its own, in their shapes

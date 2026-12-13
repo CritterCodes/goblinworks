@@ -252,3 +252,19 @@ test('fileLock: a takeover whose maker died leaves a marker; the next takeover c
   assert.deepEqual(readdirSync(dir).filter((f) => f.includes('takeover')), [])
   releaseLock(lock)
 })
+
+test('files (event review 2): temp files a crash left beside an append-only file are removed when it is first read', async () => {
+  const { existsSync, mkdirSync } = await import('node:fs')
+  const dir = join(TOP, `log${n++}`)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'events.jsonl'), '{"id":"ev_1","n":1,"v":1}\n')
+  const left = [join(dir, 'events.jsonl.4242.k3j2h1.tmp'), join(dir, 'events.jsonl.17.a.tmp')]
+  for (const f of left) writeFileSync(f, 'half a rewrite')
+  const other = [join(dir, 'other.jsonl.4242.k3j2h1.tmp'), join(dir, 'events.jsonl.keep')] // not this collection's temp files
+  for (const f of other) writeFileSync(f, 'x')
+  const s = await openStorage({ kind: 'files', dir })
+  assert.deepEqual((await s.collection('events', { appendOnly: true }).find({})).map((d) => d.n), [1])
+  for (const f of left) assert.equal(existsSync(f), false, f)
+  for (const f of other) assert.equal(existsSync(f), true, f)
+  await s.close({ drop: true })
+})
