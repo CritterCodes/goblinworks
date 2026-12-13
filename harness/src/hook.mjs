@@ -5,9 +5,9 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, basename, dirname, relative, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { checkPin, peekPin, setPin, pinFile, LOCAL_SOURCE, tighterThanPinned } from './pins.mjs'
+import { peekPin, pinFile, LOCAL_SOURCE, tighterThanPinned, judgeRules } from './pins.mjs'
 import { trustFile } from './trust.mjs'
-import { commandProblem, commitShape, commitsHere, words, redirectTargets, gitSub } from './guard.mjs'
+import { commandProblem, commitShape, commitsHere, words, redirectTargets, gitSub, TOO_LARGE } from './guard.mjs'
 import { loadConfig, parseConfig, repoAt, CONFIG_PATH, DEFAULTS } from './config.mjs'
 import { homedir, tmpdir } from 'node:os'
 
@@ -32,7 +32,11 @@ function reader(cwd) {
 
 /** { code: 0 } to allow, { code: 2, message } to refuse; an allowed one may carry `context` (for Claude) and `notice`
  *  (for the user). */
-export function decide(input) {
+export function decide(input, opts = {}) {
+  // a command too large to read in time is refused as such, wherever it is read (the pin and settings checks too)
+  try { return decideIn(input, opts) } catch (e) { if (e?.code === 'GUARDLARGE' || e?.code === 'GUARDLATE') return refuse(TOO_LARGE); throw e }
+}
+function decideIn(input, { runDetached = null } = {}) {
   if (process.env.GOBLIN_GUARD_TEST_THROW) throw new Error('test: a crash in the rules')
   if (process.env.GOBLIN_GUARD_TEST_STALL) for (;;) { /* test: a check that never ends */ }
   if (input === null || typeof input !== 'object') return refuse('the hook input is not an object; refusing to be safe.')
@@ -84,44 +88,142 @@ export function decide(input) {
       if (existsSync(join(repo.root ?? cwd, '.gitmodules'))) return false
       const url = urls[0].slice(urls[0].indexOf(' ') + 1)
       if (!url || url.startsWith('-') || /^ext::/i.test(url)) return false
-      const out = execFileSync('git', ['-c', 'protocol.ext.allow=never', 'ls-remote', '--upload-pack=git-upload-pack', '--heads', '--tags', '--', url], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: left(), stdio: ['ignore', 'pipe', 'ignore'], env })
+      // a remote on this machine reads its own config when asked, and its uploadpack.hideRefs could hide a main it has
+      // (R7): its upload-pack runs with every ref shown (the last setting read wins); one over ssh or https is asked plainly
+      const local = /^file:\/\//i.test(url) || (!/^[A-Za-z][\w+.-]*:\/\//.test(url) && !/^[^/]*:/.test(url))
+      const show = ['transfer', 'uploadpack'].flatMap(s => ['!refs', '!^refs'].map(v => `-c ${s}.hideRefs=${v}`)).join(' ')
+      const uploadPack = local ? `git ${show} upload-pack` : 'git-upload-pack'
+      // R7 review 3: run in a process group of its own, which the hook's main thread (bin/guard.mjs, runDetached) kills
+      // whole when the time is up, and when the hook exits for any reason it sees: an upload-pack (and what it started)
+      // that hangs does not outlive the guard, whatever timeout(1) this machine has, or none. timeout(1), when there is
+      // one, runs inside the group as well, so a GNU one still ends it if the hook itself is killed outright.
+      const args = ['-c', 'protocol.ext.allow=never', 'ls-remote', `--upload-pack=${uploadPack}`, '--heads', '--tags', '--', url]
+      const opts = { cwd: repo.root ?? cwd, env }
+      const timed = ['-k', '1', `${(left() / 1000).toFixed(2)}s`, 'git', ...args]
+      if (runDetached) {
+        let r = runDetached('timeout', timed, opts, left())
+        if (r.status === 'ENOENT') r = runDetached('git', args, opts, left())                     // no timeout(1) here
+        return r.status === 0 && r.out.trim() === ''
+      }
+      let out                                                                                      // decide() called directly
+      try { out = execFileSync('timeout', timed, { ...opts, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: left() + 1500 }) }
+      catch (e) { if (e.code !== 'ENOENT') throw e; out = execFileSync('git', args, { ...opts, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: left() }) }
       return out.trim() === ''
     } catch { return false }
   }
-  let unverifiedRemote = null
+  let unverifiedRemote = null, unverifiedNoMain = false
   if (repo) {
-    const local = LOCAL_SOURCE.test(cfg.source)
     let problem = null
     try {
-      if (local) {
-        const pin = checkPin(repo.commonDir, cfg.blob)
-        if (!pin.ok && pin.was !== undefined && tighterThanPinned(pin.was, cfg, repo.gitDir, deadline)) setPin(repo.commonDir, cfg.blob)
-        else if (!pin.ok) problem = `The guard's rules on main changed since a person last confirmed them on this machine (this project has no remote, so a commit, merge or script on main changes them).`
-      } else if (peekPin(repo.commonDir) !== undefined) {
-        // DECISIONS 54: a remote added since the rules were pinned; the pin stays, as a floor. Its main not here yet and
-        // the remote a new, empty repository: the rules pinned here still hold (the same, or a stricter change of them).
-        // Its main here with rules the same as, or stricter than, the pin: taken. Anything else: a person confirms.
-        const was = peekPin(repo.commonDir)
-        const sameOrStricter = c => (c.blob ?? 'none') === was || tighterThanPinned(was, c, repo.gitDir, deadline)
-        if (/^defaults \(origin's main is not fetched/.test(cfg.source)) {
-          const own = loadConfig(cwd, { deadline, repo, localOnly: true })
-          if (sameOrStricter(own)) { cfg = own; unverifiedRemote = 'origin' }     // pushes to it: only a first push to an empty one
-          else problem = `This project gained a remote, and its own main's rules loosened since a person last confirmed them on this machine.`
-        } else if (!sameOrStricter(cfg))
-          problem = `This project now takes the guard's rules from a remote (${cfg.source}), and they are looser than those pinned on this machine: a person confirms.`
-      }
+      // DECISIONS 39 and 54, judged in pins.mjs: the session-start summary uses the same judgement, read-only (R7)
+      ;({ problem, cfg, unverifiedRemote, unverifiedNoMain } = judgeRules(repo, cfg, { cwd, deadline, write: true }))
     } catch (e) { return refuse(`${e.message}. Until it can, every command is refused.`) }
     if (problem) return refuse(`${problem} Until a person confirms at a terminal — \`node ${join(HARNESS, 'bin', 'confirm-rules.mjs')} ${repo.root ?? cwd}\` — or undoes the change, every command is refused (DECISIONS 39).`)
   }
   // a push whose destination the config decides (remote.<name>.push, push.default upstream/tracking): review 2 of DECISIONS 54
+  // git's config in the environment the session's commands inherit (GIT_CONFIG_COUNT/_KEY_n/_VALUE_n, _PARAMETERS,
+  // _GLOBAL …) counts too: the push reads it (R7)
   const pushMapped = () => {
     if (!repo) return false
+    const env = { ...cleanGitEnv(), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('GIT_CONFIG'))) }
     try {
-      const out = execFileSync('git', ['config', '--get-regexp', '^(remote\\..*\\.(push|mirror)|push\\.default)$'], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: cleanGitEnv() })
+      const out = execFileSync('git', ['config', '--get-regexp', '^(remote\\..*\\.(push|mirror)|push\\.default)$'], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env })
       return out.split('\n').some(l => /^remote\..*\.(push|mirror) /i.test(l) || /^push\.default (upstream|tracking|matching)$/i.test(l.trim()))
-    } catch (e) { return e.status !== 1 }                                  // cannot tell: as if it were
+    } catch (e) {
+      if (e.status === 1) return false
+      if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })   // refused as too large
+      return true                                                          // cannot tell: as if it were
+    }
   }
-  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote })
+  // a folder a command moves to (cd, git -C) is the same checkout when git finds this one's own git folder there (R7 review 1)
+  const seen = new Map()
+  // 'same' (this checkout), 'other' (another checkout), 'none' (no checkout there, or no such folder), 'unknown' (git failed)
+  const sameCheckoutAs = dir => {
+    if (!repo) return 'unknown'
+    if (!seen.has(dir)) {
+      let v
+      if (!existsSync(dir)) v = 'none'
+      else try {
+        v = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: dir, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv() }).trim() === repo.gitDir ? 'same' : 'other'
+      } catch (e) { v = e.status === 128 && /not a git repository/i.test(String(e.stderr)) ? 'none' : 'unknown' }
+      seen.set(dir, v)
+    }
+    return seen.get(dir)
+  }
+  // a git alias set earlier (git config alias.p push): what it stands for, asked of git where the session runs, for a name
+  // git has no command for (a built-in or a git-<name> on the PATH wins over an alias). null: not an alias (R7 review 5)
+  let commands = null
+  const aliases = new Map()
+  const gitAlias = name => {
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) return null
+    if (!aliases.has(name)) {
+      const ask = args => execFileSync('git', args, { cwd: repo?.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: process.env })
+      let v = null
+      try {
+        commands ??= new Set(ask(['--list-cmds=main,others,nohelpers']).split('\n'))
+        if (!commands.has(name)) v = ask(['config', '--get', `alias.${name}`]).replace(/\n$/, '')
+      } catch (e) {
+        if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })
+        if (e.status !== 1) throw new Error(`git could not say whether \`git ${name}\` is an alias`)   // cannot tell: refused
+      }
+      aliases.set(name, v)
+    }
+    return aliases.get(name)
+  }
+  // whether git has a command of this name (a built-in, or a git-<name> on the PATH): asked under config the command
+  // moves (GIT_CONFIG_GLOBAL=f …), where a name it has none for may be an alias the hook cannot read (R7 review 6)
+  const gitCommand = name => {
+    if (!commands) {
+      try { commands = new Set(execFileSync('git', ['--list-cmds=main,others,nohelpers'], { cwd: repo?.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: process.env }).split('\n')) }
+      catch (e) { if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' }); return false }   // cannot tell: not one
+    }
+    return commands.has(name)
+  }
+  // a command git runs for a push, set in this repository's own config by an earlier command (git config
+  // remote.origin.receivepack …, core.sshCommand), or in git config the session's environment carries (R7 review 6)
+  // Per remote: one remote's receive-pack does not run for a push to another; an address, or no remote named: any.
+  let runsSet = null
+  const pushRuns = remote => {
+    const KEY = /^(remote\..+\.(receivepack|uploadpack)|core\.sshcommand)$/i
+    const n = Number(process.env.GIT_CONFIG_COUNT || 0)
+    for (let k = 0; k < n; k++) if (KEY.test(process.env[`GIT_CONFIG_KEY_${k}`] ?? '')) return true
+    if (/receivepack|uploadpack|sshcommand/i.test(process.env.GIT_CONFIG_PARAMETERS ?? '')) return true
+    if (!repo) return false
+    if (runsSet === null) {
+      try {
+        runsSet = execFileSync('git', ['config', '--local', '--includes', '--get-regexp', '^(remote\\..*\\.(receivepack|uploadpack)|core\\.sshcommand)$'], { cwd: repo.root ?? cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: cleanGitEnv() }).split('\n').filter(Boolean).map(l => l.split(' ')[0])
+      } catch (e) {
+        if (e.status === 1) runsSet = []
+        else if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })
+        else runsSet = ['?']                                               // cannot tell: as if one were set
+      }
+    }
+    const named = typeof remote === 'string' && /^[A-Za-z0-9][\w.-]*$/.test(remote)
+    return runsSet.some(k => !/^remote\./i.test(k) || !named || k.slice(7, k.lastIndexOf('.')) === remote)
+  }
+  // gh's aliases (gh alias set p '…'): what each stands for, asked of gh once; no gh here: none (R7 review 6)
+  let ghAliases = null
+  const ghAlias = name => {
+    if (!ghAliases) {
+      ghAliases = new Map()
+      let out = ''
+      try { out = execFileSync('gh', ['alias', 'list'], { cwd, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()), stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } }) }
+      catch (e) {
+        if (e.code === 'ENOENT') out = ''
+        else if (e.code === 'ETIMEDOUT' || Date.now() >= deadline) throw Object.assign(new Error('out of time'), { code: 'GUARDLATE' })
+        else throw new Error('gh could not list its aliases')                // cannot tell: refused
+      }
+      for (const line of out.split('\n')) {
+        const m = /^([^:\s]+):\s?(.*)$/.exec(line); if (!m) continue
+        let v = m[2]
+        if (v.startsWith("'") && v.endsWith("'") && v.length > 1) v = v.slice(1, -1).replaceAll("''", "'")
+        else if (v.startsWith('"')) { try { v = JSON.parse(v) } catch { /* as written */ } }
+        ghAliases.set(m[1], v)
+      }
+    }
+    return ghAliases.get(name) ?? null
+  }
+  const problem = commandProblem(command, branch, cfg, { readFile: reader(cwd), remoteIsEmpty, pushMapped, unverifiedRemote, unverifiedNoMain, cwd: realOrSame(cwd), sameCheckoutAs, root: repo?.root ?? null, deadline, gitAlias, gitCommand, pushRuns, ghAlias })
   if (problem) return refuse(problem)
   // DECISIONS 39: with no remote the rules come from the local main itself; a session committing a settings change
   // there would change its own guard's rules at once. Only a person does that.
@@ -173,6 +275,7 @@ function touchesPins(command, cwd, root) {
   return redirect || writer ? said : null
 }
 
+const realOrSame = p => { try { return realpathSync(p) } catch { return p } }
 const resolvePath = p => { try { return realpathSync(p) } catch { return posix.resolve(p) } }
 
 /**

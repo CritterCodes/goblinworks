@@ -1,8 +1,11 @@
 # User service: the Goblinworks runner on this machine (DECISIONS 44). It claims build requests from the hub and runs a
 # build session for each. Settings in the repository's .env (GOBLIN_RUNNER_HUB, GOBLIN_RUNNER_TOKEN, GOBLIN_RUNNER_PROJECTS;
 # see .env.example).
-# Install:  cp devteam/systemd/goblinworks-runner.service ~/.config/systemd/user/
-#           (edit the paths below if the repo is not in ~/goblinworks)
+# It runs from a pinned copy of main, never the working checkout (A9): ~/.local/state/goblinworks-runner/code/current,
+# a git worktree at one commit that the runner replaces itself when its own code changes on main (devteam/README.md).
+# Install:  node devteam/bin/runner-start.mjs --install    # once, from the checkout: makes the first pinned copy
+#           cp devteam/systemd/goblinworks-runner.service ~/.config/systemd/user/
+#           (edit the paths below if the repo is not in ~/goblinworks, or GOBLIN_RUNNER_STATE is set)
 #           systemctl --user daemon-reload && systemctl --user enable --now goblinworks-runner
 #           loginctl enable-linger "$USER"   # once per machine: without it a user service stops when you log out
 #                                            # and does not start at boot until you log in (DECISIONS 44: started at boot)
@@ -14,11 +17,13 @@ Wants=network-online.target
 
 [Service]
 EnvironmentFile=-%h/goblinworks/.env
-# A login shell, so nvm's node, claude, git and gh are on PATH.
-ExecStart=/bin/bash -lc "source ~/.nvm/nvm.sh >/dev/null 2>&1; exec node %h/goblinworks/devteam/bin/runner.mjs"
+# A login shell, so nvm's node, npm, claude, git and gh are on PATH. The launcher starts the runner beside it and counts
+# its crashes on start: three switch back to the previous copy. A self-update exits it, and Restart=always starts the new.
+ExecStart=/bin/bash -lc "source ~/.nvm/nvm.sh >/dev/null 2>&1; exec node %h/.local/state/goblinworks-runner/code/current/devteam/bin/runner-start.mjs"
 Restart=always
 RestartSec=30
-# Stopping or restarting the runner must not stop its build sessions: the next runner adopts them.
+# Stopping or restarting the runner must not stop its build sessions: the next runner adopts them. (The stop reaches
+# the launcher, which passes it to the runner; a launcher killed outright makes the runner drain and exit.)
 KillMode=process
 # A stop drains: the pass under way finishes (a claimed request is started, never left) before the runner exits.
 TimeoutStopSec=300

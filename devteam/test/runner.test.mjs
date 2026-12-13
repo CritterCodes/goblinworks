@@ -82,7 +82,7 @@ function world(o = {}) {
   const clock = { t: Date.parse(o.now ?? NOW) }
   const logs = []
   const beats = []
-  const runner = createRunner({ machine: 'bench', beat: (what) => beats.push(what), projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, runnerRoot: o.runnerRoot ?? '/opt/gw', log: (m) => logs.push(m) })
+  const runner = createRunner({ machine: 'bench', beat: (what) => beats.push(what), projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, runnerRoot: o.runnerRoot ?? '/opt/gw', holdNew: o.holdNew, log: (m) => logs.push(m) })
   return { runner, calls, children, stateDir, clock, o, logs, beats, reports: () => calls.filter((x) => x[0] === 'report') }
 }
 
@@ -476,6 +476,20 @@ test('A3: the loop ends after the pass under way once drained, and tells the hub
   await done
   assert.equal(passes, 2)
   const after = passes; await tick(); assert.equal(passes, after) // no pass after the drain
+})
+
+test('A9: while its own code waits to be installed, a pass claims nothing and starts nothing; the loop is given each pass\'s result', async () => {
+  let hold = 'the runner\'s own code changed on main (0123abcd): it updates once its sessions end'
+  const w = world({ holdNew: () => hold })
+  assert.deepEqual(await w.runner.pass(), { did: 'updating', words: hold })
+  assert.equal(w.calls.filter((x) => x[0] === 'claim').length, 0)
+  assert.ok(w.calls.some((x) => x[0] === 'tidy')) // the rest of the pass still runs
+  hold = null
+  assert.equal((await w.runner.pass()).did, 'started')
+  const seen = []
+  const r = world({ queue: [] })
+  await r.runner.run({ everyMs: 5, onPass: async (x) => { seen.push(x?.did); await tick(); if (seen.length === 2) r.runner.drain() } })
+  assert.deepEqual(seen, ['idle', 'idle'])
 })
 
 test('A3: stopped twice, the runner hands back — its sessions stopped, their requests told once, the runner\'s own words', async () => {
@@ -962,4 +976,10 @@ test('A7 re-review: an identity git could not read is tried again later, never t
   const u = world({ identity: { problem: 'There is no git identity for its commits' } })
   await u.runner.pass()
   assert.deepEqual(u.reports()[0][3].stop, { for: 'owner', why: 'other' })
+})
+
+test('A10: the project\'s "deny" reaches its session with the rest of its settings', async () => {
+  const w = world({ settings: { settings: { ...SETTINGS.settings, model: 'opus', deny: ['Edit(~/.config/goblinworks/**)'] } } })
+  assert.deepEqual(await w.runner.pass(), { did: 'started', project: 'demo', n: 1 })
+  assert.deepEqual(w.children[0].args.settings.deny, ['Edit(~/.config/goblinworks/**)'])
 })
