@@ -4,14 +4,14 @@
 // branch and said. Real git in throwaway folders; the install's `npm ci` and self-test stood in.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   runnerCodeChanged, drainTooLong, DRAIN_SAY_MIN, CRASHES_TO_SWITCH_BACK, keptBranch, codeDirOf, pinnedOf, readCopies,
-  installCopy, switchCurrent, keepLocalEdits, afterRunnerExit, markHealthy, createSelfUpdater,
+  installCopy, switchCurrent, keepLocalEdits, afterRunnerExit, markHealthy, createSelfUpdater, npmInstall,
 } from '../src/selfUpdate.mjs'
 
 const TOP = realpathSync(mkdtempSync(join(tmpdir(), 'gw-selfupdate-')))
@@ -176,6 +176,34 @@ test('a failed install is said; building goes on on the old code; that commit is
   assert.deepEqual(await u.tick({ idle: true }), { did: 'restart', sha: good })
 })
 
+test('review SHOULD 3: a failed commit stays skipped while later commits on main leave the runner\'s code as it was', async () => {
+  const w = await world()
+  let fail = true
+  const u = w.updater({ install: async (dir) => { w.installs.push(dir); if (fail) throw new Error('npm ci failed') } })
+  w.push('devteam/src/runner.mjs', 'v2\n')
+  assert.equal((await u.tick({ idle: true })).did, 'failed')
+  fail = false
+  const n = w.installs.length
+  w.push('docs/NOTES.md', 'later\n') // main moves on; the runner's code is still the failed commit's
+  assert.equal((await u.tick({ idle: true })).did, 'skipped')
+  assert.equal(w.installs.length, n)
+  assert.equal(u.holding, null)
+  const good = w.push('devteam/src/runner.mjs', 'v3\n')
+  assert.deepEqual(await u.tick({ idle: true }), { did: 'restart', sha: good })
+})
+
+test('review: an install finished after a stop began never switches `current` (the restarted runner would run behind it)', async () => {
+  const w = await world()
+  let stopping = false
+  const u = w.updater({ stopping: () => stopping, install: async (dir) => { w.installs.push(dir); stopping = true } })
+  const next = w.push('devteam/src/runner.mjs', 'v2\n')
+  const r = await u.tick({ idle: true })
+  assert.equal(r.did, 'stopped')
+  assert.equal(realpathSync(join(w.codeDir, 'current')), realpathSync(w.dir))
+  assert.ok(!existsSync(join(w.codeDir, next)))
+  assert.equal(readCopies(w.codeDir).failed, null) // not a failure: tried again by the next runner
+})
+
 test('a new copy that fails its self-test is a failed install', async () => {
   const w = await world()
   const u = w.updater({ selfTest: async () => { throw new Error('runner.mjs --self-test: SyntaxError') } })
@@ -291,6 +319,56 @@ test('the launcher: a runner that crashes on start three times is switched back,
   const c = readCopies(codeDir)
   assert.equal(c.current, good); assert.equal(c.bad.sha, bad); assert.equal(c.crashes[good] ?? 0, 0)
   assert.equal(c.toTell.length, 1)
+})
+
+/** A fake pinned copy for the launcher: the real launcher and self-update, a stand-in runner. */
+function fakeCopy(codeDir, sha, runner) {
+  const d = join(codeDir, sha)
+  for (const f of ['devteam/bin/runner-start.mjs', 'devteam/src/selfUpdate.mjs', 'harness/src/state.mjs']) { mkdirSync(dirname(join(d, f)), { recursive: true }); cpSync(join(REPO, f), join(d, f)) }
+  writeFileSync(join(d, 'devteam', 'bin', 'runner.mjs'), runner)
+  return d
+}
+const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+const until = async (f, ms = 10_000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 25)) } }
+
+test('review MUST 1: under systemd\'s watchdog the runner is told the watchdog is its own (WATCHDOG_PID names the launcher)', () => {
+  const state = join(TOP, `wd${k++}`), codeDir = codeDirOf(state), sha = 'c'.repeat(40)
+  const out = join(state, 'seen.json')
+  fakeCopy(codeDir, sha, `import { writeFileSync } from 'node:fs'\nimport { watchdogEveryMs } from '${join(DEVTEAM, 'src', 'watchdog.mjs')}'\nwriteFileSync(${JSON.stringify(out)}, JSON.stringify({ every: watchdogEveryMs() }))\nprocess.exit(0)\n`)
+  switchCurrent(codeDir, sha)
+  const r = spawnSync(process.execPath, [join(codeDir, 'current', 'devteam', 'bin', 'runner-start.mjs')], { env: { PATH: process.env.PATH, HOME: state, GOBLIN_RUNNER_STATE: state, NOTIFY_SOCKET: join(state, 'notify'), WATCHDOG_USEC: '600000000', WATCHDOG_PID: '1' }, encoding: 'utf8', timeout: 20_000 })
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(JSON.parse(readFileSync(out, 'utf8')).every, 200_000) // the runner sends keepalives (NotifyAccess=all lets them through)
+})
+
+test('review MUST 2: the watchdog\'s SIGABRT to the launcher kills the hung runner and its process group, and the launcher exits non-zero', async () => {
+  const state = join(TOP, `abrt${k++}`), codeDir = codeDirOf(state), sha = 'd'.repeat(40)
+  const pids = join(state, 'pids.json')
+  fakeCopy(codeDir, sha, `import { spawn } from 'node:child_process'\nimport { writeFileSync } from 'node:fs'\nconst c = spawn('sleep', ['100'], { stdio: 'ignore' })\nprocess.on('SIGTERM', () => {})\nprocess.send?.({ runner: 'healthy' })\nwriteFileSync(${JSON.stringify(pids)}, JSON.stringify([process.pid, c.pid]))\nsetInterval(() => {}, 1000)\n`)
+  switchCurrent(codeDir, sha)
+  const l = spawn(process.execPath, [join(codeDir, 'current', 'devteam', 'bin', 'runner-start.mjs')], { env: { PATH: process.env.PATH, HOME: state, GOBLIN_RUNNER_STATE: state }, stdio: 'ignore' })
+  const exited = new Promise((r) => l.on('exit', (code, signal) => r({ code, signal })))
+  await until(() => existsSync(pids))
+  const [runnerPid, sleepPid] = JSON.parse(readFileSync(pids, 'utf8'))
+  try {
+    l.kill('SIGABRT')
+    const e = await exited
+    assert.equal(e.signal, null); assert.notEqual(e.code, 0)
+    await until(() => !alive(runnerPid) && !alive(sleepPid))
+  } finally { for (const p of [runnerPid, sleepPid]) { try { process.kill(p, 'SIGKILL') } catch { /* gone */ } } }
+})
+
+test('review: npm ci runs without install scripts and without the runner\'s secrets', async () => {
+  const dir = join(TOP, `npm${k++}`)
+  mkdirSync(join(dir, 'devteam'), { recursive: true }); writeFileSync(join(dir, 'devteam', 'package-lock.json'), '{}')
+  const calls = []
+  const old = { ...process.env }
+  Object.assign(process.env, { GOBLIN_RUNNER_TOKEN: 'gw_secret', GH_TOKEN: 'ghp_x', GOBLIN_RUNNER_HUB: 'http://h:1' })
+  try { await npmInstall(dir, { runner: async (cwd, cmd, args, timeout, env) => { calls.push({ cwd, cmd, args, env }); return { code: 0, out: '', err: '' } } }) } finally { for (const x of ['GOBLIN_RUNNER_TOKEN', 'GH_TOKEN', 'GOBLIN_RUNNER_HUB']) if (old[x] === undefined) delete process.env[x]; else process.env[x] = old[x] }
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].args.includes('--ignore-scripts'))
+  assert.ok(calls[0].env && calls[0].env.PATH)
+  for (const x of ['GOBLIN_RUNNER_TOKEN', 'GH_TOKEN', 'GOBLIN_RUNNER_HUB']) assert.equal(calls[0].env[x], undefined, x)
 })
 
 test('the launcher and the runner load whole (--self-test), with no settings at all', () => {
