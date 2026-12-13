@@ -63,8 +63,18 @@ export function verdict(pr, hold, { trusted = null } = {}) {
   else if (pr.reviewDecision === 'REVIEW_REQUIRED') add('review', 'a review')
   else if (pr.mergeStateStatus === 'BLOCKED' && !waits.length) add('blocked', 'the branch\'s protection rules')
   const safe = !waits.length
-  return { safe, line: safe ? (checks.state === 'none' ? 'Safe to merge (no checks run on it)' : 'Safe to merge') : `Waiting on ${waits.map((w) => w.words).join(', ')}`, waitingOn: waits }
+  // GitHub's UNKNOWN is transient (the owner's screenshot, 2026-12-13): not something to wait on in amber, a grey
+  // "Checking…" when it is all; with anything else, the amber line says only the rest. Still never safe.
+  const checking = waits.some((w) => w.kind === 'mergeable-unknown')
+  const rest = waits.filter((w) => w.kind !== 'mergeable-unknown')
+  const line = safe ? (checks.state === 'none' ? 'Safe to merge (no checks run on it)' : 'Safe to merge')
+    : rest.length ? `Waiting on ${rest.map((w) => w.words).join(', ')}` : CHECKING
+  return { safe, checking, line, waitingOn: waits }
 }
+
+export const CHECKING = 'Checking…'
+/** GitHub's UNKNOWN is read again once, this long after (then the card settles; still unknown: still "Checking…"). */
+export const RECHECK_MS = 10_000
 
 /** What the phone gets for one pull request: the fields read, the verdict, the hold. */
 export function card(pr, hold, { trusted = null } = {}) {
@@ -74,7 +84,7 @@ export function card(pr, hold, { trusted = null } = {}) {
     number: pr.number, title: String(pr.title ?? ''), url: pr.url ?? null, author: pr.author?.login ?? null, fork: pr.isCrossRepository === true, request: requestOf(pr.body),
     branch: pr.headRefName ?? null, head: pr.headRefOid ?? null, draft: !!pr.isDraft, checks, review: pr.reviewDecision ?? '',
     mergeable: pr.mergeable ?? 'UNKNOWN', hold: hold ?? (hasHoldLabel(pr) ? { by: 'the hold label on GitHub', reason: null, token: null, at: null } : null),
-    safe: v.safe, line: v.line, waitingOn: v.waitingOn, updatedAt: pr.updatedAt ?? null,
+    safe: v.safe, checking: v.checking, line: v.line, waitingOn: v.waitingOn, updatedAt: pr.updatedAt ?? null,
   }
 }
 
@@ -122,9 +132,29 @@ export class ShipError extends Error { constructor(code, message, extra = {}) { 
 
 /** Ship's work for the API: `gh(args, { cwd })` → stdout (src: runGh), `holds` a ShipHolds. */
 export class Ship {
-  constructor({ gh = runGh, holds = new ShipHolds(), now = () => Date.now(), cacheMs = 10_000 } = {}) {
-    this.gh = gh; this.holds = holds; this.now = now; this.cacheMs = cacheMs
+  constructor({ gh = runGh, holds = new ShipHolds(), now = () => Date.now(), cacheMs = 10_000, later = (fn, ms) => setTimeout(fn, ms).unref?.() } = {}) {
+    this.gh = gh; this.holds = holds; this.now = now; this.cacheMs = cacheMs; this.later = later
     this.cache = new Map() // project → { at, pulls }
+    this.rechecked = new Set() // `project#n@head` read again once already (never a loop)
+  }
+
+  /** A card still "Checking…" (GitHub's UNKNOWN): read again once, RECHECK_MS later, into the cached list. Quiet on failure. */
+  recheck(project, dir, pulls, trusted) {
+    for (const c of pulls) {
+      if (!c.checking) continue
+      const key = `${project}#${c.number}@${c.head}`
+      if (this.rechecked.has(key)) continue
+      this.rechecked.add(key)
+      this.later(async () => {
+        try {
+          const p = await this.view(project, dir, c.number)
+          const entry = this.cache.get(project)
+          const i = entry?.pulls.findIndex((x) => x.number === c.number) ?? -1
+          if (p.state !== 'OPEN' || i < 0) return
+          entry.pulls = entry.pulls.map((x, j) => (j === i ? card(p, this.holds.get(project, c.number), { trusted }) : x))
+        } catch { /* the card stays as it was */ }
+      }, RECHECK_MS)
+    }
   }
 
   /** The logins with write access to the repository, or null when GitHub would not say (then no-checks is never safe). */
@@ -157,6 +187,7 @@ export class Ship {
     const trusted = await this.trusted(dir)
     const pulls = raw.filter((p) => Number.isInteger(p?.number)).map((p) => card(p, this.holds.get(project, p.number), { trusted }))
     this.cache.set(project, { at: this.now(), pulls })
+    this.recheck(project, dir, pulls, trusted)
     return pulls
   }
 
@@ -210,7 +241,7 @@ export class Ship {
     if (p.state !== 'OPEN') throw new ShipError('conflict', `#${n} is ${String(p.state).toLowerCase()}, not open.`)
     const trusted = await this.trusted(dir)
     const v = verdict(p, this.holds.get(project, n), { trusted })
-    if (!v.safe && !anyway) throw new ShipError('conflict', `Not safe to merge: ${v.line.replace(/^Waiting on/, 'waiting on')}. Merge anyway only if you mean to.`, { card: card(p, this.holds.get(project, n), { trusted }) })
+    if (!v.safe && !anyway) throw new ShipError('conflict', `Not safe to merge: waiting on ${v.waitingOn.map((w) => w.words).join(', ')}. Merge anyway only if you mean to.`, { card: card(p, this.holds.get(project, n), { trusted }) })
     const method = await this.method(project, dir)
     await this.call(['pr', 'merge', String(n), `--${method}`, '--match-head-commit', p.headRefOid], dir, `merging ${project} #${n}`)
     this.holds.delete(project, n)

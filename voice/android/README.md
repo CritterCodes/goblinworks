@@ -173,14 +173,16 @@ the session's window only if it still shows that prompt; if it was answered at t
 and the card goes. A question with several parts can't be answered from here: the card offers the chat and *Open in
 Claude*. Code: `core/Prompts.kt`, `PromptCard` in `MainActivity.kt`, `Notifications.prompt`.
 
-## Ship (0.29.0, DECISIONS 80)
+## Ship (0.29.0, 0.29.1, DECISIONS 80)
 
 Ops › **Ship**: the current project's open pull requests, as the hub reads them on GitHub with its own sign-in (the
 phone never holds a GitHub token; `devteam/README.md`, *Ship*). Each card: the title; who built it (`#7 · author ·
 request #3`, from the body's `Request:` line); and **one line**, green **Safe to merge** (checks green, mergeable, no
 hold) or amber **Waiting on …** (checks running · checks red: their names · conflicts · a hold: who, why · a draft · a
-review). **Merge** on a safe one merges at once (the repository's allowed method); on one that waits, the button is
-**Merge anyway…**, which asks first and says what it waits on. **Close…** asks why and writes it on the pull request.
+review), or grey **Checking…** while GitHub still works out whether it merges (beside other waits: a grey
+"Checking whether it merges…" under the amber line; a card still checking makes the app read the list once more, 12 s
+later; 0.29.1). **Merge** (the lime button, only on a safe card) merges at once (the repository's allowed method); on
+one that waits, the button is a quiet outlined **Merge anyway…** (0.29.1), which asks first and says what it waits on. **Close…** asks why and writes it on the pull request.
 **Open on GitHub** opens it there. Merge and Close need the phone's own key (below): without it the card says so
 instead of offering buttons that would fail. Pull requests safe to merge also show in **Needs you**, with the same card.
 Read with the rest of the hub's side (on connect, when Ops opens, the refresh button). Code: `core/Ship.kt`,

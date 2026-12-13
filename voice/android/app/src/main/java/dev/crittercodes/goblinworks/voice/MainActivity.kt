@@ -2578,7 +2578,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ShipCard(project: String, pull: Ship.Pull) {
         val p = LocalPalette.current
-        val tone = if (Ship.tone(pull) == Ship.Tone.GREEN) p.green else p.amber
+        val tone = when (Ship.tone(pull)) { Ship.Tone.GREEN -> p.green; Ship.Tone.AMBER -> p.amber; Ship.Tone.GREY -> p.mutedForeground }
         val busy = "$project#${pull.number}" in AppState.shipBusy
         var confirm by remember { mutableStateOf(false) }
         var closing by remember { mutableStateOf(false) }
@@ -2589,13 +2589,20 @@ class MainActivity : ComponentActivity() {
             Text(Ship.byline(pull), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
             Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Dot(tone, 9); Spacer(Modifier.width(8.dp))
-                Text(pull.line, style = MaterialTheme.typography.bodyMedium, color = tone)
+                Text(Ship.shown(pull), style = MaterialTheme.typography.bodyMedium, color = tone)
             }
+            Ship.alsoChecking(pull)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp)) }
             if (!PhoneKey.mayAct(AppState.keyState.value)) Text("Merge and Close need this phone's own key (Settings › Server).",
                 style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, modifier = Modifier.padding(horizontal = 6.dp))
             else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { LimeButton(if (busy) "Working…" else if (pull.safe) "Merge" else "Merge anyway…", enabled = !busy) {
-                    if (pull.safe) shipAct(project, pull.number) { it.merge(project, pull.number, anyway = false) } else confirm = true } }
+                val label = if (busy) "Working…" else Ship.mergeLabel(pull)
+                val onMerge = { if (pull.safe) shipAct(project, pull.number) { it.merge(project, pull.number, anyway = false) } else confirm = true }
+                // the lime primary only on a safe card; not safe: a quiet outlined "Merge anyway…" (app 0.29.1)
+                Box(Modifier.weight(1f)) {
+                    if (Ship.mergeLook(pull) == Ship.MergeLook.PRIMARY) LimeButton(label, enabled = !busy, onClick = onMerge)
+                    else OutlinedButton(onClick = onMerge, enabled = !busy, modifier = Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, p.border)) { Text(label, color = p.mutedForeground) }
+                }
                 OutlinedButton(onClick = { closing = true }, enabled = !busy, modifier = Modifier.height(44.dp), shape = RoundedCornerShape(22.dp),
                     border = BorderStroke(1.dp, p.border)) { Text("Close…") }
             }
@@ -2604,7 +2611,7 @@ class MainActivity : ComponentActivity() {
         if (confirm) AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Merge #${pull.number} anyway?") },
-            text = { Text("It is not safe to merge: ${pull.line.removePrefix("Waiting on ").let { "waiting on $it" }}. Merge it only if you mean to.") },
+            text = { Text(Ship.anywayWhy(pull)) },
             confirmButton = { TextButton(onClick = { confirm = false; shipAct(project, pull.number) { it.merge(project, pull.number, anyway = true) } }) { Text("Merge anyway") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Not yet") } },
         )
@@ -2690,7 +2697,9 @@ class MainActivity : ComponentActivity() {
      * A result is kept when it is newer than the last one kept (an older read is never dropped because a newer one was
      * cancelled); a failure is said (AppState.inboxProblem) and never leaves "Reading…" on screen.
      */
-    private suspend fun refreshInbox() {
+    private var shipRecheckPending = false
+
+    private suspend fun refreshInbox(shipRecheck: Boolean = false) {
         val c = boardClient() ?: return
         val hub = settings.server?.httpBase
         val n = ++inboxReads
@@ -2734,6 +2743,12 @@ class MainActivity : ComponentActivity() {
                 AppState.pulls.clear(); AppState.pulls.putAll(pulls)
                 AppState.pullsProblem.clear(); AppState.pullsProblem.putAll(pullProblems)
                 AppState.inboxProblem.value = null
+            }
+            // a Ship card still "Checking…" (GitHub's UNKNOWN): one more read ~12 s later, after the hub's own re-read
+            // (devteam/src/ship.mjs, 10 s), so the card settles. Once per read, never from that read itself: not a loop.
+            if (!shipRecheck && !shipRecheckPending && Ship.anyChecking(pulls)) {
+                shipRecheckPending = true
+                lifecycleScope.launch { try { kotlinx.coroutines.delay(12_000L) } finally { shipRecheckPending = false }; refreshInbox(shipRecheck = true) }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

@@ -51,7 +51,8 @@ test('waiting on: checks running, checks red (named), conflicts, GitHub still wo
   assert.equal(red.line, 'Waiting on checks red: test, ci/deploy')
   assert.deepEqual(red.waitingOn.map((w) => w.kind), ['checks-red'])
   assert.equal(verdict(pr({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }), null).line, 'Waiting on conflicts')
-  assert.equal(verdict(pr({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }), null).line, 'Waiting on GitHub working out whether it merges')
+  // GitHub still working it out: a grey "Checking…", never amber (2026-12-13 polish, ship-checking.test.mjs)
+  assert.equal(verdict(pr({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }), null).line, 'Checking…')
   assert.equal(verdict(pr({ statusCheckRollup: [run('test', 'FAILURE')], mergeable: 'CONFLICTING' }), null).line, 'Waiting on checks red: test, conflicts')
 })
 
