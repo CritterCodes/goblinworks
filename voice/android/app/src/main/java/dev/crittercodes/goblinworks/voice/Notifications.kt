@@ -311,7 +311,7 @@ object Notifications {
 
     /**
      * Bolin asks the owner's OK on a message for a session: "Bolin asks your OK", the session, the message and why, with
-     * Bolin's head, and Approve / Deny (each needing the phone unlocked, as a prompt's). A tap opens the Waiting tab. One
+     * Bolin's head, and Approve / Deny (each needing the phone unlocked, as a prompt's). A tap opens the Inbox. One
      * per proposal, gone when it is answered (here or elsewhere) or expires.
      */
     fun proposal(context: Context, p: dev.crittercodes.goblinworks.voice.core.Protocol.Proposal, quiet: Boolean = false) =
@@ -321,17 +321,17 @@ object Notifications {
         val P = dev.crittercodes.goblinworks.voice.core.Proposals
         // Each intent its own (review, 2026-12-12): a request code never used before, and the proposal in its data, so
         // FLAG_UPDATE_CURRENT can never turn an older notification's button into an answer to a newer proposal.
-        // (the tap only opens Waiting, the same for every proposal; no data on it: the activity reads data as a pairing link)
+        // (the tap only opens the Inbox, the same for every proposal; no data on it: the activity reads data as a pairing link)
         val tap = PendingIntent.getActivity(context, nextProposalCode(context),
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_OPEN, "waiting"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        // Approve only when he can read all of it here; otherwise he reads it on the Waiting tab and answers there.
+        // Approve only when he can read all of it here; otherwise he reads it in the Inbox and answers there.
         val fits = P.fitsNotification(p)
-        val body = if (fits) listOfNotNull(P.body(p), P.why(p)).joinToString("\n") else "${p.session} · too long to show here: open Waiting to read it all and answer"
+        val body = if (fits) listOfNotNull(P.body(p), P.why(p)).joinToString("\n") else "${p.session} · too long to show here: open the Inbox to read it all and answer"
         val head = runCatching { android.graphics.drawable.Icon.createWithResource(context, R.drawable.goblin_head) }.getOrNull()
         val n = Notification.Builder(context, if (quiet) QUIET_CHANNEL else MESSAGE_CHANNEL)
             .setContentTitle(P.title(p))
-            .setContentText(if (fits) P.body(p) else "for ${p.session} · open Waiting to read it")
+            .setContentText(if (fits) P.body(p) else "for ${p.session} · open the Inbox to read it")
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setSmallIcon(R.drawable.ic_mic)
             .apply { if (head != null) setLargeIcon(head) }

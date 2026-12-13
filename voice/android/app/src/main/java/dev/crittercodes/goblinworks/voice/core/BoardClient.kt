@@ -27,6 +27,8 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
 
     fun projects(): Reply<List<Board.Project>> = call(url("projects"), null, projectsList = true) { Board.parseProjects(it) }
     fun board(project: String): Reply<Board.View> = call(url("projects", project, "questions"), null) { Board.parseView(it)?.copy(project = project, hub = server.httpBase) }
+    /** The runner's requests in [project] (DECISIONS 77: the Inbox and Project › Requests). */
+    fun requests(project: String): Reply<List<Requests.Request>> = call(url("projects", project, "requests"), null) { Requests.parse(it) }
     fun question(project: String, id: String): Reply<Board.Question> = call(url("projects", project, "questions", id), null) { Board.parseOneQuestion(it) }
     fun answer(project: String, id: String, stance: String, words: String): Reply<Board.Answer> =
         call(url("projects", project, "questions", id, "answers"), Board.answerBody(stance, words), save = true) { Board.parseOneAnswer(it) }

@@ -4,6 +4,40 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
+## The map: where things are (0.27.0, DECISIONS 77)
+
+The bottom bar is **Chat · Inbox · [Bolin] · Project**, nothing more. **The rule for where a page goes:** it asks you
+something → an **Inbox** item; it is about one project → a **Project** section; it is global and rare → the
+**switcher**.
+
+- **Chat**: the active session's conversation. Tap the session's name pill at the top to open the switcher.
+- **Inbox** (Waiting, grown): one list, newest first, of everything that needs you across projects — sessions asking
+  (a permission prompt or a question, answered on their cards), Bolin's proposals (Approve / Deny on their cards),
+  sessions with an answer you haven't heard, open questions on a board you haven't answered, the runner's requests
+  ready to ship or stopped for you, and Bolin's briefs not opened yet. Each item says its project (Bolin's briefs say
+  "Bolin"); the chip row at the top filters by project; a tap goes to the place: the session's chat, the question, the
+  project's requests, the brief. The tab's badge is the count. Items with no time of their own are placed by when this
+  phone first saw them. Pull requests to merge are **not** listed yet: the hub doesn't keep them (`Inbox.Kind.PULL` is
+  the hook); requests "ready to ship" stand in for them.
+- **Bolin** (the raised goblin): his Chat | Today | Briefs, as before.
+- **Project**: the current project's home. The tab is labelled with the project's name (cut with an ellipsis when long;
+  "Project" when there is none). The current project is the active session's, unless you picked another in the
+  switcher (switching session, from the screen or by voice, takes it back to the session's). Its sections are chips in
+  a row at the bottom, just above the bar, in thumb reach, scrolling sideways: **Dashboard** (the old Dashboard tab:
+  usage, sessions, code, recent answers) · **Questions** (the board) · **Requests** (the runner's, from the hub) ·
+  **Sessions** · **Decisions** (not served by the hub yet: a placeholder). Tap the project's name at the top to switch.
+- **Switcher**: **swipe up on the bar** (or tap the chat's session pill). Projects with their sessions, most recent
+  first, with status dots; tap a project for its home, a session to talk to it; "+" for a new session in a project; a
+  new project; then Settings, notifications on/off, theme and Disconnect (what the sidebar's footer had).
+
+The sidebar and its top-left button, and the Dashboard, Projects, Waiting and Questions tabs, are gone.
+
+**Where new pages go, in code** (`MainActivity.kt`): a new per-project page is **one entry** in `projectSections`
+(`Section(id, label) { dir -> content }`); its chip appears in the row. Something that needs the owner is a new
+`Inbox.Kind` and a few lines in `Inbox.items` (`core/AppMap.kt`). Global and rare: a `SheetItem` in the switcher's footer.
+The rules (inbox merge and order, the switcher's order, the current project, the tab's label) are in `core/AppMap.kt`,
+tested in `AppMapTest`.
+
 ## How it works
 
 | Piece | File |
@@ -20,7 +54,7 @@ play/pause button works the same way: the glasses are just the phone's headset.
 | Wire protocol | `core/Protocol.kt` (server side: `../server/src/protocol.mjs`) |
 | The chat's thread: the hub's chat list as it is, changed items set in place; day dividers and times | `core/Chat.kt` |
 | What was seen and notified, shared by the service and the backup check, reset when the hub's message log is new | `core/Seen.kt` |
-| The Questions tab: the questions board's data, rules and HTTP calls | `core/Board.kt`, `core/BoardClient.kt` (server side: `../../devteam/src/api.mjs`) |
+| Project › Questions: the questions board's data, rules and HTTP calls | `core/Board.kt`, `core/BoardClient.kt` (server side: `../../devteam/src/api.mjs`) |
 
 **The chat** (2026-12-11). The hub keeps one list per session, each item under a stable id (see *Using the chat*);
 the app shows it as it is. Scrolled up to read, new messages don't pull you down: a "New messages ↓" button appears instead.
@@ -80,7 +114,7 @@ and shows it:
 
 - **In the session's chat**, a card above the composer: the tool and its command or file (or the question), with
   **Approve** / **Deny** (or one button per option, and **Cancel**).
-- **On the Waiting screen**, under *Needs you*, the same card for every session that is asking.
+- **In the Inbox** (the Waiting screen before 0.27.0), the same card for every session that is asking.
 - **As a notification** with the same buttons (the first two options and Cancel when there are more). They need the
   phone unlocked, so nobody answers from the lock screen. Tapping it opens that session's chat.
 
@@ -154,9 +188,9 @@ What changed on 2026-12-11 (branch `work/2026-12-11-ui-fixes`):
   microphone shows a line to tap that asks again or opens the app's Android settings; the theme switch goes round
   *follows the phone → light → dark*; *Pick a folder* says *No folders* or *Offline* instead of *Loading…*.
 
-## The Questions tab
+## Project › Questions (the Questions tab before 0.27.0)
 
-With the dev team piece on the hub (`devteam/`), the **Questions** tab shows each project's questions board: the open
+With the dev team piece on the hub (`devteam/`), **Project › Questions** shows the current project's questions board: the open
 questions from the project's register (number, title, the question briefly; parked ones below), and a tap opens one in
 full. To answer, pick a stance (Answer, Agree, Disagree, Let's talk, Note), then type or tap **Say it** (the phone's own
 voice input) — your own words. **Read it back** shows exactly what will be kept; nothing is saved until you tap **Save**
@@ -165,8 +199,8 @@ by a records session) are marked; an answer taken back after it was written in i
 reach, its store not serving (503) and a refused key (401) are said plainly, with Try again or Settings.
 
 A save outlives the screen being rebuilt (dark mode, split screen, folding), and if its reply is lost — or the hub answers with a failure, or the app was closed mid-save — the page reads the board again rather than inviting a second send: an answer found there is
-said to be saved; otherwise it says it may have been saved, to check the list first. An outcome that comes while you are elsewhere in the app is said in the message line, and a failed save's words come back on the question. Saves not yet shown to you outlive the app being stopped by Android: one that was under way is judged on return (the board read and looked at), never sent again — the judging is unit-tested; the restore itself on a device is not. The tab is there only while the
-hub keeps a board (the dev team piece is optional); it appears once one does. A project shows here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
+said to be saved; otherwise it says it may have been saved, to check the list first. An outcome that comes while you are elsewhere in the app is said in the message line, and a failed save's words come back on the question. Saves not yet shown to you outlive the app being stopped by Android: one that was under way is judged on return (the board read and looked at), never sent again — the judging is unit-tested; the restore itself on a device is not. Without a board for the project (the
+^dev team piece is optional), the section says so. A project keeps one here once the hub knows its folder: `node devteam/bin/hub.mjs project add <name> <folder>`. The page
 uses the pairing key (the owner's), and the hub's `GET /projects` (added for this page). Pairing with another hub drops the
 old one's settled saves and warnings (never one still under way; disconnecting drops nothing); the "may have been saved" warning clears once your answer shows in the list, or once the question is no
 longer on a fresh board read whole. A new pairing takes the old hub's board off the screen; a board is shown, and
@@ -208,7 +242,7 @@ JAVA_HOME=~/.local/goblinworks/jdk GOBLIN_VOICE_LIVE_ENV=$HOME/goblinworks/.env 
 
 ## The Claude usage card (0.22.4, 2026-12-11)
 
-The Dashboard's "Claude usage" card (DECISIONS 59) asks the hub with the phone's time zone, so "Today" starts at the
+The Dashboard's "Claude usage" card (Project › Dashboard since 0.27.0) (DECISIONS 59) asks the hub with the phone's time zone, so "Today" starts at the
 phone's midnight (an older hub that cut the day elsewhere shows it as "Thu (hub's day)"). The account in use is outlined
 and badged "in use"; an account's trouble is said plainly (signed out, login running out, no fresh reading); an old
 reading is dimmed with its age in amber; a window past its reset says "reset since this reading"; under the account in

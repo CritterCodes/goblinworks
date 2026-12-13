@@ -532,4 +532,7 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     **Project** is the current project's home with sections (Dashboard, Questions board, Requests and runner jobs,
     Pull requests, Sessions, Decisions), and new per-project pages become sections there; **swipe up on the bar**
     opens the switcher (projects and their sessions, new session or project, Settings at the bottom). The sidebar and
-    the Dashboard tab go. The owner: *"yes to 27"* (app 0.27). Supersedes the bar of 64 and answers Q6.
+    the Dashboard tab go. The owner: *"yes to 27"* (app 0.27). Supersedes the bar of 64 and answers Q6. Added by the
+    owner the same day (2026-12-13, through the build's coordinator): the Project tab is labelled with the current
+    project's name (e.g. "Goblinworks"), cut to fit, "Project" when there is none. Built in app 0.27.0
+    (`voice/android/README.md`, *The map*).

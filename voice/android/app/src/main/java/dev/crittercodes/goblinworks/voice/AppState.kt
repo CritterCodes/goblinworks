@@ -19,8 +19,18 @@ object AppState {
     /** Bolin's proposals waiting for the owner's OK (DECISIONS 66), from the hub's proposals frame. */
     val proposals = mutableStateListOf<Protocol.Proposal>()
     val active = mutableStateOf<String?>(null)
-    /** The project (folder) the drawer shows; null = the active session's. */
-    val selectedProject = mutableStateOf<String?>(null)
+    /** The project he picked in the switcher (DECISIONS 77); null = the active session's (ProjectHome.current). */
+    val pickedProject = mutableStateOf<dev.crittercodes.goblinworks.voice.core.ProjectHome.Picked?>(null)
+    /** The Project tab's section shown ("dashboard", "questions", …: MainActivity.projectSections). */
+    val projectSection = mutableStateOf("dashboard")
+    /** The Inbox (DECISIONS 77): each hub project's board and requests, read for it; the project chip picked (null: all). */
+    val inboxBoards = mutableStateMapOf<String, dev.crittercodes.goblinworks.voice.core.Board.View>()
+    val requests = mutableStateMapOf<String, List<dev.crittercodes.goblinworks.voice.core.Requests.Request>>()
+    /** Why a project's requests couldn't be read, by hub project name. */
+    val requestsProblem = mutableStateMapOf<String, String>()
+    val inboxFilter = mutableStateOf<String?>(null)
+    /** When this phone first saw each inbox item (ms by key): the order of items with no time of their own. Not observed. */
+    var inboxSeen: Map<String, Long> = emptyMap()
     val lastAnswered = mutableStateOf<String?>(null)
     val answers = mutableStateMapOf<String, Answer>()
     val projects = mutableStateListOf<Protocol.Project>()
@@ -96,7 +106,7 @@ object AppState {
     /** For work that must outlive the activity (a save): the process's own main-thread scope. */
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
-    /** "system", "light" or "dark": read by the theme, changed from the sidebar's footer. */
+    /** "system", "light" or "dark": read by the theme, changed from the switcher's footer. */
     val themeMode = mutableStateOf("system")
 
     val status = mutableStateOf("Not started")
