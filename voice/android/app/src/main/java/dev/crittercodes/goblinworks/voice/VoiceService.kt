@@ -284,6 +284,7 @@ class VoiceService : Service() {
                 hubRefused = refused; retryS = retryMs?.let { it / 1000 }
                 if (refused) flushReplies(refused = true)
                 AppState.linkDetail.value = reason; linkKnown = true
+                AppState.keyState.value = null
                 refreshStatus()
             },
             inCall = { machine.conversation },
@@ -430,6 +431,11 @@ class VoiceService : Service() {
         if (dev.crittercodes.goblinworks.voice.core.Proposals.isProposal(id)) Notifications.cancelProposal(this, id)
         else Notifications.cancelPrompt(this, session)
     }
+
+    /** The one-tap upgrade (DECISIONS 80): the hub gives this phone a key of its own while it holds none. */
+    fun upgradeKey() = send(Protocol.phoneKeyAsk("${Build.MANUFACTURER} ${Build.MODEL}".trim()))
+    /** Unpairing: the hub removes this phone's key (sent before the app forgets the server). */
+    fun unpair() = connection.send(Protocol.unpair())
 
     /** The chat's stop button: the hub stops the session's current turn. */
     fun interrupt(session: String) = send(Protocol.interrupt(session))
@@ -740,6 +746,10 @@ class VoiceService : Service() {
                 AppState.error.value = f.error; AppState.projectBusy.value = false
                 AppState.starting.value = null; AppState.historyEarlierLoading.value = false
             }
+            // the phone's own key (DECISIONS 80): its state on this connection; the upgrade's key, kept beside the token
+            is Protocol.Frame.KeyState -> AppState.keyState.value = f
+            is Protocol.Frame.PhoneKey -> f.key?.let { k -> settings.server?.let { s -> settings.server = s.copy(phoneKey = k) } }
+            is Protocol.Frame.Unpaired -> settings.server?.let { s -> settings.server = s.copy(phoneKey = null) }
             is Protocol.Frame.ProjectInfo -> AppState.projectInfo[f.dir] = f
             is Protocol.Frame.Usage -> AppState.usage.value = f
             is Protocol.Frame.CrashSaved -> CrashCapture.taken(this, f.id)

@@ -194,6 +194,7 @@ import dev.crittercodes.goblinworks.voice.core.Switcher
 import dev.crittercodes.goblinworks.voice.core.Board
 import dev.crittercodes.goblinworks.voice.core.BoardClient
 import dev.crittercodes.goblinworks.voice.core.Pairing
+import dev.crittercodes.goblinworks.voice.core.PhoneKey
 import dev.crittercodes.goblinworks.voice.core.SaveGuard
 import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
@@ -1008,8 +1009,8 @@ class MainActivity : ComponentActivity() {
                 if (confirm) AlertDialog(
                     onDismissRequest = { confirm = false },
                     title = { Text("Disconnect from the server?") },
-                    text = { Text("This phone forgets the server's address and key. Pair again to come back.") },
-                    confirmButton = { TextButton(onClick = { confirm = false; pairWith(null); stopService(Intent(this@MainActivity, VoiceService::class.java)); switcherOpen.value = false }) { Text("Disconnect") } },
+                    text = { Text("This phone forgets the server's address and key, and the hub removes this phone's own key. Pair again to come back.") },
+                    confirmButton = { TextButton(onClick = { confirm = false; service?.unpair(); pairWith(null); stopService(Intent(this@MainActivity, VoiceService::class.java)); switcherOpen.value = false }) { Text("Disconnect") } },
                     dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
                 )
             }
@@ -2627,6 +2628,7 @@ class MainActivity : ComponentActivity() {
         val filter = Inbox.effectiveFilter(AppState.inboxFilter.value, chips)
         LaunchedEffect(filter) { if (filter == null) AppState.inboxFilter.value = null }
         val items = Inbox.filter(all, filter)
+        KeyBanner()
         AppState.inboxProblem.value?.let { msg ->
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 KCard("The hub's questions and requests couldn't be read") {
@@ -2660,6 +2662,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * The phone's own key (DECISIONS 80): connected without it, Approve, Deny, a prompt's answer and Merge are refused by
+     * the hub; this says so above Needs you, with the one-tap upgrade when the hub would give one.
+     */
+    @Composable
+    private fun KeyBanner() {
+        val p = LocalPalette.current
+        val state = AppState.keyState.value ?: return
+        if (PhoneKey.mayAct(state)) return
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            KCard("This phone can't approve or merge yet") {
+                Text(PhoneKey.line(state), style = MaterialTheme.typography.bodySmall, color = p.foreground, modifier = Modifier.padding(horizontal = 6.dp))
+                if (PhoneKey.canUpgrade(state)) LimeButton("Upgrade this phone's key") { service?.upgradeKey() }
             }
         }
     }
@@ -3272,6 +3291,11 @@ class MainActivity : ComponentActivity() {
                 if (AppState.link.value == dev.crittercodes.goblinworks.voice.core.LinkState.Link.REFUSED)
                     Text("To pair again: on the server run  npm run pair  and scan its QR code with this phone, or put the new key below and Save.",
                         style = MaterialTheme.typography.bodyMedium, color = p.amber, modifier = Modifier.padding(horizontal = 6.dp))
+                // the phone's own key (DECISIONS 80)
+                SectionLabel("This phone's key")
+                Text(PhoneKey.line(AppState.keyState.value), style = MaterialTheme.typography.bodyMedium,
+                    color = if (PhoneKey.mayAct(AppState.keyState.value)) p.mutedForeground else p.amber, modifier = Modifier.padding(horizontal = 6.dp))
+                if (PhoneKey.canUpgrade(AppState.keyState.value)) PrimaryButton("Upgrade this phone's key") { service?.upgradeKey() }
                 var url by remember { mutableStateOf(settings.server?.url ?: "") }
                 var token by remember { mutableStateOf("") }
                 var error by remember { mutableStateOf<String?>(null) }
@@ -3282,7 +3306,8 @@ class MainActivity : ComponentActivity() {
                     singleLine = true, visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(10.dp), textStyle = MaterialTheme.typography.bodyMedium)
                 error?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
                 PrimaryButton("Save") {
-                    when (val r = Pairing.check(url, token.ifBlank { settings.server?.token ?: "" })) {
+                    // the phone's key belongs to this hub: kept while the address stays the same
+                    when (val r = Pairing.check(url, token.ifBlank { settings.server?.token ?: "" }, settings.server?.takeIf { it.url == url.trim() }?.phoneKey)) {
                         is Pairing.Result.Ok -> { pairWith(r.settings); error = null; restartService() }
                         is Pairing.Result.Bad -> error = r.reason
                     }

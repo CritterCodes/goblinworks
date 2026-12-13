@@ -116,7 +116,8 @@ class Connection(
         val s = settings() ?: run { onDown("Not set up: pair with the server", false, null); return }
         val gen = ++generation
         socket?.cancel()
-        val req = Request.Builder().url(s.url).header("Authorization", s.authHeader).build()
+        val req = Request.Builder().url(s.url).header("Authorization", s.authHeader)
+            .apply { s.phoneKeyHeader?.let { (k, v) -> header(k, v) } }.build()
         socket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(Protocol.hello(since(), log()))

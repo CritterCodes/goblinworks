@@ -101,7 +101,15 @@ object Protocol {
         data class Status(val thinking: Boolean) : Frame
         data class Ready(val lastSeq: Long, val thinking: Boolean) : Frame
         /** `id`: the say it answers; `final`: the hub will never take those words (no such session), so not sent again. */
-        data class Error(val error: String, val id: String? = null, val final: Boolean = false) : Frame
+        data class Error(val error: String, val id: String? = null, val final: Boolean = false,
+                         /** A phone-only action refused: this connection has no phone key of its own (DECISIONS 80). */
+                         val needsPhoneKey: Boolean = false) : Frame
+        /** Whether this connection carries the phone's own key, sent one, and whether the one-tap upgrade would work (DECISIONS 80). */
+        data class KeyState(val own: Boolean, val offered: Boolean, val canUpgrade: Boolean) : Frame
+        /** The upgrade's answer: the new key (shown once, kept here), or [already]: this connection has one. */
+        data class PhoneKey(val id: String?, val key: String?, val already: Boolean) : Frame
+        /** This phone's key was removed on the hub (it unpaired). */
+        data object Unpaired : Frame
         /** The hub's message log, named first after hello: a new name means the numbering started again. */
         data class Log(val id: String) : Frame
         data class Sessions(val list: List<Session>, val active: String?, val previous: String?, val lastAnswered: String?) : Frame
@@ -161,7 +169,10 @@ object Protocol {
             "message" -> parseMessage(j)?.let { Frame.Msg(it) }
             "status" -> Frame.Status(j.optString("state") == "thinking")
             "ready" -> Frame.Ready(j.optLong("lastSeq", 0), j.optString("state") == "thinking")
-            "error" -> Frame.Error(j.optString("error", "unknown error"), j.optString("id").ifEmpty { null }, j.optBoolean("final", false))
+            "error" -> Frame.Error(j.optString("error", "unknown error"), j.optString("id").ifEmpty { null }, j.optBoolean("final", false), j.optBoolean("needsPhoneKey", false))
+            "keyState" -> Frame.KeyState(j.optBoolean("own", false), j.optBoolean("offered", false), j.optBoolean("canUpgrade", false))
+            "phoneKey" -> Frame.PhoneKey(j.str("id"), j.str("key")?.takeIf { dev.crittercodes.goblinworks.voice.core.PhoneKey.valid(it) }, j.optBoolean("already", false))
+            "unpaired" -> Frame.Unpaired
             "log" -> j.str("id")?.let { Frame.Log(it) }
             "sessions" -> Frame.Sessions(
                 j.optJSONArray("list").items { s ->
@@ -323,6 +334,10 @@ object Protocol {
     fun answer(session: String, id: String, choice: String) =
         frame("answer", "session" to session, "id" to id, "choice" to (choice.toIntOrNull() ?: choice))
     fun switchTo(session: String) = frame("switch", "session" to session)
+    /** The one-tap upgrade (DECISIONS 80): a key of this phone's own, given only while the hub holds none. */
+    fun phoneKeyAsk(label: String) = frame("phoneKey?", "label" to label)
+    /** Unpairing: the hub removes this phone's key. */
+    fun unpair() = frame("unpair")
     fun jump() = frame("jump")
     fun back() = frame("back")
     fun create(name: String, dir: String, from: String?) = frame("create", "name" to name, "dir" to dir, "from" to from)

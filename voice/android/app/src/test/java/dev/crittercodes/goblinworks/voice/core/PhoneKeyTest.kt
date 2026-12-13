@@ -19,7 +19,7 @@ class PhoneKeyTest {
         assertEquals(PhoneKey.HEADER to key, s.phoneKeyHeader)
     }
 
-    @Test fun `a link without a key still pairs (an older hub): no phone key`() {
+    @Test fun `a link without a key still pairs (an older hub), with no phone key`() {
         val s = (Pairing.parseLink("goblinvoice://pair?server=ws%3A%2F%2F100.101.1.2%3A8790%2Fws&token=$token") as Pairing.Result.Ok).settings
         assertNull(s.phoneKey)
         assertNull(s.phoneKeyHeader)
@@ -52,8 +52,9 @@ class PhoneKeyTest {
     }
 
     @Test fun `the frames it sends`() {
-        assertEquals("""{"type":"phoneKey?","label":"Galaxy S26"}""", Protocol.phoneKeyAsk("Galaxy S26"))
-        assertEquals("""{"type":"unpair"}""", Protocol.unpair())
+        val ask = org.json.JSONObject(Protocol.phoneKeyAsk("Galaxy S26"))
+        assertEquals("phoneKey?", ask.getString("type")); assertEquals("Galaxy S26", ask.getString("label"))
+        assertEquals("unpair", org.json.JSONObject(Protocol.unpair()).getString("type"))
     }
 
     @Test fun `what Settings says, and when the upgrade button shows`() {

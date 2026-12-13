@@ -26,6 +26,7 @@ import { CrashStore } from './crashes.mjs'
 import { startWatch } from './watch.mjs'
 import { ChiefDay } from './chief-day.mjs'
 import { ChiefBriefs } from './chief-briefs.mjs'
+import { PhoneKeys } from './phone-keys.mjs'
 import { homedir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -140,7 +141,12 @@ const projects = cachedProjects()
 
 // The app's crash reports (src/crashes.mjs): kept in the state folder, listed at GET /crashes.
 const crashes = new CrashStore({ dir: join(config.stateDir, 'crashes') })
+// The phones' own keys (DECISIONS 80): hashes only, 0600, written by bin/pair.mjs and the app's one-tap upgrade.
+const phoneKeys = new PhoneKeys({ file: join(config.stateDir, 'phone-keys.json') })
+if (phoneKeys.broken) log(`phone keys: ${phoneKeys.broken}; until it is fixed no phone can Approve or Merge`)
+else log(`phone keys: ${phoneKeys.count} held`)
 hub = createHub({
+  phoneKeys,
   store, registry, log, rcUrl, chat, usage, crashes, chief: chiefName,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),

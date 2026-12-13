@@ -146,6 +146,8 @@ object AppState {
     /** Android's "update this app?" screen, waiting: the app opens it as soon as it is on screen. */
     val pendingInstall = mutableStateOf<android.content.Intent?>(null)
     val error = mutableStateOf<String?>(null)
+    /** Whether this connection carries the phone's own key (DECISIONS 80); null while not connected. */
+    val keyState = mutableStateOf<dev.crittercodes.goblinworks.voice.core.Protocol.Frame.KeyState?>(null)
 
     /** Every message seen, by number, so an answer can be replayed after "go there". */
     val bySeq = HashMap<Long, Protocol.Message>()

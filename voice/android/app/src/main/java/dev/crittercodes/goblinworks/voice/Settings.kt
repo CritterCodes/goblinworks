@@ -12,9 +12,10 @@ class Settings(context: Context) {
         get() {
             val url = p.getString("url", "") ?: ""
             val token = p.getString("token", "") ?: ""
-            return (Pairing.check(url, token) as? Pairing.Result.Ok)?.settings
+            // this phone's own key (DECISIONS 80), kept beside the token, the same way
+            return (Pairing.check(url, token, p.getString("phoneKey", null)) as? Pairing.Result.Ok)?.settings
         }
-        set(v) { p.edit().putString("url", v?.url ?: "").putString("token", v?.token ?: "").apply() }
+        set(v) { p.edit().putString("url", v?.url ?: "").putString("token", v?.token ?: "").putString("phoneKey", v?.phoneKey).apply() }
 
     /** Replies from notifications not sent yet (core/HeldReplies.kt). */
     var heldReplies: List<dev.crittercodes.goblinworks.voice.core.HeldReplies.Held>

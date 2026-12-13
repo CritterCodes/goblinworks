@@ -14,6 +14,7 @@ import { BRIEF_KINDS, BRIEF_PAGE, listed } from './chief-briefs.mjs'
 import { fromSession } from './delivery.mjs'
 import { wire } from './chat.mjs'
 import { samePrompt, wirePrompt, spokenPrompt, paneShows, parsePane, keysFor, dialogText } from './approvals.mjs'
+import { PHONE_KEY_NEEDED } from './phone-keys.mjs'
 
 /** A prompt the pane has stopped showing this many looks in a row (one every few seconds) was answered elsewhere. */
 export const PROMPT_MISSES = 2
@@ -73,11 +74,12 @@ const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().repla
  * `day`: the chief's day log (src/chief-day.mjs, DECISIONS 74), or null: what passes through the hub for him is written
  * down, and his note_day.
  * `briefs`: the chief's briefs (src/chief-briefs.mjs, DECISIONS 76), or null: what he sends with his `brief` tool.
+ * `phoneKeys`: the phones' own keys (src/phone-keys.mjs, DECISIONS 80), or null: then no phone-only action is taken.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null }) {
+  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null, phoneKeys = null }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -1055,8 +1057,43 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     }
   }
 
-  function attachPhone(ws) {
+  /**
+   * The phone's own key (DECISIONS 80): whether this phone socket came with a key the hub still holds (one revoked while
+   * it is connected stops counting at once). Local sessions hold the shared token, never a phone key.
+   */
+  const keyed = ws => !!ws.phoneKey && !!phoneKeys?.has(ws.phoneKey)
+  /** `own`: this connection has its key; `offered`: it sent one (held or not); `canUpgrade`: the one-tap upgrade would work. */
+  const keyStateOf = ws => ({ type: 'keyState', own: keyed(ws), offered: !!ws.keyOffered,
+    canUpgrade: !keyed(ws) && !!phoneKeys && !phoneKeys.broken && phoneKeys.count === 0 })
+  const publishKeyState = () => { for (const ws of phones) send(ws, keyStateOf(ws)) }
+  /** A phone-only action from a socket without the phone's key: refused, said plainly, the app offers the upgrade. */
+  const refuseUnkeyed = (ws, what) => { log(`${what} without the phone's own key: refused`); send(ws, { type: 'error', error: PHONE_KEY_NEEDED, needsPhoneKey: true }) }
+
+  /**
+   * The one-tap upgrade (DECISIONS 80, migration): a phone paired before phone keys asks for one over its socket. Given
+   * only while the hub holds none at all — the first key; after that a key is made only by pairing at the hub's own
+   * terminal (bin/pair.mjs) — never on connect by itself (anything with the shared token connects, the test client too),
+   * and every phone is told one was made, so a key taken by something else is seen. The key goes to the asking socket
+   * only, never to the log.
+   */
+  function upgradeKey(ws, label) {
+    if (keyed(ws)) return send(ws, { type: 'phoneKey', already: true })
+    if (!phoneKeys) throw new Error('This hub keeps no phone keys.')
+    if (phoneKeys.count > 0) throw new Error('This hub already gave a phone its own key. Another phone gets one by pairing: on the hub, at a terminal, npm run pair.')
+    const { id, key } = phoneKeys.issue({ label, via: 'upgrade' })
+    ws.phoneKey = id
+    ws.keyOffered = true
+    const name = phoneKeys.list().find(k => k.id === id)?.label ?? 'phone'
+    send(ws, { type: 'phoneKey', id, key })
+    log(`phone key ${id} made by the app's upgrade, for "${name}"`)
+    publishKeyState()
+    notice({ text: `A phone key was made for ${name} (${id}). If that wasn't you, remove it on the hub: npm run pair -- --unpair ${id}`, silent: true })
+  }
+
+  function attachPhone(ws, { phoneKey = null, offered = false } = {}) {
     phones.add(ws)
+    ws.phoneKey = phoneKey
+    ws.keyOffered = offered
     ws.alive = true
     ws.on('pong', () => { ws.alive = true })
     ws.on('close', () => { phones.delete(ws); setCall(ws, false) })
@@ -1080,6 +1117,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
             // Claude usage (src/usage.mjs), when the hub has a source and a reading
             if (usage?.enabled && usage.frame) send(ws, usage.frame)
+            // whether this connection carries the phone's own key (DECISIONS 80)
+            send(ws, keyStateOf(ws))
             break
           // acked by id whatever it was (words, a command, typed), so the phone stops tracking it (review 1); words the
           // hub could not take are not acked: an error naming the id, and the phone keeps them (round 2, 2026-12-11)
@@ -1108,10 +1147,23 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
           case 'call': setCall(ws, f.on); break
           // A prompt's button (never his voice, DECISIONS 56): keys in the pane, if it still shows the prompt.
           // The same buttons answer the chief's proposals (DECISIONS 66): only a phone, never his bridge.
+          // Both need the phone's own key (DECISIONS 80): a session holding the shared token never answers.
           case 'answer':
+            if (!keyed(ws)) { refuseUnkeyed(ws, `an answer to ${f.session}`); break }
             if (/^p-/.test(f.id)) answerProposal(f.session, f.id, f.choice)
             else await answerPrompt(f.session, f.id, f.choice)
             break
+          case 'phoneKey?': upgradeKey(ws, f.label); break
+          // unpairing (DECISIONS 80): the phone's key is removed on the hub; the shared token is the owner's to change
+          case 'unpair': {
+            if (!keyed(ws)) throw new Error('This connection has no phone key to remove.')
+            phoneKeys.revoke(ws.phoneKey)
+            log(`phone key ${ws.phoneKey} removed: the phone unpaired`)
+            ws.phoneKey = null
+            send(ws, { type: 'unpaired' })
+            publishKeyState()
+            break
+          }
           case 'switch': switchTo(f.session); break
           case 'jump': runCommand({ cmd: 'jump' }); break
           case 'back': runCommand({ cmd: 'back' }); break
@@ -1336,5 +1388,6 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     get lastAnswered() { return lastAnswered },
     get inCall() { return inCall.size > 0 },
     get chief() { return chief },
+    get phoneKeys() { return phoneKeys },
   }
 }

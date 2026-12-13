@@ -16,8 +16,12 @@ import { bridgeSettings } from '../src/config.mjs'
 import { toolsFor, extraInstructions } from '../src/bridge-tools.mjs'
 import { parseClientFrame } from '../src/protocol.mjs'
 import { until, closeAfter, sync } from './support.mjs'
+import { PhoneKeys, PHONE_KEY_HEADER } from '../src/phone-keys.mjs'
 
 const TOKEN = 'f00dfeed0123456789abcdef0123456789abcdef'
+// the phone's own key (DECISIONS 80): its answers need it
+const KEYS = new PhoneKeys()
+const { key: PHONE_KEY } = KEYS.issue({ label: 'test phone' })
 const CHIEF_TOKEN = 'c41ef0123456789abcdef0123456789abcdef9876'
 const CHIEF = { session: 'bolin', token: CHIEF_TOKEN, from: ['127.0.0.2'] }
 const tmp = () => mkdtempSync(join(tmpdir(), 'chief-day-'))
@@ -137,7 +141,7 @@ async function setup({ chief = CHIEF, names = ['demo', 'goblin'], ...hubOpts } =
   const registry = new Registry(join(dir, 'sessions.json'))
   for (const name of names) registry.add({ name, dir })
   const day = chief ? new ChiefDay({ file: join(dir, 'chief-day.json'), ...(hubOpts.now ? { now: hubOpts.now } : {}) }) : null
-  const hub = createHub({ store, registry, chief: chief?.session ?? null, day, ...hubOpts })
+  const hub = createHub({ phoneKeys: KEYS, store, registry, chief: chief?.session ?? null, day, ...hubOpts })
   const srv = closeAfter(await startHttp({ hub, store, token: TOKEN, chief, hosts: ['127.0.0.1'], port: 0 }))
   return { hub, day, base: `127.0.0.1:${srv.port}` }
 }
@@ -154,7 +158,7 @@ function open(url, headers, localAddress) {
   ws.opened = new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject) })
   return ws
 }
-const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}` }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); return ws }
+const phone = async base => { const ws = open(`ws://${base}/ws`, { authorization: `Bearer ${TOKEN}`, [PHONE_KEY_HEADER]: PHONE_KEY }); await ws.opened; ws.send(JSON.stringify({ type: 'hello', since: 0 })); await ws.next(f => f.type === 'ready'); return ws }
 const bridge = async (base, name, { token = TOKEN, from = null } = {}) => {
   const ws = open(`ws://${base}/bridge`, { authorization: `Bearer ${token}`, 'x-goblin-session': name, 'x-goblin-receipts': '1' }, from)
   ws.on('message', d => { const j = JSON.parse(d); if (j.type === 'deliver') ws.send(JSON.stringify({ type: 'delivered', id: j.id })) })

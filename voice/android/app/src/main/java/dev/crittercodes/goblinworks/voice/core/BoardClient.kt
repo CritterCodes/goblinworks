@@ -45,6 +45,7 @@ class BoardClient(private val server: ServerSettings, private val http: OkHttpCl
     private fun <T> call(url: HttpUrl?, post: String?, projectsList: Boolean = false, save: Boolean = false, boardRead: Boolean = false, parse: (String) -> T?): Reply<T> {
         url ?: return Reply.Failed(Problem(Kind.UNREACHABLE, "The hub's address is not a valid one: pair again (Settings, Server)."))
         val req = Request.Builder().url(url).header("Authorization", server.authHeader)
+            .apply { server.phoneKeyHeader?.let { (k, v) -> header(k, v) } }
             .apply { if (post != null) post(post.toRequestBody(JSON)) }.build()
         return try {
             http.newCall(req).execute().use { res ->

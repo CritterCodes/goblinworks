@@ -580,3 +580,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     Merge, Approve and Ship work only with the phone's key. The owner: *"yes you can build it, it should also say when
     its safe to merge because you seem to be having me wait occasionally"*: each pull request shows plainly whether it
     is safe to merge now, and if not, what it is waiting on (checks, a review, a hold Claude or a reviewer put on it).
+    Built (2026-12-13), the phone's key first (`voice/server/README.md`, *The phone's own key*). Claude's choices, said to
+    the owner: a session's permission prompt and question are phone-key-only too (the app answers them with the same
+    frame as a proposal); a phone paired before keys gets a one-tap upgrade, given only while the hub holds no phone key
+    (not on connect by itself: anything with the shared token connects as the phone does), and every phone is told when
+    one is made; `npm run pair` makes keys only at a terminal.

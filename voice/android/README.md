@@ -167,6 +167,18 @@ the session's window only if it still shows that prompt; if it was answered at t
 and the card goes. A question with several parts can't be answered from here: the card offers the chat and *Open in
 Claude*. Code: `core/Prompts.kt`, `PromptCard` in `MainActivity.kt`, `Notifications.prompt`.
 
+## The phone's own key (0.29.0, DECISIONS 80)
+
+Approve / Deny (a permission prompt, a question's option, Bolin's proposal) and Ship's Merge and Close need a key of
+this phone's own, beside the server's shared key, which sessions on the hub hold too (`voice/server/README.md`, *The
+phone's own key*). The pairing link from `npm run pair` carries it (`&key=gwp_…`); the app keeps it beside the token,
+the same way, and sends it on the socket and the board's calls (header `X-Goblin-Phone-Key`). A phone paired before
+0.29 works as before for everything else; Settings › Server says which it has, and while the hub holds no phone key yet
+offers **Upgrade this phone's key** (one tap; the hub gives only its first key this way, later ones by `npm run pair`).
+The same card shows above Needs you while this phone can't approve or merge. **Disconnect** (the switcher) asks the hub
+to remove this phone's key before forgetting the server. Saving a new address in Settings drops the key (it belonged to
+the old hub). Code: `core/PhoneKey.kt`, `core/Pairing.kt`, `KeyBanner` in `MainActivity.kt`. Tests: `PhoneKeyTest`.
+
 ## Round 3 (0.21.0, 2026-12-11)
 
 A critic's list after call mode, quiet, prompts and the chat list were combined (DECISIONS 56; details in
