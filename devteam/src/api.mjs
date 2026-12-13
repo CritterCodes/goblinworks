@@ -324,8 +324,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         const state = url.searchParams.get('state')
         if (state !== null && state !== 'proposed') no(400, 'state: proposed (the proposals), or none for the list.')
         if (who.role === 'proposer') { // DECISIONS 87: its own only — never another's words
-          const mine = await store.filedVia(`token:${who.tokenId}`)
-          const shown = state ? mine.filter((r) => r.state === 'proposed') : mine
+          const shown = await store.filedVia(`token:${who.tokenId}`, state ? { states: [state] } : {}) // the state in the query: never only the last 50's
           return [200, { requests: shown, ...(state ? { count: shown.length } : {}) }]
         }
         if (state) { const ps = await store.proposals(); return [200, { requests: ps, count: ps.length }] }

@@ -65,7 +65,11 @@ try {
     for (let i = 0; i < flags.length; i++) {
       if (flags[i] === '--filer' && !role) role = 'filer'
       else if (flags[i] === '--proposer' && !role) role = 'proposer'
-      else if (flags[i] === '--projects' && flags[i + 1]) projects.push(...flags[++i].split(',').map((p) => p.trim()).filter(Boolean))
+      else if (flags[i] === '--projects' && flags[i + 1]) {
+        const named = flags[++i].split(',').map((p) => p.trim()).filter(Boolean)
+        if (!named.length) fail(`--projects ${JSON.stringify(flags[i])} names no project (left out, a token is for every project).`) // never every project by mistake
+        projects.push(...named)
+      }
       else if (flags[i] === '--runner' && !role && flags[i + 1]) { role = 'runner'; machine = flags[++i] }
       else if (flags[i] === '--project' && flags[i + 1]) projects.push(flags[++i])
       else usage()

@@ -531,6 +531,18 @@ A request approved or declined has `approvedBy` or `declinedBy` on it. When the 
 request, and a history that fails is only logged. (The app's approve and decline buttons are built separately, on the
 voice branch.)
 
+**Who reads a proposal's words:** the owner, and also every filer and runner kept to that project — they read the list
+and any request, proposals included (`?state=proposed` too). Only another proposer is kept from them. So a proposal
+should say nothing a filer or a runner of that project may not read.
+
+**Rolling the hub back across proposals** (to a version from before DECISIONS 87, or one storage shared by an older and
+a newer hub): an older hub does not know the state `proposed`, and a request in it makes that project's list fail on the
+older hub ("not one this version reads"). Before such a rollback, approve or decline every proposal still waiting
+(`GET /projects/<p>/requests?state=proposed` lists them, with `count`), and withdraw or stop the proposer tokens (an older
+hub does not know the role either, so it refuses them). A proposal approved, declined or withdrawn is stored in a form an
+older hub reads: the update it was proposed with is kept as `filed` (its words still say "Proposed by …"), and the
+`proposedBy`, `approvedBy` and `declinedBy` fields an older hub leaves alone.
+
 ## Ship: pull requests, safe to merge (DECISIONS 80, 2026-12-13)
 
 Each project's open pull requests, read on GitHub by the hub with **its own `gh` sign-in** (`gh auth login` as the

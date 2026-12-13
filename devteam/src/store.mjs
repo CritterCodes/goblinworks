@@ -179,6 +179,9 @@ export class RequestStore {
 
   #move(r, state, words, extra = {}) {
     const at = iso(this.now())
+    // PR 22 review 1: a request leaving `proposed` keeps no update in it — a hub older than DECISIONS 87 does not know
+    // the state and would refuse the request, and with it its project's whole list. Its words still say it was proposed.
+    if (r.state === 'proposed' && state !== 'proposed') for (const u of r.updates) if (u.state === 'proposed') u.state = 'filed'
     r.updates.push({ at, state, words })
     if (r.updates.length > MAX_UPDATES) r.updates.splice(0, r.updates.length - MAX_UPDATES)
     Object.assign(r, extra, { state, updatedAt: at }) // a stop is kept when it moves on: the same stop again is counted
@@ -210,12 +213,15 @@ export class RequestStore {
 
   /**
    * DECISIONS 87: what one caller filed or proposed (`via`, its token: `token:<id>`), in every state — a proposer reads
-   * its own and their states, declined ones too; the last `limit`, newest first.
+   * its own and their states, declined ones too; the last `limit`, newest first. `states`: only those (in the query, so
+   * the limit counts only them — PR 22 review 1).
    */
-  async filedVia(via, { limit = 50 } = {}) {
+  async filedVia(via, { states = null, limit = 50 } = {}) {
     if (typeof via !== 'string' || !via) fail('invalid', 'via: whose requests.')
+    if (states !== null && (!Array.isArray(states) || !states.length || !states.every(isState))) fail('invalid', `states: a list of states (${STATES.join(', ')}).`)
     const { c } = await this.#parts()
-    return (await guard(() => c.find({ where: { project: this.project, via }, sort: [['n', -1]], limit }))).map((d) => strip(this.#checked(d)))
+    const where = { project: this.project, via, ...(states ? { state: { in: states } } : {}) }
+    return (await guard(() => c.find({ where, sort: [['n', -1]], limit }))).map((d) => strip(this.#checked(d)))
   }
 
   /** What a runner acts on: filed (to build) and shipping (the owner said ship it), oldest first. */
