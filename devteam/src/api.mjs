@@ -37,7 +37,12 @@
 //                                     authorization code bound to the app, its redirect and its PKCE challenge
 //   POST /oauth/token                 {grant_type: authorization_code, code, verifier, client, redirect} or
 //                                     {grant_type: refresh_token, refresh_token, client}: OAuth's token answer
-//   Refusals: 400 { error: invalid_grant | invalid_request | unsupported_grant_type, error_description }.
+//   POST /oauth/revoke                {token, client}: the app gives back its access or refresh token (RFC 7009): its
+//                                     sign-in withdrawn; anything else changes nothing. Always 200 {}.
+//   Refusals: 400 { error: invalid_grant | invalid_request | unsupported_grant_type, error_description }. A code or
+//   refresh token presented again withdraws the sign-in (it may have been copied): said in the log and to the owner.
+//   Budgets: 120 steps a minute per calling address (the MCP's, usually), but a refresh of an app signed in here counts
+//   against its own entry's 30 a minute instead, so junk from the same address never starves a real refresh.
 // The owner's app (role app) is narrower than the hub's key: the projects and the board, answering (as the owner: the
 // owner's until Q5) and taking back, the list of requests, filing (as the owner) and withdrawing what it filed — never
 // "ship it", the queue, the answers' records prompt, reports, others' withdrawals or a runner's routes. A teammate's app
@@ -65,6 +70,8 @@ const DEDUP_MS = 10 * 60_000, DEDUP_MAX = 2000
 const WRITES = { per: 60_000, max: 120 }, READS = { per: 60_000, max: 600 }, FILES = { per: 3_600_000, max: 30 }
 // the sign-in steps, per calling address (the MCP's, usually: it caps each of its own callers first)
 const SIGN_INS = { per: 60_000, max: 120 }
+// one signed-in app's refreshes (R8 review 1): its own budget, not the address's
+const REFRESHES = { per: 60_000, max: 30 }
 
 class ApiError extends Error { constructor(status, message) { super(message); this.status = status } }
 const no = (status, message) => { throw new ApiError(status, message) }
@@ -142,7 +149,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     try { t = await book.check(token) } catch (e) { no(503, e.message) } // said plainly to the caller, in full in the log
     if (!t) no(401, 'That token is not one this hub knows, or it was withdrawn.')
     if (project !== null && !t.projects.includes('*') && !t.projects.includes(project)) no(403, `The token ${t.name} is not for ${project}.`)
-    return { role: t.role, name: t.name, machine: t.machine, tokenId: t.id, projects: t.projects, key: `token:${t.id}` }
+    return { role: t.role, name: t.name, machine: t.machine, app: t.app ?? null, tokenId: t.id, projects: t.projects, key: `token:${t.id}` }
   }
   const only = (who, roles, what) => { if (!roles.includes(who.role)) no(403, `${what} is not for ${who.role === 'session' ? 'a build session' : `a ${who.role} token`}.`) }
   const refOf = (s) => (/^\d{1,9}$/.test(s) ? Number(s) : /^req_[0-9a-f]{12}$/.test(s) ? s : no(400, 'A request: its number or its id.'))
@@ -442,7 +449,8 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     if (route === 'answer') {
       const q = find(b) ?? no(404, `No question ${b} on the board.`)
       if (q.state === 'closed') no(409, `${q.id} is closed; a change of mind is a new question.`)
-      const via = body.via === undefined || body.via === null ? null : typeof body.via === 'string' && !/^token:/i.test(body.via.trim()) ? body.via : no(400, 'via: how it came (voice, phone, mcp:<app>), not a token.')
+      // an app's answer says which app, from its token's entry (the app it was issued for), never from what it says
+      const via = who.role === 'app' ? `mcp:${who.app ?? 'app'}` : body.via === undefined || body.via === null ? null : typeof body.via === 'string' && !/^token:/i.test(body.via.trim()) ? body.via : no(400, 'via: how it came (voice, phone, mcp:<app>), not a token.')
       const ans = await step(() => board.answers.add({ question: q.id, stance: body.stance ?? 'answer', words: body.words, byName: owner.name, by: 'owner', via }))
       log(`answer to ${q.id} in ${project} from ${owner.name}`)
       return [201, { answer: shown({ ...ans, recorded: false }) }]
@@ -471,9 +479,18 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
   // an app's sign-in steps (R8): no token, the codes are the credential; refusals in OAuth's words
   async function oauthRoute(req, res, step) {
     if (req.method !== 'POST') no(405, 'POST.')
-    if (tooMany(`o:${req.socket.remoteAddress}`, SIGN_INS)) no(429, 'Too many sign-in steps in a minute; wait a little.')
     const body = await readBody(req, res)
+    // a refresh of an app signed in here: its entry's own budget; anything else (junk too): the address's
+    const r = step === 'token' && body.grant_type === 'refresh_token' && typeof body.refresh_token === 'string' ? /^gwr_([0-9a-f]{12})_/.exec(body.refresh_token) : null
+    if (r && tooMany(`o:r:${r[1]}`, REFRESHES, { count: false })) no(429, 'Too many refreshes of this sign-in in a minute; wait a little.')
+    const own = r ? await book.signedIn(r[1]) : false
+    if (own) tooMany(`o:r:${r[1]}`, REFRESHES)
+    else if (tooMany(`o:${req.socket.remoteAddress}`, SIGN_INS)) no(429, 'Too many sign-in steps in a minute; wait a little.')
     try {
+      if (step === 'revoke') {
+        await book.giveBack({ token: body.token, client: body.client })
+        return [200, {}]
+      }
       if (step === 'authorize') {
         const out = await book.authorize({ code: body.code, client: body.client, redirect: body.redirect, challenge: body.challenge })
         log(`an app signed in: ${out.name} (${out.app}, ${out.role})`)
@@ -483,14 +500,19 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       if (body.grant_type === 'refresh_token') return [200, await book.refresh({ token: body.refresh_token, client: body.client })]
       return [400, { error: 'unsupported_grant_type', error_description: 'authorization_code or refresh_token.' }]
     } catch (e) {
-      if (e instanceof OAuthError) return [400, { error: e.error, error_description: e.message }]
-      throw e
+      if (!(e instanceof OAuthError)) throw e
+      if (e.withdrawn) {
+        const w = e.withdrawn
+        log(`an app's sign-in was withdrawn: ${w.name} (${w.app ?? 'an app'}, ${w.id}) — ${e.message}`)
+        try { notice?.({ speak: `The app sign-in ${w.name} was withdrawn: a used code or token of it came back, so it may have been copied. Make a new sign-in code if it was you.`, text: `${w.name} (${w.app ?? 'an app'}, token ${w.id}): ${e.message} If you did not just sign in again yourself, someone may hold a copy; it no longer works.`, from: 'hub' }) } catch (x) { log(`telling the owner failed: ${x.message}`) }
+      }
+      return [400, { error: e.error, error_description: e.message }]
     }
   }
 
   return async function handle(req, res, url) {
     const send = (status, obj) => { if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) } }
-    const oauth = /^\/oauth\/(authorize|token)\/?$/.exec(url.pathname)
+    const oauth = /^\/oauth\/(authorize|token|revoke)\/?$/.exec(url.pathname)
     if (oauth) {
       try { const [status, body] = await oauthRoute(req, res, oauth[1]); send(status, body) } catch (e) {
         const status = e instanceof ApiError ? e.status : e instanceof StorageError ? 503 : STATUS[e.code] ?? 500

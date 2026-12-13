@@ -8,6 +8,7 @@
 //   GET  /authorize                                    the sign-in page: which app asks, what it may do, the code box
 //   POST /authorize                                    the code a person made at the hub → back to the app with a code
 //   POST /token                                        authorization code + PKCE verifier, or a refresh token
+//   POST /revoke                                       the app gives its token back: its sign-in withdrawn (RFC 7009)
 //
 // It keeps nothing. A registered app's client id is its registration itself (redirects, name, how it signs in), signed
 // with an HMAC under this install's secret (known.mjs's `key`), so copies sharing the state folder know every app and a
@@ -15,6 +16,13 @@
 // one-time sign-in code, the authorization code bound to the app, its redirect and its PKCE challenge, the access and
 // refresh tokens — kept hashed in its token book and withdrawn there like any other token. A redirect is only ever to an
 // address the app registered: a foreign one is refused on the page, never followed.
+//
+// R8 review 1 (2026-12-13): an app's name is its own to choose (anyone may register one called "Claude"), so the page
+// says where signing in sends access — the redirect's host — above all else, and a code made with --host works only
+// there (the hub checks). Anyone may also register any redirect, so a bad ask is said on a page, never by sending the
+// browser to the app's redirect (RFC 9700 §4.11.2): only a sign-in that worked goes back to the app.
+// Roles are not scopes: what an app may do is chosen by the owner when the code is made (--app, or --filer for a
+// teammate), never by the app's ask, so no scopes are offered and a `scope` asked for is ignored.
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { HubError } from './hub.mjs'
 
@@ -60,10 +68,11 @@ function readBody(req) {
 
 /**
  * The OAuth routes. `publicUrl`: a URL (its origin is the issuer); `hub`: a hubClient; `secret`: this install's secret
- * (a Buffer); `mcpPath`: where the MCP is; `addressOf(req)`: who a caller counts as for the limits; `now`; `log`.
+ * (a Buffer); `mcpPath`: where the MCP is; `addressOf(req)`: who a caller counts as for the limits; `forget(token)`: a
+ * token given back is no longer kept as signed in; `now`; `log`.
  * Returns { handle(req, res, url): true when it answered, challenge: the WWW-Authenticate value for a 401 }.
  */
-export function createOAuth({ publicUrl, hub, secret, mcpPath = '/mcp', addressOf = (req) => req.socket.remoteAddress, now = Date.now, log = () => {} }) {
+export function createOAuth({ publicUrl, hub, secret, mcpPath = '/mcp', addressOf = (req) => req.socket.remoteAddress, forget = () => {}, now = Date.now, log = () => {} }) {
   const issuer = publicUrl.origin
   const resource = `${issuer}${mcpPath}`
   const metadataUrl = `${issuer}/.well-known/oauth-protected-resource${mcpPath}`
@@ -101,6 +110,7 @@ export function createOAuth({ publicUrl, hub, secret, mcpPath = '/mcp', addressO
   }
 
   function page(res, status, { app = null, fields = null, redirect = null, error = null, problem = null }) {
+    const host = redirect ? new URL(redirect).host : null
     const formAction = ["'self'", ...(redirect ? [new URL(redirect).origin] : [])].join(' ')
     res.writeHead(status, {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
@@ -110,9 +120,10 @@ export function createOAuth({ publicUrl, hub, secret, mcpPath = '/mcp', addressO
     res.end(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to Goblinworks</title>
 <style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:2rem auto;padding:0 1rem;line-height:1.5}code{background:#eee;padding:0 .2em}
-input[name=code]{width:100%;font:inherit;padding:.4em;box-sizing:border-box}button{font:inherit;padding:.4em 1.2em;margin-top:.8em}.error{color:#a00}</style></head>
+input[name=code]{width:100%;font:inherit;padding:.4em;box-sizing:border-box}button{font:inherit;padding:.4em 1.2em;margin-top:.8em}.error{color:#a00}.to{font-size:1.3em;border:2px solid #333;padding:.5em .8em}.host{font-family:ui-monospace,monospace}</style></head>
 <body><h1>Sign in to Goblinworks</h1>
-${problem ? `<p class="error">${esc(problem)}</p>` : `<p><strong>${esc(app || 'An app')}</strong> asks to use your Goblinworks hub.</p>
+${problem ? `<p class="error">${esc(problem)}</p>` : `<p class="to">Signing in sends access to <strong class="host">${esc(host)}</strong></p>
+<p>Type a code only if that is your app's address. The app calls itself <strong>${esc(app || '(no name)')}</strong> — a name the app chose; anyone can choose any name.</p>
 <p>With the owner's sign-in code it may read your projects' questions boards, answer and take back answers, and file and follow build requests. With a teammate's code it reads the boards and files requests. It can never say “ship it”, withdraw others' requests, act as a runner or drive your live sessions.</p>
 <p>Make a one-time sign-in code on the hub's machine — <code>node devteam/bin/hub.mjs token issue &lt;name&gt; --app &lt;app&gt;</code> (add <code>--filer</code> for a teammate) — and type it here. It lasts ten minutes and is used once. Never type the hub's own key here.</p>
 ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -132,9 +143,10 @@ ${hidden}
     if (!client.redirects.includes(redirect)) { page(res, 400, { problem: 'The app asked to be sent back to an address it did not register; it is not sent there.' }); return null }
     return { client, redirect }
   }
-  /** OAuth's own checks of the ask, said to the app at its own redirect: true when it was refused. */
-  function refusedAsk(res, q, redirect) {
-    const say = (error, d) => { back(res, redirect, { error, error_description: d, state: q.state, iss: issuer }); return true }
+  /** OAuth's own checks of the ask, said on a page — never by a redirect, as anyone may register any redirect: true
+   *  when it was refused. */
+  function refusedAsk(res, q) {
+    const say = (error, d) => { page(res, 400, { problem: `The app's sign-in request is not one this server takes (${error}): ${d}` }); return true }
     if (q.response_type !== 'code') return say('unsupported_response_type', 'Only the authorization code flow (response_type=code).')
     if (q.code_challenge_method !== 'S256' || !CHALLENGE.test(q.code_challenge ?? '')) return say('invalid_request', 'PKCE is required, S256 only.')
     if (q.resource && q.resource !== resource && q.resource !== `${resource}/` && q.resource !== issuer) return say('invalid_target', `This server signs in for ${resource} only.`)
@@ -146,16 +158,17 @@ ${hidden}
     if (req.method === 'GET') {
       const q = Object.fromEntries(url.searchParams)
       const ok = whoAsks(res, q); if (!ok) return
-      if (refusedAsk(res, q, ok.redirect)) return
+      if (refusedAsk(res, q)) return
       return page(res, 200, { app: ok.client.name, fields: askFields(q, ok.client, ok.redirect), redirect: ok.redirect })
     }
     if (req.method !== 'POST') return json(res, 405, { error: 'GET or POST.' }, { allow: 'GET, POST' })
     // the form is this server's own page: posted from another site, it is refused
     const origin = req.headers.origin
-    if (origin !== undefined && origin !== 'null' && origin.toLowerCase() !== issuer.toLowerCase()) return page(res, 403, { problem: 'This form is sent from its own page only.' })
+    // an opaque origin ("null": a sandboxed frame, a data: page) is not this page either
+    if (origin !== undefined && origin.toLowerCase() !== issuer.toLowerCase()) return page(res, 403, { problem: 'This form is sent from its own page only.' })
     const q = await readBody(req)
     const ok = whoAsks(res, q); if (!ok) return
-    if (refusedAsk(res, q, ok.redirect)) return
+    if (refusedAsk(res, q)) return
     const again = (status, error) => page(res, status, { app: ok.client.name, fields: askFields(q, ok.client, ok.redirect), redirect: ok.redirect, error })
     if (tooMany('authorize', req)) return again(429, 'Too many tries in a minute; wait a minute and try again.')
     const code = String(q.code ?? '').trim()
@@ -168,26 +181,33 @@ ${hidden}
     if (r.status !== 200) {
       if (r.status >= 500) log(`oauth: the hub answered ${r.status} to a sign-in`)
       return again(r.status >= 500 ? 503 : 400, r.status === 400 && r.data?.error === 'invalid_grant'
-        ? 'That is not a sign-in code the hub gave, or it was used, expired or withdrawn. Make a new one at the hub.'
+        ? (/made for an app that sends access to/.test(String(r.data.error_description ?? '')) ? String(r.data.error_description) : 'That is not a sign-in code the hub gave, or it was used, expired or withdrawn. Make a new one at the hub.')
         : r.status === 429 ? 'Too many tries just now; wait a minute.' : 'The hub could not take that code just now; try again in a minute.')
     }
-    log(`oauth: ${r.data.name} signed in ${ok.client.name || 'an app'} (${r.data.role})`)
+    log(`oauth: ${r.data.name} signed in ${ok.client.name || 'an app'} at ${new URL(ok.redirect).host} (${r.data.role})`)
     return back(res, ok.redirect, { code: r.data.code, state: q.state, iss: issuer })
+  }
+
+  /** The calling app, from its id (and its secret, if it registered one) in the body or in Basic: { id, client }, or
+   *  null with the refusal said. */
+  function callingApp(req, res, q) {
+    let id = q.client_id, given = q.client_secret
+    const basic = /^Basic\s+(.+)$/i.exec(String(req.headers.authorization ?? ''))
+    if (basic) {
+      const [u, p = ''] = Buffer.from(basic[1], 'base64').toString('utf8').split(':')
+      try { id = decodeURIComponent(u); given = decodeURIComponent(p) } catch { oauthError(res, 401, 'invalid_client', 'A bad Basic header.'); return null }
+    }
+    const client = clientOf(id)
+    if (!client) { oauthError(res, 401, 'invalid_client', 'Not an app this server registered.'); return null }
+    if (client.method !== 'none' && !(typeof given === 'string' && sameText(given, clientSecret(id)))) { oauthError(res, 401, 'invalid_client', 'The app\'s secret is wrong or missing.', { 'www-authenticate': 'Basic realm="goblinworks"' }); return null }
+    return { id, client }
   }
 
   async function token(req, res) {
     if (req.method !== 'POST') return json(res, 405, { error: 'POST.' }, { allow: 'POST' })
     const q = await readBody(req)
-    // the app: its id (and its secret, if it registered one) in the body, or in Basic
-    let id = q.client_id, given = q.client_secret
-    const basic = /^Basic\s+(.+)$/i.exec(String(req.headers.authorization ?? ''))
-    if (basic) {
-      const [u, p = ''] = Buffer.from(basic[1], 'base64').toString('utf8').split(':')
-      try { id = decodeURIComponent(u); given = decodeURIComponent(p) } catch { return oauthError(res, 401, 'invalid_client', 'A bad Basic header.') }
-    }
-    const client = clientOf(id)
-    if (!client) return oauthError(res, 401, 'invalid_client', 'Not an app this server registered.')
-    if (client.method !== 'none' && !(typeof given === 'string' && sameText(given, clientSecret(id)))) return oauthError(res, 401, 'invalid_client', 'The app\'s secret is wrong or missing.', { 'www-authenticate': 'Basic realm="goblinworks"' })
+    const app = callingApp(req, res, q); if (!app) return
+    const { id, client } = app
     if (tooMany('token', req)) return oauthError(res, 429, 'slow_down', 'Too many in a minute.', { 'retry-after': '60' })
     let body
     if (q.grant_type === 'authorization_code') {
@@ -206,6 +226,25 @@ ${hidden}
     if (r.status === 429) return oauthError(res, 429, 'slow_down', 'Too many just now.', { 'retry-after': '60' })
     log(`oauth: the hub answered ${r.status} to a token call`)
     return oauthError(res, 503, 'temporarily_unavailable', 'The hub can\'t serve just now; try again in a minute.', { 'retry-after': '60' })
+  }
+
+  // RFC 7009: the app gives back its token. 200 whatever the hub knows of it (a token it does not know too), so nothing
+  // is learnt from the answer; the access token is no longer kept as signed in here (`forget`)
+  async function revoke(req, res) {
+    if (req.method !== 'POST') return json(res, 405, { error: 'POST.' }, { allow: 'POST' })
+    const q = await readBody(req)
+    const app = callingApp(req, res, q); if (!app) return
+    if (tooMany('token', req)) return oauthError(res, 429, 'slow_down', 'Too many in a minute.', { 'retry-after': '60' })
+    if (typeof q.token !== 'string' || !q.token) return oauthError(res, 400, 'invalid_request', 'token: the access or refresh token to give back.')
+    let r
+    try { r = await hub.open('POST', '/oauth/revoke', { token: q.token, client: app.id }) } catch (e) {
+      if (!(e instanceof HubError)) throw e
+      log(`oauth: the hub: ${e.status || 'unreachable'}: ${e.message}`)
+      return oauthError(res, 503, 'temporarily_unavailable', 'The hub can\'t serve just now; try again in a minute.', { 'retry-after': '60' })
+    }
+    if (r.status !== 200) { log(`oauth: the hub answered ${r.status} to a revocation`); return oauthError(res, 503, 'temporarily_unavailable', 'The hub can\'t serve just now; try again in a minute.', { 'retry-after': '60' }) }
+    forget(q.token)
+    return json(res, 200, {})
   }
 
   async function register(req, res) {
@@ -242,11 +281,13 @@ ${hidden}
           issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, registration_endpoint: `${issuer}/register`,
           response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'],
           token_endpoint_auth_methods_supported: AUTH_METHODS, authorization_response_iss_parameter_supported: true,
+          revocation_endpoint: `${issuer}/revoke`, revocation_endpoint_auth_methods_supported: AUTH_METHODS,
         }, { 'cache-control': 'max-age=300' }), true
       }
       if (p === '/register') return await register(req, res), true
       if (p === '/authorize') return await authorize(req, res, url), true
       if (p === '/token') return await token(req, res), true
+      if (p === '/revoke') return await revoke(req, res), true
     } catch (e) {
       if (e.status === 400 || e.status === 413) { if (!res.headersSent) oauthError(res, e.status, 'invalid_request', e.message); return true }
       throw e

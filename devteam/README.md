@@ -22,7 +22,7 @@ dev team's routes are on at `/projects/<name>/…`.
 cd devteam && npm install                    # only needed for the MongoDB storage
 node bin/hub.mjs project add <name> <folder> # a project the hub takes requests for, and reads questions from
 node bin/hub.mjs token issue <name> --filer  # a token for someone who files requests
-node bin/hub.mjs token issue <name> --app <app> [--filer]  # a one-time sign-in code for an AI app (the MCP's OAuth page)
+node bin/hub.mjs token issue <name> --app <app> [--host <host>] [--filer]  # a one-time sign-in code for an AI app (the MCP's OAuth page); --host: only for that host
 ```
 
 ### Storage: a database, or none
@@ -480,7 +480,7 @@ branch (2026-12-10) its store and API were moved onto the storage, following the
 | `GET /projects` | The projects the token may use (`{ name, board }`, no folders; `board`: whether the hub reads questions for it, added with a folder) and who it is; the [MCP](../mcp/README.md)'s `list_projects` and the app's Questions tab | owner, filer, runner |
 | `GET /projects/<p>/questions` | Open and parked questions, each with its answers (each answer says `yours`: the caller's to take back) | owner, filer, runner |
 | `GET /projects/<p>/questions/Q<n>` | One question | owner, filer, runner |
-| `POST /projects/<p>/questions/Q<n>/answers` | `{ stance, words, via }`: `stance` is one of answer, agree, disagree, talk or note; `via` is voice, phone or `mcp:<app>` | owner |
+| `POST /projects/<p>/questions/Q<n>/answers` | `{ stance, words, via }`: `stance` is one of answer, agree, disagree, talk or note; `via` is voice, phone or `mcp:<app>` (from the owner's app: always `mcp:<the app named with --app>`, from its token) | owner, the owner's app |
 | `GET /projects/<p>/answers?unrecorded=1` | Answers waiting to be written into the docs, with the prompt for the records session | owner, runner |
 | `POST /projects/<p>/answers/<id>/take-back` | Takes an answer back, before it is recorded | whoever gave it |
 

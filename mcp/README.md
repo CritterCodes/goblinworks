@@ -141,15 +141,19 @@ Which token:
 2. In the app, add `https://<your address>/mcp` as a custom connector (in the Claude app: Settings → Connectors → Add
    custom connector). The app registers itself and opens this server's sign-in page in a browser.
 3. On the hub's machine, make a one-time sign-in code for it:
-   `node devteam/bin/hub.mjs token issue '<name>' --app '<app>'` — the owner's app; add `--filer` for a teammate's,
-   which reads and files only; `--project <p>` keeps it to some projects. The code is shown once, lasts ten minutes and
-   works once.
-4. Type the code into the sign-in page. The app is sent back signed in, and the connector works in chats and in the
-   app's live voice conversations.
+   `node devteam/bin/hub.mjs token issue '<name>' --app '<app>' --host '<host>'` — the owner's app; add `--filer` for a
+   teammate's, which reads and files only; `--project <p>` keeps it to some projects. `--host` (the host the app sends
+   you back to, `claude.ai` for the Claude app) makes the code work for that host only; without it, the code works for
+   the first app that uses it. The code is shown once, lasts ten minutes and works once.
+4. The sign-in page says, large, **"Signing in sends access to `<host>`"**. Type the code only if that is your app's
+   host: the app's name on the page is one it chose itself, and anyone can register an app called "Claude". The app
+   is sent back signed in, and the connector works in chats and in the app's live voice conversations.
 
-To end it: `node devteam/bin/hub.mjs token withdraw '<name>'`. Its access and refresh tokens stop at once at the hub,
-and at this MCP within the 5 seconds a good sign-in is kept. To sign the app in again, withdraw the name and issue a new
-code (a name is held while its sign-in is live, even before the code is used).
+To end it: `node devteam/bin/hub.mjs token withdraw '<name>'` (`token list` shows the host each app signed in to). Its
+access and refresh tokens stop at once at the hub, and at this MCP within the 5 seconds a good sign-in is kept. An app
+that gives its token back (`POST /revoke`) ends it the same way, at once. A sign-in lasts at most 90 days
+(`GOBLIN_OAUTH_REFRESH_DAYS`, the hub's setting); then the app asks you to sign in again. To sign the app in again,
+withdraw the name and issue a new code (a name is held while its sign-in is live, even before the code is used).
 
 ## Sign-in with OAuth
 
@@ -168,21 +172,36 @@ describes it. Built in R8 (2026-12-12; the design was Claude's proposal on R3, b
    nothing: the client id is the registration itself, signed with an HMAC under this install's secret (the `key` in
    `GOBLIN_MCP_STATE_DIR`), so copies sharing the folder know every app, and an id made up or altered is refused.
 3. **The sign-in page** (`GET /authorize`) checks the app and its redirect first: an unknown app, or a redirect it did
-   not register, is said on the page and never followed. Then OAuth's own checks, said to the app at its redirect: the
-   code flow only (`response_type=code`), PKCE with S256 only, and the resource, when named, this server's. The page
-   names the app and what it will be able to do, and asks for one thing: the one-time sign-in code. No password is kept
-   anywhere. A wrong code is said on the page (the app is not told); 20 tries a minute per caller. The form is accepted
-   only from its own page (Origin), and the page cannot be framed.
+   not register, is said on the page and never followed. Then OAuth's own checks: the code flow only
+   (`response_type=code`), PKCE with S256 only, and the resource, when named, this server's — a bad ask is said on the
+   page too, never by sending the browser to the app's redirect, since anyone may register any redirect (RFC 9700
+   §4.11.2; review 1). The page says first where signing in sends access — the redirect's host, large — then the name
+   the app chose (said to be the app's own choice) and what it will be able to do, and asks for one thing: the one-time
+   sign-in code. No password is kept anywhere. A wrong code, or one made with `--host` for another host, is said on the
+   page (the app is not told); 20 tries a minute per caller. The form is accepted only from its own page (Origin; an
+   opaque `Origin: null` is refused too), and the page cannot be framed.
 4. **The codes and tokens are the hub's** (`POST /oauth/authorize` and `POST /oauth/token` on the hub, in
    `devteam/src/api.mjs`; the token book in `devteam/src/tokens.mjs`). Issuing the code makes the app's entry in the
    hub's token book, holding its name like any token. The page trades the code for an authorization code bound to the
    app, its redirect and its PKCE challenge (5 minutes, once). `POST /token` trades that, with the verifier, for an
-   access token (an hour) and a refresh token (until withdrawn; each refresh gives a new pair and ends the old). Each is
-   kept as a SHA-256 hash on the entry, and each step is a compare-and-set there, so a code works once whichever hub is
-   asked. An authorization code is spent by any try, right or wrong; presented again, it may have been stolen, and the
-   app's entry is withdrawn (RFC 6749 §4.1.2: Claude's choice to do so). The access token is checked at this MCP like
-   any hub token.
-5. **The owner's app token is narrower than the owner's key** (role `app` on the hub): the projects, the boards and one
+   access token (an hour) and a refresh token (each refresh gives a new pair and ends the old; none lasts past 90 days
+   from the sign-in, `GOBLIN_OAUTH_REFRESH_DAYS`, review 1's suggestion). Each is kept as a SHA-256 hash on the entry,
+   and each step is a compare-and-set there, so a code works once whichever hub is asked. An authorization code is
+   spent by any try, right or wrong; presented again, it may have been stolen, and the app's entry is withdrawn (RFC
+   6749 §4.1.2: Claude's choice to do so). The same for a refresh token rotated out and presented again (RFC 9700
+   §4.14.2; the hash of the one before is kept for it): the entry is withdrawn, said in the hub's log and told to the
+   owner (the hub's notice). The access token is checked at this MCP like any hub token. The hub's sign-in steps have a
+   budget of 120 a minute per calling address — all of it this MCP's — but a refresh of an app signed in there counts
+   against that app's own 30 a minute instead, so junk sent to `/token` cannot starve real refreshes (review 1; the
+   numbers are Claude's choice).
+6. **Giving a token back** (`POST /revoke`, RFC 7009; in the metadata as `revocation_endpoint`): the app, signing in as
+   at `/token`, gives back its access or refresh token, and its sign-in is withdrawn at the hub (`POST /oauth/revoke`);
+   the answer is 200 whatever the token was, so nothing is learnt from it.
+7. **Roles are not scopes** (no `scopes_supported`; a `scope` asked for is ignored): what an app may do is chosen by the
+   owner when the code is made — `--app` for the owner's app, `--filer` for a teammate's, `--project` for which
+   projects — never by what the app asks for. An answer from the owner's app records which app gave it (`via`:
+   `mcp:<the app named with --app>`), from its token's entry, not from what the caller says.
+8. **The owner's app token is narrower than the owner's key** (role `app` on the hub): the projects, the boards and one
    question, answering (as the owner: answering stays the owner's until Q5 is answered) and taking back, the requests
    and one request, filing (as the owner) and withdrawing what it filed. Never "ship it", the queue, the answers list
    with its records prompt, reports, others' requests withdrawn, or a runner's routes. A teammate's app token is a
@@ -240,11 +259,14 @@ cd mcp && npm test
 
 OAuth (`test/oauth.test.mjs`, with the hub's side in `devteam/test/oauth.test.mjs`): the 401's pointer and both
 metadata documents, none without a public address; registration (https or loopback redirects only, a client id altered
-refused); the sign-in page (the app's name escaped, framing refused); refused — a foreign redirect (never followed), no
-or a plain PKCE challenge, a form from another site, a wrong sign-in code, a wrong verifier, a reused or expired
-sign-in or authorization code (a reused one withdrawing the app), another app's code, a wrong client secret, a withdrawn
-token (at the MCP within seconds, its refresh at once); the whole flow signing in to the MCP and refreshing; the owner's
-app role (board, answers, filing; never "ship it") and a teammate's (a filer's); `hub.mjs token issue --app`.
+refused); the sign-in page (the redirect's host said first, the app's name escaped, framing refused); refused — a
+foreign redirect (never followed), no or a plain PKCE challenge (said on a page, never redirected), a form from another
+site or `Origin: null`, a wrong sign-in code, one made for another host, a wrong verifier, a reused or expired sign-in
+or authorization code (a reused one withdrawing the app), a refresh token rotated out and used again (withdrawing the
+app, logged and told), a refresh past the sign-in's lifetime, another app's code, a wrong client secret, a withdrawn
+token (at the MCP within seconds, its refresh at once); junk at `/token` not starving a known app's refresh; revocation
+(RFC 7009); the whole flow signing in to the MCP and refreshing; the owner's app role (board, answers with `via` from
+the entry, filing; never "ship it") and a teammate's (a filer's); `hub.mjs token issue --app [--host]`.
 
 They run the hub's real API in the same process, with memory storage and a throwaway project repository. They cover
 sign-in refused (no token, a bad one, a withdrawn one, one withdrawn mid-conversation, one that is not plain text), real
