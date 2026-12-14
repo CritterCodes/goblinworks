@@ -23,7 +23,7 @@ async function start({ oauth = {}, guard, trustProxy = false, noQuillToken = fal
   const lines = []
   let clock = Date.parse('2026-12-14T06:00:00Z')
   const o = quillConfigObject()
-  o.oauth = { party: 'quill', issuer: 'http://127.0.0.1', ...oauth }
+  o.oauth = { party: 'quill', issuer: 'http://127.0.0.1', redirectHosts: ['chatgpt.com'], ...oauth }
   if (noQuillToken) delete o.parties.quill.sha256   // the port is filled in once it is known
   const configFile = writeConfig(dir, o)
   const h = createHandoff({ configFile, dataFile: join(dir, 'board.json'), log: (l) => lines.push(l), now: () => clock, guard: { burst: 1000, ...guard }, trustProxy })
@@ -357,6 +357,10 @@ test('refused: a wrong owner token (it counts toward the lockout), another party
     assert.equal((await s.call('POST', '/oauth/authorize', { form: { rid, owner_token: TOKENS.owner, action: 'approve' }, headers: { origin: 'https://evil.example' } })).status, 403)
     s.tick(11 * 60_000)
     assert.equal((await s.call('POST', '/oauth/authorize', { form: { rid, owner_token: TOKENS.owner, action: 'approve' } })).status, 400)
+    // a real browser posts from a page with its referrer policy: Origin is the page's, or "null"
+    assert.equal(page.headers.get('referrer-policy'), 'same-origin')
+    page = await s.call('GET', authorizeQuery(client, p))
+    assert.equal((await s.call('POST', '/oauth/authorize', { form: { rid: ridOf(page.text), owner_token: TOKENS.owner, action: 'approve' }, headers: { origin: 'null' } })).status, 302)
     // the page's own origin is fine
     page = await s.call('GET', authorizeQuery(client, p))
     const okr = await s.call('POST', '/oauth/authorize', { form: { rid: ridOf(page.text), owner_token: TOKENS.owner, action: 'approve' }, headers: { origin: s.url } })
@@ -394,7 +398,7 @@ test('registration: https redirect URIs only, at most 20 clients, rate-limited; 
     let made = 0, last
     for (let i = 0; i < 25; i++) { last = await register(s3, { client_name: `c${i}` }); if (last.status === 201) made++; else break }
     assert.ok(made <= 20)
-    assert.ok([429, 507].includes(last.status), `then refused, ${last.status}`)
+    assert.ok([429, 400].includes(last.status), `then refused, ${last.status}`)
   } finally { await s3.close() }
 })
 
@@ -421,4 +425,29 @@ test('the OAuth party may have no token of its own: then only a sign-in reaches 
   const o = quillConfigObject(); delete o.parties.bolin.sha256
   o.oauth = { party: 'quill', issuer: 'https://x.example' }
   assert.throws(() => createHandoff({ configFile: writeConfig(tmp(), o), dataFile: join(tmp(), 'board.json'), log: () => {} }), /bolin needs "sha256"/)
+})
+
+test('review fixes: no open redirect without redirectHosts, bad Basic credentials are a 401, redirect_uri may be left out, stale OAuth tokens never lock out', async () => {
+  const s = await start({ oauth: { redirectHosts: undefined }, trustProxy: true, guard: { maxFails: 3 } })
+  try {
+    const evil = (await register(s, { redirect_uris: ['https://evil.example/cb'] })).json
+    const e = await s.call('GET', authorizeQuery(evil, pkce(), { redirect_uri: 'https://evil.example/cb', code_challenge_method: 'plain' }))
+    assert.equal(e.status, 400); assert.equal(e.headers.get('location'), null)
+    const bad = await s.call('POST', '/oauth/token', { form: { grant_type: 'refresh_token', refresh_token: 'x' }, headers: { authorization: `Basic ${Buffer.from('%zz:%zz').toString('base64')}` } })
+    assert.equal(bad.status, 401); assert.equal(bad.json.error, 'invalid_client')
+    // no redirect_uri at authorize (one registered) nor at token
+    const client = (await register(s)).json
+    const p = pkce()
+    const page = await s.call('GET', authorizeQuery(client, p).replace(/&redirect_uri=[^&]*/, ''))
+    const r = await s.call('POST', '/oauth/authorize', { form: { rid: ridOf(page.text), owner_token: TOKENS.owner, action: 'approve' } })
+    const code = new URL(r.headers.get('location')).searchParams.get('code')
+    const tok = await s.call('POST', '/oauth/token', { form: { grant_type: 'authorization_code', code, client_id: client.client_id, code_verifier: p.verifier } })
+    assert.equal(tok.status, 200, tok.text)
+    // an expired access token, sent many times from one address, locks nothing
+    s.tick(60 * 60_000 + 1)
+    const from = { 'x-forwarded-for': '5.5.5.5' }
+    for (let i = 0; i < 5; i++) assert.equal((await s.call('POST', '/mcp', { token: tok.json.access_token, body: {}, headers: from })).status, 401)
+    assert.equal((await s.call('GET', '/api/me', { token: TOKENS.owner, headers: from })).status, 200)
+    assert.equal((await s.call('GET', authorizeQuery(client, pkce()), { headers: from })).status, 200)
+  } finally { await s.close() }
 })

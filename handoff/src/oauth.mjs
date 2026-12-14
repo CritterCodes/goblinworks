@@ -23,6 +23,8 @@ export const REFRESH_MS = 30 * 24 * 60 * 60_000
 const PENDING_MS = 10 * 60_000
 const MAX_CLIENTS = 20
 const MAX_PENDING = 200
+const MAX_PENDING_PER_ADDR = 10
+const IDLE_CLIENT_MS = 10 * 60_000
 const MAX_CODES = 500
 const SCOPE = 'board'
 const AUTH_METHODS = ['none', 'client_secret_post', 'client_secret_basic']
@@ -129,11 +131,12 @@ export function openOAuthStore({ file, now = Date.now }) {
       if (!Array.isArray(types) || !types.every((r) => r === 'code')) throw new OAuthError(400, 'invalid_client_metadata', 'response_types: code only')
       const name = typeof meta.client_name === 'string' ? clean(meta.client_name).replace(/\s+/g, ' ').trim().slice(0, 80) : ''
       if (Object.keys(d.clients).length >= MAX_CLIENTS) {
-        // room: drop clients without a grant, oldest first, registered over an hour ago
+        // room: drop clients without a grant, oldest first, registered over 10 minutes ago (review: so one address
+        // registering at its limit cannot keep every slot)
         const held = new Set(Object.values(d.grants).map((g) => g.client_id))
-        const idle = Object.values(d.clients).filter((c) => !held.has(c.client_id) && now() - c.created > 60 * 60_000).sort((a, b) => a.created - b.created)
+        const idle = Object.values(d.clients).filter((c) => !held.has(c.client_id) && now() - c.created > IDLE_CLIENT_MS).sort((a, b) => a.created - b.created)
         while (Object.keys(d.clients).length >= MAX_CLIENTS && idle.length) delete d.clients[idle.shift().client_id]
-        if (Object.keys(d.clients).length >= MAX_CLIENTS) throw new OAuthError(507, 'invalid_client_metadata', `The board holds ${MAX_CLIENTS} clients already; the owner can clear them (oauth_revoke with forget_clients).`)
+        if (Object.keys(d.clients).length >= MAX_CLIENTS) throw new OAuthError(400, 'invalid_client_metadata', `The board holds ${MAX_CLIENTS} clients already; the owner can clear them (oauth_revoke with forget_clients).`)
       }
       const client_id = `hoc-${randomBytes(12).toString('base64url')}`
       const client_secret = method === 'none' ? null : secret('hos_')
@@ -171,7 +174,7 @@ export function openOAuthStore({ file, now = Date.now }) {
       rec.used = true                                  // spent by any try, good or bad
       if (rec.exp <= now()) throw new OAuthError(400, 'invalid_grant', 'The code has expired.')
       if (rec.client_id !== client.client_id) throw new OAuthError(400, 'invalid_grant', 'The code was given to another client.')
-      if (redirect_uri !== rec.redirect_uri) throw new OAuthError(400, 'invalid_grant', 'redirect_uri does not match.')
+      if (rec.redirectGiven ? redirect_uri !== rec.redirect_uri : redirect_uri !== undefined && redirect_uri !== rec.redirect_uri) throw new OAuthError(400, 'invalid_grant', 'redirect_uri does not match.')
       if (typeof code_verifier !== 'string' || !/^[A-Za-z0-9._~-]{43,128}$/.test(code_verifier)) throw new OAuthError(400, 'invalid_grant', 'code_verifier: 43 to 128 characters.')
       if (!sameHash(createHash('sha256').update(code_verifier).digest('base64url'), rec.challenge)) throw new OAuthError(400, 'invalid_grant', 'The code_verifier does not match the challenge.')
       if (resource !== undefined && !okResource(resource)) throw new OAuthError(400, 'invalid_target', 'Unknown resource.')
@@ -230,10 +233,11 @@ const STYLE = 'body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#f4f1
 const STYLE_HASH = `'sha256-${createHash('sha256').update(STYLE).digest('base64')}'`
 
 function page(res, status, title, body, formTo = null) {
+  // same-origin, not no-referrer: with no-referrer a browser posts the form with "Origin: null" (review)
   const csp = `default-src 'none'; style-src ${STYLE_HASH}; form-action ${formTo ? `'self' ${formTo}` : "'none'"}; frame-ancestors 'none'; base-uri 'none'`
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8', 'content-security-policy': csp, 'x-frame-options': 'DENY',
-    'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'referrer-policy': 'same-origin',
   })
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${STYLE}</style></head><body><main><h1>${esc(title)}</h1>${body}</main></body></html>\n`)
 }
@@ -254,7 +258,7 @@ function rights(p) {
  */
 export function oauthRoutes({ config, store, guard, readBody, now = Date.now, log = () => {} }) {
   const pending = new Map()    // rid → { client_id, redirect_uri, state, challenge, resource, exp }
-  const regGuard = new Guard({ now, rate: 20 / 3600, burst: 20, maxAddrs: 5000 })
+  const regGuard = new Guard({ now, rate: 10 / 3600, burst: 10, maxAddrs: 5000 })
 
   const json = (res, status, obj, extra = {}) => {
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store', pragma: 'no-cache', 'referrer-policy': 'no-referrer', ...extra })
@@ -283,6 +287,9 @@ export function oauthRoutes({ config, store, guard, readBody, now = Date.now, lo
 
   /** Back to the client: its redirect URI with the code or an error, the state and the issuer. */
   function back(res, o, p, params) {
+    // review: without redirectHosts anyone may register any https address, so an error before the owner has seen the
+    // page is shown here rather than sent there (the board would otherwise be an open redirector)
+    if (!o.redirectHosts && !params.code && params.error !== 'access_denied') return page(res, 400, 'Refused', `<p>${esc(params.error_description ?? params.error)}</p>`)
     const u = new URL(p.redirect_uri)
     for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v)
     if (p.state) u.searchParams.set('state', p.state)
@@ -291,19 +298,22 @@ export function oauthRoutes({ config, store, guard, readBody, now = Date.now, lo
     res.end()
   }
 
-  function newPending(p) {
+  function newPending(p, addr) {
     const t = now()
     for (const [k, v] of pending) if (v.exp <= t) pending.delete(k)
+    // review: one address may hold only a few, so no one can push the owner's open page out
+    const mine = [...pending].filter(([, v]) => v.addr === addr)
+    if (mine.length >= MAX_PENDING_PER_ADDR) pending.delete(mine[0][0])
     if (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value)
     const rid = randomBytes(24).toString('base64url')
-    pending.set(rid, { ...p, exp: t + PENDING_MS })
+    pending.set(rid, { ...p, addr, exp: t + PENDING_MS })
     return rid
   }
 
-  function approvalPage(res, status, o, cfg, p, error = '') {
+  function approvalPage(res, status, o, cfg, p, addr, error = '') {
     const c = store.client(p.client_id)
     const party = cfg.parties.get(o.party)
-    const rid = newPending(p)
+    const rid = newPending(p, addr)
     const to = new URL(p.redirect_uri)
     page(res, status, `Let ${c.client_name} in as ${o.party}?`, `
 ${error ? `<p class="err">${esc(error)}</p>` : ''}
@@ -330,23 +340,24 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
     const c = store.client(one('client_id'))
     if (!c) return page(res, 400, 'Unknown client', '<p>This sign-in link names a client the board does not know. Start again from the app.</p>')
     let redirect_uri = one('redirect_uri')
-    if (redirect_uri === undefined && c.redirect_uris.length === 1) redirect_uri = c.redirect_uris[0]
+    const redirectGiven = redirect_uri !== undefined
+    if (!redirectGiven && c.redirect_uris.length === 1) redirect_uri = c.redirect_uris[0]
     if (typeof redirect_uri !== 'string' || !c.redirect_uris.includes(redirect_uri)) return page(res, 400, 'Wrong return address', '<p>The link\'s redirect_uri is not one the client registered. Nothing was sent anywhere.</p>')
     const locked = guard.locked(addr)
     if (locked) return page(res, 429, 'Too many wrong tokens', `<p>Too many wrong tokens from here. Wait ${Math.ceil(locked / 60)} minutes and start again from the app.</p>`)
     const state = one('state')
-    const p = { client_id: c.client_id, redirect_uri, state: typeof state === 'string' ? state.slice(0, 500) : undefined }
+    const p = { client_id: c.client_id, redirect_uri, redirectGiven, state: typeof state === 'string' ? state.slice(0, 500) : undefined }
     if (one('response_type') !== 'code') return back(res, o, p, { error: 'unsupported_response_type', error_description: 'response_type=code only' })
     const challenge = one('code_challenge')
     if (one('code_challenge_method') !== 'S256' || typeof challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return back(res, o, p, { error: 'invalid_request', error_description: 'PKCE with code_challenge_method=S256 is required' })
     const resource = one('resource')
     if (resource !== undefined && (resource === null || !okResource(o)(resource))) return back(res, o, p, { error: 'invalid_target', error_description: 'unknown resource' })
-    return approvalPage(res, 200, o, cfg, { ...p, challenge, resource })
+    return approvalPage(res, 200, o, cfg, { ...p, challenge, resource }, addr)
   }
 
   async function authorizePost(req, res, o, cfg, addr) {
     const origin = req.headers.origin
-    if (origin !== undefined && origin !== o.issuer) return page(res, 403, 'Refused', '<p>This form can only be sent from the board\'s own page.</p>')
+    if (origin !== undefined && origin !== o.issuer && origin !== 'null') return page(res, 403, 'Refused', '<p>This form can only be sent from the board\'s own page.</p>')
     let f
     try { f = await form(req) } catch (e) { return page(res, 400, 'Refused', `<p>${esc(e.message)}</p>`) }
     const rid = f.get('rid') ?? ''
@@ -363,10 +374,10 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       log(`oauth: a wrong owner token on the approval page`)
       const now2 = guard.locked(addr)
       if (now2) return page(res, 429, 'Too many wrong tokens', `<p>Too many wrong tokens from here. Wait ${Math.ceil(now2 / 60)} minutes and start again from the app.</p>`)
-      const { exp, ...again } = p
-      return approvalPage(res, 401, o, cfg, again, 'That is not the owner token. Try again.')
+      const { exp, addr: _a, ...again } = p
+      return approvalPage(res, 401, o, cfg, again, addr, 'That is not the owner token. Try again.')
     }
-    const code = store.newCode({ client_id: p.client_id, redirect_uri: p.redirect_uri, challenge: p.challenge, resource: p.resource, party: o.party })
+    const code = store.newCode({ client_id: p.client_id, redirect_uri: p.redirect_uri, redirectGiven: p.redirectGiven, challenge: p.challenge, resource: p.resource, party: o.party })
     log(`oauth: the owner approved ${store.client(p.client_id).client_name} as ${o.party}`)
     return back(res, o, p, { code })
   }
@@ -379,7 +390,8 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       const raw = Buffer.from(basic[1], 'base64').toString('utf8')
       const i = raw.indexOf(':')
       if (i < 0) throw new OAuthError(401, 'invalid_client', 'Bad Basic credentials.')
-      client_id = decodeURIComponent(raw.slice(0, i)); presented = decodeURIComponent(raw.slice(i + 1))
+      const dec = (x) => { try { return decodeURIComponent(x.replace(/\+/g, ' ')) } catch { throw new OAuthError(401, 'invalid_client', 'Bad Basic credentials.') } }
+      client_id = dec(raw.slice(0, i)); presented = dec(raw.slice(i + 1))
     }
     const client = store.authenticate(client_id, presented)
     const g = f.get('grant_type')

@@ -185,7 +185,9 @@ export function createHandoff({ configFile, dataFile, trustProxy = false, guard 
       if (!party) {
         const locked = g.locked(addr)
         if (locked) return send(res, 429, { error: 'Too many bad tokens from here; wait.' }, { 'retry-after': String(locked) })
-        if (token && !oauthToken) g.fail(addr)     // only a presented token that matches no one counts; a valid one is never locked out
+        // only a presented token that matches no one counts; a valid one is never locked out, and neither is an expired or
+        // revoked OAuth token (review: ChatGPT's addresses are shared, and its retries must not lock the approval page)
+        if (token && !oauthToken && !(cfgNow.oauth && /^hoa_[A-Za-z0-9_-]{43}$/.test(token))) g.fail(addr)
         const msg = oauthToken ? 'An OAuth token is only for /mcp.' : 'A valid bearer token is needed.'
         return send(res, 401, { error: msg }, { 'www-authenticate': oauth.challenge(token ? 'invalid_token' : undefined) })
       }

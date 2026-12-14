@@ -239,13 +239,13 @@ unchanged. It is off unless the config has `oauth`:
 | `issuer` | required | the board's public origin, https, no path (what ChatGPT reaches) |
 | `party` | required | the party a sign-in becomes |
 | `approver` | `owner` | the party (with `settle`) whose token approves a sign-in, and who may list and revoke them |
-| `redirectHosts` | any https host | the hosts a client may send you back to; `["chatgpt.com"]` for ChatGPT |
+| `redirectHosts` | any https host | the hosts a client may send you back to; `["chatgpt.com"]` for ChatGPT. Without it, a bad sign-in link shows an error here instead of going back to the client |
 | `allowOrigins` | none | origins whose `Origin` header `/mcp` accepts (browser requests are refused otherwise) |
 
 **What it serves:** `/.well-known/oauth-protected-resource` (also at `…/mcp`): the resource `https://<host>/mcp` and its
 authorization server; `/.well-known/oauth-authorization-server`; `POST /oauth/register` (dynamic client registration:
-https redirect URIs only, matched exactly later; at most 20 clients, those never used dropped first after an hour; 20
-registrations an hour from one address); `/oauth/authorize` (PKCE `S256` required); `POST /oauth/token`
+https redirect URIs only, matched exactly later; at most 20 clients, those without a sign-in dropped first after 10
+minutes; 10 registrations an hour from one address); `/oauth/authorize` (PKCE `S256` required); `POST /oauth/token`
 (`authorization_code` and `refresh_token`). Every other `/.well-known` path is 404. An unauthenticated call to `/mcp`
 gets a 401 with `WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource"`,
 which is how ChatGPT finds the rest.
