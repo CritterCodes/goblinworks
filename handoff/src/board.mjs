@@ -18,7 +18,7 @@ export const LIMITS = Object.freeze({
   maxItems: 500, maxMessages: 5000, maxLog: 5000, maxDecisions: 1000, maxHistory: 50,
   string: 4000, note: 2000, text: 4000, question: 2000, answer: 2000,
   putFields: 8 * 1024, stateFields: 16 * 1024, itemFields: 32 * 1024, depth: 4, keys: 100, list: 500,
-  maxReviews: 1000, maxProposals: 1000, maxReports: 200, maxRequests: 5000, title: 200, body: 8000, period: 64, record: 16 * 1024,
+  maxReviews: 1000, maxProposals: 1000, maxReports: 200, maxRequests: 5000, requestWindowMs: 24 * 3_600_000, title: 200, body: 8000, period: 64, record: 16 * 1024,
 })
 
 export class BoardError extends Error {
@@ -198,22 +198,38 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
   }
 
   // Idempotent writes (DECISIONS 97): a client's request_id, per party; a retry with the same one gets the first record.
+  // Each is kept for a time (requestWindowMs, a day), never dropped earlier by others' writes: a party with maxRequests
+  // in the window is refused a new one (429) rather than evicting a recent one (review of #37).
   function requestKey(party, rid) {
     if (rid === undefined || rid === null || rid === '') return null
     if (typeof rid !== 'string' || !REQUEST_ID.test(rid)) throw new BoardError(400, 'request_id: 1 to 100 of A-Z a-z 0-9 . _ : -')
     return `${party.name}:${rid}`
   }
+  /** Lets go of request_ids older than the window (one kept from before they had a time gets one now). */
+  function prune() {
+    const t = Date.parse(now()), cut = t - L.requestWindowMs
+    for (const [k, r] of Object.entries(d.requests)) {
+      const at = Date.parse(r.at)
+      if (Number.isNaN(at)) r.at = new Date(t).toISOString()
+      else if (at < cut) delete d.requests[k]
+    }
+  }
   function earlier(key, kind, list) {
-    if (!key || !Object.hasOwn(d.requests, key)) return null
+    if (!key) return null
+    prune()
+    if (!Object.hasOwn(d.requests, key)) {
+      const mine = key.slice(0, key.indexOf(':') + 1)
+      let n = 0
+      for (const k of Object.keys(d.requests)) if (k.startsWith(mine)) n++
+      if (n >= L.maxRequests) throw new BoardError(429, `request_id: at most ${L.maxRequests} new ones a day; send again later, or without one.`)
+      return null
+    }
     const r = d.requests[key]
     if (r.kind !== kind) throw new BoardError(409, `request_id was already used for a ${r.kind}.`)
     return list().find((x) => x.id === r.id) ?? { id: r.id, note: 'the first record is no longer kept' }
   }
   function remember(key, kind, id) {
-    if (!key) return
-    d.requests[key] = { kind, id }
-    const keys = Object.keys(d.requests)
-    if (keys.length > L.maxRequests) for (const k of keys.slice(0, keys.length - L.maxRequests)) delete d.requests[k]
+    if (key) d.requests[key] = { kind, id, at: now() }
   }
 
   function send(party, to, body, item, requestId) {

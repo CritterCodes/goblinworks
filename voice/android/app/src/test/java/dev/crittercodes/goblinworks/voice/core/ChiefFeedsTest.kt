@@ -35,8 +35,8 @@ class ChiefFeedsTest {
     @Test fun `a feed - the week, the bet, the team and the products read`() {
         val f = (Protocol.parse("""{"type":"chiefFeed","feed":$sample}""") as Protocol.Frame.ChiefFeed).feed!!
         assertEquals(at.toEpochMilli(), f.updatedAt)
-        assertEquals(1234.0, f.week.views!!, 0.0)
-        assertEquals(-1.5, f.week.margin!!, 0.0)
+        assertEquals(1234.0, f.week!!.views!!, 0.0)
+        assertEquals(-1.5, f.week!!.margin!!, 0.0)
         assertEquals("A bundle", f.bet?.name)
         assertEquals("5 sales in 7 days", f.bet?.success)
         assertEquals(listOf("critic" to "partial", "maker" to "off", "odd" to "running", "scout" to "running"), f.team.map { it.name to it.state })
@@ -52,13 +52,13 @@ class ChiefFeedsTest {
     @Test fun `nothing there, or the wrong kind of thing - never a crash, shown as a dash`() {
         val bare = ChiefFeeds.parse(org.json.JSONObject("""{"name":"x","data":{"week":"nope","products":{"a":1},"bet":[1],"team":5}}"""))!!
         assertEquals("X", bare.title)
-        assertNull(bare.week.views)
+        assertNull(bare.week)
         assertTrue(bare.products.isEmpty())
         assertNull(bare.bet)
         assertTrue(bare.team.isEmpty())
         val strings = ChiefFeeds.parse(org.json.JSONObject("""{"name":"y","data":{"week":{"views":"12","earned":"x"},"products":[{"name":"  ","views":true}]}}"""))!!
-        assertEquals(12.0, strings.week.views!!, 0.0)
-        assertNull(strings.week.earned)
+        assertEquals(12.0, strings.week!!.views!!, 0.0)
+        assertNull(strings.week!!.earned)
         assertNull(strings.products[0].name)
         assertNull(strings.products[0].views)
         assertNull(ChiefFeeds.parse(org.json.JSONObject("""{"title":"no name"}""")))
@@ -136,5 +136,70 @@ class ChiefFeedsTest {
         val changed = ChiefFeeds.merge(list, a.copy(title = "Goods"))
         assertEquals(listOf("Another", "Goods"), changed.map { it.title })
         assertEquals(listOf("goblin-goods"), ChiefFeeds.remove(changed, "abc").map { it.name })
+    }
+
+    // ---- the live goblin-goods shape (review of #38): read from the village's own fixture, the same lines as its sign ----
+
+    /** The village's fixture (assets/village/data/fixtures/chief-feeds.json): one file both readers are tested on. */
+    private val fixture: List<ChiefFeeds.Feed> by lazy {
+        val f = listOf("src/main/assets/village/data/fixtures/chief-feeds.json", "app/src/main/assets/village/data/fixtures/chief-feeds.json")
+            .map { java.io.File(it) }.first { it.exists() }
+        ChiefFeeds.parseAll(org.json.JSONObject(f.readText()).getJSONArray("feeds"))
+    }
+    private fun named(n: String) = fixture.first { it.name == n }
+
+    @Test fun `the live shop feed - team as a list, the shop's numbers, the same lines as the village's sign`() {
+        val g = named("goblin-goods")
+        assertEquals(listOf("chief" to "working", "maker" to "idle", "scout" to "idle", "critic" to "idle", "publisher" to "working",
+            "bookkeeper" to "idle", "marketer" to "idle"), g.team.map { it.name to it.state })
+        assertEquals("running the shop", g.team[0].doing)
+        assertNull(g.team[3].doing)
+        assertEquals(ChiefFeeds.Dot.RUNNING, ChiefFeeds.dot("working"))
+        val shop = g.shop!!
+        // the same words as TownAdapters.goodsView on the same fixture (village-test/adapters.test.js)
+        assertEquals(listOf("Listings: Etsy 21 · itch 5", "Orders, last 30 days: 3", "Revenue: $1,234.56", "Fees: $6.80 of $15.00"),
+            ChiefFeeds.shopLines(shop))
+        assertEquals("A free sampler beside each pack", shop.experiment)
+        assertEquals("Swamp tiles (itch)", ChiefFeeds.sale(shop.lastSale!!))
+        assertEquals(Instant.parse("2026-12-14T04:10:00Z").toEpochMilli(), shop.lastSale!!.at)
+        // the switcher's figure: the month's revenue when there is no week
+        assertEquals("$1,234.56", ChiefFeeds.headline(g))
+        // what it lacks is left out, not dashed
+        assertNull(g.week); assertNull(g.bet); assertTrue(g.products.isEmpty())
+    }
+
+    @Test fun `the shop - missing parts left out, counts below zero are 0, today when sent`() {
+        fun shop(data: String) = ChiefFeeds.parse(org.json.JSONObject("""{"name":"s","data":$data}"""))!!.shop
+        assertNull(shop("{}"))
+        assertNull(shop("""{"week":{"views":1}}"""))
+        assertEquals(listOf("Orders, last 30 days: 0 · today 0"), ChiefFeeds.shopLines(shop("""{"orders":{"month":-3,"today":-1}}""")!!))
+        assertEquals(listOf("Listings: Etsy 0", "Fees: $1.00 of —"),
+            ChiefFeeds.shopLines(shop("""{"listings":{"etsy":-2},"fees":{"spentCents":100}}""")!!))
+        assertEquals(listOf("Revenue: $0.00"), ChiefFeeds.shopLines(shop("""{"revenueCents":{"month":0}}""")!!))
+        val e = shop("""{"experiment":"  try a bundle ","lastSale":{"what":"Tiles"}}""")!!
+        assertTrue(ChiefFeeds.shopLines(e).isEmpty())
+        assertEquals("try a bundle", e.experiment)
+        assertEquals("Tiles", ChiefFeeds.sale(e.lastSale!!))
+        assertNull(e.lastSale!!.at)
+    }
+
+    @Test fun `projects - a feed with no project section, such as quill, is not one`() {
+        assertEquals(listOf("goblin-goods", "other-project"), ChiefFeeds.projects(fixture).map { it.name })
+        assertFalse(ChiefFeeds.isProject(named("quill")))
+        assertTrue(ChiefFeeds.isProject(named("other-project")))
+        assertFalse(ChiefFeeds.isProject(ChiefFeeds.parse(org.json.JSONObject("""{"name":"empty","data":{}}"""))!!))
+        // the older shape: its week alone is a project, its own sections only
+        val old = ChiefFeeds.parse(org.json.JSONObject(sample))!!
+        assertTrue(ChiefFeeds.isProject(old))
+        assertNull(old.shop)
+        assertEquals("$9.50", ChiefFeeds.headline(old))
+        assertNull(ChiefFeeds.headline(named("other-project")))
+    }
+
+    @Test fun `the feed's data is read once, kept with the feed`() {
+        val g = named("goblin-goods")
+        assertTrue(g.json === g.json)
+        assertEquals(21, g.json.getJSONObject("listings").getInt("etsy"))
+        assertEquals(0, ChiefFeeds.parse(org.json.JSONObject("""{"name":"x"}"""))!!.json.length())
     }
 }

@@ -1111,15 +1111,16 @@ class MainActivity : ComponentActivity() {
                 for (g in groups) SwitcherProject(ProjectHome.find(all, g.dir) ?: ProjectRef(ProjectKey.of(g.dir), projectName(g.dir), g.dir, null), g.sessions, ProjectKey.of(g.dir) == current?.key)
                 for (r in all.filter { r -> groups.none { ProjectKey.of(it.dir) == r.key } }) SwitcherProject(r, emptyList(), r.key == current?.key)
                 SheetItem(Icons.Outlined.Add, "New project", muted = true) { service?.loadProjects(); go(Page.NewProject) }
-                // Bolin's projects (DECISIONS 87): one row per feed of his; a tap opens his tab on that card
-                if (AppState.chief.value != null && AppState.chiefFeeds.isNotEmpty()) {
+                // Bolin's projects (DECISIONS 87): one row per project feed of his (not Quill's); a tap opens his tab on that card
+                val projectFeeds = ChiefFeeds.projects(AppState.chiefFeeds.toList())
+                if (AppState.chief.value != null && projectFeeds.isNotEmpty()) {
                     Text("Bolin's projects", style = MaterialTheme.typography.labelMedium, color = p.mutedForeground,
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 2.dp))
                     val feedNow = Instant.ofEpochMilli(now)
-                    for (f in AppState.chiefFeeds.toList()) {
+                    for (f in projectFeeds) {
                         val stale = ChiefFeeds.stale(f, feedNow)
                         SheetItem(Icons.Outlined.Storefront, f.title, trailing = {
-                            Text(if (stale) "stale" else ChiefFeeds.money(f.week.earned), style = MaterialTheme.typography.bodySmall,
+                            Text(if (stale) "stale" else ChiefFeeds.headline(f) ?: "", style = MaterialTheme.typography.bodySmall,
                                 color = if (stale) p.amber else p.mutedForeground, modifier = Modifier.padding(end = 4.dp))
                         }) { openFeed(f.name) }
                     }
@@ -2467,7 +2468,7 @@ class MainActivity : ComponentActivity() {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // Projects (DECISIONS 87): his project feeds, once he has one
             val views = listOf("Chat" to "chat", "Today" to "today", "Briefs" to "briefs") +
-                (if (AppState.chiefFeeds.isNotEmpty() || view == "projects") listOf("Projects" to "projects") else emptyList())
+                (if (ChiefFeeds.projects(AppState.chiefFeeds.toList()).isNotEmpty() || view == "projects") listOf("Projects" to "projects") else emptyList())
             for ((label, key) in views) {
                 val on = view == key
                 Box(Modifier.clip(RoundedCornerShape(50)).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, RoundedCornerShape(50))
@@ -2540,7 +2541,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ColumnScope.BolinProjects(now: Instant) {
         val p = LocalPalette.current
-        val list = AppState.chiefFeeds.toList()
+        val list = ChiefFeeds.projects(AppState.chiefFeeds.toList())
         if (list.isEmpty()) {
             Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("No projects yet", style = MaterialTheme.typography.titleMedium, color = p.foreground, textAlign = TextAlign.Center)
@@ -2562,7 +2563,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** One feed: the week, the bet, the team, the products, and how fresh it is. Anything missing is "—". */
+    /**
+     * One feed: how fresh it is, then the sections it has (the week, the shop, the bet, the team, the products); a
+     * section the feed lacks is left out, a value missing inside one is "—".
+     */
     @Composable
     private fun FeedCard(f: ChiefFeeds.Feed, now: Instant) {
         val p = LocalPalette.current
@@ -2571,48 +2575,63 @@ class MainActivity : ComponentActivity() {
             Text(ChiefFeeds.updated(f, now), style = MaterialTheme.typography.bodySmall, color = if (stale) p.amber else p.mutedForeground,
                 fontWeight = if (stale) FontWeight.SemiBold else FontWeight.Normal)
         }) {
-            FeedLabel("This week")
-            Row(Modifier.fillMaxWidth()) {
-                FeedStat("Views", ChiefFeeds.count(f.week.views)); FeedStat("Downloads", ChiefFeeds.count(f.week.downloads))
-                FeedStat("Purchases", ChiefFeeds.count(f.week.purchases))
+            var sections = 0
+            f.week?.let { w ->
+                if (sections++ > 0) HorizontalDivider(color = p.border.copy(alpha = 0.5f)); FeedLabel("This week")
+                Row(Modifier.fillMaxWidth()) {
+                    FeedStat("Views", ChiefFeeds.count(w.views)); FeedStat("Downloads", ChiefFeeds.count(w.downloads))
+                    FeedStat("Purchases", ChiefFeeds.count(w.purchases))
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    FeedStat("Earned", ChiefFeeds.money(w.earned)); FeedStat("Cost", ChiefFeeds.money(w.cost))
+                    FeedStat("Margin", ChiefFeeds.money(w.margin), if ((w.margin ?: 0.0) < 0) p.red else p.foreground)
+                }
             }
-            Row(Modifier.fillMaxWidth()) {
-                FeedStat("Earned", ChiefFeeds.money(f.week.earned)); FeedStat("Cost", ChiefFeeds.money(f.week.cost))
-                FeedStat("Margin", ChiefFeeds.money(f.week.margin), if ((f.week.margin ?: 0.0) < 0) p.red else p.foreground)
+            f.shop?.let { shop ->
+                if (sections++ > 0) HorizontalDivider(color = p.border.copy(alpha = 0.5f)); FeedLabel("Shop")
+                for (line in ChiefFeeds.shopLines(shop)) Text(line, style = MaterialTheme.typography.bodyMedium, color = p.foreground,
+                    modifier = Modifier.padding(horizontal = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                shop.lastSale?.let { sale ->
+                    val ago = sale.at?.let { " · " + java.time.Duration.ofMillis((now.toEpochMilli() - it).coerceAtLeast(0)).toMinutes().let { m ->
+                        if (m < 60) "$m min ago" else if (m < 2880) "${m / 60} h ago" else "${m / 1440} days ago" } } ?: ""
+                    FeedLine("Last sale", ChiefFeeds.sale(sale) + ago)
+                }
+                shop.experiment?.let { FeedLine("Trying", it) }
             }
-            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-            FeedLabel("Current bet")
-            val b = f.bet
-            Text(ChiefFeeds.text(b?.name), style = MaterialTheme.typography.bodyMedium, color = p.foreground, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 6.dp))
-            FeedLine("Price", ChiefFeeds.text(b?.price)); FeedLine("State", ChiefFeeds.text(b?.state)); FeedLine("Success", ChiefFeeds.text(b?.success))
-            if (b?.pieces != null) FeedLine("Pieces", ChiefFeeds.text(b.pieces))
-            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-            FeedLabel("Team")
-            if (f.team.isEmpty()) FeedDash()
-            for (r in f.team) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Dot(when (ChiefFeeds.dot(r.state)) { ChiefFeeds.Dot.RUNNING -> p.green; ChiefFeeds.Dot.PARTIAL -> p.amber; ChiefFeeds.Dot.OTHER -> p.mutedForeground }, 7)
-                Spacer(Modifier.width(8.dp))
-                Text(r.name, style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(r.state, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            f.bet?.let { b ->
+                if (sections++ > 0) HorizontalDivider(color = p.border.copy(alpha = 0.5f)); FeedLabel("Current bet")
+                Text(ChiefFeeds.text(b.name), style = MaterialTheme.typography.bodyMedium, color = p.foreground, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 6.dp))
+                FeedLine("Price", ChiefFeeds.text(b.price)); FeedLine("State", ChiefFeeds.text(b.state)); FeedLine("Success", ChiefFeeds.text(b.success))
+                if (b.pieces != null) FeedLine("Pieces", ChiefFeeds.text(b.pieces))
             }
-            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-            FeedLabel("Products")
-            if (f.products.isEmpty()) FeedDash()
-            f.products.forEachIndexed { i, pr ->
-                Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(ChiefFeeds.productName(pr, i), style = MaterialTheme.typography.bodyMedium, color = p.foreground, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(ChiefFeeds.visibility(pr), style = MaterialTheme.typography.labelSmall, color = if (pr.public == true) p.accentInk else p.mutedForeground,
-                            modifier = Modifier.background(p.muted, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 1.dp))
+            if (f.team.isNotEmpty()) {
+                if (sections++ > 0) HorizontalDivider(color = p.border.copy(alpha = 0.5f)); FeedLabel("Team")
+                for (r in f.team) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Dot(when (ChiefFeeds.dot(r.state)) { ChiefFeeds.Dot.RUNNING -> p.green; ChiefFeeds.Dot.PARTIAL -> p.amber; ChiefFeeds.Dot.OTHER -> p.mutedForeground }, 7)
+                    Spacer(Modifier.width(8.dp))
+                    Text(r.name, style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(r.doing ?: r.state, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1.4f, fill = false))
+                }
+            }
+            if (f.products.isNotEmpty()) {
+                if (sections++ > 0) HorizontalDivider(color = p.border.copy(alpha = 0.5f)); FeedLabel("Products")
+                f.products.forEachIndexed { i, pr ->
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(ChiefFeeds.productName(pr, i), style = MaterialTheme.typography.bodyMedium, color = p.foreground, fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(ChiefFeeds.visibility(pr), style = MaterialTheme.typography.labelSmall, color = if (pr.public == true) p.accentInk else p.mutedForeground,
+                                modifier = Modifier.background(p.muted, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 1.dp))
+                        }
+                        Text("${ChiefFeeds.count(pr.views)} views · ${ChiefFeeds.count(pr.downloads)} downloads · ${ChiefFeeds.count(pr.purchases)} purchases",
+                            style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${ChiefFeeds.money(pr.earned)} earned · ${ChiefFeeds.money(pr.cost)} cost · ${ChiefFeeds.money(pr.margin)} margin",
+                            style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("24 h ${ChiefFeeds.change(pr.delta24h)} · 7 d ${ChiefFeeds.change(pr.delta7d)}",
+                            style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text("${ChiefFeeds.count(pr.views)} views · ${ChiefFeeds.count(pr.downloads)} downloads · ${ChiefFeeds.count(pr.purchases)} purchases",
-                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${ChiefFeeds.money(pr.earned)} earned · ${ChiefFeeds.money(pr.cost)} cost · ${ChiefFeeds.money(pr.margin)} margin",
-                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("24 h ${ChiefFeeds.change(pr.delta24h)} · 7 d ${ChiefFeeds.change(pr.delta7d)}",
-                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -2620,10 +2639,6 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun FeedLabel(text: String) = Text(text, style = MaterialTheme.typography.labelMedium, color = LocalPalette.current.mutedForeground,
-        modifier = Modifier.padding(horizontal = 6.dp))
-
-    @Composable
-    private fun FeedDash() = Text(ChiefFeeds.DASH, style = MaterialTheme.typography.bodyMedium, color = LocalPalette.current.mutedForeground,
         modifier = Modifier.padding(horizontal = 6.dp))
 
     @Composable

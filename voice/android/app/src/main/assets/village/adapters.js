@@ -81,6 +81,8 @@ const TownAdapters=(()=>{
   if(typeof v==='string'&&v.trim())v=Number(v);
   return typeof v==='number'&&Number.isFinite(v)?v:null;
  }
+ /** A count (listings, orders): as num, below zero read as 0. */
+ const tally=v=>{const n=num(v);return n==null?null:Math.max(0,n)};
  /** A time: ms, or an ISO string → ms; else null. */
  function ms(v){
   if(typeof v==='number')return Number.isFinite(v)?v:null;
@@ -97,8 +99,8 @@ const TownAdapters=(()=>{
  function goodsFeed(f){
   if(!f)return null;
   const d=obj(f.data),l=obj(d.listings),o=obj(d.orders),fees=obj(d.fees),sale=d.lastSale&&typeof d.lastSale==='object'?d.lastSale:null;
-  return {title:clean(f.title,30),at:feedAt(f,d),listings:{etsy:num(l.etsy),itch:num(l.itch)},favorites:num(d.favorites),
-   orders:{today:num(o.today),month:num(o.month)},revenueCents:num(obj(d.revenueCents).month),
+  return {title:clean(f.title,30),at:feedAt(f,d),listings:{etsy:tally(l.etsy),itch:tally(l.itch)},favorites:num(d.favorites),
+   orders:{today:tally(o.today),month:tally(o.month)},revenueCents:num(obj(d.revenueCents).month),
    fees:{spentCents:num(fees.spentCents),budgetCents:num(fees.budgetCents)},
    lastSale:sale?{at:ms(sale.at),what:clean(sale.what,40),where:clean(sale.where,12)}:null,
    experiment:clean(d.experiment,90),
@@ -142,13 +144,14 @@ const TownAdapters=(()=>{
  }
  /**
   * Quill, the visiting scholar: its desk lit (and candle) only while connected with a call in the last 10 minutes;
-  * otherwise dark, with the letters waiting for it. Never shown as always working.
+  * otherwise dark, with the letters waiting for it (waitingText: past 99, "99+"). Never shown as always working.
   */
  function quillView(q,now=Date.now()){
-  if(!q)return {state:'none',lit:false,waiting:null,lines:['Quill','no news']};
+  if(!q)return {state:'none',lit:false,waiting:null,waitingText:DASH,lines:['Quill','no news']};
   const c=q.lastCallAt,lit=q.connected&&c!=null&&now-c<=QUILL_LIT_MS&&c<=now+SKEW_MS;
-  return lit?{state:'desk',lit:true,waiting:q.unread,lines:['Quill \u00b7 at the desk','visiting scholar']}
-   :{state:'away',lit:false,waiting:q.unread,lines:['Quill \u00b7 away','letters waiting: '+count(q.unread)]};
+  const waitingText=q.unread!=null&&q.unread>99?'99+':count(q.unread);
+  return lit?{state:'desk',lit:true,waiting:q.unread,waitingText,lines:['Quill \u00b7 at the desk','visiting scholar']}
+   :{state:'away',lit:false,waiting:q.unread,waitingText,lines:['Quill \u00b7 away','letters waiting: '+waitingText]};
  }
  /**
   * The courier: due when Quill's last letter is newer than the one last seen ([seen], ms; undefined before any). The

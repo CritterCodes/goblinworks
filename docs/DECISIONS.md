@@ -369,4 +369,19 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     the board's open items and pending proposals); a client `request_id` on every write so a retry returns the first
     record. Claude's choices, for the owner to change: the rights are config fields (`ask`, `report`, `sendTo`) rather
     than a fixed role; any party may file reviews and proposals; the repository is set in the config's `context`; the
-    limits (1000 reviews and proposals, 200 reports, 5000 remembered request ids, 16 KB a record).
+    limits (1000 reviews and proposals, 200 reports, 5000 remembered request ids, 16 KB a record). After review (request
+    31, 2026-12-14): a party's request ids are kept for 24 hours whatever the others write, so a burst can no longer make
+    a late retry a duplicate; a party with 5000 in that time is refused a new one (429) rather than one being forgotten
+    (the 24 hours and the 429 are Claude's choices).
+98. **Goblin Goods and Quill in the village** (2026-12-14, by voice). The owner: *"Quill wants in the village too …
+    bolin was working on an update to the village to get goblin Goods on the map"* (the words between are not in the
+    record; quoted as in pull request #38). Built (app 0.33.0, #38): a market stall from the chief's `goblin-goods` feed
+    (his team idle or working, busy after a recent sale, a sign with listings, orders in the last 30 days, revenue and
+    fees of the budget; "No news" without a feed or with one over 3 hours old) and a Scribe's Hall for Quill from its
+    `quill` feed (lit only while connected with a call in the last 10 minutes, else dark with the letters waiting), a
+    courier walking each new letter between them. From the reviews of #37 and #38 (request 31, app 0.34.0): each
+    building shows only once its feed has been sent (the village is general; most users have neither), and no courier
+    walks without both; counts below zero read as 0 and more than 99 letters waiting as "99+"; the app's Projects card
+    reads the shop's live shape, leaves out the sections a feed lacks, and keeps a feed with no project section (Quill's)
+    off the Projects view and the switcher. Claude's choices, for the owner to change: the look, the words, the 3 hours,
+    2 hours and 10 minutes; what counts as a project feed (one with a week, products, a bet, a team or shop numbers).

@@ -179,7 +179,7 @@ test('quillView: the desk is lit only while connected with a call in the last te
  const q=(data)=>fromFeeds([{name:'quill',updatedAt:AT,data}]).quill;
  const call=iso=>({connected:true,lastCallAt:iso,unreadForQuill:4});
  assert.deepEqual(quillView(q(call(new Date(AT-2*MIN).toISOString())),AT),
-  {state:'desk',lit:true,waiting:4,lines:['Quill · at the desk','visiting scholar']});
+  {state:'desk',lit:true,waiting:4,waitingText:'4',lines:['Quill · at the desk','visiting scholar']});
  // connected, but the last call is older than ten minutes: dark (never shown as always working)
  const late=quillView(q(call(new Date(AT-11*MIN).toISOString())),AT);
  assert.equal(late.lit,false);
@@ -194,7 +194,7 @@ test('quillView: the desk is lit only while connected with a call in the last te
  assert.deepEqual(quillView(q({connected:false}),AT).lines,['Quill · away','letters waiting: —']);
  assert.equal(quillView(q({unreadForQuill:-3}),AT).waiting,null);
  assert.equal(quillView(q({unreadForQuill:2.7}),AT).waiting,2);
- assert.deepEqual(quillView(null,AT),{state:'none',lit:false,waiting:null,lines:['Quill','no news']});
+ assert.deepEqual(quillView(null,AT),{state:'none',lit:false,waiting:null,waitingText:'—',lines:['Quill','no news']});
 });
 
 test('courier: walks for a letter newer than the last seen, not for an old one at first sight',()=>{
@@ -229,6 +229,19 @@ test('feed text is cleaned and capped, never markup',()=>{
  assert.equal(goods.team[0].role,'goblin','a role that is not text is "goblin"');
  assert.equal(goods.team[0].state,'idle','only "working" is working');
  assert.ok(goods.team.every(r=>Array.from(r.doing).length<=40));
+});
+
+test('counts below zero are 0; letters waiting past 99 read "99+"',()=>{
+ const g=fromFeeds([{name:'goblin-goods',updatedAt:AT,data:{listings:{etsy:-4,itch:'-1'},orders:{today:-2,month:-7}}}]).goods;
+ assert.deepEqual(g.listings,{etsy:0,itch:0});
+ assert.deepEqual(g.orders,{today:0,month:0});
+ assert.deepEqual(goodsView(g,AT).lines.slice(0,2),['Listings: Etsy 0 · itch 0','Orders, last 30 days: 0 · today 0']);
+ const q=n=>quillView(fromFeeds([{name:'quill',updatedAt:AT,data:{unreadForQuill:n}}]).quill,AT);
+ assert.equal(q(99).lines[1],'letters waiting: 99');
+ assert.equal(q(100).lines[1],'letters waiting: 99+');
+ assert.equal(q(100).waitingText,'99+');
+ assert.equal(q(100).waiting,100,'the number itself is kept (the letter box draws at most six)');
+ assert.equal(q(null).waitingText,'\u2014');
 });
 
 test('fromHub: the bundle\'s feeds become the snapshot\'s goods and quill',()=>{
