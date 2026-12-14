@@ -9,6 +9,7 @@ import { releaseRoutes } from './app-release.mjs'
 import { MIND_MAX_BYTES } from './chief-mind.mjs'
 import { saveImages, saveFiles, MAX_BYTES, MAX_FILES, IMAGE_TYPES } from './uploads.mjs'
 import { FEED_NAME, FEED_MAX_BYTES } from './chief-feeds.mjs'
+import { ASSET_ID, BODY_MAX_BYTES as ASSETS_BODY_MAX } from './assets-review.mjs'
 import { createReadStream, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -173,6 +174,56 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         if (req.method === 'GET' && !name) return json(res, 200, { feeds: kept ? kept.list() : [] })
         if (req.method === 'GET') { const f = kept?.get(name); return f ? json(res, 200, { feed: f }) : json(res, 404, { error: 'not found' }) }
         if (req.method === 'DELETE' && name) return hub.removeFeed(name) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'not found' })
+      }
+      // Assets review (request 36, src/assets-review.mjs): the chief PUTs a whole set and pulls the verdicts (his token,
+      // from his address: src/auth.mjs chiefAssetsPath); the phone (the owner's token) lists the sets, reads a manifest
+      // and its pictures, and gives each asset a verdict. No chief on this hub: none. The pictures' path is read from the
+      // URL as sent, so a ".." in it is refused, never resolved.
+      const rawPath = req.url.split('?')[0]
+      const assets = rawPath === '/chief/assets' || rawPath.startsWith('/chief/assets/')
+        ? rawPath.match(/^\/chief\/assets(?:\/([^/]+)(\/verdicts|\/files\/.+)?)?$/) : null
+      if (assets) {
+        const set = assets[1] ?? null, rest = assets[2] ?? ''
+        const kept = hub.assets ?? null
+        if (!set && req.method === 'GET') return json(res, 200, { sets: kept ? kept.list() : [] })
+        if (set && !ASSET_ID.test(set)) return json(res, 400, { error: 'a set\'s name is lowercase letters, digits, _ and - (1 to 64)' })
+        if (set && !rest && req.method === 'PUT') {
+          if (!asChief) return json(res, 403, { error: 'only the chief sends his assets' })
+          if (!kept) return json(res, 404, { error: 'this hub keeps no assets for the chief' })
+          let body
+          try { body = await readJsonBytes(req, ASSETS_BODY_MAX) } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+          try { return json(res, 200, { ok: true, ...hub.putAssets(set, body) }) }
+          catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+        }
+        if (set && !rest && req.method === 'GET') {
+          const m = kept?.get(set)
+          return m ? json(res, 200, { set, manifest: m }) : json(res, 404, { error: 'not found' })
+        }
+        if (set && rest === '/verdicts' && req.method === 'GET') {
+          const since = url.searchParams.get('since')
+          if (since !== null && !Number.isFinite(Date.parse(since))) return json(res, 400, { error: 'since is a time (ISO 8601)' })
+          const list = kept?.verdicts(set, since)
+          return list ? json(res, 200, { set, verdicts: list }) : json(res, 404, { error: 'not found' })
+        }
+        if (set && rest === '/verdicts' && req.method === 'POST') {
+          if (!kept) return json(res, 404, { error: 'this hub keeps no assets for the chief' })
+          let b
+          try { b = await readJsonBytes(req, 16_384) } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+          if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: 'the body is {id, verdict, note?}' })
+          if (b.set !== undefined && b.set !== set) return json(res, 400, { error: 'set is not the one in the path' })
+          try { const r = hub.assetVerdict(set, b); return json(res, 200, { ok: true, entry: r.entry, asset: r.asset }) }
+          catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+        }
+        if (set && rest.startsWith('/files/') && req.method === 'GET') {
+          let path = null
+          try { path = decodeURIComponent(rest.slice('/files/'.length)) } catch {}
+          const f = path && kept?.file(set, path, url.searchParams.get('rev')) // ?rev=: only that revision's picture
+          if (!f) return json(res, 404, { error: 'not found' })
+          res.writeHead(200, { 'content-type': f.type, 'content-length': f.bytes.length, 'content-disposition': 'inline',
+            'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=300' })
+          return res.end(f.bytes)
+        }
+        return json(res, 404, { error: 'not found' })
       }
       if (url.pathname === '/notify' && req.method === 'POST') {
         const b = await readJson(req)

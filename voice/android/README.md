@@ -4,7 +4,7 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-**Version 0.35.0** (2026-12-14; 0.35.0: each open request says the model its last build ran on and where that came from (DECISIONS 99); 0.34.0: the stall and hall only with their feeds, the Projects card on the shop's live shape (DECISIONS 98); 0.33.0: the village's market stall and Scribe's Hall, *The chief's market* below; 0.32.0: Bolin's *Now* card, below; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
+**Version 0.36.0** (2026-12-14; 0.36.0: assets review on Ops, a chip per set with its "Needs your eye" queue and gallery (DECISIONS 100); 0.35.0: each open request says the model its last build ran on and where that came from (DECISIONS 99); 0.34.0: the stall and hall only with their feeds, the Projects card on the shop's live shape (DECISIONS 98); 0.33.0: the village's market stall and Scribe's Hall, *The chief's market* below; 0.32.0: Bolin's *Now* card, below; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
 owner's surface for the other pieces: every session's chat, Bolin the chief, the questions board, the runner's
 requests and Ship.
 
@@ -96,6 +96,20 @@ README, *The chief*, "His project feeds"). The hub sends the feeds to the app as
   amber.
 - **The switcher** (swipe up on the bar): under the projects, "Bolin's projects", a row per feed with this week's
   earnings ("stale" after 3 hours); a tap opens his tab on Projects, scrolled to that card.
+
+## Assets review (0.36.0, DECISIONS 100)
+
+When the chief has sent a set of assets to the hub (`PUT /chief/assets/<set>`, the voice server's README), Ops shows a
+chip for it after the project's sections, named by the set's title (from its data: "Goblin Goods" on the owner's) with
+how many wait for him. Its page: **Needs your eye** on top (each critic-passed asset with its pictures, the critic's
+notes behind a tap, **Approve**, and **Request changes** with an optional note), then the **gallery** (every asset as a
+card, its pictures inline, a status chip: draft, critic-passed, owner-approved, changes requested). GIFs and animated
+WebPs play (`AnimatedImageDrawable`); a contact sheet shows whole. Every picture is decoded no bigger than about the
+screen's width (a large one whole would run the app out of memory). Everything is read from the hub with the phone's
+token (`Assets.kt`), never an outside link; the rules are in `core/AssetsReview.kt` (`AssetsReviewTest`). Pictures are
+read and kept by the set's revision, so new artwork the chief sends under the same paths is fetched anew; a verdict names
+the asset's revision and the hub refuses one on artwork it no longer keeps. A verdict marks the card at once (on the
+page as it is when the hub answers, so quick verdicts in a row all stay); the hub tells Bolin.
 
 ## The village (0.30.0, DECISIONS 83)
 

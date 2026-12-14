@@ -88,6 +88,11 @@ import { parseCrash } from './crashes.mjs'
 //                                                       team …; unknown fields kept). Never HTML
 //                  {type:"chiefFeed", feed}             one he PUT (replaces the one of its name)
 //                  {type:"chiefFeed", name, removed:true}   the owner deleted it
+//                  {type:"assetSets", sets:[{set, title, generated, receivedAt, counts:{draft, critic_passed,
+//                                                       owner_approved, changes_requested}}]}   assets review (request
+//                                                       36, src/assets-review.mjs): after hello (an empty list too) and
+//                                                       on every set sent or verdict given; the app reads the manifest
+//                                                       and pictures over HTTP (GET /chief/assets/<set>)
 //                  {type:"proposals", list:[{id, kind:"proposal", from, session, text, why, at, expiresAt}]}
 //                                                       the chief's proposals waiting for the owner's OK (DECISIONS 66),
 //                                                       after hello (an empty list too) and on every change; shown with

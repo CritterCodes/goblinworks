@@ -96,6 +96,8 @@ object AppState {
     val briefs = mutableStateListOf<Protocol.Brief>()
     /** His project feeds (DECISIONS 87), by title: the whole list after each connect, then each change. */
     val chiefFeeds = mutableStateListOf<dev.crittercodes.goblinworks.voice.core.ChiefFeeds.Feed>()
+    /** Assets review (request 36): the sets the hub keeps (the Desk's chips, by their titles), from its `assetSets` frame. */
+    val assetSets = mutableStateListOf<dev.crittercodes.goblinworks.voice.core.AssetsReview.SetInfo>()
     /** A feed to scroll to when his Projects view opens (tapped in the switcher), or null. */
     val feedShown = mutableStateOf<String?>(null)
     /** The brief open in full on his tab, by id, or null. */

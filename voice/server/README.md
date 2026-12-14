@@ -485,7 +485,8 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   `test/chief-pictures.test.mjs`): `GET /upload/<his session>/<file>`, from the same addresses; and **his project
   feeds** (DECISIONS 87, `chiefFeedPath`, tests in `test/chief-feeds.test.mjs`): `PUT /chief/feeds/<name>`, from the
   same addresses; and **his status** (DECISIONS 95, `CHIEF_HTTP_ROUTES`, tests in `test/chief-mind.test.mjs`):
-  `PUT /chief/mind`. Every other HTTP route, another session's name, or another address: 401.
+  `PUT /chief/mind`; and **assets review** (request 36, `chiefAssetsPath`, tests in `test/assets-review.test.mjs`):
+  `PUT /chief/assets/<set>` and `GET /chief/assets/<set>/verdicts`. Every other HTTP route, another session's name, or another address: 401.
 
 **What the hub does with him** (`src/hub.mjs`):
 - He is **never in the sessions list** (not the sidebar, not Projects). Phones get a `chief` frame instead —
@@ -658,6 +659,47 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   empty list too), `{type:"chiefFeed", feed}` on each PUT and `{type:"chiefFeed", name, removed:true}` on a delete.
   The app (0.31.0; 0.31.1 clamps a feed's time before reading its age) shows a card per feed on his tab's Projects view, and lists them under "Bolin's projects" in the
   switcher.
+
+- **Assets review** (request 36; the owner via Bolin, 2026-12-14: a gallery and a "Needs your eye" queue, phase 1;
+  `src/assets-review.mjs`, tests `test/assets-review.test.mjs`). General: a *set* of assets his team made, each with
+  pictures, a status and a critic's notes. He sends a set whole, from his address with his token:
+
+  ```sh
+  curl -fsS -X PUT "$HUB/chief/assets/goblin-goods" \
+    -H "Authorization: Bearer $GOBLIN_CHIEF_TOKEN" -H 'Content-Type: application/json' --data-binary @set.json
+  ```
+
+  The body is `{manifest, files: {"<relative path>": base64}}`; the manifest is `{generated, title?, assets: [{id,
+  name, status: draft|critic_passed|owner_approved|changes_requested, images: [relative paths], critic?: markdown,
+  verdict?, updated}]}` (`title` is what the app's entry says; none: made from the set's name). Checked whole: set
+  names and ids `[a-z0-9_-]{1,64}`; paths relative, segments of letters, digits, `_`, `-` and dots, none starting with a
+  dot (so no `..`); `.gif`, `.png`, `.jpg`/`.jpeg` or `.webp` only, and the bytes must begin as that type does; each
+  picture at most 5 MB (413), all at most 50 MB (413), and at most 4096 pixels on a side, read from its header (PNG,
+  GIF, WebP, JPEG; one whose size cannot be read: 400); no picture's path may be a folder of another's; every picture an
+  asset names must be sent. A failure writing it is a plain 500 (the details in the hub's log, no path in the answer). It is kept under the
+  hub's state (`assets/<set>/`, the owner's only) and replaces the one before atomically (a new version folder, then
+  `current.json` renamed into place). Claude's choices: at most 8 sets, 500 assets, 20 pictures an asset, a critic's
+  notes of 20,000 characters.
+
+  Revisions (Codex on #44, 2026-12-14): the hub gives the set a `revision`, new with every PUT, and each asset a `rev`, a
+  hash of what the owner sees of it (its name, pictures' paths and bytes, critic's notes and `updated`; not its status or
+  verdict), so new artwork sent under the same paths is never shown or judged as the old.
+
+  The phone (the owner's token) reads: `GET /chief/assets` (`{sets:[{set, title, generated, revision, receivedAt,
+  counts}]}`), `GET /chief/assets/<set>` (`{set, manifest}`, with `revision` and each asset's `rev`), and `GET
+  /chief/assets/<set>/files/<path>?rev=<revision>` (inline, its type, `nosniff`; a `..` in the path is refused, never
+  resolved; a `rev` that is not the set's now: 404, so an old revision's name never gets the new picture). It gives a
+  verdict with `POST /chief/assets/<set>/verdicts` `{id, verdict: approved|changes, note?, rev}` (note at most 2000
+  characters; `rev`, the asset's revision looked at, required (400): not the one stored now, 409): the hub appends `{id, verdict, note, at, rev}` to
+  the set's `verdicts.jsonl`, shows the asset as `owner_approved` / `changes_requested` at once, and tells him through
+  his bridge as a hub notice (kind `outcome`, never the owner's typed words): `Asset "<name>" (<id>): approved` or
+  `Asset "<name>" (<id>): changes requested. The owner's note: "<note>"` (the name, his own data, quoted and defanged;
+  only the note is the owner's). He
+  pulls them with `GET /chief/assets/<set>/verdicts?since=<at>` (`{verdicts:[…]}` after that time, oldest first). A
+  verdict stays shown over his status while the asset's revision is the one it was given on (sent again unchanged, it
+  stands; new artwork or words, his status shows), whatever either machine's clock says. His
+  token reads no manifest or picture and gives no verdict (401); the owner's cannot send a set (403). Phones get
+  `{type:"assetSets", sets}` after `hello` and on every change.
 
 - **`usage`** (the owner, 2026-12-13: *"also bolin needs access to usage data"*): his bridge only, no arguments,
   read-only. The hub answers with exactly what the phones' usage page gets (`src/usage.mjs` `UsageMonitor.ask`, the
