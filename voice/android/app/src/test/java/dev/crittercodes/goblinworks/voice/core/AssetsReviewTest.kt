@@ -40,7 +40,7 @@ class AssetsReviewTest {
         assertNull(AssetsReview.parseManifest("x", JSONObject("{}")))
     }
 
-    @Test fun `needs your eye is the critic-passed ones; the gallery is every one; a verdict marks it`() {
+    @Test fun `needs your eye is the critic-passed ones, the gallery is every one, a verdict marks it`() {
         val m = AssetsReview.parseManifest("goblin-goods", JSONObject(manifest))!!
         assertEquals(listOf("slime-idle"), AssetsReview.queue(m).map { it.id })
         assertEquals(3, AssetsReview.gallery(m).size)
