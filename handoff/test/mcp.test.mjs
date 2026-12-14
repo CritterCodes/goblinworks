@@ -27,7 +27,7 @@ test('the tools are all there', async () => {
   const s = await start()
   const muse = await s.as('muse')
   const names = (await muse.listTools()).tools.map((t) => t.name).sort()
-  assert.deepEqual(names, ['board_get', 'board_items', 'board_put', 'decision_add', 'decision_settle', 'decisions_list', 'log', 'message_send', 'messages_read', 'messages_unread', 'whoami'].sort())
+  assert.deepEqual(names, ['board_get', 'board_items', 'board_put', 'decision_add', 'decision_settle', 'decisions_list', 'log', 'message_send', 'messages_read', 'messages_unread', 'whoami', 'get_context', 'get_business_metrics', 'report_submit', 'review_submit', 'reviews_list', 'proposal_submit', 'proposals_list', 'proposal_settle'].sort())
   await s.close()
 })
 

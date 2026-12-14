@@ -29,9 +29,17 @@ function checkWorkflow(w) {
   return { states: all, start: [...w.start], next }
 }
 
+function checkContext(c) {
+  if (c === undefined || c === null) return null
+  if (typeof c !== 'object' || typeof c.repo !== 'string' || !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(c.repo)) throw new Error('context.repo: owner/name of a public GitHub repository')
+  const branch = c.branch ?? 'main'
+  if (typeof branch !== 'string' || !/^[A-Za-z0-9_./-]{1,100}$/.test(branch) || branch.includes('..')) throw new Error('context.branch: a branch name')
+  return Object.freeze({ repo: c.repo, branch })
+}
+
 /**
- * Reads the config: { parties: { name: { sha256, states: [...] | "*", settle?, anyTransition? } }, workflow? }.
- * Returns { parties: Map(name → party), workflow, byHash }. Throws, saying what is wrong, on anything odd.
+ * Reads the config: { parties: { name: { sha256, states: [...] | "*", settle?, anyTransition?, ask?, report?, sendTo? } },
+ * workflow?, context? }. Returns { parties: Map(name → party), workflow, context }. Throws, saying what is wrong, on anything odd.
  */
 export function loadConfig(file) {
   let raw
@@ -40,6 +48,7 @@ export function loadConfig(file) {
   const workflow = checkWorkflow(raw.workflow ?? ITCH_WORKFLOW)
   const parties = new Map()
   const seen = new Set()
+  const names = Object.keys(raw.parties)
   for (const [name, p] of Object.entries(raw.parties)) {
     if (!NAME.test(name) || name === 'all') throw new Error(`The config: "${name}" cannot be a party's name (a-z, 0-9, _ and -; not "all")`)
     if (!p || typeof p !== 'object') throw new Error(`The config: party ${name} is not an object`)
@@ -47,6 +56,7 @@ export function loadConfig(file) {
     if (!HEX64.test(sha)) throw new Error(`The config: party ${name} needs "sha256", the token's sha256 in hex (make one with handoff-token)`)
     if (seen.has(sha)) throw new Error(`The config: two parties have the same token (${name})`)
     seen.add(sha)
+    const hash = Buffer.from(sha, 'hex')
     let states
     if (p.states === '*') states = '*'
     else {
@@ -54,17 +64,26 @@ export function loadConfig(file) {
       for (const s of p.states) if (!workflow.states.includes(s)) throw new Error(`The config: party ${name}: ${s} is not a state of the workflow`)
       states = new Set(p.states)
     }
+    let sendTo = null
+    if (p.sendTo !== undefined) {
+      if (!Array.isArray(p.sendTo) || p.sendTo.some((t) => t !== 'all' && !names.includes(t))) throw new Error(`The config: party ${name}: "sendTo" is a list of parties (or "all")`)
+      sendTo = [...p.sendTo]
+    }
+    const settle = p.settle === true
     parties.set(name, Object.freeze({
       name,
-      hash: Buffer.from(sha, 'hex'),
+      hash,
       states: states === '*' ? '*' : [...states],
-      settle: p.settle === true,
+      settle,
       anyTransition: p.anyTransition === true,
+      ask: p.ask !== false,                      // may put questions to the owner (default yes)
+      report: p.report === true || settle,       // may post business reports (DECISIONS 97: Bolin and the owner)
+      sendTo,                                    // whom it may message; null: anyone
       may: (s) => states === '*' || states.has(s),
     }))
   }
   if (!parties.size) throw new Error(`The config ${file}: no parties`)
-  return { parties, workflow }
+  return { parties, workflow, context: checkContext(raw.context) }
 }
 
 /** The party whose token this is, or null. Every party's hash is compared, in constant time, whatever matches. */

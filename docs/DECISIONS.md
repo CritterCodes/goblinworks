@@ -339,3 +339,23 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     that may set that state can make (after review); the limits (64 KB a call, 500 items, 5000 messages) and the lockout
     (10 wrong tokens in 15 minutes, 30 minutes out; a valid token always gets through, and a request with no token
     never counts).
+97. **Quill, an advisor, joins the hand-off board** (2026-12-14, by voice). Quill (ChatGPT, acting as an outside
+    advisor) sent a build request to join the board. To its questions the owner answered: *"1. b"*: Quill may see Goblin
+    Goods (the board, Bolin's reports, shop numbers) plus Goblinworks development (open pull requests, requests,
+    decisions, open questions), never the owner's other private project; *"2. a"*: Quill's reviews and proposals stay
+    on the board until Bolin or the owner promotes them, and nothing Quill writes enters the dev team's work by itself;
+    *"3. a"*: ChatGPT would connect with OAuth; *"4. we are using dot"*: no always-on Quill worker. Later that day
+    (2026-12-14) the plan changed: *"the plan with Quill has changed. we are going to give Quill an always on agent like
+    bolin on bolins machine"*. So answers 3 and 4 are replaced: Quill runs as a local Codex agent on the chief's machine,
+    under its own user, and reaches the board through a root-side socket proxy that holds its token, like the chief;
+    **no OAuth in phase one**. Built (`handoff/`): a party `quill` with no states (it moves nothing), that may not put
+    questions to the owner and may write only to the chief, the owner or all; reviews (`review_submit`: findings,
+    evidence, uncertainty, recommendations) and proposals (`proposal_submit`, pending until the owner approves or
+    declines them with `proposal_settle`) as their own records, listed for every party; weekly business reports
+    (`report_submit`, the chief and the owner only; each metric's observed, estimated or missing mark kept as written;
+    `get_business_metrics` reads them); `get_context` (open pull requests, the last 10 decisions, the open questions and
+    the ready list from the public repository, cached 10 minutes and marked missing when GitHub cannot be reached, plus
+    the board's open items and pending proposals); a client `request_id` on every write so a retry returns the first
+    record. Claude's choices, for the owner to change: the rights are config fields (`ask`, `report`, `sendTo`) rather
+    than a fixed role; any party may file reviews and proposals; the repository is set in the config's `context`; the
+    limits (1000 reviews and proposals, 200 reports, 5000 remembered request ids, 16 KB a record).
