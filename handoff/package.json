@@ -1,0 +1,24 @@
+{
+  "name": "goblinworks-handoff",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A hand-off board for two (or more) assistants: items moving through states, messages with unread flags, a decisions list and a run log, over MCP and plain JSON HTTP.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "handoff": "bin/handoff.mjs",
+    "handoff-token": "bin/handoff-token.mjs",
+    "handoff-socket-proxy": "bin/handoff-socket-proxy.mjs"
+  },
+  "scripts": {
+    "start": "node bin/handoff.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

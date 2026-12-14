@@ -1,0 +1,15 @@
+# A Unix socket for one local assistant (group: its user) to reach the board without holding a token.
+# Change SocketGroup to the assistant's user group.
+[Unit]
+Description=Hand-off board proxy socket (/run/handoff-proxy/handoff.sock; no TCP)
+
+[Socket]
+ListenStream=/run/handoff-proxy/handoff.sock
+SocketUser=root
+SocketGroup=assistant
+SocketMode=0660
+DirectoryMode=0750
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
