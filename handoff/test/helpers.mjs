@@ -24,3 +24,15 @@ export function writeConfig(dir, obj = configObject()) {
   writeFileSync(file, JSON.stringify(obj, null, 2), { mode: 0o600 })
   return file
 }
+
+// Quill (DECISIONS 97): an advisor with no states, who may not ask the owner and writes only to bolin, owner or all;
+// Bolin and the owner may post reports.
+export const QUILL_TOKEN = 'hb_quill-test-token-0123456789abcdef'
+
+export function quillConfigObject() {
+  const o = configObject()
+  o.parties.bolin.report = true
+  o.parties.quill = { sha256: sha(QUILL_TOKEN), states: [], ask: false, sendTo: ['bolin', 'owner', 'all'] }
+  o.context = { repo: 'CritterCodes/goblinworks', branch: 'main' }
+  return o
+}

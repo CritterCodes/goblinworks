@@ -1,9 +1,11 @@
 {
   "parties": {
-    "bolin": { "sha256": "<made by handoff-token>", "states": ["spec_ready", "zip_uploaded", "blocked"] },
+    "bolin": { "sha256": "<made by handoff-token>", "states": ["spec_ready", "zip_uploaded", "blocked"], "report": true },
     "muse": { "sha256": "<made by handoff-token>", "states": ["project_created", "verified", "published", "blocked"] },
-    "owner": { "sha256": "<made by handoff-token>", "states": "*", "settle": true, "anyTransition": true }
+    "owner": { "sha256": "<made by handoff-token>", "states": "*", "settle": true, "anyTransition": true },
+    "quill": { "sha256": "<made by handoff-token>", "states": [], "ask": false, "sendTo": ["bolin", "owner", "all"] }
   },
+  "context": { "repo": "CritterCodes/goblinworks", "branch": "main" },
   "workflow": {
     "states": ["spec_ready", "project_created", "zip_uploaded", "verified", "published", "blocked"],
     "start": ["spec_ready"],

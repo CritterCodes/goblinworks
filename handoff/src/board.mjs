@@ -1,6 +1,7 @@
 // The board: items moving through a workflow's states, messages with unread flags per party, a decisions list and a
 // run log of every change. Kept in one JSON file, written whole (a temporary file, fsync, rename), private (0600).
 // Every string is cleaned of control and bidi characters; nothing here is ever HTML.
+import { randomUUID } from 'node:crypto'
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync, chmodSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -17,6 +18,7 @@ export const LIMITS = Object.freeze({
   maxItems: 500, maxMessages: 5000, maxLog: 5000, maxDecisions: 1000, maxHistory: 50,
   string: 4000, note: 2000, text: 4000, question: 2000, answer: 2000,
   putFields: 8 * 1024, stateFields: 16 * 1024, itemFields: 32 * 1024, depth: 4, keys: 100, list: 500,
+  maxReviews: 1000, maxProposals: 1000, maxReports: 200, maxRequests: 5000, title: 200, body: 8000, period: 64, record: 16 * 1024,
 })
 
 export class BoardError extends Error {
@@ -72,7 +74,11 @@ const checkId = (id, what = 'id') => {
   return id
 }
 
-const empty = () => ({ version: 1, seq: 0, nextMessage: 1, nextDecision: 1, items: {}, messages: [], decisions: [], log: [] })
+const empty = () => ({
+  version: 1, seq: 0, nextMessage: 1, nextDecision: 1, nextReview: 1, nextProposal: 1, nextReport: 1,
+  items: {}, messages: [], decisions: [], log: [], reviews: [], proposals: [], reports: [], requests: {},
+})
+const REQUEST_ID = /^[A-Za-z0-9._:-]{1,100}$/
 
 function load(file) {
   let raw
@@ -84,7 +90,11 @@ function load(file) {
   }
   const items = {}
   for (const [id, it] of Object.entries(d.items)) if (ID.test(id)) items[id] = it
-  return { ...empty(), ...d, items }
+  const out = { ...empty(), ...d, items }
+  for (const k of ['reviews', 'proposals', 'reports']) if (!Array.isArray(out[k])) out[k] = []
+  if (!out.requests || typeof out.requests !== 'object' || Array.isArray(out.requests)) out.requests = {}
+  for (const [k, r] of Object.entries(out.requests)) if (typeof r?.kind !== 'string' || typeof r?.id !== 'string') delete out.requests[k]
+  return out
 }
 
 /** Writes `data` to `file` whole: a private temporary file beside it, synced, then renamed over it. */
@@ -187,11 +197,35 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     return m
   }
 
-  function send(party, to, body, item) {
+  // Idempotent writes (DECISIONS 97): a client's request_id, per party; a retry with the same one gets the first record.
+  function requestKey(party, rid) {
+    if (rid === undefined || rid === null || rid === '') return null
+    if (typeof rid !== 'string' || !REQUEST_ID.test(rid)) throw new BoardError(400, 'request_id: 1 to 100 of A-Z a-z 0-9 . _ : -')
+    return `${party.name}:${rid}`
+  }
+  function earlier(key, kind, list) {
+    if (!key || !Object.hasOwn(d.requests, key)) return null
+    const r = d.requests[key]
+    if (r.kind !== kind) throw new BoardError(409, `request_id was already used for a ${r.kind}.`)
+    return list().find((x) => x.id === r.id) ?? { id: r.id, note: 'the first record is no longer kept' }
+  }
+  function remember(key, kind, id) {
+    if (!key) return
+    d.requests[key] = { kind, id }
+    const keys = Object.keys(d.requests)
+    if (keys.length > L.maxRequests) for (const k of keys.slice(0, keys.length - L.maxRequests)) delete d.requests[k]
+  }
+
+  function send(party, to, body, item, requestId) {
     if (typeof to !== 'string' || (to !== 'all' && !parties().includes(to))) throw new BoardError(400, `to: no party "${String(to).slice(0, 40)}" (parties: ${[...parties(), 'all'].join(', ')})`)
+    if (party.sendTo && !party.sendTo.includes(to)) throw new BoardError(403, `${party.name} may write to ${party.sendTo.join(', ')} only.`)
+    const key = requestKey(party, requestId)
+    const was = earlier(key, 'message', () => d.messages)
+    if (was) return was.from ? msgOut(was, false) : was
     const t = text(body, 'text', L.text)
     if (item !== undefined && item !== null && item !== '') checkId(item, 'item')
     const m = addMessage(party.name, to, t, item || undefined)
+    remember(key, 'message', m.id)
     commit({ what: 'message', by: party.name, to, id: m.id, ...(m.item ? { item: m.item } : {}) })
     return msgOut(m, false)
   }
@@ -210,6 +244,7 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
   const decisions = () => d.decisions.map(copy)
 
   function addDecision(party, item, question) {
+    if (party.ask === false) throw new BoardError(403, `${party.name} may not put questions to the owner (send a message or a proposal).`)
     checkId(item, 'item')
     const q = text(question, 'question', L.question)
     if (d.decisions.length >= L.maxDecisions) {
@@ -245,5 +280,111 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     return d.log.filter((e) => e.seq > s).slice(0, 500).map(copy)
   }
 
-  return { items, get, put, send, unread, markRead, decisions, addDecision, settle, log, snapshot: () => copy(d) }
+  // --- reviews, proposals and reports (DECISIONS 97) ---
+
+  /** A string, or a list of strings, for the long parts of a review. */
+  function prose(v, what, { required = false } = {}) {
+    if (Array.isArray(v)) {
+      if (v.length > 50) throw new BoardError(413, `${what}: at most 50 entries`)
+      const out = v.map((x, i) => text(x, `${what}[${i}]`, L.note))
+      if (required && !out.length) throw new BoardError(400, `${what}: empty`)
+      return out.length ? out : undefined
+    }
+    return text(v, what, L.text, { required })
+  }
+  const optId = (v, what) => (v === undefined || v === null || v === '' ? undefined : checkId(v, what))
+  const push = (list, x, max) => { list.push(x); if (list.length > max) list.splice(0, list.length - max) }
+  const bounded = (x, what) => { if (size(x) > L.record) throw new BoardError(413, `${what}: at most ${L.record} bytes`); return x }
+  const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
+
+  function submitReview(party, a = {}) {
+    const key = requestKey(party, a.request_id)
+    const was = earlier(key, 'review', () => d.reviews)
+    if (was) return copy(was)
+    const r = bounded(compact({
+      id: `r${d.nextReview}`, at: now(), by: party.name, item: optId(a.item, 'item'),
+      title: text(a.title, 'title', L.title), findings: prose(a.findings, 'findings', { required: true }),
+      evidence: prose(a.evidence, 'evidence'), uncertainty: prose(a.uncertainty, 'uncertainty'),
+      recommendations: prose(a.recommendations, 'recommendations'), correlation_id: randomUUID(),
+    }), 'review')
+    d.nextReview += 1
+    push(d.reviews, r, L.maxReviews)
+    remember(key, 'review', r.id)
+    commit({ what: 'review', by: party.name, id: r.id, ...(r.item ? { item: r.item } : {}), correlation_id: r.correlation_id })
+    return copy(r)
+  }
+  const reviews = (item) => d.reviews.filter((r) => typeof item !== 'string' || !item || r.item === item).slice().reverse().map(copy)
+
+  function submitProposal(party, a = {}) {
+    const key = requestKey(party, a.request_id)
+    const was = earlier(key, 'proposal', () => d.proposals)
+    if (was) return copy(was)
+    const p = bounded({ id: `p${d.nextProposal}`, at: now(), by: party.name, title: text(a.title, 'title', L.title), body: text(a.body, 'body', L.body), status: 'pending', correlation_id: randomUUID() }, 'proposal')
+    if (d.proposals.length >= L.maxProposals) {
+      const i = d.proposals.findIndex((x) => x.status !== 'pending')
+      if (i < 0) throw new BoardError(507, `The proposals list is full (${L.maxProposals} pending).`)
+      d.proposals.splice(i, 1)
+    }
+    d.nextProposal += 1
+    d.proposals.push(p)
+    remember(key, 'proposal', p.id)
+    commit({ what: 'proposal', by: party.name, id: p.id, correlation_id: p.correlation_id })
+    return copy(p)
+  }
+  function proposals(status) {
+    if (status !== undefined && status !== null && status !== '' && !['pending', 'approved', 'declined'].includes(status)) throw new BoardError(400, 'status: pending, approved or declined')
+    return d.proposals.filter((p) => !status || p.status === status).slice().reverse().map(copy)
+  }
+  function settleProposal(party, id, { approve, note } = {}) {
+    if (!party.settle) throw new BoardError(403, `${party.name} may not approve or decline proposals (only the owner).`)
+    const p = d.proposals.find((x) => x.id === id)
+    if (!p) throw new BoardError(404, `No proposal ${String(id).slice(0, 20)}.`)
+    if (p.status !== 'pending') throw new BoardError(409, `${p.id} is already ${p.status}.`)
+    if (typeof approve !== 'boolean') throw new BoardError(400, 'approve: true or false')
+    const n = text(note, 'note', L.note, { required: false })
+    Object.assign(p, { status: approve ? 'approved' : 'declined', settledBy: party.name, settledAt: now(), ...(n ? { note: n } : {}) })
+    d.seq += 1
+    d.log.push({ seq: d.seq, at: now(), what: 'proposal_settle', by: party.name, id: p.id, status: p.status, correlation_id: p.correlation_id })
+    if (p.by !== party.name && parties().includes(p.by)) {
+      const m = addMessage(party.name, p.by, `Proposal ${p.id} — "${p.title.slice(0, 200)}": ${p.status}${n ? `. ${n}` : ''}`)
+      commit({ what: 'message', by: party.name, to: p.by, id: m.id })
+    } else save(file, d)
+    return copy(p)
+  }
+
+  function submitReport(party, a = {}) {
+    if (!party.report) throw new BoardError(403, `${party.name} may not post reports.`)
+    const key = requestKey(party, a.request_id)
+    const was = earlier(key, 'report', () => d.reports)
+    if (was) return copy(was)
+    if (!a.metrics || typeof a.metrics !== 'object' || Array.isArray(a.metrics)) throw new BoardError(400, 'metrics: a JSON object (each metric with its value and mark: observed, estimated or missing)')
+    const r = bounded(compact({
+      id: `k${d.nextReport}`, at: now(), by: party.name, period: text(a.period, 'period', L.period),
+      metrics: cleanObject(a.metrics, 1, L), notes: text(a.notes, 'notes', L.text, { required: false }), correlation_id: randomUUID(),
+    }), 'report')
+    d.nextReport += 1
+    push(d.reports, r, L.maxReports)
+    remember(key, 'report', r.id)
+    commit({ what: 'report', by: party.name, id: r.id, period: r.period, correlation_id: r.correlation_id })
+    return copy(r)
+  }
+  function reports(limit) {
+    const n = limit === undefined || limit === null || limit === '' ? 5 : Number(limit)
+    if (!Number.isInteger(n) || n < 1 || n > 50) throw new BoardError(400, 'limit: 1 to 50')
+    return d.reports.slice(-n).reverse().map(copy)
+  }
+
+  /** What is still moving: items not in a final state (one with no move onward), and proposals waiting for the owner. */
+  function openWork() {
+    const final = new Set(workflow.states.filter((s) => s !== BLOCKED && !(workflow.next[s] ?? []).length))
+    return {
+      openItems: items().filter((it) => !final.has(it.state)),
+      pendingProposals: d.proposals.filter((p) => p.status === 'pending').map((p) => ({ id: p.id, at: p.at, by: p.by, title: p.title })),
+    }
+  }
+
+  return {
+    items, get, put, send, unread, markRead, decisions, addDecision, settle, log, snapshot: () => copy(d),
+    submitReview, reviews, submitProposal, proposals, settleProposal, submitReport, reports, openWork,
+  }
 }

@@ -10,6 +10,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { loadConfig, findParty, Guard } from './auth.mjs'
 import { openBoard, BoardError } from './board.mjs'
 import { buildMcp } from './mcp.mjs'
+import { contextReader } from './context.mjs'
 
 export const MAX_BODY = 64 * 1024
 
@@ -63,7 +64,7 @@ function addressOf(req, trustProxy) {
  * `trustProxy`: take the address from X-Forwarded-For when the call comes from this machine (Tailscale Funnel, a
  * reverse proxy); `guard`: Guard options; `limits`: board limits; `log(line)`.
  */
-export function createHandoff({ configFile, dataFile, trustProxy = false, guard = {}, limits = {}, log = (l) => console.log(l) }) {
+export function createHandoff({ configFile, dataFile, trustProxy = false, guard = {}, limits = {}, log = (l) => console.log(l), fetch = globalThis.fetch }) {
   let cfg = loadConfig(configFile)
   let cfgStamp = stamp(configFile)
   function stamp(f) { try { const s = statSync(f); return `${s.mtimeMs}:${s.size}:${s.ino}` } catch { return null } }
@@ -77,11 +78,19 @@ export function createHandoff({ configFile, dataFile, trustProxy = false, guard 
   }
   const board = openBoard({ file: dataFile, workflow: cfg.workflow, parties: () => [...config().parties.keys()], limits })
   const g = new Guard(guard)
+  let ctx = { of: null, read: null }
+  const readContext = () => {
+    const c = config().context
+    const key = c ? `${c.repo}@${c.branch}` : null   // a config re-read keeps the cache unless the repo changed
+    if (ctx.of !== key) ctx = { of: key, read: contextReader({ context: c, fetch, log }) }
+    return ctx.read()
+  }
+  const context = async (party) => ({ goblinworks: await readContext(), board: board.openWork(), you: { name: party.name, unread: board.unread(party).length } })
 
   async function api(req, res, party, path, query) {
     const m = req.method
     let r
-    if (m === 'GET' && path === '/api/me') return { name: party.name, states: party.states, settle: party.settle, anyTransition: party.anyTransition, workflow: cfg.workflow }
+    if (m === 'GET' && path === '/api/me') return { name: party.name, states: party.states, settle: party.settle, anyTransition: party.anyTransition, ask: party.ask, report: party.report, sendTo: party.sendTo ?? 'anyone', workflow: cfg.workflow }
     if (m === 'GET' && path === '/api/items') return { items: board.items(query.get('state') || undefined) }
     if ((r = /^\/api\/items\/([^/]+)$/.exec(path))) {
       const id = decodeURIComponent(r[1])
@@ -89,19 +98,27 @@ export function createHandoff({ configFile, dataFile, trustProxy = false, guard 
       if (m === 'PUT' || m === 'POST') { const b = await jsonBody(req); return { item: board.put(party, id, b.state, b.fields ?? {}, b.note) } }
     }
     if (m === 'GET' && path === '/api/messages/unread') return { messages: board.unread(party) }
-    if (m === 'POST' && path === '/api/messages') { const b = await jsonBody(req); return { message: board.send(party, b.to, b.text, b.item) } }
+    if (m === 'POST' && path === '/api/messages') { const b = await jsonBody(req); return { message: board.send(party, b.to, b.text, b.item, b.request_id) } }
     if (m === 'POST' && path === '/api/messages/read') { const b = await jsonBody(req); return board.markRead(party, b.ids) }
     if (m === 'GET' && path === '/api/decisions') return { decisions: board.decisions() }
     if (m === 'POST' && path === '/api/decisions') { const b = await jsonBody(req); return { decision: board.addDecision(party, b.item, b.question) } }
     if ((r = /^\/api\/decisions\/([^/]+)\/settle$/.exec(path)) && m === 'POST') { const b = await jsonBody(req); return { decision: board.settle(party, decodeURIComponent(r[1]), b.answer) } }
     if (m === 'GET' && path === '/api/log') return { log: board.log(query.get('since') ?? undefined) }
-    throw new BoardError(404, 'No such call. See /api/me, /api/items, /api/messages, /api/decisions, /api/log.')
+    if (m === 'GET' && path === '/api/reviews') return { reviews: board.reviews(query.get('item') || undefined) }
+    if (m === 'POST' && path === '/api/reviews') return { review: board.submitReview(party, await jsonBody(req)) }
+    if (m === 'GET' && path === '/api/proposals') return { proposals: board.proposals(query.get('status') || undefined) }
+    if (m === 'POST' && path === '/api/proposals') return { proposal: board.submitProposal(party, await jsonBody(req)) }
+    if ((r = /^\/api\/proposals\/([^/]+)\/settle$/.exec(path)) && m === 'POST') { const b = await jsonBody(req); return { proposal: board.settleProposal(party, decodeURIComponent(r[1]), b) } }
+    if (m === 'GET' && path === '/api/reports') return { reports: board.reports(query.get('limit') || undefined) }
+    if (m === 'POST' && path === '/api/reports') return { report: board.submitReport(party, await jsonBody(req)) }
+    if (m === 'GET' && path === '/api/context') return await context(party)
+    throw new BoardError(404, 'No such call. See /api/me, /api/items, /api/messages, /api/decisions, /api/reviews, /api/proposals, /api/reports, /api/context, /api/log.')
   }
 
   async function mcp(req, res, party) {
     if (req.method !== 'POST') return send(res, 405, { jsonrpc: '2.0', error: { code: -32000, message: 'POST only: this MCP keeps no sessions or streams.' }, id: null }, { allow: 'POST' })
     const body = await jsonBody(req)
-    const server = buildMcp({ board, party, workflow: cfg.workflow, log })
+    const server = buildMcp({ board, party, workflow: cfg.workflow, log, context: () => context(party) })
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
     res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}) })
     await server.connect(transport)

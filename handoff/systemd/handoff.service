@@ -43,6 +43,8 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Local network only. With "context" in the config (get_context reads public GitHub), let it out with a drop-in,
+# /etc/systemd/system/handoff.service.d/context.conf:  [Service] / IPAddressDeny= / IPAddressAllow=
 IPAddressAllow=localhost
 IPAddressDeny=any
 MemoryMax=512M
