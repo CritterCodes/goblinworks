@@ -1,0 +1,52 @@
+# The hand-off board, as its own unprivileged user, on 127.0.0.1:8787. An HTTPS proxy (Tailscale Funnel, Caddy, nginx)
+# puts it on the internet. Install: see ../README.md. Paths: the code in /opt/handoff, the parties in
+# /etc/handoff/handoff.json (root:handoff 0640), the board in /var/lib/handoff (StateDirectory, 0700).
+[Unit]
+Description=Hand-off board (MCP and JSON API) on 127.0.0.1:8787
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=handoff
+Group=handoff
+WorkingDirectory=/opt/handoff
+ExecStart=/usr/bin/node /opt/handoff/bin/handoff.mjs
+Environment=HANDOFF_CONFIG=/etc/handoff/handoff.json HANDOFF_DATA=/var/lib/handoff/board.json
+Environment=HANDOFF_HOST=127.0.0.1 HANDOFF_PORT=8787 HANDOFF_TRUST_PROXY=1
+StateDirectory=handoff
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressAllow=localhost
+IPAddressDeny=any
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

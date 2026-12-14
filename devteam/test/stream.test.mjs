@@ -79,7 +79,7 @@ test('live progress: each line of the stream said in a few words, for a person r
     'Bash: echo hi',
     'tool result: hi',
     'says: done',
-    'ended: success after 2 turns, 4 in / 80 out tokens (40084 cached), $0.0035',
+    'ended: success after 2 turns, 4 in / 80 out tokens (40084 cached), API-equivalent $0.0035',
   ])
   assert.equal(progressLine('plain words from stderr'), 'plain words from stderr')
   assert.equal(progressLine('{"type":"rate_limit_event"}'), null)

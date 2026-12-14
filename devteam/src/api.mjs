@@ -20,8 +20,9 @@
 //   POST /requests/<ref>/refile       {words}                       owner, runner
 //   POST /requests/<ref>/move-on      {pull, commit}                runner
 //   POST /requests/<ref>/row-check    a ready row, on main again, before its session    runner (its holder)
-//   POST /requests/<ref>/session      {key, model, kind?, startedAt | endedAt, exitCode, tokens, costUsd, turns}: a build
-//                                     session noted on it (A4; merged by key, never a move)   runner (its holder)
+//   POST /requests/<ref>/session      {key, model, kind?, startedAt | endedAt, exitCode, tokens, costUsd, usage?, turns}: a
+//                                     build session noted on it (A4; merged by key, never a move; usage: what the
+//                                     subscription paid, DECISIONS 88, src/jobUsage.mjs)   runner (its holder)
 //   POST /runner/tidy                 {merged, usagePaused}         runner
 //   POST /runner/close-finished       {pulled, only?}               runner
 //   POST /runner/notice               {speak, text?}: told to the owner through the hub (A6; `notice`, the voice piece's)   runner
@@ -59,13 +60,29 @@
 //   GET  /answers[?unrecorded=1]      the answers; unrecorded with the records prompt   owner, runner
 //   POST /answers/<id>/take-back      before it is written into the docs         its giver
 //
+// An app's sign-in (R8, S1c2; for the Goblinworks MCP's OAuth pages: no token, the codes are the credential):
+//   POST /oauth/authorize             {code, client, redirect, challenge}: a person's one-time sign-in code, for an
+//                                     authorization code bound to the app, its redirect and its PKCE challenge
+//   POST /oauth/token                 {grant_type: authorization_code, code, verifier, client, redirect} or
+//                                     {grant_type: refresh_token, refresh_token, client}: OAuth's token answer
+//   POST /oauth/revoke                {token, client}: the app gives back its access or refresh token (RFC 7009): its
+//                                     sign-in withdrawn; anything else changes nothing. Always 200 {}.
+//   Refusals: 400 { error: invalid_grant | invalid_request | unsupported_grant_type, error_description }. A code or
+//   refresh token presented again withdraws the sign-in (it may have been copied): said in the log and to the owner.
+//   Budgets: 120 steps a minute per calling address (the MCP's, usually), but a refresh of an app signed in here counts
+//   against its own entry's 30 a minute instead, so junk from the same address never starves a real refresh.
+// The owner's app (role app) is narrower than the hub's key: the projects and the board, answering (as the owner: the
+// owner's until Q5) and taking back, the list of requests, filing (as the owner) and withdrawing what it filed — never
+// "ship it", the queue, the answers' records prompt, reports, others' withdrawals or a runner's routes. A teammate's app
+// is a filer.
+//
 // Errors: 400 a bad ask, 401 no or a withdrawn token (or a session's claim that is over), 408 a body too slow, 403 not this caller's to do, 404 no such project or request, 409 the
 // request moved on (a claim another runner won), 413 too big, 429 too many, 503 the store cannot serve (broken: a storage
 // that cannot be reached or read whole; locked: an older hub still holds the project's file being imported). A report sent again with the same x-report-id and the same words (the report command's retries) is saved once
 // and answered with the request as it is — for ten minutes, in this hub's memory (a retry after a hub restart can repeat
 // an update). A runner acts only on what its own machine holds.
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { checkSessionToken, sessionToken, validProject } from './tokens.mjs'
+import { checkSessionToken, sessionToken, validProject, OAuthError } from './tokens.mjs'
 import { recordsPrompt } from './records.mjs'
 import { RequestError } from './store.mjs'
 import { StorageError } from './storage/index.mjs'
@@ -111,6 +128,17 @@ const ROW_ID = /^[A-Za-z0-9][\w.-]{0,31}$/
 const DEDUP_MS = 10 * 60_000, DEDUP_MAX = 2000
 // writes per caller: 120 a minute; a filer's new requests: 30 an hour (a runaway program, not a person, hits these)
 const WRITES = { per: 60_000, max: 120 }, READS = { per: 60_000, max: 600 }, FILES = { per: 3_600_000, max: 30 }
+// the sign-in steps, per calling address (the MCP's, usually: it caps each of its own callers first)
+const SIGN_INS = { per: 60_000, max: 120 }
+// one signed-in app's refreshes (R8 review 1): its own budget, not the address's — charged only once the token's hash
+// matched (R8 review 2); a try that did not match is charged to the address
+const REFRESHES = { per: 60_000, max: 30 }
+// the apps seen to sign in or refresh here (R8 review 2): their refreshes pass while the address's budget is full —
+// R8 review 3: only with a token this process gave them
+const PROVEN_MAX = 5000
+// and for each, the hashes of its newest refresh tokens kept (R8 review 3): the newest and its siblings (R8 review 4: not
+// the one before)
+const PROVEN_HASHES = 4
 
 class ApiError extends Error { constructor(status, message, keep = false) { super(message); this.status = status; this.keep = keep } }
 const no = (status, message) => { throw new ApiError(status, message) }
@@ -153,6 +181,17 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
   const ownerHash = sha(owner.token)
   const seen = new Map() // x-report-id → the answer given
   const counts = new Map() // caller → times of its writes / files
+  // an app's entry id → the hashes of the refresh tokens this process last gave it (R8 review 3: the newest and a
+  // sibling or two; review 4: not the one before), in this process's memory
+  const proven = new Map()
+  // `replace`: the token presented was one of these (a rotation retires them all); else they are added (a racing
+  // use's sibling stands beside the current pair)
+  const prove = (id, hashes, { replace = false } = {}) => {
+    const was = replace ? [] : (proven.get(id) ?? [])
+    proven.delete(id); proven.set(id, [...hashes, ...was].filter((h, i, all) => all.findIndex((x) => x.equals(h)) === i).slice(0, PROVEN_HASHES))
+    if (proven.size > PROVEN_MAX) proven.delete(proven.keys().next().value)
+  }
+  const provenToken = (id, token) => { const h = sha(token); return (proven.get(id) ?? []).some((x) => timingSafeEqual(x, h)) }
 
   const tooMany = (key, rule, { count = true } = {}) => {
     const t = now(), xs = (counts.get(key) ?? []).filter((x) => t - x < rule.per)
@@ -208,7 +247,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     try { t = await book.check(token) } catch (e) { no(503, e.message) } // said plainly to the caller, in full in the log
     if (!t) no(401, 'That token is not one this hub knows, or it was withdrawn.')
     if (project !== null && !t.projects.includes('*') && !t.projects.includes(project)) no(403, `The token ${t.name} is not for ${project}.`)
-    return { role: t.role, name: t.name, machine: t.machine, tokenId: t.id, projects: t.projects, key: `token:${t.id}` }
+    return { role: t.role, name: t.name, machine: t.machine, app: t.app ?? null, tokenId: t.id, projects: t.projects, key: `token:${t.id}` }
   }
   const only = (who, roles, what) => { if (!roles.includes(who.role)) no(403, `${what} is not for ${who.role === 'session' ? 'a build session' : `a ${who.role} token`}.`) }
   const refOf = (s) => (/^\d{1,9}$/.test(s) ? Number(s) : /^req_[0-9a-f]{12}$/.test(s) ? s : no(400, 'A request: its number or its id.'))
@@ -381,7 +420,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
 
     if (a === 'requests' && b === undefined) {
       if (req.method === 'GET') {
-        only(who, ['owner', 'filer', 'runner', 'reader', 'proposer'], 'The list')
+        only(who, ['owner', 'filer', 'runner', 'app', 'reader', 'proposer'], 'The list')
         const state = url.searchParams.get('state')
         if (state !== null && state !== 'proposed') no(400, 'state: proposed (the proposals), or none for the list.')
         if (who.role === 'proposer') { // DECISIONS 87: its own only — never another's words
@@ -395,19 +434,20 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         return [200, { requests: all, proposals: all.filter((r) => r.state === 'proposed').length, ...(note ? { note } : {}) }]
       }
       if (write) {
-        only(who, ['owner', 'filer', 'runner', 'proposer'], 'Filing')
+        only(who, ['owner', 'filer', 'runner', 'app', 'proposer'], 'Filing')
         if (who.role !== 'runner' && ['key', 'openKey', 'row', 'waiting'].some((k) => body[k] !== undefined)) no(400, 'A ready-list row is filed only by a runner.')
         if (who.role === 'runner') return await fileRow(project, store, who, body)
-        if ((who.role === 'filer' || who.role === 'proposer') && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
+        if ((who.role === 'filer' || who.role === 'app' || who.role === 'proposer') && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
         if (who.role === 'proposer') { // DECISIONS 87: always a proposal, as itself, whatever it asks
           const r = await store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}`, proposed: true })
           log(`request #${r.n} proposed in ${project} by ${r.byName}`)
           ev('request.proposed', project, { n: r.n, id: r.id, by: r.byName })
           return [201, { request: r }]
         }
+        // the owner's app files as the owner, and keeps what it filed its own (its token's id, the same across refreshes)
         const r = who.role === 'owner'
           ? await store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null })
-          : await store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}` })
+          : await store.file({ words: body.words, byName: who.role === 'app' ? owner.name : who.name, via: `token:${who.tokenId}` })
         log(`request #${r.n} filed in ${project} by ${r.byName}`)
         ev('request.filed', project, { n: r.n, by: r.byName, via: who.role === 'owner' ? r.via : null })
         return [201, { request: r }]
@@ -433,7 +473,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       const check = who.role === 'session' || who.role === 'runner' ? ownRule : null
       const proposerOwn = (r) => { if (r.via !== `token:${who.tokenId}`) no(403, 'A proposer reads and withdraws only what it proposed.') }
       if (c === undefined && req.method === 'GET') {
-        only(who, ['owner', 'filer', 'runner', 'reader', 'session', 'proposer'], 'Reading it')
+        only(who, ['owner', 'filer', 'runner', 'app', 'reader', 'session', 'proposer'], 'Reading it')
         await own()
         const r = await store.get(ref)
         if (who.role === 'proposer') proposerOwn(r)
@@ -482,8 +522,8 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         return [200, { request: r }]
       }
       if (c === 'withdraw') {
-        only(who, ['owner', 'filer', 'proposer'], 'Withdrawing')
-        if (who.role === 'filer' && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, 'A filer withdraws only what it filed.')
+        only(who, ['owner', 'filer', 'app', 'proposer'], 'Withdrawing')
+        if ((who.role === 'filer' || who.role === 'app') && (await store.get(ref)).via !== `token:${who.tokenId}`) no(403, `${who.role === 'app' ? 'An app' : 'A filer'} withdraws only what it filed.`)
         if (who.role === 'proposer') { // its own, and only while it is still proposed: both checked inside the compare-and-set
           proposerOwn(await store.get(ref))
           const r = await store.withdraw(ref, { by: who.name, words: body.words ?? null, onlyFrom: ['proposed'], check: proposerOwn })
@@ -651,9 +691,9 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     else if (a === 'answers' && b === undefined && !write) route = 'answers'
     else if (a === 'answers' && b !== undefined && c === 'take-back' && rest.length === 3 && write) route = 'take-back'
     else no(404, 'No such address.')
-    if (route === 'board') only(who, ['owner', 'filer', 'runner', 'reader'], 'The board')
-    if (route === 'question') only(who, ['owner', 'filer', 'runner', 'reader'], 'Reading a question')
-    if (route === 'answer') only(who, ['owner'], 'Answering')
+    if (route === 'board') only(who, ['owner', 'filer', 'runner', 'app', 'reader'], 'The board')
+    if (route === 'question') only(who, ['owner', 'filer', 'runner', 'app', 'reader'], 'Reading a question')
+    if (route === 'answer') only(who, ['owner', 'app'], 'Answering')
     if (route === 'answers') only(who, ['owner', 'runner'], 'The answers')
     if (route === 'take-back' && !/^ans_[0-9a-f]{12}$/.test(b)) no(400, 'An answer: its id.')
     const qid = (s) => (/^Q[1-9]\d{0,8}$/.test(s) ? s : no(400, 'A question: Q and its number.'))
@@ -661,7 +701,7 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     const step = async (fn) => { try { return await fn() } catch (e) { if (e instanceof RequestError) no(STATUS[e.code] ?? 503, e.message); throw e } }
     const view = await step(() => board.read())
     const rec = view.recorded
-    const mine = who.role === 'owner' ? 'owner' : who.key
+    const mine = who.role === 'owner' || who.role === 'app' ? 'owner' : who.key // the owner's app answers as the owner
     const shown = (x) => ({ id: x.id, question: x.question, stance: x.stance, words: x.words, byName: x.byName, via: x.via, at: x.at, recorded: x.recorded, yours: x.by === mine, ...(x.flag ? { flag: x.flag } : {}) })
     const answersOf = async (question = null) => (await step(() => board.answers.list({ recorded: rec, question }))).filter((x) => !x.takenBackAt).map(shown)
     const find = (id) => view.questions.find((q) => q.id === id) ?? (view.closed.some((q) => q.id === id) ? { ...view.closed.find((q) => q.id === id), state: 'closed' } : null)
@@ -677,7 +717,8 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     if (route === 'answer') {
       const q = find(b) ?? no(404, `No question ${b} on the board.`)
       if (q.state === 'closed') no(409, `${q.id} is closed; a change of mind is a new question.`)
-      const via = body.via === undefined || body.via === null ? null : typeof body.via === 'string' && !/^token:/i.test(body.via.trim()) ? body.via : no(400, 'via: how it came (voice, phone, mcp:<app>), not a token.')
+      // an app's answer says which app, from its token's entry (the app it was issued for), never from what it says
+      const via = who.role === 'app' ? `mcp:${who.app ?? 'app'}` : body.via === undefined || body.via === null ? null : typeof body.via === 'string' && !/^token:/i.test(body.via.trim()) ? body.via : no(400, 'via: how it came (voice, phone, mcp:<app>), not a token.')
       const ans = await step(() => board.answers.add({ question: q.id, stance: body.stance ?? 'answer', words: body.words, byName: owner.name, by: 'owner', via }))
       log(`answer to ${q.id} in ${project} from ${owner.name}`)
       return [201, { answer: shown({ ...ans, recorded: false }) }]
@@ -703,6 +744,86 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
     return [200, { you: { name: who.name, role: who.role }, projects: mine.map((p) => ({ name: p.name, board: !!p.dir })) }]
   }
 
+  // an app's sign-in steps (R8): no token, the codes are the credential; refusals in OAuth's words
+  async function oauthRoute(req, res, step) {
+    if (req.method !== 'POST') no(405, 'POST.')
+    const body = await readBody(req, res)
+    // R8 review 2: a refresh is charged to its app's own budget only once its token matched; a try that did not match
+    // (junk shaped like a real app's token too) to the address's. Every other step: the address's, before anything.
+    // R8 review 3: the address's budget applies before the storage is read, except for a token this process gave the
+    // app itself (its hash kept in `proven`): junk carrying a known app's id is held by the address like any junk, and
+    // a real app's refreshes pass while junk fills it. Each place is held before the call and given back when it is not
+    // to be charged, so calls at once cannot pass a budget.
+    const address = `o:${req.socket.remoteAddress}`
+    const r = step === 'token' && body.grant_type === 'refresh_token' && typeof body.refresh_token === 'string' ? /^gwr_([0-9a-f]{12})_/.exec(body.refresh_token) : null
+    if (r) {
+      const own = `o:r:${r[1]}`, ours = provenToken(r[1], body.refresh_token)
+      // a token not known here (junk, or one given by another hub) holds the address's place; the app's own budget is
+      // charged only once it matched — calls at once with one real token are few (RACE_EXTRA_USES), so held by its use
+      if (tooMany(own, REFRESHES, { count: false })) no(429, 'Too many refreshes of this sign-in in a minute; wait a little.')
+      const giveOwn = ours ? hold(own, REFRESHES) : () => {}
+      if (!giveOwn) no(429, 'Too many refreshes of this sign-in in a minute; wait a little.')
+      const giveAddress = ours ? () => {} : hold(address, SIGN_INS)
+      if (!giveAddress) no(429, 'Too many sign-in steps in a minute; wait a little.')
+      const charged = () => { giveAddress(); if (!ours) tooMany(own, REFRESHES) } // matched: the app's, not the address's
+      try {
+        const { raced, ...out } = await book.refresh({ token: body.refresh_token, client: body.client })
+        // R8 review 4: only the token given now is proven — the one just rotated out no longer passes a full budget
+        charged(); prove(r[1], [sha(out.refresh_token)], { replace: ours })
+        if (raced) tellRaced(raced)
+        return [200, out]
+      } catch (e) {
+        if (e instanceof OAuthError) {
+          if (e.matched) charged(); else if (ours) { giveOwn(); tooMany(address, SIGN_INS) }
+          return oauthRefused(e)
+        }
+        giveOwn(); giveAddress()
+        throw e
+      }
+    }
+    if (tooMany(address, SIGN_INS)) no(429, 'Too many sign-in steps in a minute; wait a little.')
+    try {
+      if (step === 'revoke') {
+        // to the MCP only (it answers the app a bare 200): whether a sign-in ended, and whose, so it drops just that one
+        const name = await book.giveBack({ token: body.token, client: body.client })
+        return [200, name ? { revoked: true, name } : { revoked: false }]
+      }
+      if (step === 'authorize') {
+        const out = await book.authorize({ code: body.code, client: body.client, redirect: body.redirect, challenge: body.challenge })
+        log(`an app signed in: ${out.name} (${out.app}, ${out.role})`)
+        return [200, out]
+      }
+      if (body.grant_type === 'authorization_code') {
+        const out = await book.exchange({ code: body.code, verifier: body.verifier, client: body.client, redirect: body.redirect })
+        const id = /^gwg_([0-9a-f]{12})_/.exec(body.code)?.[1]
+        if (id) prove(id, [sha(out.refresh_token)])
+        return [200, out]
+      }
+      if (body.grant_type === 'refresh_token') return oauthRefused(new OAuthError('invalid_grant', 'That is not a code this hub gave.'))
+      return [400, { error: 'unsupported_grant_type', error_description: 'authorization_code or refresh_token.' }]
+    } catch (e) {
+      if (!(e instanceof OAuthError)) throw e
+      return oauthRefused(e)
+    }
+  }
+
+  // R8 review 5: a rotation from a sibling pair while another pair of that generation was in use too (two holders) — a
+  // copied token taken over looks like this; the sign-in stands, the owner is told. The book has said it in the log
+  // (once: review 5's nit); the ordinary race and a rotation from a sibling nobody else used are only logged there.
+  function tellRaced(w) {
+    try { notice?.({ speak: `The app sign-in ${w.name} is being used from two places: a second token, given when an old one came back, was refreshed while the first was in use too. If that is not you, someone may hold a copy.`, text: `${w.name} (${w.app ?? 'an app'}, token ${w.id}): a refresh token just rotated out came back within the grace window and got a second pair; that pair has now been refreshed while the other pair was in use too. One app refreshing twice at once rarely does this. If in doubt, withdraw it (bin/hub.mjs token withdraw ${w.name}) and make a new sign-in code.`, from: 'hub' }) } catch (x) { log(`telling the owner failed: ${x.message}`) }
+  }
+
+  // a refusal in OAuth's words; one that withdrew an app's sign-in is logged and told to the owner
+  function oauthRefused(e) {
+    if (e.withdrawn) {
+      const w = e.withdrawn
+      log(`an app's sign-in was withdrawn: ${w.name} (${w.app ?? 'an app'}, ${w.id}) — ${e.message}`)
+      try { notice?.({ speak: `The app sign-in ${w.name} was withdrawn: a used code or token of it came back, so it may have been copied. Make a new sign-in code if it was you.`, text: `${w.name} (${w.app ?? 'an app'}, token ${w.id}): ${e.message} If you did not just sign in again yourself, someone may hold a copy; it no longer works.`, from: 'hub' }) } catch (x) { log(`telling the owner failed: ${x.message}`) }
+    }
+    return [400, { error: e.error, error_description: e.message }]
+  }
+
   // the event history (DECISIONS 82): the owner's, and a reader's (kept to its projects: a machine-wide event is not theirs)
   async function eventsRoute(req, url) {
     if (req.method !== 'GET') no(405, 'GET.')
@@ -718,8 +839,8 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
   }
 
   return async function handle(req, res, url) {
+    const send = (status, obj) => { if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) } }
     if (url.pathname === '/events' || url.pathname === '/events/') {
-      const send = (status, obj) => { if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) } }
       try { const [status, body] = await eventsRoute(req, url); send(status, body) } catch (e) {
         const status = e instanceof ApiError ? e.status : e instanceof StorageError ? 503 : STATUS[e.code] ?? 500
         if (status === 500) log(`request API: ${e.stack ?? e}`)
@@ -728,10 +849,19 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
       }
       return true
     }
+    const oauth = /^\/oauth\/(authorize|token|revoke)\/?$/.exec(url.pathname)
+    if (oauth) {
+      try { const [status, body] = await oauthRoute(req, res, oauth[1]); send(status, body) } catch (e) {
+        const status = e instanceof ApiError ? e.status : e instanceof StorageError ? 503 : STATUS[e.code] ?? 500
+        if (status === 500) log(`oauth: ${e.stack ?? e}`)
+        if (status === 503) log(`oauth: the storage cannot serve: ${e.message}`)
+        send(status, status === 500 ? { error: 'server_error', error_description: 'The hub failed; it is logged.' } : status === 503 ? { error: 'temporarily_unavailable', error_description: CANNOT_SERVE } : { error: 'invalid_request', error_description: e.message })
+      }
+      return true
+    }
     const list = url.pathname === '/projects' || url.pathname === '/projects/'
     const m = /^\/projects\/([^/]+)((?:\/[^/]+)+)\/?$/.exec(url.pathname)
     if (!m && !list) return false
-    const send = (status, obj) => { if (!res.headersSent) { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) } }
     try {
       if (list) { const [status, body] = await projectsRoute(req); send(status, body); return true }
       if (!validProject(m[1])) no(404, 'No such project.')

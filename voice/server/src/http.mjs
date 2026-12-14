@@ -55,7 +55,7 @@ function readJsonBytes(req, limit) {
 }
 
 // requestsApi: the dev team's request API (devteam/src/api.mjs), when that piece is installed: /projects, /projects/… and
-// /events (its event history, DECISIONS 82) with its own tokens.
+// /events (its event history, DECISIONS 82) with its own tokens, and /oauth/… (an app's sign-in for the MCP, R8).
 // chief: his settings (src/config.mjs loadChief), or null: his hooks may post his own state (chiefHttpAccess).
 export function createHttpHandler({ hub, store, token, chief = null, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null }) {
   const app = appDir ? releaseRoutes(appDir) : null
@@ -63,7 +63,7 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
     const url = new URL(req.url, 'http://x')
     // inCall: a phone is in a call, so whoever restarts the hub can wait for it to end (round 3, 2026-12-11)
     if (url.pathname === '/health') return json(res, 200, { ok: true, inCall: !!hub.inCall })
-    if (requestsApi && (url.pathname === '/projects' || url.pathname.startsWith('/projects/') || url.pathname === '/events' || url.pathname === '/events/') && await requestsApi(req, res, url)) return
+    if (requestsApi && (url.pathname === '/projects' || url.pathname.startsWith('/projects/') || url.pathname === '/events' || url.pathname === '/events/' || url.pathname.startsWith('/oauth/')) && await requestsApi(req, res, url)) return
     // The chief's hooks, from his machine (DECISIONS 74): his token on /state only, for his own session (below).
     const asChief = !checkBearer(req.headers.authorization, token)
     if (asChief && !chiefHttpAccess({ address: req.socket?.remoteAddress, authorization: req.headers.authorization, method: req.method, path: url.pathname }, chief)) {
