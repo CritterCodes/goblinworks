@@ -99,13 +99,19 @@ assert.equal(dialogs,0);
  api.hub({...fixture('hub-bundle'),chief:null,feeds:[goods]});
  assert.ok(!ids().includes('goods')&&!ids().includes('scribe')&&!world.buildings.goods);
  frame(3200);
- // with the chief and no feed: a quiet stall with no news, a hall with Quill away
+ // with the chief and no feed: neither building (the village is general; most users have neither feed)
  api.hub(fixture('hub-bundle'));
- assert.ok(ids().includes('goods')&&ids().includes('scribe'));
- assert.equal(world.buildings.goods.view().state,'none');
- assert.equal(world.buildings.goods.title(),'Market stall · no news');
- assert.equal(world.buildings.scribe.view().lit,false);
+ assert.ok(!ids().includes('goods')&&!ids().includes('scribe')&&!world.buildings.goods&&!world.buildings.scribe);
  assert.equal(world.courier??null,null);
+ // only his shop's feed: the stall, no hall
+ api.hub({...fixture('hub-bundle'),feeds:[goods]});
+ assert.ok(ids().includes('goods')&&!ids().includes('scribe')&&!world.buildings.scribe);
+ assert.equal(world.buildings.goods.view().state,'quiet');
+ // only Quill's, with a fresh letter: the hall, no stall, and no courier walking to a stall that is not there
+ api.hub({...fixture('hub-bundle'),feeds:[quill({connected:false,unreadForQuill:120,lastLetter:{at:iso(now-2*60e3),from:'quill',to:'bolin'}})]});
+ assert.ok(!ids().includes('goods')&&ids().includes('scribe')&&!world.buildings.goods);
+ assert.equal(world.buildings.scribe.title(),'Scribe’s Hall · letters waiting: 99+');
+ assert.equal(world.courier??null,null,'no courier without both buildings');
  // his feeds: the stall takes the feed's title, its team and sign; Quill's desk lit by a recent call
  const letter={at:iso(now-60e3),from:'quill',to:'bolin'};
  api.hub({...fixture('hub-bundle'),feeds:[goods,quill({connected:true,lastCallAt:iso(now-60e3),unreadForQuill:1,lastLetter:letter})]});
@@ -131,6 +137,7 @@ assert.equal(dialogs,0);
  api.hub({...fixture('hub-bundle'),feeds:[{...goods,updatedAt:now-4*3600e3,receivedAt:now-4*3600e3,data:{...goods.data,asOf:iso(now-4*3600e3)}}]});
  assert.equal(world.buildings.goods.view().state,'stale');
  assert.equal(world.buildings.goods.title(),'Goblin Goods · no news');
+ assert.equal(world.courier??null,null,'the hall gone with Quill\'s feed: the walk in flight is dropped');
  for(let i=0;i<20;i++)frame(17500+i*40);
  // a tap on either opens nothing in the app (no card yet)
  const before=bridged.length;

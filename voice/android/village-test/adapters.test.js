@@ -231,6 +231,19 @@ test('feed text is cleaned and capped, never markup',()=>{
  assert.ok(goods.team.every(r=>Array.from(r.doing).length<=40));
 });
 
+test('counts below zero are 0; letters waiting past 99 read "99+"',()=>{
+ const g=fromFeeds([{name:'goblin-goods',updatedAt:AT,data:{listings:{etsy:-4,itch:'-1'},orders:{today:-2,month:-7}}}]).goods;
+ assert.deepEqual(g.listings,{etsy:0,itch:0});
+ assert.deepEqual(g.orders,{today:0,month:0});
+ assert.deepEqual(goodsView(g,AT).lines.slice(0,2),['Listings: Etsy 0 · itch 0','Orders, last 30 days: 0 · today 0']);
+ const q=n=>quillView(fromFeeds([{name:'quill',updatedAt:AT,data:{unreadForQuill:n}}]).quill,AT);
+ assert.equal(q(99).lines[1],'letters waiting: 99');
+ assert.equal(q(100).lines[1],'letters waiting: 99+');
+ assert.equal(q(100).waitingText,'99+');
+ assert.equal(q(100).waiting,100,'the number itself is kept (the letter box draws at most six)');
+ assert.equal(q(null).waitingText,'\u2014');
+});
+
 test('fromHub: the bundle\'s feeds become the snapshot\'s goods and quill',()=>{
  const s=fromHub({...fixture('hub-bundle'),feeds:fixture('chief-feeds').feeds});
  assert.equal(s.goods.title,'Goblin Goods');
