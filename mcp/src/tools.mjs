@@ -35,9 +35,12 @@ const questionOut = (q, { full = false } = {}) => ({
   ...(full ? { body: q.body, definedIn: q.definedIn, ...(q.state === 'closed' ? { closed: q.closed, answer: q.answer } : {}), answers: (q.answers ?? []).map(answerOut) } : {}),
 })
 const lastWord = (r) => r.updates?.at(-1)?.words ?? null
+// DECISIONS 99: which model each session ran on, and where that came from (the request, or runner.json for its kind)
+const sessionOut = (s) => ({ model: s.model ?? null, modelFrom: s.modelFrom ?? null, kind: s.kind ?? null, started: s.startedAt ?? null, ended: s.endedAt ?? null, ...(s.fallbackFrom ? { fallbackFrom: s.fallbackFrom } : {}) })
 const requestOut = (r, { full = false } = {}) => ({
   n: r.n, state: r.state, words: r.words, by: r.byName, filed: r.createdAt, updated: r.updatedAt,
-  ...(full ? { updates: (r.updates ?? []).map((u) => ({ at: u.at, state: u.state, words: u.words })), commit: r.commit, stop: r.stop } : { last: lastWord(r) }),
+  ...(r.kind ? { kind: r.kind } : {}), ...(r.model ? { model: r.model } : {}),
+  ...(full ? { updates: (r.updates ?? []).map((u) => ({ at: u.at, state: u.state, words: u.words })), commit: r.commit, stop: r.stop, sessions: (r.sessions ?? []).map(sessionOut) } : { last: lastWord(r) }),
 })
 
 /**
@@ -119,10 +122,12 @@ export function buildServer({ hub, token, via = 'mcp', log = () => {} }) {
     inputSchema: {
       project: PROJECT,
       words: z.string().min(1).max(4000).describe('The request in their words, with what you learned asking (up to 4,000 characters).'),
+      kind: z.enum(['build', 'check', 'text', 'ready']).optional().describe('What kind of job, when they say: build (the default), check (review, verify or test only), text (small text, docs or formatting), ready (a ready-list job). Its model is the project\'s for that kind.'),
+      model: z.string().regex(/^[A-Za-z0-9][\w.:@/\[\]-]{0,199}$/).optional().describe('A model to build it on, only when they name one (e.g. claude-fable-5-2); it wins over the kind\'s.'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-  }, async ({ project, words }) => {
-    const { request } = await call('POST', `/projects/${seg(project)}/requests`, { words, via })
+  }, async ({ project, words, kind, model }) => {
+    const { request } = await call('POST', `/projects/${seg(project)}/requests`, { words, via, ...(kind ? { kind } : {}), ...(model ? { model } : {}) })
     return { filed: true, project, request: requestOut(request) }
   })
 

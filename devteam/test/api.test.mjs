@@ -898,6 +898,18 @@ test(`${kind}: A4: the runner holding a request notes each of its sessions on it
   assert.equal(s.length, 20); assert.equal(s.at(-1).key, '2423456789abcdef')
 })
 
+test(`${kind}: DECISIONS 99: filing may name a kind and a model; a bad one is refused (400) and nothing is filed`, async (t) => {
+  const h = await hub(); t.after(h.close)
+  const sam = (await h.book.issue({ name: 'Sam', role: 'filer' })).token
+  const a = await h.call('POST', '/projects/demo/requests', sam, { words: 'review the login', kind: 'check' })
+  assert.equal(a.status, 201); assert.equal(a.body.request.kind, 'check'); assert.equal(a.body.request.model, undefined)
+  const b = await h.call('POST', '/projects/demo/requests', OWNER, { words: 'tidy the readme', kind: 'text', model: 'claude-fable-5-2' })
+  assert.equal(b.status, 201); assert.equal(b.body.request.kind, 'text'); assert.equal(b.body.request.model, 'claude-fable-5-2')
+  for (const bad of [{ kind: 'deploy' }, { kind: 'BUILD' }, { model: 'two words' }, { model: 5 }])
+    assert.equal((await h.call('POST', '/projects/demo/requests', sam, { words: 'x', ...bad })).status, 400, JSON.stringify(bad))
+  assert.equal((await h.call('GET', '/projects/demo/requests', OWNER)).body.requests.length, 2)
+})
+
 test(`${kind}: DECISIONS 88: a session's end carries its subscription usage beside costUsd, readable on GET; bad shapes refused`, async (t) => {
   const h = await hub(); t.after(h.close)
   const runner = (await h.book.issue({ name: 'r1', role: 'runner', machine: 'bench' })).token

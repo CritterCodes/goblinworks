@@ -431,7 +431,7 @@ export function createRunner(o) {
       const prompt = buildPrompt(r, { report: o.reportCommand, bodyDir: join(stateDir, 'bodies', project), base: job.base, today: Number.isFinite(claimedAt) ? new Date(claimedAt) : today, ready, identity, check: s.check ?? null, fix, fixFallback })
       // review 2: a fix session's guard refuses a forced push (its hooks read GOBLIN_GUARD_NO_FORCE from this environment)
       const env = sessionEnv(o.env ?? process.env, { ghToken, requestId: r.id, hubUrl: `${o.hubUrl.replace(/\/+$/, '')}/projects/${project}`, hubToken: sessionToken, identity, jobEnv, repository: s.repository, noForce: !!job.fixes })
-      const chosen = modelFor(s, kind) // A5: the kind's model, else the project's default, else Claude Code's
+      const chosen = modelFor(s, kind, r) // DECISIONS 99: the request's own model, else A5: the kind's, else the project's default, else Claude Code's
       if (handingBack) { await notNow(); return false } // a claim that came back while the runner was handing back
       await usageAtStart(job) // DECISIONS 88: before the session, so its first use is counted
       beat('session')

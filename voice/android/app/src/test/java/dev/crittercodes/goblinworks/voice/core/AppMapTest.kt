@@ -208,4 +208,20 @@ class AppMapTest {
         assertEquals("ready to ship", Requests.stateWord("ready"))
         assertNull(Requests.parse("not json"))
     }
+
+    @Test fun `DECISIONS 99 - a request shows the model its last session ran on, and where that came from`() {
+        val raw = """{"requests":[
+            {"id":"r1","n":1,"words":"Fix the typo","state":"working","stop":null,"byName":"Owner","updatedAt":"2026-12-14T10:00:00Z",
+             "sessions":[{"key":"0123456789abcdef","model":"opus","modelFrom":"runner.json models.build"},
+                         {"key":"fedcba9876543210","model":"claude-fable-5-2","modelFrom":"the request","kind":"text"}]},
+            {"id":"r2","n":2,"words":"New","state":"filed","stop":null,"byName":"Owner","updatedAt":"2026-12-14T10:00:00Z"},
+            {"id":"r3","n":3,"words":"Odd","state":"working","stop":null,"byName":"Owner","updatedAt":"2026-12-14T10:00:00Z",
+             "sessions":[{"key":"0123456789abcdef","model":null}]}
+        ]}"""
+        val list = Requests.parse(raw)!!
+        assertEquals("claude-fable-5-2", list[0].model); assertEquals("the request", list[0].modelFrom)
+        assertEquals("on claude-fable-5-2 · from the request", Requests.modelLine(list[0]))
+        assertNull(Requests.modelLine(list[1]))
+        assertNull(list[2].model); assertNull(Requests.modelLine(list[2]))
+    }
 }
