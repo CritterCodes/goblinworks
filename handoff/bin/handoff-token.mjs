@@ -5,7 +5,7 @@
 //
 // With a config, the party is added, or its token replaced (its states and rights kept unless given). Without one,
 // the token is printed, then its sha256 on a second line, for you to put in the config yourself.
-import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync, statSync, chownSync } from 'node:fs'
 import { newToken, hashToken, loadConfig } from '../src/auth.mjs'
 
 const args = process.argv.slice(2)
@@ -32,10 +32,13 @@ cfg.parties[name] = {
   ...(args.includes('--settle') ? { settle: true } : {}),
   ...(args.includes('--any-transition') ? { anyTransition: true } : {}),
 }
-const mode = existsSync(file) ? statSync(file).mode & 0o640 : 0o600
+const old = existsSync(file) ? statSync(file) : null
+const mode = old ? old.mode & 0o640 : 0o600
 const tmp = `${file}.${process.pid}.tmp`
 writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 })
 try { loadConfig(tmp) } catch (e) { console.error(`Not saved: ${e.message}`); try { (await import('node:fs')).rmSync(tmp) } catch {} process.exit(1) }
 chmodSync(tmp, mode)
+// keep the owner and group (root:handoff 0640): else the service cannot read it and the old token stays (review of #36)
+if (old) chownSync(tmp, old.uid, old.gid)
 renameSync(tmp, file)
 process.stdout.write(`${token}\n`)

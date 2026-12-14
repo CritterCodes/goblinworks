@@ -41,8 +41,10 @@ test('a pack handed over through the tools', async () => {
   const unread = data(await call(muse, 'messages_unread'))
   assert.equal(unread.messages.length, 1)
   assert.deepEqual(data(await call(muse, 'messages_read', { ids: [unread.messages[0].id] })), { marked: 1 })
-  r = await call(muse, 'board_put', { id: 'pack-1', state: 'spec_ready', fields: {} })
-  assert.ok(!r.isError)   // the same state: an update
+  r = await call(muse, 'board_put', { id: 'pack-1', state: 'spec_ready', fields: { price_usd: 1 } })
+  assert.equal(r.isError, true)   // review of #36: only a party that may set spec_ready changes its fields
+  r = await call(bolin, 'board_put', { id: 'pack-1', state: 'spec_ready', fields: { price_usd: 4 } })
+  assert.ok(!r.isError)   // the same state, by its own party: an update
   r = await call(muse, 'board_put', { id: 'pack-1', state: 'zip_uploaded', fields: {} })
   assert.equal(r.isError, true); assert.match(r.content[0].text, /muse may not/)
   r = await call(muse, 'board_put', { id: 'pack-1', state: 'project_created', fields: { url: 'https://x.itch.io/t' } })

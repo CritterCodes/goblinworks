@@ -310,7 +310,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     `project_created`, `verified`, `published`, `blocked`; the owner: any, and settles decisions). Deployed on the
     chief's machine behind Tailscale Funnel; the chief reaches it through a root-side socket that holds his token. Then,
     asked about the owner's step before publishing, the owner (2026-12-14): *"I do not want to have to approve any itch
-    operations"*, so Muse moves `verified → published` herself and the decisions list is for blockers only. Claude's
-    choices, for the owner to change: whoever may block may unblock; the same state again is a field update any party
-    may make; the limits (64 KB a call, 500 items, 5000 messages) and the lockout (10 bad tokens in 15 minutes, 30
-    minutes out).
+    operations"*, so Muse moves `verified → published` on its own and the decisions list is for blockers only. Claude's
+    choices, for the owner to change: whoever may block may unblock; the same state again is a field update only a party
+    that may set that state can make (after review); the limits (64 KB a call, 500 items, 5000 messages) and the lockout
+    (10 wrong tokens in 15 minutes, 30 minutes out; a valid token always gets through, and a request with no token
+    never counts).

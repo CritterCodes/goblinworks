@@ -93,8 +93,10 @@ test('no CORS: no allow-origin header, preflight refused; unknown routes 404; an
 test('lockout after bad tokens, per address; a rate limit per address', async () => {
   const s = await start({ guard: { maxFails: 3, rate: 1000, burst: 1000 } })
   for (let i = 0; i < 3; i++) assert.equal((await s.call('GET', '/api/items', { token: 'bad' + i })).status, 401)
-  const r = await s.call('GET', '/api/items', { token: TOKENS.bolin })
+  const r = await s.call('GET', '/api/items', { token: 'bad4' })
   assert.equal(r.status, 429); assert.ok(Number(r.headers.get('retry-after')) > 0)
+  // review of #36: a valid token is never locked out (256-bit tokens cannot be guessed anyway)
+  assert.equal((await s.call('GET', '/api/items', { token: TOKENS.bolin })).status, 200)
   await s.close()
   const s2 = await start({ guard: { rate: 0.001, burst: 2 } })
   assert.equal((await s2.call('GET', '/api/items', { token: TOKENS.bolin })).status, 200)
@@ -108,10 +110,10 @@ test('behind a proxy: the address is the one the proxy adds, only when asked to 
   const xff = (ip) => ({ 'x-forwarded-for': ip })
   await s.call('GET', '/api/items', { token: 'bad', headers: xff('203.0.113.9') })
   await s.call('GET', '/api/items', { token: 'bad', headers: xff('203.0.113.9') })
-  assert.equal((await s.call('GET', '/api/items', { token: TOKENS.bolin, headers: xff('203.0.113.9') })).status, 429)
-  assert.equal((await s.call('GET', '/api/items', { token: TOKENS.bolin, headers: xff('198.51.100.7') })).status, 200)
+  assert.equal((await s.call('GET', '/api/items', { token: 'bad', headers: xff('203.0.113.9') })).status, 429)
+  assert.equal((await s.call('GET', '/api/items', { token: 'bad', headers: xff('198.51.100.7') })).status, 401)
   // a spoofed first entry does not help: the last one (the proxy's) counts
-  assert.equal((await s.call('GET', '/api/items', { token: TOKENS.bolin, headers: xff('198.51.100.1, 203.0.113.9') })).status, 429)
+  assert.equal((await s.call('GET', '/api/items', { token: 'bad', headers: xff('198.51.100.1, 203.0.113.9') })).status, 429)
   await s.close()
 })
 
@@ -133,4 +135,18 @@ test('a slow sender is cut off (headers and body timeouts are set)', async () =>
   assert.ok(s.h.server.requestTimeout > 0 && s.h.server.requestTimeout <= 60_000)
   await s.close()
   assert.ok(request)
+})
+
+test('review of #36: token-less and discovery requests never lock anyone out; a valid token gets through a lock; Origin refused', async () => {
+  const s = await start({ trustProxy: true })
+  try {
+    const from = { 'x-forwarded-for': '9.9.9.9' }
+    for (let i = 0; i < 12; i++) await s.call('GET', '/.well-known/oauth-protected-resource', { headers: from })
+    for (let i = 0; i < 12; i++) await s.call('GET', '/api/me', { headers: from })
+    assert.equal((await s.call('GET', '/api/me', { token: TOKENS.muse, headers: from })).status, 200)
+    for (let i = 0; i < 12; i++) await s.call('GET', '/api/me', { token: 'hb_wrong-token-0123456789', headers: from })
+    assert.equal((await s.call('GET', '/api/me', { token: 'hb_wrong-token-0123456789', headers: from })).status, 429)
+    assert.equal((await s.call('GET', '/api/me', { token: TOKENS.muse, headers: from })).status, 200)
+    assert.equal((await s.call('POST', '/mcp', { token: TOKENS.muse, headers: { origin: 'https://evil.example' }, body: {} })).status, 403)
+  } finally { await s.close() }
 })

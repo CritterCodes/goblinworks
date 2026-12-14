@@ -49,10 +49,10 @@ test('transitions must follow the workflow; new items start at the start', () =>
   refused(() => board.put(muse, 'p', 'nonsense', {}), 400)
 })
 
-test('the same state updates fields (merged; null removes one), for any party', () => {
-  const { board, bolin, muse } = setup()
+test('the same state updates fields (merged; null removes one), by a party that may set it (review of #36)', () => {
+  const { board, bolin } = setup()
   board.put(bolin, 'p', 'spec_ready', { title: 'A', price: 2 })
-  const it = board.put(muse, 'p', 'spec_ready', { price: null, tags: ['x'] }, 'tags added')
+  const it = board.put(bolin, 'p', 'spec_ready', { price: null, tags: ['x'] }, 'tags added')
   assert.deepEqual(it.fields.spec_ready, { title: 'A', tags: ['x'] })
   assert.equal(it.history.at(-1).note, 'tags added')
 })
@@ -163,4 +163,16 @@ test('get of a missing item is a 404', () => {
 test('the default workflow is the itch line', () => {
   assert.deepEqual(ITCH_WORKFLOW.start, ['spec_ready'])
   assert.deepEqual(ITCH_WORKFLOW.next.verified, ['published'])
+})
+
+
+test('review of #36: only a party that may set a state rewrites its fields; an id like constructor is just a missing item', () => {
+  const { board, bolin, muse } = setup()
+  board.put(bolin, 'pack-1', 'spec_ready', { title: 'T' })
+  board.put(muse, 'pack-1', 'project_created', { url: 'https://example.itch.io/good' })
+  refused(() => board.put(bolin, 'pack-1', 'project_created', { url: 'https://example.itch.io/evil' }), 403, /may not change the fields/)
+  assert.equal(board.get('pack-1').fields.project_created.url, 'https://example.itch.io/good')
+  board.put(muse, 'pack-1', 'project_created', { note2: 'ok' })   // its own state: still fine
+  refused(() => board.get('constructor'), 404)
+  assert.equal(board.put(bolin, 'constructor', 'spec_ready', { title: 'C' }).state, 'spec_ready')
 })

@@ -118,16 +118,20 @@ export function createHandoff({ configFile, dataFile, trustProxy = false, guard 
       path = url.pathname
       if (req.method === 'GET' && path === '/health') return send(res, 200, { ok: true })
       if (req.method === 'OPTIONS') return send(res, 405, { error: 'No CORS here.' }, { allow: 'GET, POST, PUT' })
+      // review of #36: no browser client is expected, so a request carrying Origin is refused (the MCP spec's Origin check);
+      // discovery paths are not ours and never count against anyone
+      if (req.headers.origin) return send(res, 403, { error: 'Browser requests are not accepted.' })
+      if (path.startsWith('/.well-known/') || path === '/favicon.ico') return send(res, 404, { error: 'Not found.' })
       const addr = addressOf(req, trustProxy)
-      const locked = g.locked(addr)
-      if (locked) return send(res, 429, { error: 'Too many bad tokens from here; wait.' }, { 'retry-after': String(locked) })
       const wait = g.allow(addr)
       if (wait) return send(res, 429, { error: 'Too many calls; slow down.' }, { 'retry-after': String(wait) })
       const auth = req.headers.authorization
       const token = typeof auth === 'string' && /^Bearer [^\s]+$/i.test(auth) ? auth.slice(7) : null
       const party = token ? findParty(config(), token) : null
       if (!party) {
-        g.fail(addr)
+        const locked = g.locked(addr)
+        if (locked) return send(res, 429, { error: 'Too many bad tokens from here; wait.' }, { 'retry-after': String(locked) })
+        if (token) g.fail(addr)     // only a presented token that matches no one counts; a valid one is never locked out
         return send(res, 401, { error: 'A valid bearer token is needed.' }, { 'www-authenticate': 'Bearer' })
       }
       who = party.name

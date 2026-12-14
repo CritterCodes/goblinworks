@@ -45,7 +45,8 @@ owner (DECISIONS 96): the decisions list is only for blockers.
 
 - **A new item** starts at a start state (`spec_ready`). A move must be one the workflow allows, **and** one of the
   mover's states.
-- **The same state** again is an update: the fields given are merged into that state's fields (a `null` removes one).
+- **The same state** again is an update: the fields given are merged into that state's fields (a `null` removes one). Only a
+  party that may set that state can do it, so the builder cannot rewrite what the publisher verified.
   Any party may update. Every update is in the log.
 - **`blocked`** can be reached from any state. From `blocked` an item goes back only to the state it came from, and
   whoever may block may do that.

@@ -129,7 +129,7 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
 
   function get(id) {
     checkId(id)
-    const it = d.items[id]
+    const it = Object.hasOwn(d.items, id) ? d.items[id] : undefined
     if (!it) throw new BoardError(404, `No item ${id}.`)
     return copy(it)
   }
@@ -142,8 +142,10 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     const f = cleanObject(fields, 1, L)
     if (size(f) > L.putFields) throw new BoardError(413, `fields: at most ${L.putFields} bytes in one put`)
     const n = text(note, 'note', L.note, { required: false })
-    const it = d.items[id]
+    const it = Object.hasOwn(d.items, id) ? d.items[id] : undefined   // review of #36: an id like constructor is an item id, not a property
     const from = it?.state ?? null
+    // review of #36: only a party that may set this state changes its fields (the publisher's verified url is the publisher's)
+    if (state === from && !party.may(state)) throw new BoardError(403, `${party.name} may not change the fields of a ${state} item.`)
 
     if (state !== from) {
       // unblocking (back to the state before) is a blocked move: whoever may block may unblock
