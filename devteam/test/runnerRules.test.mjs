@@ -9,6 +9,22 @@ test('A5: a request\'s kind — its own when it names one, a ready-list row\'s, 
   assert.equal(kindOf({ n: 1, kind: 'Not A Kind' }), 'build')
 })
 
+test('DECISIONS 99: a filed kind is the request\'s kind; none filed is still a build', () => {
+  for (const k of ['build', 'check', 'text', 'ready']) assert.equal(kindOf({ n: 3, kind: k }), k)
+  assert.equal(kindOf({ n: 3, kind: null }), 'build')
+  assert.equal(kindOf({ n: 3, kind: null, openKey: 'ready:R5' }), 'ready')
+})
+
+test('DECISIONS 99: a model the request names wins over its kind\'s, and is said to come from the request', () => {
+  const s = { model: 'opus', models: { build: 'opus', check: 'sonnet', ready: 'sonnet', text: 'haiku' } }
+  assert.deepEqual(modelFor(s, 'text'), { model: 'haiku', from: 'runner.json models.text' })
+  assert.deepEqual(modelFor(s, 'check'), { model: 'sonnet', from: 'runner.json models.check' })
+  assert.deepEqual(modelFor(s, 'text', { n: 1, model: 'claude-fable-5-2' }), { model: 'claude-fable-5-2', from: 'the request' })
+  assert.deepEqual(modelFor({ model: null }, 'build', { model: 'claude-fable-5-2' }), { model: 'claude-fable-5-2', from: 'the request' })
+  assert.deepEqual(modelFor(s, 'text', { model: null }), { model: 'haiku', from: 'runner.json models.text' })
+  assert.deepEqual(modelFor(s, 'text', { model: 'not a model' }), { model: 'haiku', from: 'runner.json models.text' }) // never a stored name that is not one
+})
+
 test('A5: the model for a kind — the project\'s for that kind, else its default, else Claude Code\'s own — and where it came from', () => {
   const s = { model: 'opus', models: { ready: 'sonnet' } }
   assert.deepEqual(modelFor(s, 'ready'), { model: 'sonnet', from: 'runner.json models.ready' })

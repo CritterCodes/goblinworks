@@ -691,6 +691,20 @@ test('A5: a request\'s kind picks its model — named in the log and on the requ
   assert.equal(rs.kind, 'ready'); assert.equal(rs.modelFrom, 'runner.json models.ready')
 })
 
+test('DECISIONS 99: a filed kind picks its kind\'s model; a model the request names wins, noted as from the request', async () => {
+  const models = { settings: { ...MODELS.settings, models: { build: 'opus', check: 'sonnet', ready: 'sonnet', text: 'haiku' } } }
+  const t = world({ settings: models, queue: [req(1, { kind: 'text' })], filedReq: { 1: req(1, { kind: 'text' }) } })
+  await t.runner.pass()
+  assert.equal(t.children[0].args.settings.model, 'haiku')
+  const ts = t.calls.find((x) => x[0] === 'note')[3]
+  assert.equal(ts.kind, 'text'); assert.equal(ts.model, 'haiku'); assert.equal(ts.modelFrom, 'runner.json models.text')
+  const f = world({ settings: models, queue: [req(1, { kind: 'check', model: 'claude-fable-5-2' })], filedReq: { 1: req(1, { kind: 'check', model: 'claude-fable-5-2' }) } })
+  await f.runner.pass()
+  assert.equal(f.children[0].args.settings.model, 'claude-fable-5-2')
+  const fs = f.calls.find((x) => x[0] === 'note')[3]
+  assert.equal(fs.kind, 'check'); assert.equal(fs.model, 'claude-fable-5-2'); assert.equal(fs.modelFrom, 'the request')
+})
+
 test('A5: a session that failed before any output is started again once on the fallback model; one that had output is not', async () => {
   const outputs = []
   const w = world({ settings: MODELS, stream: () => ({ ...STREAM, output: outputs.shift() ?? false, words: 'API Error: 404 model not found' }) })

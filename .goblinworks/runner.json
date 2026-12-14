@@ -1,7 +1,7 @@
 {
   "permissionMode": "bypassPermissions",
   "model": "opus",
-  "models": { "build": "opus", "ready": "sonnet" },
+  "models": { "build": "opus", "check": "sonnet", "ready": "sonnet", "text": "haiku" },
   "fallbackModel": "sonnet",
   "base": "main",
   "repository": "CritterCodes/goblinworks",

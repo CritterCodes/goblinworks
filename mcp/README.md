@@ -18,7 +18,7 @@ It is optional. The hub works without it, and it works with any hub you can reac
 | `read_question` | One question in full, with the answers given so far | `GET /projects/<p>/questions/Q<n>` |
 | `record_answer` | Saves your answer: a stance (answer, agree, disagree, talk, note) and your own words | `POST /projects/<p>/questions/Q<n>/answers` |
 | `take_back_answer` | Takes your answer back, until a session has written it into the docs | `POST /projects/<p>/answers/<id>/take-back` |
-| `request_build` | Files a build request in your words | `POST /projects/<p>/requests` |
+| `request_build` | Files a build request in your words; optionally its kind (`build`, `check`, `text`, `ready`) and a model, when you name one (DECISIONS 99). `build_status` on one request lists its sessions' models and where each came from | `POST /projects/<p>/requests` |
 | `build_status` | Where the requests stand, or one request in full | `GET /projects/<p>/requests[/<n>]` |
 
 The server's instructions tell the app how to talk to you, especially by voice. It goes one question at a time and says

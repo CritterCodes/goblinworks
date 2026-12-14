@@ -439,15 +439,15 @@ export function createRequestsApi({ book, listProjects = () => [], storeFor, boa
         if (who.role === 'runner') return await fileRow(project, store, who, body)
         if ((who.role === 'filer' || who.role === 'app' || who.role === 'proposer') && tooMany(`f:${who.key}`, FILES)) no(429, 'Thirty requests in an hour from this token; the rest wait an hour.')
         if (who.role === 'proposer') { // DECISIONS 87: always a proposal, as itself, whatever it asks
-          const r = await store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}`, proposed: true })
+          const r = await store.file({ words: body.words, byName: who.name, via: `token:${who.tokenId}`, proposed: true, kind: body.kind, model: body.model })
           log(`request #${r.n} proposed in ${project} by ${r.byName}`)
           ev('request.proposed', project, { n: r.n, id: r.id, by: r.byName })
           return [201, { request: r }]
         }
         // the owner's app files as the owner, and keeps what it filed its own (its token's id, the same across refreshes)
         const r = who.role === 'owner'
-          ? await store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null })
-          : await store.file({ words: body.words, byName: who.role === 'app' ? owner.name : who.name, via: `token:${who.tokenId}` })
+          ? await store.file({ words: body.words, byName: body.byName ?? owner.name, via: typeof body.via === 'string' && /^token:/i.test(body.via.trim()) ? no(400, 'via: how it came (voice, phone…), not a token.') : body.via ?? null, kind: body.kind, model: body.model })
+          : await store.file({ words: body.words, byName: who.role === 'app' ? owner.name : who.name, via: `token:${who.tokenId}`, kind: body.kind, model: body.model }) // DECISIONS 99
         log(`request #${r.n} filed in ${project} by ${r.byName}`)
         ev('request.filed', project, { n: r.n, by: r.byName, via: who.role === 'owner' ? r.via : null })
         return [201, { request: r }]

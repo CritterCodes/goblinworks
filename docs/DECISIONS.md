@@ -385,3 +385,14 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     reads the shop's live shape, leaves out the sections a feed lacks, and keeps a feed with no project section (Quill's)
     off the Projects view and the switcher. Claude's choices, for the owner to change: the look, the words, the 3 hours,
     2 hours and 10 minutes; what counts as a project feed (one with a week, products, a bet, a team or shop numbers).
+99. **Model routing by job kind** (2026-12-14, 19:25 UTC, approved through Bolin; filed as request 33 by a10-filer). The
+    owner: *"Goblinworks runner (runner.json / runnerRules modelFor): build → opus, check and ready-list → sonnet, small
+    text/formatting jobs → haiku; no Fable unless a request explicitly asks for it."* Built (request 33): a request may
+    be filed with a `kind` (`build`, the default; `check`, a review, verify or test-only job; `text`, small text, docs or
+    formatting; `ready`) and a `model` (only when its filer names one, e.g. `claude-fable-5-2`; it wins over the kind's,
+    and the session is noted with `modelFrom: "the request"`), through the hub's API and the MCP's `request_build`; a bad
+    kind or model is refused. This repository's `.goblinworks/runner.json`: `"models": { "build": "opus", "check":
+    "sonnet", "ready": "sonnet", "text": "haiku" }`, `"model": "opus"` the default as before. The model each session
+    ran on and where it came from are shown in the MCP's `build_status` for one request and on the app's open requests
+    (0.35.0). The kinds' definitions are the filer's words in the request; who decides a job's kind is its filer
+    (Claude's reading: nothing picks a kind on its own).

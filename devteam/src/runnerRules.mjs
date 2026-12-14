@@ -84,11 +84,14 @@ const KIND = /^[a-z][a-z0-9-]{0,31}$/
 /** A request's job kind: its own when it names one; a ready-list row's ("ready"); else "build" (a filed request). */
 export const kindOf = (r) => (typeof r?.kind === 'string' && KIND.test(r.kind) ? r.kind : typeof r?.openKey === 'string' && r.openKey.startsWith('ready:') ? 'ready' : 'build')
 
+const MODEL = /^[A-Za-z0-9][\w.:@/\[\]-]{0,199}$/ // as launch.mjs MODEL, store.mjs MODEL_NAME
 /**
- * The model a job of `kind` runs on, from the project's settings, and where it came from (said in the log and noted on
- * the request): `models[kind]`, else `model`, else Claude Code's own default (null: the stream names it once it starts).
+ * The model a job of `kind` runs on, and where it came from (said in the log and noted on the request): the model the
+ * request names (DECISIONS 99: only when its filer named one; it wins over its kind's), else the project's settings'
+ * `models[kind]`, else `model`, else Claude Code's own default (null: the stream names it once it starts).
  */
-export function modelFor(settings, kind) {
+export function modelFor(settings, kind, request = null) {
+  if (typeof request?.model === 'string' && MODEL.test(request.model)) return { model: request.model, from: 'the request' }
   const m = settings?.models
   if (m && Object.hasOwn(m, kind) && typeof m[kind] === 'string') return { model: m[kind], from: `runner.json models.${kind}` }
   if (typeof settings?.model === 'string' && settings.model) return { model: settings.model, from: 'runner.json model' }

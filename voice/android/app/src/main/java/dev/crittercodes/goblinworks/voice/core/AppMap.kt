@@ -79,7 +79,12 @@ object ProjectHome {
 object Requests {
     data class Request(val id: String, val n: Int, val words: String, val state: String, val stopFor: String?, val byName: String, val updatedAt: String,
                        /** The machine whose runner holds it (its claim), while it is held; the village seats it there. */
-                       val machine: String? = null)
+                       val machine: String? = null,
+                       /** DECISIONS 99: the model its last session ran on, and where that came from (the request, or runner.json for its kind). */
+                       val model: String? = null, val modelFrom: String? = null)
+
+    /** DECISIONS 99: "on <model> · from <where>", the model its last session ran on; null before any session. */
+    fun modelLine(r: Request): String? = r.model?.let { m -> "on $m" + (r.modelFrom?.let { " · from $it" } ?: "") }
 
     /** Each state as said (requests.mjs STATE_WORD). */
     private val WORDS = mapOf("filed" to "waiting to be picked up", "working" to "being built", "blocked" to "stuck — it needs an answer",
@@ -92,6 +97,8 @@ object Requests {
      */
     fun needsOwner(r: Request) = r.state == "ready" || (r.state == "blocked" && r.stopFor == "owner")
 
+    private fun lastSession(o: JSONObject): JSONObject? = o.optJSONArray("sessions")?.let { a -> if (a.length() == 0) null else a.optJSONObject(a.length() - 1) }
+
     fun parse(raw: String): List<Request>? {
         val arr = runCatching { JSONObject(raw).optJSONArray("requests") }.getOrNull() ?: return null
         return (0 until arr.length()).mapNotNull { i ->
@@ -99,7 +106,9 @@ object Requests {
             val id = o.optString("id").ifEmpty { return@mapNotNull null }
             Request(id, o.optInt("n"), o.optString("words"), o.optString("state"),
                 o.optJSONObject("stop")?.optString("for")?.ifEmpty { null }, o.optString("byName"), o.optString("updatedAt"),
-                o.optJSONObject("claim")?.optString("machine")?.ifEmpty { null })
+                o.optJSONObject("claim")?.optString("machine")?.ifEmpty { null },
+                lastSession(o)?.let { s -> s.optString("model").takeIf { !s.isNull("model") && it.isNotEmpty() } },
+                lastSession(o)?.let { s -> s.optString("modelFrom").takeIf { !s.isNull("modelFrom") && it.isNotEmpty() } })
         }
     }
 }
