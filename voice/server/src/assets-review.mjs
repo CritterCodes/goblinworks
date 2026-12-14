@@ -7,13 +7,16 @@
 //   current.json     {version}: which version folder is the set; written to a temporary file and renamed (atomic)
 //   v-<stamp>-<rand>/manifest.json, v-…/files/<relative path>: one whole set; a new one is written beside the old,
 //                    made current, then the old removed — a reader sees the old set or the new, never half of one
-//   verdicts.jsonl   {id, verdict, note, at} per line, appended; kept across new versions of the set
+//   verdicts.jsonl   {id, verdict, note, at, rev} per line, appended; kept across new versions of the set
 //
-// An asset's status is its manifest's, unless a verdict on it came after the asset's own `updated` (or after the set
-// came, when `updated` is not a time): then the verdict's (owner_approved / changes_requested). So the owner's verdict
-// shows at once and stays when the chief sends the set again before pulling it, and a newer version of the asset,
-// made after the verdict, is shown as he says.
-import { randomBytes } from 'node:crypto'
+// Revisions (Codex on #44, 2026-12-14): the set's `revision` is its version folder's name, new with every PUT (the phone
+// keys its pictures by it, and asks for a picture of that revision only). Each asset's `rev` is a hash of what the
+// owner sees of it: its name, pictures (paths and bytes), critic's notes and `updated` — not its status or verdict.
+// An asset's status is its manifest's, unless the last verdict on it was given on the revision stored now: then the
+// verdict's (owner_approved / changes_requested). So the owner's verdict shows at once and stays when the chief sends
+// the same asset again before pulling it, and new artwork (even under the same paths) is shown as he says — whatever
+// the clocks on either machine say. A verdict naming a revision that is no longer stored is refused (409).
+import { createHash, randomBytes } from 'node:crypto'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, lstatSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -47,6 +50,14 @@ IMAGE_TYPES.jpeg = IMAGE_TYPES.jpg
 const SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/
 const PATH_MAX = 300, DEPTH_MAX = 8
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+const sha = b => createHash('sha256').update(b).digest('hex')
+/** An asset's revision: what the owner sees of it (not its status or verdict), its pictures by their bytes. */
+export function assetRev(a, bytesOf) {
+  const h = createHash('sha256').update(JSON.stringify([a.id, a.name, a.images, a.critic ?? null, a.updated ?? null]))
+  for (const p of a.images) h.update(`\0${p}\0${sha(bytesOf(p) ?? Buffer.alloc(0))}`)
+  return h.digest('hex').slice(0, 32)
+}
 
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -164,6 +175,9 @@ export class AssetsReview {
     const { version, receivedAt } = JSON.parse(readFileSync(join(base, 'current.json'), 'utf8'))
     if (!/^v-[a-z0-9-]+$/.test(version)) throw new Error('current.json names no version')
     const manifest = JSON.parse(readFileSync(join(base, version, 'manifest.json'), 'utf8'))
+    for (const a of manifest.assets) {
+      if (typeof a.rev !== 'string') a.rev = assetRev(a, p => { try { return readFileSync(join(base, version, 'files', p)) } catch { return null } })
+    }
     const verdicts = []
     try {
       for (const line of readFileSync(join(base, 'verdicts.jsonl'), 'utf8').split('\n')) {
@@ -179,6 +193,7 @@ export class AssetsReview {
     if (typeof set !== 'string' || !ASSET_ID.test(set)) throw fail(400, 'a set\'s name is [a-z0-9_-], 1 to 64')
     if (!this.sets.has(set) && this.sets.size >= SETS_MAX) throw fail(409, `at most ${SETS_MAX} sets`)
     const { manifest, files } = checkSet(body)
+    for (const a of manifest.assets) a.rev = assetRev(a, p => files.get(p))
     const base = join(this.dir, set)
     mkdirSync(base, { recursive: true, mode: 0o700 })
     chmodSync(this.dir, 0o700); chmodSync(base, 0o700)
@@ -208,12 +223,10 @@ export class AssetsReview {
     return this.summary(set)
   }
 
-  /** An asset's status as shown: its manifest's, or a later verdict's. */
+  /** An asset's status as shown: its manifest's, or that of the last verdict given on the revision stored now. */
   statusOf(s, a) {
-    const updated = Date.parse(a.updated ?? '')
-    const from = Number.isFinite(updated) ? updated : s.receivedAt
     let status = a.status
-    for (const v of s.verdicts) if (v.id === a.id && Date.parse(v.at) > from) status = VERDICTS[v.verdict]
+    for (const v of s.verdicts) if (v.id === a.id && v.rev === a.rev) status = VERDICTS[v.verdict]
     return status
   }
 
@@ -221,7 +234,7 @@ export class AssetsReview {
   get(set) {
     const s = this.sets.get(set)
     if (!s) return null
-    return { ...s.manifest, title: s.manifest.title ?? titleOf(set), receivedAt: s.receivedAt,
+    return { ...s.manifest, title: s.manifest.title ?? titleOf(set), revision: s.version, receivedAt: s.receivedAt,
       assets: s.manifest.assets.map(a => ({ ...a, status: this.statusOf(s, a) })) }
   }
 
@@ -229,17 +242,20 @@ export class AssetsReview {
     const m = this.get(set)
     const counts = Object.fromEntries(STATUSES.map(k => [k, 0]))
     for (const a of m.assets) counts[a.status]++
-    return { set, title: m.title, generated: m.generated ?? null, receivedAt: m.receivedAt, counts }
+    return { set, title: m.title, generated: m.generated ?? null, revision: m.revision, receivedAt: m.receivedAt, counts }
   }
 
-  /** Every set, by name: {set, title, generated, receivedAt, counts}. */
+  /** Every set, by name: {set, title, generated, revision, receivedAt, counts}. */
   list() { return [...this.sets.keys()].sort().map(k => this.summary(k)) }
 
-  /** A picture of a set, by its relative path: {bytes, type}, or null (no such set, path or file). */
-  file(set, path) {
+  /**
+   * A picture of a set, by its relative path: {bytes, type}, or null (no such set, path or file, or `revision` named
+   * and not the set's now: never the new picture under an old revision's name).
+   */
+  file(set, path, revision = null) {
     const s = this.sets.get(set)
     const kind = imagePath(path)
-    if (!s || !kind) return null
+    if (!s || !kind || (revision != null && revision !== s.version)) return null
     const file = join(this.dir, set, s.version, 'files', path)
     try {
       const st = lstatSync(file)
@@ -249,18 +265,20 @@ export class AssetsReview {
   }
 
   /**
-   * The owner's verdict on an asset: {id, verdict: approved|changes, note?}. Appended to the set's log as {id, verdict,
-   * note, at} (`at`: an ISO time, each later than the one before). Returns {entry, asset} (the asset as now shown).
+   * The owner's verdict on an asset: {id, verdict: approved|changes, note?, rev?}. `rev`: the asset's revision he looked
+   * at; not the one stored now: refused (409). Appended to the set's log as {id, verdict, note, at, rev} (`at`: an ISO
+   * time, each later than the one before; `rev`: the revision stored now). Returns {entry, asset} (as now shown).
    */
-  verdict(set, { id, verdict, note } = {}) {
+  verdict(set, { id, verdict, note, rev } = {}) {
     const s = this.sets.get(set)
     if (!s) throw fail(404, `no set ${set}`)
     if (!Object.hasOwn(VERDICTS, verdict)) throw fail(400, 'verdict is approved or changes')
     const a = s.manifest.assets.find(x => x.id === id)
     if (!a) throw fail(404, `no asset ${id} in ${set}`)
+    if (rev !== undefined && rev !== null && rev !== a.rev) throw fail(409, `${a.name} was sent again since you looked: look at it again`)
     const said = optionalString(note, NOTE_MAX, 'note', { lines: true })
     const last = s.verdicts.length ? Date.parse(s.verdicts.at(-1).at) : -Infinity
-    const entry = { id, verdict, note: said || null, at: new Date(Math.max(this.now(), last + 1)).toISOString() }
+    const entry = { id, verdict, note: said || null, at: new Date(Math.max(this.now(), last + 1)).toISOString(), rev: a.rev }
     const file = join(this.dir, set, 'verdicts.jsonl')
     appendFileSync(file, JSON.stringify(entry) + '\n', { mode: 0o600 })
     s.verdicts.push(entry)

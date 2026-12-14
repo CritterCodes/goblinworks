@@ -679,14 +679,21 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   `current.json` renamed into place). Claude's choices: at most 8 sets, 500 assets, 20 pictures an asset, a critic's
   notes of 20,000 characters.
 
-  The phone (the owner's token) reads: `GET /chief/assets` (`{sets:[{set, title, generated, receivedAt, counts}]}`),
-  `GET /chief/assets/<set>` (`{set, manifest}`), and `GET /chief/assets/<set>/files/<path>` (inline, its type,
-  `nosniff`; a `..` in the path is refused, never resolved). It gives a verdict with `POST /chief/assets/<set>/verdicts`
-  `{id, verdict: approved|changes, note?}` (note at most 2000 characters): the hub appends `{id, verdict, note, at}` to
+  Revisions (Codex on #44, 2026-12-14): the hub gives the set a `revision`, new with every PUT, and each asset a `rev`, a
+  hash of what the owner sees of it (its name, pictures' paths and bytes, critic's notes and `updated`; not its status or
+  verdict), so new artwork sent under the same paths is never shown or judged as the old.
+
+  The phone (the owner's token) reads: `GET /chief/assets` (`{sets:[{set, title, generated, revision, receivedAt,
+  counts}]}`), `GET /chief/assets/<set>` (`{set, manifest}`, with `revision` and each asset's `rev`), and `GET
+  /chief/assets/<set>/files/<path>?rev=<revision>` (inline, its type, `nosniff`; a `..` in the path is refused, never
+  resolved; a `rev` that is not the set's now: 404, so an old revision's name never gets the new picture). It gives a
+  verdict with `POST /chief/assets/<set>/verdicts` `{id, verdict: approved|changes, note?, rev?}` (note at most 2000
+  characters; `rev`, the asset's revision looked at: not the one stored now, 409): the hub appends `{id, verdict, note, at, rev}` to
   the set's `verdicts.jsonl`, shows the asset as `owner_approved` / `changes_requested` at once, and tells him through
   his bridge, as typed words from his page: "Asset <name>: approved" or "Asset <name>: changes requested: <note>". He
   pulls them with `GET /chief/assets/<set>/verdicts?since=<at>` (`{verdicts:[…]}` after that time, oldest first). A
-  verdict stays shown over his status until he sends a version of the asset whose `updated` is later than it. His
+  verdict stays shown over his status while the asset's revision is the one it was given on (sent again unchanged, it
+  stands; new artwork or words, his status shows), whatever either machine's clock says. His
   token reads no manifest or picture and gives no verdict (401); the owner's cannot send a set (403). Phones get
   `{type:"assetSets", sets}` after `hello` and on every change.
 

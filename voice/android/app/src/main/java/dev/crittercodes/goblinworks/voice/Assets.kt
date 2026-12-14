@@ -36,9 +36,12 @@ object Assets {
         }
     }
 
-    /** A picture of the set as a drawable (a GIF or an animated WebP animates: AnimatedImageDrawable), or null. */
-    fun drawable(context: Context, set: String, path: String): Drawable? {
-        val url = AssetsReview.fileUrl(set, path)
+    /**
+     * A picture of the set's `revision` as a drawable (a GIF or an animated WebP animates: AnimatedImageDrawable), or
+     * null. Kept by its address, which names the revision: a picture re-sent under the same path is fetched anew.
+     */
+    fun drawable(context: Context, set: String, path: String, revision: String?): Drawable? {
+        val url = AssetsReview.fileUrl(set, path, revision)
         val bytes = cache.get(url) ?: run {
             val server = Settings(context).server ?: return null
             val req = Request.Builder().url(server.httpBase + url).header("Authorization", server.authHeader).build()
@@ -49,9 +52,9 @@ object Assets {
     }
 
     /** The owner's verdict on an asset; an error for the owner when it was not taken. */
-    fun verdict(context: Context, set: String, id: String, approved: Boolean, note: String?): Result<Unit> = runCatching {
+    fun verdict(context: Context, set: String, id: String, approved: Boolean, note: String?, rev: String?): Result<Unit> = runCatching {
         val server = Settings(context).server ?: error("Not connected to a server")
-        val body = AssetsReview.verdictBody(set, id, approved, note).toString()
+        val body = AssetsReview.verdictBody(set, id, approved, note, rev).toString()
         val req = Request.Builder().url("${server.httpBase}/chief/assets/$set/verdicts").header("Authorization", server.authHeader)
             .post(body.toRequestBody("application/json".toMediaType())).build()
         http.newCall(req).execute().use { res ->

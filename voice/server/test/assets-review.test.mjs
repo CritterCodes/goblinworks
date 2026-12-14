@@ -150,7 +150,7 @@ test('a verdict: appended to the set\'s log, the asset marked at once, read back
   const v1 = a.verdict('goblin-goods', { id: 'slime-idle', verdict: 'approved' })
   assert.equal(v1.asset.status, 'owner_approved')
   assert.equal(a.get('goblin-goods').assets[0].status, 'owner_approved')
-  assert.deepEqual(Object.keys(v1.entry).sort(), ['at', 'id', 'note', 'verdict'])
+  assert.deepEqual(Object.keys(v1.entry).sort(), ['at', 'id', 'note', 'rev', 'verdict'])
   assert.equal(v1.entry.note, null)
   t += 1000
   const v2 = a.verdict('goblin-goods', { id: 'bat_fly', verdict: 'changes', note: '  Wings too fast.  ' })
@@ -187,6 +187,60 @@ test('a set put again keeps the owner\'s verdicts made after the asset\'s own `u
   const newer = { ...MANIFEST, assets: [{ ...MANIFEST.assets[0], status: 'critic_passed', updated: new Date(t + 60_000).toISOString() }] }
   a.put('goblin-goods', { manifest: newer, files: FILES })
   assert.equal(a.get('goblin-goods').assets[0].status, 'critic_passed')
+})
+
+// Codex on #44 (2026-12-14): a revision for the set and each asset, so a picture re-sent under the same path is never
+// taken for the old one, and a verdict is tied to the revision it was given on, not to clock times.
+test('a verdict on the asset as stored now takes effect, even when its `updated` is ahead of the hub\'s clock', () => {
+  const t = Date.parse('2026-12-14T22:20:00Z')
+  const a = new AssetsReview({ dir: tmp(), now: () => t })
+  // the chief's machine runs an hour fast
+  const fast = { ...MANIFEST, assets: [{ ...MANIFEST.assets[0], updated: new Date(t + 3_600_000).toISOString() }] }
+  a.put('goblin-goods', { manifest: fast, files: FILES })
+  const v = a.verdict('goblin-goods', { id: 'slime-idle', verdict: 'approved' })
+  assert.equal(v.asset.status, 'owner_approved')
+  assert.equal(a.get('goblin-goods').assets[0].status, 'owner_approved')
+  assert.equal(a.list()[0].counts.critic_passed, 0)
+})
+
+test('revisions: the set\'s is new with each PUT; an asset\'s changes with its pictures\' bytes, and a verdict stays with its own', () => {
+  let t = Date.parse('2026-12-14T22:20:00Z')
+  const a = new AssetsReview({ dir: tmp(), now: () => t })
+  a.put('goblin-goods', BODY)
+  const first = a.get('goblin-goods')
+  assert.equal(typeof first.revision, 'string')
+  assert.ok(first.revision.length > 0)
+  assert.equal(a.list()[0].revision, first.revision, 'the list (and so the phones\' frame) carries it too')
+  const rev0 = first.assets[0].rev
+  assert.match(rev0, /^[0-9a-f]{16,}$/)
+  a.verdict('goblin-goods', { id: 'slime-idle', verdict: 'approved', rev: rev0 })
+  assert.equal(a.verdicts('goblin-goods')[0].rev, rev0, 'the log says which revision it was given on')
+  // the same set again (the chief has not pulled yet): a new set revision, the same asset revision, the verdict stands
+  t += 1000
+  a.put('goblin-goods', BODY)
+  const again = a.get('goblin-goods')
+  assert.notEqual(again.revision, first.revision)
+  assert.equal(again.assets[0].rev, rev0)
+  assert.equal(again.assets[0].status, 'owner_approved')
+  // new artwork under the same paths and the same `updated`: a new revision, shown as the chief says, waiting again
+  t += 1000
+  const GIF2 = Buffer.concat([GIF, Buffer.from([0])])
+  a.put('goblin-goods', { manifest: MANIFEST, files: { ...FILES, 'anim/slime-idle.gif': b64(GIF2) } })
+  const redone = a.get('goblin-goods')
+  assert.notEqual(redone.assets[0].rev, rev0)
+  assert.equal(redone.assets[0].status, 'critic_passed')
+  assert.equal(redone.assets[1].rev, again.assets[1].rev, 'an asset whose pictures did not change keeps its revision')
+  // the picture is read only for the revision named; an old one is not served as the new
+  assert.deepEqual(a.file('goblin-goods', 'anim/slime-idle.gif', redone.revision).bytes, GIF2)
+  assert.equal(a.file('goblin-goods', 'anim/slime-idle.gif', first.revision), null)
+  // a verdict given while looking at the old revision is refused (409), nothing logged
+  assert.throws(() => a.verdict('goblin-goods', { id: 'slime-idle', verdict: 'approved', rev: rev0 }), e => e.status === 409)
+  assert.equal(a.verdicts('goblin-goods').length, 1)
+  // kept across a restart
+  const b = new AssetsReview({ dir: a.dir })
+  assert.equal(b.get('goblin-goods').revision, redone.revision)
+  assert.equal(b.get('goblin-goods').assets[0].rev, redone.assets[0].rev)
+  assert.equal(b.get('goblin-goods').assets[0].status, 'critic_passed')
 })
 
 // ---- auth ----
@@ -345,6 +399,32 @@ test('the verdict flow: the phone approves; the asset is marked, the chief told 
   assert.equal((await phone(port, 'POST', '/chief/assets/nope/verdicts', { id: 'chest', verdict: 'approved' })).status, 404)
   await sync(p)
   bridge.close(); p.close()
+})
+
+test('revisions over the wire: the manifest and the sets frame carry the set\'s; a picture of an old one 404, a verdict on an old one 409', async () => {
+  const { port, base } = await setup()
+  const p = await phoneSocket(base)
+  assert.equal((await request(port, { body: BODY })).status, 200)
+  const m1 = (await phone(port, 'GET', '/chief/assets/goblin-goods')).body.manifest
+  assert.equal(typeof m1.revision, 'string')
+  await until(() => p.frames.some(f => f.type === 'assetSets' && f.sets[0]?.revision === m1.revision), 'the frame names the revision')
+  const ok = await phone(port, 'GET', `/chief/assets/goblin-goods/files/chest.jpg?rev=${encodeURIComponent(m1.revision)}`)
+  assert.equal(ok.status, 200)
+  assert.deepEqual(ok.bytes, JPG)
+  // new artwork under the same path
+  const GIF2 = Buffer.concat([GIF, Buffer.from([1])])
+  assert.equal((await request(port, { body: { manifest: MANIFEST, files: { ...FILES, 'anim/slime-idle.gif': b64(GIF2) } } })).status, 200)
+  const m2 = (await phone(port, 'GET', '/chief/assets/goblin-goods')).body.manifest
+  assert.notEqual(m2.revision, m1.revision)
+  assert.equal((await phone(port, 'GET', `/chief/assets/goblin-goods/files/anim/slime-idle.gif?rev=${encodeURIComponent(m1.revision)}`)).status, 404)
+  assert.deepEqual((await phone(port, 'GET', `/chief/assets/goblin-goods/files/anim/slime-idle.gif?rev=${encodeURIComponent(m2.revision)}`)).bytes, GIF2)
+  const stale = await phone(port, 'POST', '/chief/assets/goblin-goods/verdicts', { id: 'slime-idle', verdict: 'approved', rev: m1.assets[0].rev })
+  assert.equal(stale.status, 409)
+  const fresh = await phone(port, 'POST', '/chief/assets/goblin-goods/verdicts', { id: 'slime-idle', verdict: 'approved', rev: m2.assets[0].rev })
+  assert.equal(fresh.status, 200)
+  assert.equal(fresh.body.asset.status, 'owner_approved')
+  await sync(p)
+  p.close()
 })
 
 test('bad sets over the wire: a bad name 400, a bad path 400, too large 413; the one before stays', async () => {

@@ -21,9 +21,11 @@ object AssetsReview {
     /** The Desk's chip id of a set: kept apart from the project sections' ids. */
     const val CHIP_PREFIX = "assets:"
 
-    data class SetInfo(val set: String, val title: String, val waiting: Int, val receivedAt: Long?)
-    data class Asset(val id: String, val name: String, val status: String, val images: List<String>, val critic: String?, val updated: String?)
-    data class Manifest(val set: String, val title: String, val generated: String?, val assets: List<Asset>)
+    /** `revision`: the set's, new with every upload (Codex on #44): its pictures are read and kept by it. */
+    data class SetInfo(val set: String, val title: String, val waiting: Int, val receivedAt: Long?, val revision: String?)
+    /** `rev`: the asset's revision (its pictures' bytes, words and `updated`); a verdict names the one looked at. */
+    data class Asset(val id: String, val name: String, val status: String, val images: List<String>, val critic: String?, val updated: String?, val rev: String? = null)
+    data class Manifest(val set: String, val title: String, val generated: String?, val assets: List<Asset>, val revision: String? = null)
 
     /** The sets as the hub lists them ({set, title, receivedAt, counts}); one without a usable name is left out. */
     fun parseSets(a: JSONArray?): List<SetInfo> {
@@ -33,7 +35,8 @@ object AssetsReview {
             val set = j.optString("set").takeIf { ID.matches(it) } ?: return@mapNotNull null
             SetInfo(set, j.optString("title").trim().ifEmpty { titleOf(set) },
                 j.optJSONObject("counts")?.optInt(CRITIC_PASSED, 0)?.coerceAtLeast(0) ?: 0,
-                if (j.has("receivedAt") && !j.isNull("receivedAt")) j.optLong("receivedAt") else null)
+                if (j.has("receivedAt") && !j.isNull("receivedAt")) j.optLong("receivedAt") else null,
+                j.optString("revision").ifEmpty { null }.takeIf { !j.isNull("revision") })
         }
     }
 
@@ -48,9 +51,11 @@ object AssetsReview {
             Asset(id, a.optString("name").trim().ifEmpty { id }, a.optString("status").ifEmpty { DRAFT },
                 if (imgs == null) emptyList() else (0 until imgs.length()).mapNotNull { k -> imgs.optString(k).takeIf { PATH.matches(it) } },
                 a.optString("critic").trim().ifEmpty { null }.takeIf { !a.isNull("critic") },
-                a.optString("updated").ifEmpty { null }.takeIf { !a.isNull("updated") })
+                a.optString("updated").ifEmpty { null }.takeIf { !a.isNull("updated") },
+                a.optString("rev").ifEmpty { null }.takeIf { !a.isNull("rev") })
         }
-        return Manifest(set, m.optString("title").trim().ifEmpty { titleOf(set) }, m.optString("generated").ifEmpty { null }.takeIf { !m.isNull("generated") }, assets)
+        return Manifest(set, m.optString("title").trim().ifEmpty { titleOf(set) }, m.optString("generated").ifEmpty { null }.takeIf { !m.isNull("generated") }, assets,
+            m.optString("revision").ifEmpty { null }.takeIf { !m.isNull("revision") })
     }
 
     /** Needs your eye: the critic-passed ones, in the manifest's order. */
@@ -72,14 +77,33 @@ object AssetsReview {
     fun marked(m: Manifest, id: String, approved: Boolean): Manifest =
         m.copy(assets = m.assets.map { if (it.id == id) it.copy(status = if (approved) OWNER_APPROVED else CHANGES_REQUESTED) else it })
 
-    /** The body of POST /chief/assets/<set>/verdicts: {set, id, verdict, note?} (a blank note left out, a long one cut). */
-    fun verdictBody(set: String, id: String, approved: Boolean, note: String?): JSONObject = JSONObject().put("set", set).put("id", id)
+    /**
+     * A verdict on `judged` came back taken: applied to the manifest as it is now (`current`, which may have changed
+     * since: another verdict, a newer manifest), and only to the same revision of the asset; a newer one is left alone.
+     */
+    fun afterVerdict(current: Manifest?, judged: Asset, approved: Boolean): Manifest? {
+        if (current == null) return null
+        val now = current.assets.firstOrNull { it.id == judged.id } ?: return current
+        return if (now.rev == judged.rev) marked(current, judged.id, approved) else current
+    }
+
+    /**
+     * The body of POST /chief/assets/<set>/verdicts: {set, id, verdict, note?, rev?} (a blank note left out, a long one
+     * cut; `rev`: the asset's revision looked at, so the hub refuses a verdict on artwork it no longer keeps).
+     */
+    fun verdictBody(set: String, id: String, approved: Boolean, note: String?, rev: String?): JSONObject = JSONObject().put("set", set).put("id", id)
         .put("verdict", if (approved) "approved" else "changes")
         .apply { note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it.take(NOTE_MAX)) } }
+        .apply { rev?.let { put("rev", it) } }
 
-    /** A picture's address on the hub: each segment of its path encoded. */
-    fun fileUrl(set: String, path: String): String =
-        "/chief/assets/$set/files/" + path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+    private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+    /**
+     * A picture's address on the hub: each segment of its path encoded, and the set's revision (`?rev=`: the hub serves
+     * only that one's). Also the app's cache key for it, so new artwork under the same path is never the old picture.
+     */
+    fun fileUrl(set: String, path: String, revision: String?): String =
+        "/chief/assets/$set/files/" + path.split('/').joinToString("/") { enc(it) } + (revision?.let { "?rev=" + enc(it) } ?: "")
 
     fun isGif(path: String) = path.substringAfterLast('.').lowercase() == "gif"
 

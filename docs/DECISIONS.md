@@ -412,6 +412,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     requested: <note>"); he pulls them with `GET /chief/assets/<set>/verdicts?since=<at>`. On Ops, a chip per set after
     the project's sections, named by its title with the number waiting. Claude's choices, for the owner to change: the
     POST names its set in the path (a `set` in the body must match it); a verdict stays shown over the chief's status
-    until he sends a version of the asset whose `updated` is later than the verdict; the bytes of each picture must
+    while the asset's revision is the one it was given on (a hash of its pictures' bytes, words and `updated`, not of
+    the clocks: after Codex's review of #44, 2026-12-14, which also had the set's revision key the app's pictures and a
+    verdict on a revision no longer stored refused, 409); the bytes of each picture must
     begin as its type does; the owner's token may read the verdicts too; at most 8 sets, 500 assets, 20 pictures an
     asset, a critic's notes of 20,000 characters; the critic's notes shown as plain text (markdown not drawn).

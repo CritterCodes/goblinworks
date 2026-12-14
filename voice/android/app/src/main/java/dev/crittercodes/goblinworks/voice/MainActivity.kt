@@ -2088,43 +2088,44 @@ class MainActivity : ComponentActivity() {
         var manifest by remember(info.set) { mutableStateOf<AssetsReview.Manifest?>(null) }
         var problem by remember(info.set) { mutableStateOf<String?>(null) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
-        LaunchedEffect(info.set, info.receivedAt, info.waiting) {
+        LaunchedEffect(info.set, info.revision, info.receivedAt, info.waiting) {
             val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.manifest(this@MainActivity.applicationContext, info.set) }
             r.onSuccess { manifest = it; problem = null }.onFailure { problem = it.message ?: "Could not read the set" }
         }
         val m = manifest
         if (m == null) { NotYet(if (problem != null) "Couldn't read ${info.title}" else "Reading ${info.title}…", problem ?: "From the hub."); return }
+        // each verdict, when taken, lands on the manifest as it is then (not on the one it was given from: Codex on #44)
         fun give(a: AssetsReview.Asset, approved: Boolean, note: String?, done: (String?) -> Unit) {
             scope.launch {
-                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.verdict(this@MainActivity.applicationContext, info.set, a.id, approved, note) }
-                r.onSuccess { manifest = AssetsReview.marked(m, a.id, approved); done(null) }.onFailure { done(it.message ?: "Sending failed") }
+                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.verdict(this@MainActivity.applicationContext, info.set, a.id, approved, note, a.rev) }
+                r.onSuccess { manifest = AssetsReview.afterVerdict(manifest, a, approved); done(null) }.onFailure { done(it.message ?: "Sending failed") }
             }
         }
         val queue = AssetsReview.queue(m)
         PageBody(barPad = false) {
             item { SectionLabel("Needs your eye") }
             if (queue.isEmpty()) item { KCard { CardEmpty("Nothing waits for your eye") } }
-            items(queue, key = { "q-" + it.id }) { a -> AssetReviewCard(info.set, a, ::give) }
+            items(queue, key = { "q-" + it.id }) { a -> AssetReviewCard(info.set, m.revision, a, ::give) }
             item { SectionLabel("Gallery") }
             if (m.assets.isEmpty()) item { KCard { CardEmpty("No assets yet") } }
             items(AssetsReview.gallery(m), key = { "g-" + it.id }) { a ->
-                KCard(a.name, action = { StatusChip(a.status) }) { AssetPictures(info.set, a) }
+                KCard(a.name, action = { StatusChip(a.status) }) { AssetPictures(info.set, m.revision, a) }
             }
         }
     }
 
     /** One asset in Needs your eye: its pictures, the critic's notes (collapsed), Approve and Request changes. */
     @Composable
-    private fun AssetReviewCard(set: String, a: AssetsReview.Asset, give: (AssetsReview.Asset, Boolean, String?, (String?) -> Unit) -> Unit) {
+    private fun AssetReviewCard(set: String, revision: String?, a: AssetsReview.Asset, give: (AssetsReview.Asset, Boolean, String?, (String?) -> Unit) -> Unit) {
         val p = LocalPalette.current
         var notesOpen by remember(a.id) { mutableStateOf(false) }
         var asking by remember(a.id) { mutableStateOf(false) }
         var note by remember(a.id) { mutableStateOf("") }
-        var sending by remember(a.id) { mutableStateOf(false) }
-        var problem by remember(a.id) { mutableStateOf<String?>(null) }
+        var sending by remember(a.id, a.rev) { mutableStateOf(false) }
+        var problem by remember(a.id, a.rev) { mutableStateOf<String?>(null) }
         val send = { approved: Boolean -> sending = true; problem = null; give(a, approved, if (approved) null else note) { e -> sending = false; problem = e } }
         KCard(a.name, action = { StatusChip(a.status) }) {
-            AssetPictures(set, a)
+            AssetPictures(set, revision, a)
             a.critic?.let { critic ->
                 Text(if (notesOpen) "Critic's notes ▴" else "Critic's notes ▾", style = MaterialTheme.typography.labelMedium, color = p.accentInk,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { notesOpen = !notesOpen }.padding(vertical = 4.dp, horizontal = 2.dp))
@@ -2162,14 +2163,15 @@ class MainActivity : ComponentActivity() {
 
     /** An asset's pictures inline, each its full width: a GIF (or an animated WebP) plays, a contact sheet shows whole. */
     @Composable
-    private fun AssetPictures(set: String, a: AssetsReview.Asset) {
+    private fun AssetPictures(set: String, revision: String?, a: AssetsReview.Asset) {
         val p = LocalPalette.current
         if (a.images.isEmpty()) { Text("No pictures", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground); return }
         for (path in a.images) {
-            var drawable by remember(set, path) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
-            var tried by remember(set, path) { mutableStateOf(false) }
-            LaunchedEffect(set, path) {
-                drawable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.drawable(this@MainActivity.applicationContext, set, path) }
+            // keyed by the set's revision too (Codex on #44): new artwork under the same path is read anew, never the old
+            var drawable by remember(set, revision, path) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
+            var tried by remember(set, revision, path) { mutableStateOf(false) }
+            LaunchedEffect(set, revision, path) {
+                drawable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.drawable(this@MainActivity.applicationContext, set, path, revision) }
                 tried = true
             }
             val d = drawable

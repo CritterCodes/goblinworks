@@ -217,7 +217,7 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         if (set && rest.startsWith('/files/') && req.method === 'GET') {
           let path = null
           try { path = decodeURIComponent(rest.slice('/files/'.length)) } catch {}
-          const f = path && kept?.file(set, path)
+          const f = path && kept?.file(set, path, url.searchParams.get('rev')) // ?rev=: only that revision's picture
           if (!f) return json(res, 404, { error: 'not found' })
           res.writeHead(200, { 'content-type': f.type, 'content-length': f.bytes.length, 'content-disposition': 'inline',
             'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=300' })
