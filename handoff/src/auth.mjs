@@ -4,10 +4,12 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { ITCH_WORKFLOW, BLOCKED } from './board.mjs'
+import { checkOAuth } from './oauth.mjs'
 
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/
 const HEX64 = /^[0-9a-f]{64}$/
 const MAX_TOKEN = 512
+const NO_HASH = Buffer.alloc(32)   // stands in for a party with no token, so every compare takes the same time
 
 export const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex')
 /** A new token: hb_ and 32 random bytes, base64url (43 characters). */
@@ -39,7 +41,7 @@ function checkContext(c) {
 
 /**
  * Reads the config: { parties: { name: { sha256, states: [...] | "*", settle?, anyTransition?, ask?, report?, sendTo? } },
- * workflow?, context? }. Returns { parties: Map(name → party), workflow, context }. Throws, saying what is wrong, on anything odd.
+ * workflow?, context?, oauth? }. Returns { parties: Map(name → party), workflow, context, oauth }. Throws, saying what is wrong, on anything odd.
  */
 export function loadConfig(file) {
   let raw
@@ -53,10 +55,11 @@ export function loadConfig(file) {
     if (!NAME.test(name) || name === 'all') throw new Error(`The config: "${name}" cannot be a party's name (a-z, 0-9, _ and -; not "all")`)
     if (!p || typeof p !== 'object') throw new Error(`The config: party ${name} is not an object`)
     const sha = String(p.sha256 ?? '').toLowerCase()
-    if (!HEX64.test(sha)) throw new Error(`The config: party ${name} needs "sha256", the token's sha256 in hex (make one with handoff-token)`)
-    if (seen.has(sha)) throw new Error(`The config: two parties have the same token (${name})`)
+    const oauthOnly = p.sha256 === undefined && raw.oauth?.party === name   // reached only by OAuth sign-ins (DECISIONS 97)
+    if (!oauthOnly && !HEX64.test(sha)) throw new Error(`The config: party ${name} needs "sha256", the token's sha256 in hex (make one with handoff-token)`)
+    if (!oauthOnly && seen.has(sha)) throw new Error(`The config: two parties have the same token (${name})`)
     seen.add(sha)
-    const hash = Buffer.from(sha, 'hex')
+    const hash = oauthOnly ? null : Buffer.from(sha, 'hex')
     let states
     if (p.states === '*') states = '*'
     else {
@@ -83,7 +86,7 @@ export function loadConfig(file) {
     }))
   }
   if (!parties.size) throw new Error(`The config ${file}: no parties`)
-  return { parties, workflow, context: checkContext(raw.context) }
+  return { parties, workflow, context: checkContext(raw.context), oauth: checkOAuth(raw.oauth, parties) }
 }
 
 /** The party whose token this is, or null. Every party's hash is compared, in constant time, whatever matches. */
@@ -91,7 +94,7 @@ export function findParty(cfg, token) {
   if (typeof token !== 'string' || !token || token.length > MAX_TOKEN) return null
   const h = createHash('sha256').update(token).digest()
   let found = null
-  for (const p of cfg.parties.values()) if (timingSafeEqual(h, p.hash) && !found) found = p
+  for (const p of cfg.parties.values()) if (timingSafeEqual(h, p.hash ?? NO_HASH) && p.hash && !found) found = p
   return found
 }
 

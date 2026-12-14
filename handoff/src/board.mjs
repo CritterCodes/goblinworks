@@ -98,7 +98,7 @@ function load(file) {
 }
 
 /** Writes `data` to `file` whole: a private temporary file beside it, synced, then renamed over it. */
-function save(file, data) {
+export function saveJson(file, data) {
   const tmp = `${file}.${process.pid}.tmp`
   const fd = openSync(tmp, 'w', 0o600)
   try { writeSync(fd, JSON.stringify(data)); fsyncSync(fd) } finally { closeSync(fd) }
@@ -122,7 +122,7 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     d.seq += 1
     d.log.push({ seq: d.seq, at: now(), ...entry })
     if (d.log.length > L.maxLog) d.log.splice(0, d.log.length - L.maxLog)
-    save(file, d)
+    saveJson(file, d)
   }
 
   const summary = (it) => ({
@@ -237,7 +237,7 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     const want = new Set(ids)
     let marked = 0
     for (const m of d.messages) if (want.has(m.id) && m.unread[party.name]) { delete m.unread[party.name]; marked++ }
-    if (marked) save(file, d)
+    if (marked) saveJson(file, d)
     return { marked }
   }
 
@@ -270,7 +270,7 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     if (x.by !== party.name && parties().includes(x.by)) {
       const m = addMessage(party.name, x.by, `Decision ${x.id} on ${x.item} — "${x.question.slice(0, 200)}": ${a}`, x.item)
       commit({ what: 'message', by: party.name, to: x.by, id: m.id, item: x.item })
-    } else save(file, d)
+    } else saveJson(file, d)
     return copy(x)
   }
 
@@ -348,7 +348,7 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     if (p.by !== party.name && parties().includes(p.by)) {
       const m = addMessage(party.name, p.by, `Proposal ${p.id} — "${p.title.slice(0, 200)}": ${p.status}${n ? `. ${n}` : ''}`)
       commit({ what: 'message', by: party.name, to: p.by, id: m.id })
-    } else save(file, d)
+    } else saveJson(file, d)
     return copy(p)
   }
 
