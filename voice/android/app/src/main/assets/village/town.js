@@ -129,19 +129,22 @@ function installSnapshot(s){
  computeTroubles();
  updateLive();
 }
-// The chief's market stall and Scribe's Hall: named for his shop's feed (its title); in the app's world only with a
-// chief (no chief, no feeds: the plots go, as a festival ground without a launch). A new letter sends the courier.
+// The chief's market stall and Scribe's Hall: the stall only once a goblin-goods feed has been sent (named for it,
+// its title), the hall only once a quill feed has; the village is general and most users have neither (the plots go,
+// as a festival ground without a launch). In the app's world only with a chief (no chief, no feeds). A new letter
+// sends the courier between the two; without both, no courier walks.
 let letterSeen;
 function market(){
+ if(embedMode&&!WORLD.chief)WORLD.goods=WORLD.quill=null;
  const stall=WORLD.plots.find(p=>p.id==='goods');
  if(stall)stall.name=WORLD.goods?.title||'Market stall';
- if(embedMode&&!WORLD.chief){
-  WORLD.plots=WORLD.plots.filter(p=>p.id!=='goods'&&p.id!=='scribe');
-  delete WORLD.buildings.goods;delete WORLD.buildings.scribe;
- }
+ const gone=[...(WORLD.goods?[]:['goods']),...(WORLD.quill?[]:['scribe'])];
+ WORLD.plots=WORLD.plots.filter(p=>!gone.includes(p.id));
+ for(const id of gone)delete WORLD.buildings[id];
  const r=TownAdapters.courier(letterSeen,WORLD.quill);
  letterSeen=r.seen;
- if(r.due)WORLD.courier={start:null,toStall:r.toStall};
+ if(gone.length)WORLD.courier=null;
+ else if(r.due)WORLD.courier={start:null,toStall:r.toStall};
 }
 // Embed mode: the demo's project halls and festivals go; the host's projects take their plots in order, the rest are free.
 function freeDemoHalls(){

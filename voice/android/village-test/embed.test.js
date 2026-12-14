@@ -140,6 +140,7 @@ assert.equal(dialogs,0);
  assert.equal(world.courier??null,null,'the hall gone with Quill\'s feed: the walk in flight is dropped');
  for(let i=0;i<20;i++)frame(17500+i*40);
  // a tap on either opens nothing in the app (no card yet)
+ api.hub({...fixture('hub-bundle'),feeds:[goods,quill({connected:false})]});
  const before=bridged.length;
  tap(...centre('goods'));tap(...centre('scribe'));
  assert.equal(bridged.length,before);

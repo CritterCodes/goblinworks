@@ -179,7 +179,7 @@ test('quillView: the desk is lit only while connected with a call in the last te
  const q=(data)=>fromFeeds([{name:'quill',updatedAt:AT,data}]).quill;
  const call=iso=>({connected:true,lastCallAt:iso,unreadForQuill:4});
  assert.deepEqual(quillView(q(call(new Date(AT-2*MIN).toISOString())),AT),
-  {state:'desk',lit:true,waiting:4,lines:['Quill · at the desk','visiting scholar']});
+  {state:'desk',lit:true,waiting:4,waitingText:'4',lines:['Quill · at the desk','visiting scholar']});
  // connected, but the last call is older than ten minutes: dark (never shown as always working)
  const late=quillView(q(call(new Date(AT-11*MIN).toISOString())),AT);
  assert.equal(late.lit,false);
@@ -194,7 +194,7 @@ test('quillView: the desk is lit only while connected with a call in the last te
  assert.deepEqual(quillView(q({connected:false}),AT).lines,['Quill · away','letters waiting: —']);
  assert.equal(quillView(q({unreadForQuill:-3}),AT).waiting,null);
  assert.equal(quillView(q({unreadForQuill:2.7}),AT).waiting,2);
- assert.deepEqual(quillView(null,AT),{state:'none',lit:false,waiting:null,lines:['Quill','no news']});
+ assert.deepEqual(quillView(null,AT),{state:'none',lit:false,waiting:null,waitingText:'—',lines:['Quill','no news']});
 });
 
 test('courier: walks for a letter newer than the last seen, not for an old one at first sight',()=>{

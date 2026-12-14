@@ -84,7 +84,7 @@
  }
  function title(){
   const v=view();
-  return plot.name+(v.lit?' · Quill in':v.state==='none'?'':v.waiting?' · letters waiting: '+v.waiting:'');
+  return plot.name+(v.lit?' · Quill in':v.state==='none'?'':v.waiting?' · letters waiting: '+v.waitingText:'');
  }
  function labels(label,z){
   const v=view(),x=plot.x+plot.w/2;
