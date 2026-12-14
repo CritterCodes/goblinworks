@@ -16,6 +16,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
+import { since } from './clock.mjs'
 
 export const POLL_MS = 60_000
 /** A phone's ask runs the command at most this often; sooner, it gets the frame the hub has. */
@@ -26,6 +27,8 @@ export const KEEP_DAYS = 8
 export const SETTINGS_EVERY_MS = 15 * 60_000
 /** A weekly reset time that moved later by more than this is a new window (it drifts by seconds otherwise). */
 const NEW_WINDOW_MS = 60 * 60_000
+/** A last reading stamped more than this after now was made on a clock running fast (seconds of skew are not). */
+const FUTURE_MS = 60 * 60_000
 
 /** The command as [file, ...args], or null (off). GOBLIN_USAGE_CMD is split on spaces and run without a shell. */
 export function usageCommand(env = process.env, { exists = existsSync, home = homedir() } = {}) {
@@ -78,7 +81,7 @@ const round4 = x => Math.round(x * 10_000) / 10_000
  * One weekly reading into an account's hours: `entry` = { last: {pct, resetsAt, at}, hours: {"YYYY-MM-DDTHH": pct} }
  * (UTC hours). The first reading only sets where counting starts; the same reading again, or a dip, adds nothing.
  */
-export function recordSample(state, key, sevenDay, at) {
+export function recordSample(state, key, sevenDay, at, now = Infinity) {
   if (!sevenDay || !Number.isFinite(sevenDay.pct) || !Number.isFinite(at)) return
   const old = state[key]
   if (old && typeof old === 'object' && !old.hours && old.days && typeof old.days === 'object') {
@@ -89,7 +92,9 @@ export function recordSample(state, key, sevenDay, at) {
   // a damaged entry (a hand-edited usage.json) starts again rather than throwing
   if (!state[key] || typeof state[key] !== 'object' || !state[key].hours || typeof state[key].hours !== 'object') state[key] = { last: null, hours: {} }
   const e = state[key]
-  const last = e.last && typeof e.last === 'object' && Number.isFinite(e.last.at) && Number.isFinite(e.last.pct) ? e.last : null
+  // a last reading stamped well after now was made on a clock running fast (bug, 2026-12-14): it would hold back every
+  // real reading until real time passed it, so counting starts again from this one
+  const last = e.last && typeof e.last === 'object' && Number.isFinite(e.last.at) && Number.isFinite(e.last.pct) && !(e.last.at - now > FUTURE_MS) ? e.last : null
   if (last && at <= last.at) return
   if (last) {
     const was = Date.parse(last.resetsAt), is = Date.parse(sevenDay.resetsAt)
@@ -148,7 +153,7 @@ export function buildFrame(raw, state, now, dayOf = localDay, { zone = null, set
     const usage = fresh ? a.usage : (a.lastGoodUsage && typeof a.lastGoodUsage === 'object' ? a.lastGoodUsage : null)
     const fetched = Date.parse(fresh ? a.usageFetchedAt : a.lastGoodFetchedAt)
     const key = keyOf(a)
-    if (usage?.sevenDay) recordSample(state, key, usage.sevenDay, Number.isFinite(fetched) ? fetched : now)
+    if (usage?.sevenDay) recordSample(state, key, usage.sevenDay, Number.isFinite(fetched) ? fetched : now, now)
     const week = weekOf(state[key], now, dayOf)
     return {
       number: a.number ?? null,
@@ -230,7 +235,7 @@ export class UsageMonitor {
     if (!this.enabled || this.timer) return
     this.poll()
     // a run the Remote Control check made in between counts: one run a minute between them
-    this.timer = setInterval(() => { if (this.now() - this.lastRun >= this.pollMs * 0.8) this.poll() }, this.pollMs)
+    this.timer = setInterval(() => { if (since(this.now(), this.lastRun) >= this.pollMs * 0.8) this.poll() }, this.pollMs)
     this.timer.unref?.()
   }
   stop() { clearInterval(this.timer); this.timer = null }
@@ -248,9 +253,9 @@ export class UsageMonitor {
   async listing(maxAgeMs = this.pollMs) {
     if (!this.enabled) return null
     if (this.inflight) await this.inflight
-    if (!(this.raw && this.now() - this.lastOk < maxAgeMs)) await this.poll()
+    if (!(this.raw && since(this.now(), this.lastOk) < maxAgeMs)) await this.poll()
     // a failed run: "cannot tell", never an older listing (which account is active may have changed; review 2026-12-11)
-    return this.raw && this.now() - this.lastOk < maxAgeMs ? this.raw : null
+    return this.raw && since(this.now(), this.lastOk) < maxAgeMs ? this.raw : null
   }
 
   async #poll() {
@@ -261,7 +266,7 @@ export class UsageMonitor {
     if (!Array.isArray(raw?.accounts)) { this.log('usage: the command gave no accounts'); return this.frame }
     this.raw = raw
     this.lastOk = this.now()
-    if (this.settingsCmd && this.now() - this.settingsAt >= this.settingsEveryMs) {
+    if (this.settingsCmd && since(this.now(), this.settingsAt) >= this.settingsEveryMs) {
       this.settingsAt = this.now()
       try { this.settings = switchSettings(await this.run(this.settingsCmd)) } catch { this.settings = null }
     }
@@ -289,7 +294,7 @@ export class UsageMonitor {
     if (!this.enabled) return { type: 'usage', available: false }
     if (zone && zone !== this.zone && zoneDay(zone)) { this.zone = zone; if (this.raw) this.#publish() }
     if (this.inflight) await this.inflight
-    else if (this.now() - this.lastRun >= this.askMinMs) await this.poll()
+    else if (since(this.now(), this.lastRun) >= this.askMinMs) await this.poll()
     return this.frame ?? { type: 'usage', available: true, at: new Date(this.now()).toISOString(), accounts: [] }
   }
 

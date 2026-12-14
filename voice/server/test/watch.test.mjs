@@ -293,3 +293,27 @@ test('GET /watch: the rules\' states with the token only; enabled:false with no 
   const off = closeAfter(await startHttp({ hub, store, token: TOKEN, hosts: ['127.0.0.1'], port: 0 }))
   assert.deepEqual(await (await fetch(`http://127.0.0.1:${off.port}/watch`, auth)).json(), { enabled: false, rules: [] })
 })
+
+// Bug, 2026-12-14: a check stamped on a clock 6 hours fast must not stop the rule until real time passes the stamp.
+test('the clock jumps back after a check: the rule is due at once, not 6 hours later', async () => {
+  const io = fakeIo({ files: { '/p/flag.json': { text: '{"up":false}', mtime: 0 } } })
+  const { w, clock } = setup({ rules: [flagRule()] }, io)
+  await w.tick()
+  const first = w.state.flag.lastCheck
+  clock.t -= 6 * 3600_000
+  await w.tick()
+  assert.equal(w.state.flag.lastCheck, clock.t, `checked again (was ${first})`)
+})
+
+test('the clock jumps back: a reminder and a fire.for wait are not held 6 hours by stamps in the future', async () => {
+  const SIX_H = 6 * 3600_000
+  const io = fakeIo({ files: { '/p/flag.json': { text: '{"up":true}', mtime: 0 } } })
+  const r = setup({ rules: [flagRule({ remindAfter: 600 })] }, io)
+  await r.w.tick(); assert.equal(r.sent.length, 1)
+  r.clock.t -= SIX_H; await r.w.tick()
+  assert.equal(r.sent.length, 2, 'reminded')
+  const f = setup({ rules: [flagRule({ fire: { equals: true, for: 900 } })] }, io)
+  await f.w.tick(); assert.equal(f.w.status().rules[0].state, 'pending')
+  f.clock.t -= SIX_H; await f.w.tick()
+  assert.equal(f.sent.length, 1, 'fired')
+})

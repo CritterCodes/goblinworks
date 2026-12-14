@@ -320,3 +320,49 @@ test('the phone names its zone with usage?: the frame is cut there at once, and 
   assert.deepEqual(parseClientFrame(JSON.stringify({ type: 'usage?', zone: 'Europe/Berlin' })), { type: 'usage?', zone: 'Europe/Berlin' })
   assert.deepEqual(parseClientFrame(JSON.stringify({ type: 'usage?', zone: 'x; rm' })), { type: 'usage?' })
 })
+
+// Bug, 2026-12-14: BenchGoblin booted 6 hours fast (the hardware clock read as local time); after NTP set it back, the
+// stamps made on the fast clock were in the future and nothing polled again for hours. A stamp in the future is due.
+test('the clock jumps back 6 hours after a poll: the next tick, ask() and listing() still poll', async () => {
+  const SIX_H = 6 * 3600_000
+  let clock = T('2026-12-14T16:00:00Z'), runs = 0
+  const m = new UsageMonitor({ cmd: ['fake'], now: () => clock, dayOf: utcDay, pollMs: 25,
+    run: async () => { runs++; return JSON.stringify(listing({ at: new Date(clock).toISOString() })) } })
+  try {
+    m.start()
+    await m.inflight
+    assert.equal(runs, 1)
+    clock -= SIX_H                                                  // NTP sets the clock right
+    await new Promise(r => setTimeout(r, 120))
+    await m.inflight
+    assert.ok(runs >= 2, `the timer polled again after the clock went back (${runs} runs)`)
+  } finally { m.stop() }
+
+  let clock2 = T('2026-12-14T16:00:00Z'), runs2 = 0
+  const a = new UsageMonitor({ cmd: ['fake'], now: () => clock2, dayOf: utcDay,
+    run: async () => { runs2++; return JSON.stringify(listing({ at: new Date(clock2).toISOString() })) } })
+  await a.ask()
+  assert.equal(runs2, 1)
+  clock2 -= SIX_H
+  await a.ask()
+  assert.equal(runs2, 2, 'ask() polls when the last run is stamped in the future')
+  clock2 -= SIX_H
+  assert.ok(await a.listing())
+  assert.equal(runs2, 3, 'listing() does not serve a listing stamped in the future')
+})
+
+test('the clock jumps back: Claude Swap\'s settings are read again, and a weekly reading stamped in the future does not freeze today', async () => {
+  const SIX_H = 6 * 3600_000
+  let clock = T('2026-12-14T16:00:00Z')
+  const calls = []
+  const run = async c => { calls.push(c[1]); return c[1] === 'config' ? JSON.stringify({ settings: [{ key: 'autoswitch.threshold', value: 88 }] }) : JSON.stringify(listing({ at: new Date(clock).toISOString(), weekA: pct })) }
+  let pct = 30
+  const m = new UsageMonitor({ cmd: ['/x/claude-swap', 'list', '--json'], run, now: () => clock, dayOf: utcDay })
+  await m.poll()
+  clock -= SIX_H                                                    // 10:00, real
+  pct = 32; await m.poll()
+  assert.deepEqual(calls, ['list', 'config', 'list', 'config'])
+  // the reading at the fast 16:00 no longer blocks the real ones that follow: from here, counting starts again
+  clock += 60_000; pct = 34; await m.poll()
+  assert.equal(m.frame.accounts[0].today, 2)
+})

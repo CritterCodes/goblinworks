@@ -80,3 +80,19 @@ test('anything else: nothing', () => {
   assert.equal(activityOf(null), null)
   assert.equal(activityOf({ hook_event_name: 'Stop' }), null)
 })
+
+// Bug, 2026-12-14: a post stamped on a clock 6 hours fast must not stop the same activity being posted again for hours.
+test('the clock jumps back after a post: the same activity is posted again', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'gv-activity-clock-')), 'last')
+  const fast = 6 * 3600_000 + 1000
+  assert.equal(shouldPost(file, 'reading', fast), true)
+  assert.equal(shouldPost(file, 'reading', fast - 6 * 3600_000), true)
+})
+
+test('since(): a stamp in the future, or none, counts as long ago', async () => {
+  const { since } = await import('../src/clock.mjs')
+  assert.equal(since(5000, 2000), 3000)
+  assert.equal(since(2000, 5000), Infinity)
+  assert.equal(since(2000, -Infinity), Infinity)
+  assert.equal(since(2000, NaN), Infinity)
+})

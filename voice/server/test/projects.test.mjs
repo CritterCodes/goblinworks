@@ -64,3 +64,15 @@ test('projects are listed off the event loop and kept for a while', async () => 
   t = 31_000
   assert.deepEqual((await projects()).map(p => p.dir).sort(), ['/home/me/demo', '/home/me/other'])
 })
+
+// Bug, 2026-12-14: a list read on a clock 6 hours fast must not be served until real time passes its stamp.
+test('the clock jumps back after a read: the cached list is read again, not kept 6 hours', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gv-projects-clock-'))
+  const demo = join(root, '-home-me-demo'); mkdirSync(demo)
+  writeFileSync(join(demo, 'a.jsonl'), user('Make it so'))
+  let t = 6 * 3600_000 + 1_000
+  const projects = cachedProjects({ root, ttlMs: 30_000, now: () => t })
+  const first = await projects()
+  t -= 6 * 3600_000
+  assert.notEqual(await projects(), first)
+})
