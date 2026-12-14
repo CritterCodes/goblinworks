@@ -385,3 +385,22 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     reads the shop's live shape, leaves out the sections a feed lacks, and keeps a feed with no project section (Quill's)
     off the Projects view and the switcher. Claude's choices, for the owner to change: the look, the words, the 3 hours,
     2 hours and 10 minutes; what counts as a project feed (one with a week, products, a bet, a team or shop numbers).
+99. **Assets review: a gallery and an approve queue in the app, phase 1** (2026-12-14, 22:17 UTC, through Bolin; filed
+    as request 36). The owner: *"Build a Goblin Goods tab in the owner's app. 1) Assets gallery: cards showing the
+    animation GIFs and contact sheets inline (no external links), with status chips: draft / critic-passed /
+    owner-approved / changes requested ... 2) A 'Needs your eye' queue on top: critic-passed assets with Approve and
+    Request-changes buttons plus an optional note. The hub appends each verdict ... and sends Bolin a message ... Start
+    small: gallery plus approve queue first."* (The words between are not in the record; quoted as in the request.)
+    Phase 2 (a status page with a checklist and packs) comes later. The request kept it general: **assets review** in
+    code, "Goblin Goods" only a set's title, from its data. Built (app 0.35.0, `voice/server/src/assets-review.mjs`,
+    the voice server's README): the chief PUTs a whole set (`PUT /chief/assets/<set>`, his token from his address: a
+    manifest and its pictures in base64, checked whole and replaced atomically under the hub's state); the phone reads
+    it and its pictures (inline, nosniff) with its own token and gives a verdict (`POST /chief/assets/<set>/verdicts`);
+    the hub appends `{id, verdict, note, at}` to the set's `verdicts.jsonl`, shows the asset as owner-approved or
+    changes-requested at once, and tells Bolin through his bridge ("Asset <name>: approved" / "Asset <name>: changes
+    requested: <note>"); he pulls them with `GET /chief/assets/<set>/verdicts?since=<at>`. On Ops, a chip per set after
+    the project's sections, named by its title with the number waiting. Claude's choices, for the owner to change: the
+    POST names its set in the path (a `set` in the body must match it); a verdict stays shown over the chief's status
+    until he sends a version of the asset whose `updated` is later than the verdict; the bytes of each picture must
+    begin as its type does; the owner's token may read the verdicts too; at most 8 sets, 500 assets, 20 pictures an
+    asset, a critic's notes of 20,000 characters; the critic's notes shown as plain text (markdown not drawn).

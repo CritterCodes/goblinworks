@@ -171,6 +171,8 @@ object Protocol {
         data class ChiefFeeds(val feeds: List<dev.crittercodes.goblinworks.voice.core.ChiefFeeds.Feed>) : Frame
         /** One feed changed ([feed]), or [removed] (its name) by the owner. */
         data class ChiefFeed(val feed: dev.crittercodes.goblinworks.voice.core.ChiefFeeds.Feed?, val removed: String?) : Frame
+        /** Assets review (request 36): every set the chief sent, its title and how many wait for the owner's eye. */
+        data class AssetSets(val sets: List<AssetsReview.SetInfo>) : Frame
     }
 
     private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifEmpty { null }
@@ -245,6 +247,7 @@ object Protocol {
             "briefs" -> Frame.Briefs(j.optJSONArray("list").items(::brief), j.optBoolean("added", false))
             "brief" -> j.str("id")?.let { id -> Frame.BriefFull(id, j.optJSONObject("brief")?.let(::brief)) }
             "briefOpened" -> j.str("id")?.let { Frame.BriefOpened(it) }
+            "assetSets" -> Frame.AssetSets(AssetsReview.parseSets(j.optJSONArray("sets")))
             "chiefFeeds" -> Frame.ChiefFeeds(ChiefFeeds.parseAll(j.optJSONArray("feeds")))
             "chiefFeed" -> if (j.optBoolean("removed", false)) j.str("name")?.let { Frame.ChiefFeed(null, it) }
                 else ChiefFeeds.parse(j.optJSONObject("feed"))?.let { Frame.ChiefFeed(it, null) }

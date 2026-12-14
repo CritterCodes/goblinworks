@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -208,6 +209,7 @@ import dev.crittercodes.goblinworks.voice.core.Protocol
 import dev.crittercodes.goblinworks.voice.core.ServerSettings
 import dev.crittercodes.goblinworks.voice.core.Usage
 import dev.crittercodes.goblinworks.voice.core.Desk
+import dev.crittercodes.goblinworks.voice.core.AssetsReview
 import dev.crittercodes.goblinworks.voice.core.Drafts
 import dev.crittercodes.goblinworks.voice.core.Home
 import dev.crittercodes.goblinworks.voice.core.Workshop
@@ -2014,6 +2016,14 @@ class MainActivity : ComponentActivity() {
         val pr = currentProject()
         val all = inboxItems()
         val needs = AppState.projectSection.value == Desk.NEEDS
+        // assets review (request 36): a set's chip, after the project's sections; its page is the hub's, not a project's
+        val assetSet = AssetsReview.setOfChip(AppState.projectSection.value)?.let { id -> AppState.assetSets.firstOrNull { it.set == id } }
+        if (assetSet != null) {
+            Header(assetSet.title, if (assetSet.waiting > 0) "${assetSet.waiting} need${if (assetSet.waiting == 1) "s" else ""} your eye" else "Nothing needs your eye")
+            Column(Modifier.weight(1f).fillMaxWidth()) { AssetsPage(assetSet) }
+            DeskChips(AppState.projectSection.value, all.size, pr)
+            return
+        }
         val section = projectSections.firstOrNull { it.id == AppState.projectSection.value } ?: projectSections.first()
         Header(Desk.LABEL, if (needs) (if (all.isEmpty()) "Nothing needs you" else "${all.size} need${if (all.size == 1) "s" else ""} you")
             else listOfNotNull(pr?.name ?: "No project yet", section.label, pr?.let { it.dir?.let { d -> shortDir(d) } ?: "on the hub" }).joinToString(" · "),
@@ -2053,6 +2063,126 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.size(1.dp, 22.dp).background(p.border))
                 } else projectSections.firstOrNull { it.id == id }?.let { sec -> chip(sec.label, sec.id == on) { AppState.projectSection.value = sec.id } }
             }
+            // assets review (request 36): a chip per set the hub keeps, named by its title (from the data), with its queue
+            val sets = AppState.assetSets.toList()
+            if (sets.isNotEmpty()) Box(Modifier.size(1.dp, 22.dp).background(p.border))
+            for (s in sets) {
+                val id = AssetsReview.CHIP_PREFIX + s.set
+                chip(if (s.waiting > 0) "${s.title} · ${s.waiting}" else s.title, on == id) { AppState.projectSection.value = id }
+            }
+        }
+    }
+
+    // ================================================================ assets review (request 36)
+
+    /**
+     * A set of assets the chief sent (request 36; the owner via Bolin, 2026-12-14: "Assets gallery: cards showing the
+     * animation GIFs and contact sheets inline … A 'Needs your eye' queue on top"). **Needs your eye** first: each
+     * critic-passed asset with its pictures, the critic's notes (tap to open), Approve, and Request changes with an
+     * optional note. Then the gallery: every asset as a card, its pictures inline (GIFs animate), a status chip. Read
+     * from the hub when it opens and whenever the hub says the set changed.
+     */
+    @Composable
+    private fun ColumnScope.AssetsPage(info: AssetsReview.SetInfo) {
+        val p = LocalPalette.current
+        var manifest by remember(info.set) { mutableStateOf<AssetsReview.Manifest?>(null) }
+        var problem by remember(info.set) { mutableStateOf<String?>(null) }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        LaunchedEffect(info.set, info.receivedAt, info.waiting) {
+            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.manifest(this@MainActivity.applicationContext, info.set) }
+            r.onSuccess { manifest = it; problem = null }.onFailure { problem = it.message ?: "Could not read the set" }
+        }
+        val m = manifest
+        if (m == null) { NotYet(if (problem != null) "Couldn't read ${info.title}" else "Reading ${info.title}…", problem ?: "From the hub."); return }
+        fun give(a: AssetsReview.Asset, approved: Boolean, note: String?, done: (String?) -> Unit) {
+            scope.launch {
+                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.verdict(this@MainActivity.applicationContext, info.set, a.id, approved, note) }
+                r.onSuccess { manifest = AssetsReview.marked(m, a.id, approved); done(null) }.onFailure { done(it.message ?: "Sending failed") }
+            }
+        }
+        val queue = AssetsReview.queue(m)
+        PageBody(barPad = false) {
+            item { SectionLabel("Needs your eye") }
+            if (queue.isEmpty()) item { KCard { CardEmpty("Nothing waits for your eye") } }
+            items(queue, key = { "q-" + it.id }) { a -> AssetReviewCard(info.set, a, ::give) }
+            item { SectionLabel("Gallery") }
+            if (m.assets.isEmpty()) item { KCard { CardEmpty("No assets yet") } }
+            items(AssetsReview.gallery(m), key = { "g-" + it.id }) { a ->
+                KCard(a.name, action = { StatusChip(a.status) }) { AssetPictures(info.set, a) }
+            }
+        }
+    }
+
+    /** One asset in Needs your eye: its pictures, the critic's notes (collapsed), Approve and Request changes. */
+    @Composable
+    private fun AssetReviewCard(set: String, a: AssetsReview.Asset, give: (AssetsReview.Asset, Boolean, String?, (String?) -> Unit) -> Unit) {
+        val p = LocalPalette.current
+        var notesOpen by remember(a.id) { mutableStateOf(false) }
+        var asking by remember(a.id) { mutableStateOf(false) }
+        var note by remember(a.id) { mutableStateOf("") }
+        var sending by remember(a.id) { mutableStateOf(false) }
+        var problem by remember(a.id) { mutableStateOf<String?>(null) }
+        val send = { approved: Boolean -> sending = true; problem = null; give(a, approved, if (approved) null else note) { e -> sending = false; problem = e } }
+        KCard(a.name, action = { StatusChip(a.status) }) {
+            AssetPictures(set, a)
+            a.critic?.let { critic ->
+                Text(if (notesOpen) "Critic's notes ▴" else "Critic's notes ▾", style = MaterialTheme.typography.labelMedium, color = p.accentInk,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { notesOpen = !notesOpen }.padding(vertical = 4.dp, horizontal = 2.dp))
+                if (notesOpen) Text(critic, style = MaterialTheme.typography.bodyMedium, color = p.foreground)
+            }
+            if (asking) {
+                GwField(note, { note = it.take(AssetsReview.NOTE_MAX) }, Modifier.fillMaxWidth(), singleLine = false,
+                    placeholder = { Text("What should change? (optional)") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(1f)) { LimeButton(if (sending) "Sending…" else "Send request", enabled = !sending) { send(false) } }
+                    Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(22.dp)).border(1.dp, p.border, RoundedCornerShape(22.dp))
+                        .clickable(enabled = !sending) { asking = false }, contentAlignment = Alignment.Center) {
+                        Text("Cancel", style = MaterialTheme.typography.labelLarge, color = p.foreground)
+                    }
+                }
+            } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { LimeButton(if (sending) "Sending…" else "Approve", enabled = !sending) { send(true) } }
+                Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(22.dp)).border(1.dp, p.amber, RoundedCornerShape(22.dp))
+                    .clickable(enabled = !sending) { asking = true }, contentAlignment = Alignment.Center) {
+                    Text("Request changes", style = MaterialTheme.typography.labelLarge, color = p.amber)
+                }
+            }
+            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.red) }
+        }
+    }
+
+    /** An asset's status, as a small chip: approved lime, changes amber, the rest muted. */
+    @Composable
+    private fun StatusChip(status: String) {
+        val p = LocalPalette.current
+        val color = when (status) { AssetsReview.OWNER_APPROVED -> p.accentInk; AssetsReview.CHANGES_REQUESTED -> p.amber; else -> p.mutedForeground }
+        Text(AssetsReview.chip(status), style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = color, maxLines = 1,
+            modifier = Modifier.border(1.dp, color.copy(alpha = 0.6f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp))
+    }
+
+    /** An asset's pictures inline, each its full width: a GIF (or an animated WebP) plays, a contact sheet shows whole. */
+    @Composable
+    private fun AssetPictures(set: String, a: AssetsReview.Asset) {
+        val p = LocalPalette.current
+        if (a.images.isEmpty()) { Text("No pictures", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground); return }
+        for (path in a.images) {
+            var drawable by remember(set, path) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
+            var tried by remember(set, path) { mutableStateOf(false) }
+            LaunchedEffect(set, path) {
+                drawable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.drawable(this@MainActivity.applicationContext, set, path) }
+                tried = true
+            }
+            val d = drawable
+            if (d == null) Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(12.dp)).background(p.muted), contentAlignment = Alignment.Center) {
+                Text(if (tried) "Couldn't load ${path.substringAfterLast('/')}" else "Loading…", style = MaterialTheme.typography.bodySmall, color = p.mutedForeground)
+            } else {
+                val ratio = if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) d.intrinsicWidth.toFloat() / d.intrinsicHeight else 1f
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { ctx -> android.widget.ImageView(ctx).apply { scaleType = android.widget.ImageView.ScaleType.FIT_CENTER } },
+                    update = { v -> if (v.drawable !== d) { v.setImageDrawable(d); (d as? android.graphics.drawable.AnimatedImageDrawable)?.start() } },
+                    modifier = Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(0.25f, 4f)).clip(RoundedCornerShape(12.dp)).background(p.muted))
+            }
+            Text(path.substringAfterLast('/'), style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 

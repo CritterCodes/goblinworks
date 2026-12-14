@@ -746,7 +746,7 @@ class VoiceService : Service() {
             // Round 2: a blip kept the turn; "ready" says whether it ended meanwhile (idle: in a call, the mic opens).
             // No chief frame since this connection's hello: the hub has none now (removed, or an older hub).
             is Protocol.Frame.Ready -> { if (!chiefNamed) { AppState.chief.value = null; settings.chiefName = null; AppState.chiefUnseen.value = false
-                    AppState.briefs.clear(); AppState.briefOpen.value = null; AppState.chiefFeeds.clear() }
+                    AppState.briefs.clear(); AppState.briefOpen.value = null; AppState.chiefFeeds.clear(); AppState.assetSets.clear() }
                 catchingUp = false; sendCrashes(); flushReplies(); if (chiefNamed) { loadBriefs(); if (AppState.chiefView.value == "today") loadChiefDay() }; if (!f.thinking) chimeRule.turnEnded(); feed(Input.Ready(f.thinking)); openPendingSession(); Updater.checkSoon(this); shown()?.let { loadHistory(it) } }
             // A hub not yet restarted for crash reports (2026-12-11) doesn't know the frame: no banner for that; sent again later.
             is Protocol.Frame.Error -> if (!f.error.startsWith("unknown type \"crash\"")) {
@@ -799,6 +799,8 @@ class VoiceService : Service() {
                 if (next != AppState.briefs.toList()) { AppState.briefs.clear(); AppState.briefs.addAll(next) }
             }
             // His project feeds (DECISIONS 87): the whole list after hello replaces ours; then each change, or one deleted.
+            // Assets review (request 36): the whole list, after hello and on every change (a set's page reads it again)
+            is Protocol.Frame.AssetSets -> { AppState.assetSets.clear(); AppState.assetSets.addAll(f.sets) }
             is Protocol.Frame.ChiefFeeds -> { AppState.chiefFeeds.clear(); AppState.chiefFeeds.addAll(f.feeds) }
             is Protocol.Frame.ChiefFeed -> {
                 val have = AppState.chiefFeeds.toList()
