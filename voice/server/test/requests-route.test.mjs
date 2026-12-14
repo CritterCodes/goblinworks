@@ -31,3 +31,13 @@ test('S1d: /projects itself (the list of projects, for the app\'s Questions page
   const b = fakeRes(); await h({ url: '/projectsx', headers: {}, method: 'GET' }, b)
   assert.equal(b.status, 401); assert.deepEqual(seen, ['/projects'])
 })
+
+test('R8: /oauth/… (an app\'s sign-in for the MCP) goes to the request API, before the hub token; /oauthx does not', async () => {
+  const seen = []
+  const requestsApi = async (req, res, url) => { if (!url.pathname.startsWith('/oauth/') && !url.pathname.startsWith('/projects')) return false; seen.push(url.pathname); res.writeHead(200); res.end('{}'); return true }
+  const h = createHttpHandler({ hub: {}, store: {}, token: 'x'.repeat(40), requestsApi })
+  const a = fakeRes(); await h({ url: '/oauth/token', headers: {}, method: 'POST' }, a)
+  assert.equal(a.status, 200); assert.deepEqual(seen, ['/oauth/token'])
+  const b = fakeRes(); await h({ url: '/oauthx', headers: {}, method: 'POST' }, b)
+  assert.equal(b.status, 401); assert.deepEqual(seen, ['/oauth/token'])
+})

@@ -39,6 +39,48 @@
 // it names is left, even when this issue's own token was withdrawn meanwhile and the name issued again. Limit: whether a token is live is read from its own document,
 // so a withdrawal landing a moment before another hub's write on a request is not seen by that write.
 //
+// R8 (S1c2, DECISIONS 49): an app's sign-in by OAuth, through the Goblinworks MCP. `issue({ role: 'app' | 'filer', app })`
+// makes the token's entry as any issue does (its name held the same way), but gives a one-time sign-in code instead of a
+// token (`gwc_…`, 10 minutes, once). The MCP's sign-in page trades it (`authorize`) for an authorization code bound to the
+// app (its client id), its redirect and its PKCE challenge (`gwg_…`, 5 minutes, once); the app trades that with its
+// verifier (`exchange`) for an access token (`gwa_…`, an hour) and a refresh token (`gwr_…`, a new one each use:
+// `refresh`; every one ends at the refresh lifetime from the sign-in, GOBLIN_OAUTH_REFRESH_DAYS, 90 days by default).
+// Each is kept on the entry as a hash only, and every step is a compare-and-set on it, so a code is used once whichever
+// hub is asked. An authorization code presented a second time may have been stolen: the entry is withdrawn (RFC 6749
+// §4.1.2); so is one whose refresh token, rotated out, is presented again (RFC 9700 §4.14.2: the hash of the one before
+// is kept for that), said in the log and to the owner. Withdrawing the entry (`revoke`, by its name; or the app giving
+// its token back, `giveBack`, RFC 7009) ends the codes and both tokens at once.
+// R8 review 2 (2026-12-13): two refreshes at once with one token, or an app retrying a refresh whose answer was lost,
+// present the token just rotated out: within the grace window after that rotation (GOBLIN_OAUTH_REFRESH_GRACE_SECONDS,
+// 60 by default) it is refused (invalid_grant) without withdrawing; only after it does it withdraw. A refusal whose token
+// matched (that one, or a sign-in too old) carries `matched`, so the API charges that app's budget, not the address's.
+// R8 review 3 (2026-12-13): that refusal made the MCP SDK's client drop its sign-in and start over, so within the window
+// the token just rotated out is taken RACE_EXTRA_USES (2) more times, each giving a sibling pair good as current, logged
+// ("racing"); then refused.
+// R8 review 4 (2026-12-13): a short list of earlier hashes (8) was not enough — a copied token raced in and rotated from
+// pushed the app's own token off it, and the app coming back was refused quietly. Now each refresh token carries its
+// generation (`gwr_<id>_<generation>_<secret>`, one more each rotation) and a mark only the hub can make (an HMAC under a
+// key kept on the entry, over the id, the generation and the token's random half): any genuine token older than current
+// (other than the one just rotated out, within the window) withdraws the sign-in and tells the owner, however old; junk
+// shaped like one withdraws nothing. The key is on the entry in the storage: whoever reads the storage could make an old
+// token and so withdraw the sign-in — no more than they could do there already; the current token is still only a hash.
+// R8 review 5 (2026-12-13): a racing use was granted to any genuine token rotated out, and after a rotation those are
+// the siblings too — so a copied sibling, never refreshed from, could be presented after each of the app's rotations
+// for a new quiet sibling, for the whole refresh lifetime. Now a rotation records the token presented (`previous.rotated`)
+// and only that one races; any other genuine token of the generation before withdraws the sign-in and tells the owner.
+// The real cases (two or three refreshes at once, a retry whose answer was lost) all present that one token and keep
+// the sign-in. The owner is told only what looks like a copy: a genuine old token (withdrawn, above), and a rotation
+// from a sibling while another pair of that generation was in use too (two holders; the sign-in stands, the notice
+// says how to withdraw it) — an access token's first use while siblings are out is marked on its pair (`seen`) for that.
+// An ordinary race, and a rotation from a sibling no other pair used, are said in the log only.
+// A sign-in made before review 4 has refresh tokens without a generation (`gwr_<id>_<secret>`) and no mark: its refresh
+// is refused (the app signs in again), said in the log once per sign-in; given back (/revoke), it withdraws nothing.
+// R8 review 1 (2026-12-13): the app's name is its own to choose, so a code may be made for the host the app sends access
+// to (`host`, `--host`): the sign-in page's step refuses it for a redirect elsewhere. Either way the entry keeps the host
+// it signed in to (`token list` shows it).
+// An app's entry is the owner's app (role `app`: narrower than the hub's key, see api.mjs) or a teammate's (role
+// `filer`); either way its id stays the same across refreshes, so what it filed stays its own.
+//
 // Before S1f the book was a JSON file; `importTokens` copies it in once (the hub and the command line call it) and
 // renames it tokens.json.imported.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -47,7 +89,57 @@ import { dirname } from 'node:path'
 import { readState } from '../../harness/src/state.mjs'
 import { mutate, setNote, getNote } from './storage/index.mjs'
 
-export const ROLES = ['filer', 'runner', 'reader', 'proposer']
+export const ROLES = ['filer', 'runner', 'app', 'reader', 'proposer']
+export const CODE_MS = 10 * 60_000, GRANT_MS = 5 * 60_000, ACCESS_MS = 60 * 60_000
+const DAY = 24 * 60 * 60_000
+export const REFRESH_MS = 90 * DAY
+/** The refresh lifetime (ms) from GOBLIN_OAUTH_REFRESH_DAYS: whole days from 1 to 3650, else 90 days. A bad value throws
+ *  (code settings). */
+export function refreshLifetimeFromEnv(env = process.env) {
+  const v = env.GOBLIN_OAUTH_REFRESH_DAYS
+  if (v === undefined || v === '') return REFRESH_MS
+  const d = /^\d{1,4}$/.test(v.trim()) ? Number(v.trim()) : NaN
+  if (!(d >= 1 && d <= 3650)) throw Object.assign(new Error(`GOBLIN_OAUTH_REFRESH_DAYS: whole days from 1 to 3650 (not ${JSON.stringify(v)}); fix it in the hub's .env.`), { code: 'settings' })
+  return d * DAY
+}
+export const REFRESH_GRACE_MS = 60_000
+/** How many more times the refresh token just rotated out is accepted within the grace window (R8 review 3). */
+export const RACE_EXTRA_USES = 2
+/** The grace window (ms) from GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: whole seconds from 0 to 3600, else 60. A bad value
+ *  throws (code settings). */
+export function refreshGraceFromEnv(env = process.env) {
+  const v = env.GOBLIN_OAUTH_REFRESH_GRACE_SECONDS
+  if (v === undefined || v === '') return REFRESH_GRACE_MS
+  const n = /^\d{1,4}$/.test(v.trim()) ? Number(v.trim()) : NaN
+  if (!(n >= 0 && n <= 3600)) throw Object.assign(new Error(`GOBLIN_OAUTH_REFRESH_GRACE_SECONDS: whole seconds from 0 to 3600 (not ${JSON.stringify(v)}); fix it in the hub's .env.`), { code: 'settings' })
+  return n * 1000
+}
+// a host an app sends access to: a DNS name or an address, lower-cased, an optional port; never a URL
+const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/
+/** A host as the code keeps it (lower case), or null when it is not one. */
+export const hostOk = (h) => (typeof h === 'string' && h.length <= 253 && HOST.test(h.trim().toLowerCase()) ? h.trim().toLowerCase() : null)
+const APP = /^[A-Za-z0-9][\w .-]{0,47}$/
+/** A refusal in the OAuth steps: `error` is OAuth's word for it (invalid_grant, invalid_request); `withdrawn`, when
+ *  set, names the app's entry the refusal withdrew (a code or refresh token presented again: maybe copied). */
+export class OAuthError extends Error { constructor(error, message) { super(message); this.error = error; this.code = 'oauth' } }
+const oauthFail = (error, m) => { throw new OAuthError(error, m) }
+/** Whether a redirect address is one an app may register: https, or http to this machine (an app running here); no
+ *  fragment, no user or password in it. */
+export function redirectOk(u) {
+  if (typeof u !== 'string' || u.length > 2000) return false
+  let x; try { x = new URL(u) } catch { return false }
+  if (x.hash || u.includes('#') || x.username || x.password) return false
+  if (x.protocol === 'https:') return true
+  return x.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(x.hostname)
+}
+// a refresh token: the entry's id, its generation, its secret (16 random bytes and 16 of the mark), R8 review 4
+const REFRESH_TOKEN = /^gwr_([0-9a-f]{12})_(0|[1-9]\d{0,8})_([A-Za-z0-9_-]{43})$/
+/** A refresh token as made before R8 review 4 (no generation): refused, its app signs in again (review 5). */
+const OLD_REFRESH_TOKEN = /^gwr_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/
+const CHALLENGE = /^[A-Za-z0-9_-]{43}$/, VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/, CLIENT = /^[\x21-\x7e]{1,1024}$/
+const secretPart = (n) => randomBytes(n).toString('base64url')
+const hashOf = (s) => sha(s).toString('hex')
+const sameHash = (hex, s) => typeof hex === 'string' && /^[0-9a-f]{64}$/.test(hex) && same(Buffer.from(hex, 'hex'), sha(s))
 const NAME = /^[A-Za-z0-9][\w .-]{0,47}$/
 const MACHINE = /^[A-Za-z0-9][\w.-]{0,63}$/
 const PROJECT = /^[a-z0-9][a-z0-9-]{0,47}$/
@@ -75,7 +167,7 @@ const fail = (m) => { throw new TokenError(m) }
 export const validProject = (p) => typeof p === 'string' && PROJECT.test(p)
 // a name's reservation key: its lower-cased letters as hex (a name may hold spaces, which an id may not)
 const nameKey = (name) => `name_${Buffer.from(String(name).toLowerCase(), 'utf8').toString('hex')}`
-const shown = (t) => { const { v, n, hash, held, ...rest } = t; return { ...rest, hash: undefined } }
+const shown = (t) => { const { v, n, hash, held, oauth, ...rest } = t; return { ...rest, hash: undefined } }
 /** Whether a name's reservation may be taken (see the header): { free, withdraw: a token id to withdraw first, or null,
  *  copied: whether the token it names is stored }. An import's reservation (`imported`) not marked stored holds its name
  *  the time it carries (`hold`, the importing hub's setting). */
@@ -130,10 +222,12 @@ async function reserveName(tokens, names, name, id, now, { imported = false, hol
 export class TokenBook {
   /** `storage`: an open storage (storage/index.mjs), or a function giving one (opened when first needed); `now`: the clock;
    *  `log`: where a clean-up that failed is said (the hub's log: its standard error). */
-  constructor({ storage, now = () => new Date(), log = (m) => process.stderr.write(`[goblinworks tokens] ${m}\n`) }) {
+  constructor({ storage, now = () => new Date(), log = (m) => process.stderr.write(`[goblinworks tokens] ${m}\n`), refreshMs = REFRESH_MS, graceMs = REFRESH_GRACE_MS }) {
     this.open = typeof storage === 'function' ? storage : () => storage
     this.now = now
     this.log = log
+    this.refreshMs = refreshMs
+    this.graceMs = graceMs
   }
 
   async #parts() { const s = await this.open(); return { s, tokens: s.collection('tokens'), names: s.collection('token_names') } }
@@ -188,22 +282,30 @@ export class TokenBook {
     await this.#unreserve(names, name, id).catch((e) => this.log(`freeing the name ${name} after a refused issue failed: ${e.message}; the next issue of it takes it over in a minute`))
   }
 
-  /** Issues a token; returns it (shown once) and its entry. `projects`: the project names it may act on, or ['*']. */
-  async issue({ name, role, machine = null, projects = ['*'] }) {
+  /** Issues a token; returns it (shown once) and its entry. `projects`: the project names it may act on, or ['*']. With
+   *  `app` (role app, the owner's; or filer, a teammate's): an app's sign-in — `code`, the one-time sign-in code, instead
+   *  of a token. */
+  async issue({ name, role, machine = null, projects = ['*'], app = null, host = null }) {
     if (typeof name !== 'string' || !NAME.test(name)) fail('A name: up to 48 letters, digits, spaces, dots, dashes or underscores.')
     if (!ROLES.includes(role)) fail(`A role: ${ROLES.join(', ')}.`)
+    if (role === 'runner' && app !== null) fail('A runner never signs in through an app.')
+    if (role === 'app' && app === null) fail('An app token names its app (--app <app>).')
+    if (app !== null && (typeof app !== 'string' || !APP.test(app))) fail('An app\'s name: up to 48 letters, digits, spaces, dots, dashes or underscores.')
     if (role === 'runner' && (typeof machine !== 'string' || !MACHINE.test(machine))) fail('A runner token names its machine (its host name).')
     if (role !== 'runner' && machine !== null) fail('Only a runner token names a machine.')
     if (!Array.isArray(projects) || !projects.length || !projects.every((p) => p === '*' || validProject(p))) fail('Projects: names, or *.')
+    if (host !== null && app === null) fail('A host is named only for an app\'s sign-in (--app).')
+    if (host !== null && !hostOk(host)) fail('A host: the name the app sends access to (claude.ai), not an address (https://…).')
     const { s, tokens, names } = await this.#parts()
     const id = randomBytes(6).toString('hex')
     const secret = randomBytes(24).toString('base64url')
-    const token = `gw_${id}_${secret}`
+    const token = app === null ? `gw_${id}_${secret}` : `gwc_${id}_${secret}`
     const held = await this.#reserve(names, tokens, name, id)
     let entry
     try {
       const n = await s.next('tokens') // the order they were issued in
-      entry = { id, n, name, role, machine, projects: [...new Set(projects)], hash: sha(token).toString('hex'), createdAt: this.now().toISOString(), revokedAt: null }
+      entry = { id, n, name, role, machine, projects: [...new Set(projects)], hash: app === null ? sha(token).toString('hex') : null, createdAt: this.now().toISOString(), revokedAt: null }
+      if (app !== null) Object.assign(entry, { app, ...(host !== null ? { host: hostOk(host) } : {}), oauth: { code: { hash: hashOf(token), until: this.now().getTime() + CODE_MS, usedAt: null } } })
       try { await tokens.insert(entry) } catch (e) {
         // an insert whose answer was lost may still have written: the token is there exactly as made, or it is not
         const there = await tokens.get(id).catch(() => null)
@@ -224,7 +326,7 @@ export class TokenBook {
       fail(`There is already a token called ${name}; withdraw it first.`)
     }
     await this.#sweep(tokens, names, name, id)
-    return { token, entry: shown(entry) }
+    return app === null ? { token, entry: shown(entry) } : { code: token, entry: shown(entry) }
   }
 
   /** Withdraws a live token by its name or id; returns its entry. Several live with one name (a database put back by
@@ -297,7 +399,9 @@ export class TokenBook {
     const { tokens, names } = await this.#parts()
     const out = []
     for (const t of await tokens.find({ sort: [['n', 1], ['createdAt', 1]] })) {
-      out.push(t.held === false && !t.revokedAt && !(await inForce(names, t)) ? { ...shown(t), pending: true } : shown(t))
+      const signIn = t.oauth ? (t.oauth.access ? 'signed in' : t.oauth.code?.usedAt ? 'signing in' : t.oauth.code?.until > this.now().getTime() ? 'waiting for its sign-in code' : 'its sign-in code expired') : undefined
+      const x = { ...shown(t), ...(signIn ? { signIn } : {}) } // `host`: the host it is made for, or signed in to
+      out.push(t.held === false && !t.revokedAt && !(await inForce(names, t)) ? { ...x, pending: true } : x)
     }
     return out
   }
@@ -309,9 +413,23 @@ export class TokenBook {
     return inForce(names, await tokens.get(id))
   }
 
-  /** The live entry a presented token is, or null. */
+  /** The live entry a presented token is, or null: a token issued, or an app's access token not yet expired. */
   async check(token) {
     if (typeof token !== 'string') return null
+    const a = /^gwa_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/.exec(token)
+    if (a) {
+      const { tokens, names } = await this.#parts()
+      const t = await tokens.get(a[1])
+      // its current access token, or a sibling's (R8 review 3: refreshes racing each got a pair)
+      const acc = t?.oauth ? oauthPairs(t.oauth).map((p) => p.access).find((x) => x && sameHash(x.hash, token)) : null
+      if (!t || t.revokedAt || !acc || !(acc.until > this.now().getTime())) return null
+      if (!Array.isArray(t.projects) || !ROLES.includes(t.role) || t.role === 'runner') return null
+      if (!(await inForce(names, t))) return null
+      // R8 review 5: while siblings are out, a pair's first use is marked, so a rotation from a sibling can tell whether
+      // another pair of that generation was in use too (two holders)
+      if (Array.isArray(t.oauth.siblings) && t.oauth.siblings.length && !acc.seen) await this.#seen(tokens, t.id, token)
+      return shown(t)
+    }
     const m = /^gw_([0-9a-f]{12})_[A-Za-z0-9_-]{32}$/.exec(token)
     if (!m) return null
     const { tokens, names } = await this.#parts()
@@ -321,14 +439,220 @@ export class TokenBook {
     if (!(await inForce(names, t))) return null
     return shown(t)
   }
+
+  /** Marks the pair whose access token is `token` as used (R8 review 5); a failure is said in the log, the check stands. */
+  async #seen(tokens, id, token) {
+    const mark = (p) => (p?.access && sameHash(p.access.hash, token) ? { ...p, access: { ...p.access, seen: true } } : p)
+    try {
+      await mutate(tokens, id, (x) => {
+        const o = x.oauth
+        if (!o) return x
+        const own = mark({ access: o.access, refresh: o.refresh })
+        return { ...x, oauth: { ...o, access: own.access, siblings: Array.isArray(o.siblings) ? o.siblings.map(mark) : o.siblings } }
+      })
+    } catch (e) { this.log(`${id}: marking an access token used failed: ${e.message}`) }
+  }
+
+  /** The sign-in page's step: a person's one-time sign-in `code`, for the app `client` sending them back to `redirect`
+   *  with the PKCE `challenge` (S256). Returns { code: the authorization code, name, role, app, projects }. A refusal
+   *  before the code is checked (a bad redirect or challenge) leaves it unused. */
+  async authorize({ code, client, redirect, challenge } = {}) {
+    if (typeof client !== 'string' || !CLIENT.test(client)) oauthFail('invalid_request', 'The app\'s client id.')
+    if (!redirectOk(redirect)) oauthFail('invalid_request', 'The redirect: an https address (or http to this machine), without a fragment.')
+    if (typeof challenge !== 'string' || !CHALLENGE.test(challenge)) oauthFail('invalid_request', 'A PKCE challenge, S256 (43 base64url characters).')
+    const s = await this.open(), tokens = s.collection('tokens')
+    const t = await appEntry(tokens, /^gwc_([0-9a-f]{12})_[A-Za-z0-9_-]{32}$/, code)
+    const bad = () => oauthFail('invalid_grant', 'That sign-in code is not one the hub gave, or it was used, expired or withdrawn: make a new one at the hub.')
+    if (!sameHash(t.oauth.code?.hash, code)) bad()
+    const to = new URL(redirect).host.toLowerCase()
+    // made for one host: refused (and left unused) for an app sending access anywhere else
+    if (t.host && t.host !== to) oauthFail('invalid_grant', `That sign-in code was made for an app that sends access to ${t.host}; this one sends it to ${to}.`)
+    const grant = `gwg_${t.id}_${secretPart(32)}`
+    const now = this.now().getTime()
+    const out = await mutate(tokens, t.id, (x) => {
+      const c = x.oauth?.code
+      if (x.revokedAt || !c || c.usedAt || !(c.until > now)) bad()
+      if (x.host && x.host !== to) bad()
+      return { ...x, host: to, oauth: { ...x.oauth, code: { ...c, usedAt: new Date(now).toISOString() }, grant: { hash: hashOf(grant), client, redirect, challenge, until: now + GRANT_MS, usedAt: null } } }
+    })
+    if (!out) bad()
+    return { code: grant, name: out.name, role: out.role, app: out.app, projects: out.projects, host: to }
+  }
+
+  /** The app's exchange: the authorization `code` with its PKCE `verifier`, the same `client` and `redirect` as at the
+   *  sign-in page. Returns the token answer ({ access_token, token_type, expires_in, refresh_token }). The code is spent
+   *  by any try with it, right or wrong; presented again, the entry is withdrawn (it may have been stolen). */
+  async exchange({ code, verifier, client, redirect } = {}) {
+    const s = await this.open(), tokens = s.collection('tokens')
+    const t = await appEntry(tokens, /^gwg_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/, code)
+    const bad = (m = 'That authorization code is not one the hub gave, or it was used, expired or withdrawn.') => oauthFail('invalid_grant', m)
+    if (!sameHash(t.oauth.grant?.hash, code)) bad()
+    const now = this.now().getTime()
+    let reused = false, ok = false, pair = null
+    const out = await mutate(tokens, t.id, (x) => {
+      const g = x.oauth?.grant
+      if (!g || !sameHash(g.hash, code)) bad()
+      if (g.usedAt) { reused = true; return x }
+      if (x.revokedAt) bad()
+      ok = g.until > now && client === g.client && redirect === g.redirect && typeof verifier === 'string' && VERIFIER.test(verifier) && sha(verifier).toString('base64url') === g.challenge
+      const mark = randomBytes(32).toString('hex') // R8 review 4: what makes this sign-in's refresh tokens known, old ones too
+      pair = ok ? newPair(x.id, now, { mark, gen: 0 }) : null
+      return { ...x, oauth: { ...x.oauth, grant: { ...g, usedAt: new Date(now).toISOString() }, ...(ok ? { ...pair.stored, client, signedInAt: now, mark, gen: 0, previous: null, siblings: [] } : {}) } }
+    })
+    if (!out) bad()
+    if (reused) {
+      const was = !out.revokedAt
+      await this.#withdrawCopied(out, 'an authorization code it had already used was presented again (stolen?)')
+      throw Object.assign(new OAuthError('invalid_grant', 'That authorization code was used already; the app\'s sign-in is withdrawn. Make a new sign-in code at the hub.'), was ? { withdrawn: { id: out.id, name: out.name, app: out.app } } : {})
+    }
+    if (!ok) bad('The authorization code does not match: its verifier, its app or its redirect, or it expired.')
+    return pairOut(pair)
+  }
+
+  /** A refresh: the app's refresh `token`, from the same `client`, within the refresh lifetime from the sign-in. A new
+   *  access and refresh token, one generation on; the old ones end. Those rotated out are kept as hashes in `previous`
+   *  (with when).
+   *  R8 review 3: one in `previous` presented again within the grace window is a refresh racing another, or retried: it
+   *  is accepted RACE_EXTRA_USES more times, each giving a sibling pair (`siblings`) good as current, said in the log
+   *  ("racing"); past that it is refused, nothing withdrawn.
+   *  R8 review 4: any other genuine refresh token of the sign-in (its mark right, whatever its generation) was rotated
+   *  out and copied (RFC 9700 §4.14.2): the entry is withdrawn, said in the log, and the refusal carries `withdrawn`
+   *  (the entry) for the API to tell the owner. A refusal for a token that matched carries `matched`.
+   *  R8 review 5: only the token presented at the last rotation (`previous.rotated`) races; another genuine token of the
+   *  generation before withdraws, as above. A rotation from a sibling while another pair of its generation was in use
+   *  too carries `raced` (the entry) beside the token answer, for the API to tell the owner; any other is logged only. */
+  async refresh({ token, client } = {}) {
+    const s = await this.open(), tokens = s.collection('tokens')
+    const old = typeof token === 'string' ? OLD_REFRESH_TOKEN.exec(token) : null
+    if (old) await this.#oldFormat(tokens, old[1])
+    const t = await appEntry(tokens, REFRESH_TOKEN, token)
+    const gen = Number(REFRESH_TOKEN.exec(token)[2])
+    const bad = (m = 'That refresh token is not one the hub gave, or it was used or withdrawn: sign in again.') => oauthFail('invalid_grant', m)
+    const now = this.now().getTime()
+    const matched = (m) => { throw Object.assign(new OAuthError('invalid_grant', m), { matched: true }) }
+    let pair = null, reused = false, capped = false, race = 0, fromSibling = false, twoHolders = false
+    const out = await mutate(tokens, t.id, (x) => {
+      const o = x.oauth
+      reused = capped = fromSibling = twoHolders = false; race = 0
+      if (x.revokedAt || !o?.refresh || client !== o.client || typeof o.mark !== 'string' || !Number.isInteger(o.gen)) bad()
+      const siblings = Array.isArray(o.siblings) ? o.siblings : []
+      const current = [o.refresh.hash, ...siblings.map((y) => y.refresh?.hash)]
+      const since = o.signedInAt
+      const lifetime = () => { if (!(now < since + this.refreshMs)) matched(`This sign-in is ${Math.round(this.refreshMs / DAY)} days old, as long as a sign-in lasts: sign in again with a new sign-in code.`) }
+      const which = current.findIndex((h) => sameHash(h, token))
+      if (which < 0) {
+        if (!marked(o.mark, x.id, token)) bad() // junk, even shaped like one of this app's: nothing withdrawn
+        const prev = o.previous
+        // R8 review 5: only the very token presented at that rotation — not the other pairs rotated out with it
+        if (prev && gen === o.gen - 1 && sameHash(prev.rotated, token) && now < prev.at + this.graceMs) {
+          // rotated out just now: two refreshes at once, or a retry whose answer was lost — a sibling pair, a few times
+          if (prev.uses >= RACE_EXTRA_USES) { capped = true; return x }
+          lifetime()
+          pair = newPair(x.id, now, o); race = prev.uses + 1
+          return { ...x, oauth: { ...o, siblings: [...siblings, pair.stored], previous: { ...prev, uses: race } } }
+        }
+        reused = true // genuine and not current: rotated out, however long ago
+        return x
+      }
+      lifetime()
+      fromSibling = which > 0
+      // two holders: a pair of this generation other than the one presented was used too (marked at its first use)
+      twoHolders = fromSibling && oauthPairs(o).some((p, i) => i !== which && p.access?.seen === true)
+      pair = newPair(x.id, now, { mark: o.mark, gen: o.gen + 1 })
+      return { ...x, oauth: { ...o, ...pair.stored, gen: o.gen + 1, siblings: [], previous: { rotated: current[which], at: now, uses: 0 } } }
+    })
+    if (!out) bad()
+    if (capped) {
+      this.log(`${out.name} (${out.app ?? 'an app'}, ${out.id}): racing — a refresh token just rotated out came back more than ${RACE_EXTRA_USES} more times within the grace window: refused, the sign-in stands`)
+      matched('That refresh token was just replaced by another refresh: use the newest one; the sign-in still stands.')
+    }
+    if (reused) {
+      await this.#withdrawCopied(out, `a refresh token it had already used was presented again (generation ${gen}; the current one is ${out.oauth.gen}: copied?)`)
+      throw Object.assign(new OAuthError('invalid_grant', 'That refresh token was used already, so it may have been copied: the app\'s sign-in is withdrawn. Make a new sign-in code at the hub.'), { matched: true, withdrawn: { id: out.id, name: out.name, app: out.app } })
+    }
+    // a copied token racing the app's own refreshes looks just like this: it is said, so it stays visible
+    if (race) this.log(`${out.name} (${out.app ?? 'an app'}, ${out.id}): racing — a refresh token just rotated out came back within the grace window (use ${race} of ${RACE_EXTRA_USES}): a sibling pair given; two refreshes at once, a retry, or a copy`)
+    if (fromSibling && twoHolders) {
+      this.log(`${out.name} (${out.app ?? 'an app'}, ${out.id}): refreshed from a sibling pair a racing use gave while another pair of that generation was in use too — two holders, maybe a copied token; the sign-in stands, the owner is told`)
+      return { ...pairOut(pair), raced: { id: out.id, name: out.name, app: out.app } }
+    }
+    if (fromSibling) this.log(`${out.name} (${out.app ?? 'an app'}, ${out.id}): refreshed from a sibling pair a racing use gave, no other pair of it in use — two refreshes at once where the app kept that pair, or a retry; the sign-in stands`)
+    return pairOut(pair)
+  }
+
+  /** R8 review 5: a refresh token from before review 4 (no generation). Its sign-in, made before then (no mark), is
+   *  refused — the app signs in again — and said in the log once per sign-in; anything else is junk, refused as such. */
+  async #oldFormat(tokens, id) {
+    const t = await tokens.get(id)
+    if (!t?.oauth?.refresh || t.revokedAt || typeof t.oauth.mark === 'string') oauthFail('invalid_grant', 'That is not a code this hub gave.')
+    if (!this.#oldSaid.has(id)) {
+      this.#oldSaid.add(id)
+      this.log(`${t.name} (${t.app ?? 'an app'}, ${id}): a sign-in made before this hub's update (its refresh tokens carry no generation) is refused; the app must sign in again with a new sign-in code (giving its old token back withdraws nothing: withdraw it by name)`)
+    }
+    oauthFail('invalid_grant', 'This sign-in was made before the hub was updated and its refresh tokens are no longer accepted: sign in again with a new sign-in code from the hub.')
+  }
+  #oldSaid = new Set()
+
+  /** An app's sign-in withdrawn because one of its codes or tokens may have been copied: said in the log. */
+  async #withdrawCopied(entry, why) {
+    if (entry.revokedAt) return
+    try {
+      await this.revoke(entry.id)
+      this.log(`${entry.name} (${entry.app ?? 'an app'}, ${entry.id}): ${why}; its sign-in is withdrawn — issue a new sign-in code to sign in again`)
+    } catch (e) { this.log(`${entry.name} (${entry.id}): ${why}, but withdrawing it failed: ${e.message}; withdraw it by its id`) }
+  }
+
+  /** RFC 7009: an app gives back its access or refresh `token` (the current ones), from the same `client`: its sign-in
+   *  is withdrawn. Anything else — a token it does not know, another app's, the hub's key — changes nothing; true when it
+   *  withdrew one: the withdrawn entry's name (R8 review 2: so the MCP drops only that sign-in from its cache), else null. */
+  async giveBack({ token, client } = {}) {
+    const a = typeof token === 'string' ? /^gwa_([0-9a-f]{12})_[A-Za-z0-9_-]{43}$/.exec(token) : null
+    const r = typeof token === 'string' ? REFRESH_TOKEN.exec(token) : null
+    const m = a ? ['', 'a', a[1]] : r ? ['', 'r', r[1]] : null
+    if (!m) return null
+    const s = await this.open(), tokens = s.collection('tokens')
+    const t = await tokens.get(m[2])
+    const o = t?.oauth
+    if (!t || t.revokedAt || !o || client !== o.client || !oauthPairs(o).some((p) => sameHash((m[1] === 'a' ? p.access : p.refresh)?.hash, token))) return null
+    try { await this.revoke(t.id) } catch (e) { if (e instanceof TokenError) return null; throw e }
+    this.log(`${t.name} (${t.app ?? 'an app'}, ${t.id}): the app gave its token back; its sign-in is withdrawn`)
+    return t.name
+  }
 }
+
+// The OAuth steps (R8): each a compare-and-set on the app's entry, so a code is used once whichever hub is asked.
+const appEntry = async (tokens, re, code) => {
+  const m = typeof code === 'string' ? re.exec(code) : null
+  if (!m) oauthFail('invalid_grant', 'That is not a code this hub gave.')
+  const t = await tokens.get(m[1])
+  if (!t?.oauth) oauthFail('invalid_grant', 'That is not a code this hub gave.')
+  return t
+}
+// a refresh token's mark (R8 review 4): an HMAC under the sign-in's key over its id, generation and random half
+const markOf = (key, id, gen, nonce) => createHmac('sha256', Buffer.from(key, 'hex')).update(`refresh\n${id}\n${gen}\n`).update(nonce).digest().subarray(0, 16)
+/** Whether `token` is a refresh token the hub made for the sign-in whose key is `key` (any generation). */
+const marked = (key, id, token) => {
+  const m = REFRESH_TOKEN.exec(token)
+  if (!m || m[1] !== id || !/^[0-9a-f]{64}$/.test(key)) return false
+  const raw = Buffer.from(m[3], 'base64url')
+  return raw.length === 32 && same(raw.subarray(16), markOf(key, id, Number(m[2]), raw.subarray(0, 16)))
+}
+/** A new access and refresh token for the entry `id`; the refresh token of generation `gen`, marked with `mark`. */
+const newPair = (id, now, { mark, gen }) => {
+  const nonce = randomBytes(16)
+  const access = `gwa_${id}_${secretPart(32)}`, refresh = `gwr_${id}_${gen}_${Buffer.concat([nonce, markOf(mark, id, gen, nonce)]).toString('base64url')}`
+  return { access, refresh, stored: { access: { hash: hashOf(access), until: now + ACCESS_MS }, refresh: { hash: hashOf(refresh) } } }
+}
+/** An app's pairs good as current: its own and the siblings refreshes racing were given (R8 review 3). */
+const oauthPairs = (o) => [{ access: o.access, refresh: o.refresh }, ...(Array.isArray(o.siblings) ? o.siblings : [])]
+const pairOut = (p) => ({ access_token: p.access, token_type: 'Bearer', expires_in: ACCESS_MS / 1000, refresh_token: p.refresh })
 
 /** Why an entry of the old token file is not one to import — null when it is. */
 function oldEntryProblem(t) {
   if (!t || typeof t !== 'object' || Array.isArray(t)) return 'not a token'
   if (typeof t.id !== 'string' || !TOKEN_ID.test(t.id)) return 'no id'
   if (typeof t.name !== 'string' || !NAME.test(t.name)) return 'no name'
-  if (!ROLES.includes(t.role)) return 'no role'
+  if (t.role !== 'filer' && t.role !== 'runner') return 'no role'
   if (t.machine !== null && typeof t.machine !== 'string') return 'bad machine'
   if (!Array.isArray(t.projects) || !t.projects.every((p) => p === '*' || validProject(p))) return 'bad projects'
   if (typeof t.hash !== 'string' || !/^[0-9a-f]{64}$/.test(t.hash)) return 'no hash'
