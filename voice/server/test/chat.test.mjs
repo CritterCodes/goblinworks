@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chatItemsFrom, toolSummary, ChatLog } from '../src/chat.mjs'
 import { filesAdapter, memoryAdapter } from '../src/chat-files.mjs'
-import { mongoAdapter, chatAdapterFromEnv } from '../src/chat-mongo.mjs'
+import { mongoAdapter, chatAdapterFromEnv, mergeFiles } from '../src/chat-mongo.mjs'
 
 const T = n => `2026-12-11T10:${String(n).padStart(2, '0')}:00.000Z`
 const user = (uuid, text, n) => ({ type: 'user', uuid, timestamp: T(n), message: { content: text } })
@@ -452,4 +452,26 @@ test('the start: what a fallback kept on files is merged into the database, in o
   assert.equal(db.collection('voice_chat').all().filter(d => d.session === 'bolin').length, 7)
   // the ChatLog reads it as one list
   assert.deepEqual((await new ChatLog({ adapter: mongoAdapter(db) }).page('bolin')).items.map(i => i.text).slice(-2), ['ran 1 command', 'day 4'])
+})
+
+// Codex on #43 (P1): a merge that failed part way must not lose the rest on the next start. The items it did write
+// are in the database, so the cutoff cannot be taken from them: items sharing their time, or with none, would be skipped.
+test('the start: a merge that failed part way merges the rest on the next start (review of #43)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chatmerge2-'))
+  const db = fakeDb()
+  const inDb = mongoAdapter(db)
+  await inDb.put('bolin', { id: 'm1', seq: 1, role: 'claude', text: 'morning', ts: T(1) })
+  const onFiles = filesAdapter(dir)
+  await onFiles.put('bolin', { id: 'd1', seq: 1, role: 'you', text: 'day 1', ts: T(10) })
+  await onFiles.put('bolin', { id: 'd2', seq: 2, role: 'claude', text: 'day 2', ts: T(10) })   // the same time as d1
+  await onFiles.put('bolin', { id: 'd3', seq: 3, role: 'tools', text: 'ran 1 command', ts: null })
+  let fail = true
+  const flaky = { ...inDb, put: async (s, item) => { if (fail && item.id === 'd2') { fail = false; throw new Error('write failed') } return inDb.put(s, item) } }
+  await assert.rejects(mergeFiles(dir, flaky))
+  assert.deepEqual(await filesAdapter(dir).sessions(), ['bolin'])     // not put aside: it is tried again
+  await mergeFiles(dir, inDb)
+  const { items } = await inDb.load('bolin')
+  assert.deepEqual(items.map(i => i.id), ['m1', 'd1', 'd2', 'd3'])
+  assert.deepEqual(items.map(i => i.seq), [1, 2, 3, 4])
+  assert.deepEqual(await filesAdapter(dir).sessions(), [])
 })

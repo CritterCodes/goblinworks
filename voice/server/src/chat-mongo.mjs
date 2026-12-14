@@ -114,7 +114,10 @@ export async function mergeFiles(dir, into, log = () => {}) {
     const { items: there, meta: dbMeta } = await into.load(session)
     const ids = new Set(there.map(i => i.id))
     const last = there.at(-1)
-    const lastTs = there.reduce((t, i) => (i.ts && (!t || i.ts > t) ? i.ts : t), null)
+    // The cutoff comes only from items the files do not hold: one a merge that failed part way already wrote must not
+    // move it, or the rest sharing its time (or with none) would be skipped (review of #43); ids keep them from doubling.
+    const keptIds = new Set(kept.map(i => i.id))
+    const lastTs = there.reduce((t, i) => (i.ts && !keptIds.has(i.id) && (!t || i.ts > t) ? i.ts : t), null)
     const from = lastTs ? kept.findIndex(i => i.ts && i.ts > lastTs) : 0
     let seq = last?.seq ?? 0, n = 0
     for (const item of from < 0 ? [] : kept.slice(from)) {
