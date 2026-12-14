@@ -126,6 +126,36 @@ test('idempotent writes: a retry with the same request_id returns the first reco
   assert.equal(board.log().length, seq)
 })
 
+test('request_ids are kept per party for a day, not by count: a burst never evicts a recent one', () => {
+  const dir = tmp()
+  const cfg = loadConfig(writeConfig(dir, quillConfigObject()))
+  let t = Date.parse('2026-12-14T00:00:00Z')
+  const open = () => openBoard({ file: join(dir, 'board.json'), workflow: cfg.workflow, parties: () => [...cfg.parties.keys()],
+    limits: { maxRequests: 5 }, now: () => new Date(t).toISOString() })
+  let board = open()
+  const quill = cfg.parties.get('quill'), bolin = cfg.parties.get('bolin')
+  const first = board.send(quill, 'bolin', 'first', undefined, 'q-first')
+  // another party's burst, past the old count: quill's request_id stays
+  for (let i = 0; i < 20; i++) { t += 1000; board.send(bolin, 'quill', `b${i}`, undefined, `b-${i}`) }
+  // quill's own writes up to its limit within the day: still kept
+  for (let i = 0; i < 4; i++) { t += 1000; board.send(quill, 'bolin', `q${i}`, undefined, `q-${i}`) }
+  t += 3_600_000
+  assert.equal(board.send(quill, 'bolin', 'first', undefined, 'q-first').id, first.id, 'a late retry still gets the first record')
+  // one more new request_id from quill within the day: refused, never an eviction
+  refused(() => board.send(quill, 'bolin', 'one too many', undefined, 'q-over'), 429, /request_id/)
+  assert.ok(!board.unread(bolin).some((m) => m.text === 'one too many'))
+  // a write without a request_id is not limited by this
+  board.send(quill, 'bolin', 'plain')
+  // kept across a restart
+  board = open()
+  assert.equal(board.send(quill, 'bolin', 'first', undefined, 'q-first').id, first.id)
+  // past a day, the old ones are let go and new ones are taken again
+  t += 24 * 3_600_000
+  const again = board.send(quill, 'bolin', 'first', undefined, 'q-first')
+  assert.notEqual(again.id, first.id, 'a retry after a day is a new write')
+  board.send(quill, 'bolin', 'over is fine now', undefined, 'q-over')
+})
+
 test('the board file keeps reviews, proposals and reports across a restart', () => {
   const { dir, cfg, board, quill, bolin } = setup()
   board.submitReview(quill, { title: 'T', findings: 'f' })
