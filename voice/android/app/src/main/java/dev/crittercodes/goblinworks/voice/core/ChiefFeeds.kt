@@ -28,7 +28,7 @@ object ChiefFeeds {
     /** A sale: when (ms, or null), what, where. */
     data class Sale(val at: Long?, val what: String?, val where: String?)
     /**
-     * His shop's numbers (the live goblin-goods shape): listings per marketplace in the feed's order, orders in the last
+     * His shop's numbers (the live goblin-goods shape): listings per marketplace (Etsy, itch, then others by name), orders in the last
      * 30 days and today, the month's revenue and fees spent of the budget (cents), the current experiment, the last sale.
      * Counts below zero read as 0.
      */
@@ -91,7 +91,10 @@ object ChiefFeeds {
     private fun shop(d: JSONObject): Shop? {
         if (SHOP_KEYS.none { d.has(it) }) return null
         val l = d.optJSONObject("listings")
-        val listings = l?.keys()?.asSequence()?.toList().orEmpty().take(8).map { it to l.num(it)?.coerceAtLeast(0.0) }
+        // Etsy and itch first, as the village's sign; any other marketplace after them by name (org.json keeps no order)
+        val keys = l?.keys()?.asSequence()?.toList().orEmpty()
+        val listings = (listOf("etsy", "itch").filter { it in keys } + keys.filter { it != "etsy" && it != "itch" }.sorted())
+            .take(8).map { it to l.num(it)?.coerceAtLeast(0.0) }
         val o = d.optJSONObject("orders"); val fees = d.optJSONObject("fees")
         val sale = d.optJSONObject("lastSale")?.let { Sale(it.ms("at"), it.text("what"), it.text("where")) }
         return Shop(listings, o.num("month")?.coerceAtLeast(0.0), o.num("today")?.coerceAtLeast(0.0), d.optJSONObject("revenueCents").num("month"),
