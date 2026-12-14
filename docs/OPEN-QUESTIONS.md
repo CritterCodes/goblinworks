@@ -14,6 +14,7 @@ answered, it moves to [CLOSED-QUESTIONS](CLOSED-QUESTIONS.md) with the answer an
 | Q3 | **Until the merge queue exists (section 2), does a build end at "pull request opened", with the owner merging by hand?** | owner | not asked yet | [GOAL-DEVTEAM](GOAL-DEVTEAM.md) |
 | Q4 | **Does every filer — a person or a program — hold its own token, issued and withdrawn by the owner?** Claude's proposal on DECISIONS 40, built in job 2c; his yes is not recorded. | owner | proposed 2026-12-10, built | [DECISIONS](DECISIONS.md) |
 | Q5 | **Who may answer questions on the board besides the owner?** Teammates hold filer tokens (DECISIONS 40); built so far, only the owner answers. | owner | not asked yet | [READY](READY.md) |
+| Q7 | **Which date goes on the hand-off board's README "Kind" line and DECISIONS 96: 2026-12-13 (the owner's local date when he asked) or 2026-12-14 (UTC)?** Both say 2026-12-14 now; raised by the review of #36 (request 30, 2026-12-13). | owner | not asked yet | [handoff/README](../handoff/README.md) |
 
 ## Parked
 

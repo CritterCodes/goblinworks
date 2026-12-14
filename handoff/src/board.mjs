@@ -91,9 +91,11 @@ function load(file) {
 function save(file, data) {
   const tmp = `${file}.${process.pid}.tmp`
   const fd = openSync(tmp, 'w', 0o600)
-  try { writeSync(fd, JSON.stringify(data)); fsyncSync(fd) } finally { closeSync(fd) }
-  try { renameSync(tmp, file) } catch (e) { rmSync(tmp, { force: true }); throw e }
-  chmodSync(file, 0o600)
+  try {
+    try { writeSync(fd, JSON.stringify(data)); fsyncSync(fd) } finally { closeSync(fd) }
+    chmodSync(tmp, 0o600)   // before the rename, so nothing after it can fail and leave the board ahead of the file
+    renameSync(tmp, file)
+  } catch (e) { rmSync(tmp, { force: true }); throw e }
   try { const d = openSync(dirname(file), 'r'); try { fsyncSync(d) } finally { closeSync(d) } } catch { /* some filesystems cannot */ }
 }
 
@@ -108,11 +110,27 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
   const d = load(file)
   const states = new Set(workflow.states)
 
-  function commit(entry) {
+  // request 30: the board in memory changes only once the file has it. Every change goes through change(): it keeps a
+  // shallow copy of the board (counters, the item map and the lists), makes the change and saves; if the save throws
+  // (disk full), the copy is put back, so the failed change is neither served nor written by the next save. Changes
+  // therefore replace an item, message or decision, never edit one in place.
+  function change(fn) {
+    const before = { ...d, items: { ...d.items }, messages: [...d.messages], decisions: [...d.decisions], log: [...d.log] }
+    try {
+      const out = fn()
+      save(file, d)
+      return out
+    } catch (e) {
+      for (const k of Object.keys(d)) if (!Object.hasOwn(before, k)) delete d[k]
+      Object.assign(d, before)
+      throw e
+    }
+  }
+
+  function logEntry(entry) {
     d.seq += 1
     d.log.push({ seq: d.seq, at: now(), ...entry })
     if (d.log.length > L.maxLog) d.log.splice(0, d.log.length - L.maxLog)
-    save(file, d)
   }
 
   const summary = (it) => ({
@@ -170,9 +188,11 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     next.state = state; next.updated = now(); next.by = party.name
     next.history.push({ at: next.updated, by: party.name, from, to: state, ...(n ? { note: n } : {}) })
     if (next.history.length > L.maxHistory) next.history.splice(0, next.history.length - L.maxHistory)
-    d.items[id] = next
-    commit({ what: 'put', by: party.name, item: id, from, to: state, ...(Object.keys(f).length ? { fields: Object.keys(f) } : {}), ...(n ? { note: n } : {}) })
-    return copy(next)
+    return change(() => {
+      d.items[id] = next
+      logEntry({ what: 'put', by: party.name, item: id, from, to: state, ...(Object.keys(f).length ? { fields: Object.keys(f) } : {}), ...(n ? { note: n } : {}) })
+      return copy(next)
+    })
   }
 
   const msgOut = (m, me) => ({ id: m.id, at: m.at, from: m.from, to: m.to, text: m.text, ...(m.item ? { item: m.item } : {}), ...(me ? {} : { unreadBy: Object.keys(m.unread) }) })
@@ -191,9 +211,11 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     if (typeof to !== 'string' || (to !== 'all' && !parties().includes(to))) throw new BoardError(400, `to: no party "${String(to).slice(0, 40)}" (parties: ${[...parties(), 'all'].join(', ')})`)
     const t = text(body, 'text', L.text)
     if (item !== undefined && item !== null && item !== '') checkId(item, 'item')
-    const m = addMessage(party.name, to, t, item || undefined)
-    commit({ what: 'message', by: party.name, to, id: m.id, ...(m.item ? { item: m.item } : {}) })
-    return msgOut(m, false)
+    return change(() => {
+      const m = addMessage(party.name, to, t, item || undefined)
+      logEntry({ what: 'message', by: party.name, to, id: m.id, ...(m.item ? { item: m.item } : {}) })
+      return msgOut(m, false)
+    })
   }
 
   const unread = (party) => d.messages.filter((m) => m.unread[party.name]).map((m) => msgOut(m, true))
@@ -201,10 +223,15 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
   function markRead(party, ids) {
     if (!Array.isArray(ids) || ids.length > 1000 || ids.some((i) => typeof i !== 'string')) throw new BoardError(400, 'ids: a list of message ids')
     const want = new Set(ids)
-    let marked = 0
-    for (const m of d.messages) if (want.has(m.id) && m.unread[party.name]) { delete m.unread[party.name]; marked++ }
-    if (marked) save(file, d)
-    return { marked }
+    const hit = d.messages.flatMap((m, i) => (want.has(m.id) && m.unread[party.name] ? [i] : []))
+    if (!hit.length) return { marked: 0 }
+    return change(() => {
+      for (const i of hit) {
+        const { [party.name]: _, ...rest } = d.messages[i].unread
+        d.messages[i] = { ...d.messages[i], unread: rest }
+      }
+      return { marked: hit.length }
+    })
   }
 
   const decisions = () => d.decisions.map(copy)
@@ -212,31 +239,34 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
   function addDecision(party, item, question) {
     checkId(item, 'item')
     const q = text(question, 'question', L.question)
-    if (d.decisions.length >= L.maxDecisions) {
-      const i = d.decisions.findIndex((x) => x.status === 'settled')
-      if (i < 0) throw new BoardError(507, `The decisions list is full (${L.maxDecisions} open).`)
-      d.decisions.splice(i, 1)
-    }
-    const x = { id: `d${d.nextDecision++}`, at: now(), by: party.name, item, question: q, status: 'open' }
-    d.decisions.push(x)
-    commit({ what: 'decision', by: party.name, item, id: x.id })
-    return copy(x)
+    const full = d.decisions.length >= L.maxDecisions
+    const drop = full ? d.decisions.findIndex((x) => x.status === 'settled') : -1
+    if (full && drop < 0) throw new BoardError(507, `The decisions list is full (${L.maxDecisions} open).`)
+    return change(() => {
+      if (full) d.decisions.splice(drop, 1)
+      const x = { id: `d${d.nextDecision++}`, at: now(), by: party.name, item, question: q, status: 'open' }
+      d.decisions.push(x)
+      logEntry({ what: 'decision', by: party.name, item, id: x.id })
+      return copy(x)
+    })
   }
 
   function settle(party, id, answer) {
     if (!party.settle) throw new BoardError(403, `${party.name} may not settle decisions.`)
-    const x = d.decisions.find((y) => y.id === id)
-    if (!x) throw new BoardError(404, `No decision ${String(id).slice(0, 20)}.`)
-    if (x.status !== 'open') throw new BoardError(409, `${x.id} is already settled.`)
+    const i = d.decisions.findIndex((y) => y.id === id)
+    if (i < 0) throw new BoardError(404, `No decision ${String(id).slice(0, 20)}.`)
+    if (d.decisions[i].status !== 'open') throw new BoardError(409, `${d.decisions[i].id} is already settled.`)
     const a = text(answer, 'answer', L.answer)
-    Object.assign(x, { status: 'settled', answer: a, settledBy: party.name, settledAt: now() })
-    d.seq += 1
-    d.log.push({ seq: d.seq, at: now(), what: 'settle', by: party.name, item: x.item, id: x.id })
-    if (x.by !== party.name && parties().includes(x.by)) {
-      const m = addMessage(party.name, x.by, `Decision ${x.id} on ${x.item} — "${x.question.slice(0, 200)}": ${a}`, x.item)
-      commit({ what: 'message', by: party.name, to: x.by, id: m.id, item: x.item })
-    } else save(file, d)
-    return copy(x)
+    return change(() => {
+      const x = { ...d.decisions[i], status: 'settled', answer: a, settledBy: party.name, settledAt: now() }
+      d.decisions[i] = x
+      logEntry({ what: 'settle', by: party.name, item: x.item, id: x.id })
+      if (x.by !== party.name && parties().includes(x.by)) {
+        const m = addMessage(party.name, x.by, `Decision ${x.id} on ${x.item} — "${x.question.slice(0, 200)}": ${a}`, x.item)
+        logEntry({ what: 'message', by: party.name, to: x.by, id: m.id, item: x.item })
+      }
+      return copy(x)
+    })
   }
 
   function log(since) {

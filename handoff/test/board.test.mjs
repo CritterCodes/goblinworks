@@ -2,7 +2,7 @@
 // decisions, the run log, limits and cleaning, and the file it keeps.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync, chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { openBoard, BoardError, clean, ITCH_WORKFLOW } from '../src/board.mjs'
 import { loadConfig } from '../src/auth.mjs'
@@ -175,4 +175,34 @@ test('review of #36: only a party that may set a state rewrites its fields; an i
   board.put(muse, 'pack-1', 'project_created', { note2: 'ok' })   // its own state: still fine
   refused(() => board.get('constructor'), 404)
   assert.equal(board.put(bolin, 'constructor', 'spec_ready', { title: 'C' }).state, 'spec_ready')
+})
+
+test('request 30: a write that fails (disk full, say) changes nothing: not served, not saved by the next write', { skip: process.getuid?.() === 0 && 'root ignores folder modes' }, () => {
+  const { dir, board, bolin, muse, owner } = setup()
+  const data = join(dir, 'data')
+  board.put(bolin, 'pack-1', 'spec_ready', { title: 'A' })
+  board.addDecision(bolin, 'pack-1', 'Free?')
+  board.send(bolin, 'muse', 'hi')
+  const before = board.snapshot()
+  chmodSync(data, 0o500)   // the temporary file cannot be made: save() throws
+  try {
+    assert.throws(() => board.put(bolin, 'pack-2', 'spec_ready', { title: 'B' }))
+    assert.throws(() => board.put(bolin, 'pack-1', 'spec_ready', { title: 'changed' }))
+    assert.throws(() => board.addDecision(bolin, 'pack-1', 'Or $3?'))
+    assert.throws(() => board.send(bolin, 'muse', 'hello'))
+    assert.throws(() => board.settle(owner, 'd1', 'free'))
+    assert.throws(() => board.markRead(muse, ['m1']))
+  } finally { chmodSync(data, 0o700) }
+  assert.deepEqual(board.snapshot(), before)
+  refused(() => board.get('pack-2'), 404)
+  assert.equal(board.get('pack-1').fields.spec_ready.title, 'A')
+  assert.equal(board.decisions().length, 1); assert.equal(board.decisions()[0].status, 'open')
+  board.send(bolin, 'muse', 'after')    // the next good write must not carry the failed ones to disk
+  const cfg = loadConfig(writeConfig(dir))
+  const again = openBoard({ file: join(data, 'board.json'), workflow: cfg.workflow, parties: () => [...cfg.parties.keys()] })
+  refused(() => again.get('pack-2'), 404)
+  assert.equal(again.get('pack-1').fields.spec_ready.title, 'A')
+  assert.equal(again.decisions().length, 1)
+  assert.deepEqual(again.log().map((e) => e.what), ['put', 'decision', 'message', 'message'])
+  assert.equal(again.unread(muse).length, 2)
 })

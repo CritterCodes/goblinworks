@@ -150,3 +150,24 @@ test('review of #36: token-less and discovery requests never lock anyone out; a 
     assert.equal((await s.call('POST', '/mcp', { token: TOKENS.muse, headers: { origin: 'https://evil.example' }, body: {} })).status, 403)
   } finally { await s.close() }
 })
+
+test('request 30: a bad escape in an id is a 400, never a 500 with a stack in the log', async () => {
+  const s = await start()
+  try {
+    assert.equal((await s.call('GET', '/api/items/%E0', { token: TOKENS.bolin })).status, 400)
+    assert.equal((await s.call('PUT', '/api/items/%E0', { token: TOKENS.bolin, body: { state: 'spec_ready' } })).status, 400)
+    assert.equal((await s.call('POST', '/api/decisions/%E0/settle', { token: TOKENS.owner, body: { answer: 'x' } })).status, 400)
+    assert.ok(!s.lines.some((l) => l.startsWith('error:')), 'an error was logged')
+  } finally { await s.close() }
+})
+
+test('request 30: behind a proxy, a loopback caller with no X-Forwarded-For is "local", apart from one forwarded as 127.0.0.1', async () => {
+  const s = await start({ trustProxy: true, guard: { maxFails: 2, rate: 1000, burst: 1000 } })
+  try {
+    await s.call('GET', '/api/items', { token: 'bad' })
+    await s.call('GET', '/api/items', { token: 'bad' })
+    assert.equal((await s.call('GET', '/api/items', { token: 'bad' })).status, 429)
+    // an outsider whose forwarded address ends in 127.0.0.1 is not in the local (socket proxy's) bucket
+    assert.equal((await s.call('GET', '/api/items', { token: 'bad', headers: { 'x-forwarded-for': '127.0.0.1' } })).status, 401)
+  } finally { await s.close() }
+})

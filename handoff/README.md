@@ -84,7 +84,7 @@ restart. Without `--config`, `handoff-token` prints a token and its sha256 for y
 | `HANDOFF_DATA` | `data/board.json` | the board: written whole (temporary file, fsync, rename), mode 0600 |
 | `HANDOFF_HOST` | `127.0.0.1` | keep it local and put an HTTPS proxy in front |
 | `HANDOFF_PORT` | `8787` | |
-| `HANDOFF_TRUST_PROXY` | off | `1`: on calls from this machine, the caller's address is the last `X-Forwarded-For` entry (what Tailscale Funnel and most proxies add). Turn it on only when such a proxy is in front. |
+| `HANDOFF_TRUST_PROXY` | off | `1`: on calls from this machine, the caller's address is the last `X-Forwarded-For` entry (what Tailscale Funnel and most proxies add); a call from this machine with no such header (the socket proxy, a local client) counts as one caller, "local", apart from any forwarded address. Turn it on only when such a proxy is in front. |
 
 A board file that cannot be read stops the start; it is never overwritten.
 
@@ -106,7 +106,7 @@ sudo cp systemd/handoff.service /etc/systemd/system/ && sudo systemctl enable --
 If an assistant runs on the board's machine, it need not hold its token at all.
 [`bin/handoff-socket-proxy.mjs`](bin/handoff-socket-proxy.mjs) listens on a Unix socket that only the assistant's
 group can open. It adds the party's token, read from a root-only file through systemd's `LoadCredential`, and drops any
-`Authorization` the caller sends. Only `/api/...` passes. Units: [`systemd/handoff-proxy.socket`](systemd/handoff-proxy.socket)
+`Authorization` the caller sends. Only `/api/...` passes, checked as the board will read it (a path that URL normalising would change, such as `/api/%2e%2e/mcp`, is refused). Units: [`systemd/handoff-proxy.socket`](systemd/handoff-proxy.socket)
 (set `SocketGroup` to the assistant's group) and [`systemd/handoff-proxy.service`](systemd/handoff-proxy.service) (set
 `LoadCredential` to the token file). Add a tmpfiles line so the assistant's group can open the socket's folder:
 `d /run/handoff-proxy 0750 root <group> -`. Then:
@@ -170,7 +170,7 @@ The MCP tools and the JSON routes are the same calls:
 | `log(since?)` | `GET /api/log[?since=<seq>]` | Every change after `since`, up to 500 at a time |
 
 Errors: `{"error": "..."}` with 400 (bad input), 401 (no or bad token), 403 (not your state or right), 404, 409 (a move
-the workflow does not allow), 413 (too big), 415, 429, 507 (full). Over MCP, the same messages come back as tool errors.
+the workflow does not allow), 413 (too big), 415, 429, 507 (full). A change the board could not write to its file (a full disk, say) is a 500 and changes nothing: it is not served and not written later. Over MCP, the same messages come back as tool errors.
 
 ```sh
 B=https://<host> T=<token>

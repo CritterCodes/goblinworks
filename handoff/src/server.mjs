@@ -47,15 +47,25 @@ async function jsonBody(req) {
   return v
 }
 
-/** The caller's address: the socket's, or behind a trusted proxy on this machine, the last X-Forwarded-For entry. */
+/**
+ * The caller's address: the socket's, or behind a trusted proxy on this machine, the last X-Forwarded-For entry. A
+ * loopback caller with no X-Forwarded-For (the socket proxy, a local client) is "local" (request 30), so an outsider
+ * forwarded as 127.0.0.1 never shares its bucket.
+ */
 function addressOf(req, trustProxy) {
   const sock = req.socket.remoteAddress ?? '?'
   if (!trustProxy) return sock
   const loop = sock === '127.0.0.1' || sock === '::1' || sock === '::ffff:127.0.0.1'
+  if (!loop) return sock
   const xff = req.headers['x-forwarded-for']
-  if (!loop || typeof xff !== 'string') return sock
-  const last = xff.split(',').map((s) => s.trim()).filter(Boolean).at(-1)
-  return last && last.length <= 64 ? last : sock
+  const last = typeof xff === 'string' ? xff.split(',').map((s) => s.trim()).filter(Boolean).at(-1) : undefined
+  if (!last) return 'local'
+  return last.length <= 64 ? `fwd:${last}` : 'fwd:?'
+}
+
+/** A path part, decoded; a bad escape (%E0) is the caller's mistake, a 400 (request 30). */
+function decodePart(s) {
+  try { return decodeURIComponent(s) } catch { throw new BoardError(400, 'The path has a bad %-escape.') }
 }
 
 /**
@@ -84,7 +94,7 @@ export function createHandoff({ configFile, dataFile, trustProxy = false, guard 
     if (m === 'GET' && path === '/api/me') return { name: party.name, states: party.states, settle: party.settle, anyTransition: party.anyTransition, workflow: cfg.workflow }
     if (m === 'GET' && path === '/api/items') return { items: board.items(query.get('state') || undefined) }
     if ((r = /^\/api\/items\/([^/]+)$/.exec(path))) {
-      const id = decodeURIComponent(r[1])
+      const id = decodePart(r[1])
       if (m === 'GET') return { item: board.get(id) }
       if (m === 'PUT' || m === 'POST') { const b = await jsonBody(req); return { item: board.put(party, id, b.state, b.fields ?? {}, b.note) } }
     }
@@ -93,7 +103,7 @@ export function createHandoff({ configFile, dataFile, trustProxy = false, guard 
     if (m === 'POST' && path === '/api/messages/read') { const b = await jsonBody(req); return board.markRead(party, b.ids) }
     if (m === 'GET' && path === '/api/decisions') return { decisions: board.decisions() }
     if (m === 'POST' && path === '/api/decisions') { const b = await jsonBody(req); return { decision: board.addDecision(party, b.item, b.question) } }
-    if ((r = /^\/api\/decisions\/([^/]+)\/settle$/.exec(path)) && m === 'POST') { const b = await jsonBody(req); return { decision: board.settle(party, decodeURIComponent(r[1]), b.answer) } }
+    if ((r = /^\/api\/decisions\/([^/]+)\/settle$/.exec(path)) && m === 'POST') { const b = await jsonBody(req); return { decision: board.settle(party, decodePart(r[1]), b.answer) } }
     if (m === 'GET' && path === '/api/log') return { log: board.log(query.get('since') ?? undefined) }
     throw new BoardError(404, 'No such call. See /api/me, /api/items, /api/messages, /api/decisions, /api/log.')
   }

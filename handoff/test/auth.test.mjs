@@ -1,7 +1,7 @@
 // Parties and tokens: the config file, finding a party by token (hashes only), the guard (rate limit, lockout).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync, chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { loadConfig, findParty, hashToken, Guard, newToken } from '../src/auth.mjs'
@@ -71,4 +71,20 @@ test('the token CLI prints a token once and stores only its hash', () => {
   assert.equal(findParty(loadConfig(file), token), null)
   assert.equal(findParty(loadConfig(file), t2).may('verified'), true)
   assert.match(newToken(), /^hb_/)
+})
+
+test('request 30: rotating a token keeps the config file’s owner, group and mode', () => {
+  const dir = tmp()
+  const file = writeConfig(dir)
+  chmodSync(file, 0o640)
+  const bin = new URL('../bin/handoff-token.mjs', import.meta.url).pathname
+  const was = statSync(file)
+  const token = execFileSync(process.execPath, [bin, 'muse', '--config', file], { encoding: 'utf8' }).trim()
+  const now = statSync(file)
+  assert.notEqual(now.ino, was.ino)   // a new file, renamed over the old one
+  assert.equal(now.uid, process.getuid()); assert.equal(now.gid, process.getgid())
+  assert.equal(now.uid, was.uid); assert.equal(now.gid, was.gid)
+  assert.equal(now.mode & 0o777, 0o640)
+  assert.equal(findParty(loadConfig(file), token).name, 'muse')
+  assert.equal(findParty(loadConfig(file), TOKENS.muse), null)
 })
