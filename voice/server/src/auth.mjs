@@ -77,6 +77,16 @@ export function chiefFeedPath(method, path) {
 }
 
 /**
+ * Assets review (request 36, src/assets-review.mjs): PUT /chief/assets/<one segment> (a whole set) and GET
+ * /chief/assets/<one segment>/verdicts (the owner's verdicts, which he pulls). The set's own rule is checked by the
+ * route (src/http.mjs). The manifest, the pictures and giving a verdict are the phone's only.
+ */
+export function chiefAssetsPath(method, path) {
+  if (typeof path !== 'string') return false
+  return (method === 'PUT' && /^\/chief\/assets\/[^/]+$/.test(path)) || (method === 'GET' && /^\/chief\/assets\/[^/]+\/verdicts$/.test(path))
+}
+
+/**
  * The chief's hooks run on his machine (DECISIONS 74: his live line): true when this HTTP request may go on as theirs —
  * a chief is set, it comes from one of his listed addresses (never this machine), on a route in CHIEF_HTTP_ROUTES, a
  * picture of his own (chiefUploadPath) or one of his project feeds (chiefFeedPath), with his own token. The body must then name his own session (src/http.mjs); anything else stays 401.
@@ -84,6 +94,6 @@ export function chiefFeedPath(method, path) {
 export function chiefHttpAccess({ address, authorization, method, path }, chief) {
   if (!chief?.session || !chief.token || !chief.from?.length) return false
   if (LOOPBACK.includes(address) || !chief.from.includes(plainAddress(address))) return false
-  if (!CHIEF_HTTP_ROUTES.includes(`${method} ${path}`) && !chiefUploadPath(method, path, chief.session) && !chiefFeedPath(method, path)) return false
+  if (!CHIEF_HTTP_ROUTES.includes(`${method} ${path}`) && !chiefUploadPath(method, path, chief.session) && !chiefFeedPath(method, path) && !chiefAssetsPath(method, path)) return false
   return checkBearer(authorization, chief.token)
 }

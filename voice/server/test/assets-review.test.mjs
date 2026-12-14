@@ -111,7 +111,8 @@ test('the manifest: its shape, ids unique, statuses known, every picture sent', 
     { manifest: { ...MANIFEST, assets: [{ ...MANIFEST.assets[0], images: 'a.png' }] }, files: FILES },
     { manifest: { ...MANIFEST, assets: [{ ...MANIFEST.assets[0], images: ['missing.png'] }] }, files: FILES },
     { manifest: { ...MANIFEST, assets: [{ ...MANIFEST.assets[0], critic: 5 }] }, files: FILES },
-    { manifest: MANIFEST, files: { ...FILES, '__proto__': b64(PNG) } },
+    // an own "__proto__" key, as JSON.parse makes it
+    { manifest: MANIFEST, files: { ...FILES, ...JSON.parse(`{"__proto__": "${b64(PNG)}"}`) } },
   ]
   for (const b of bad) assert.throws(() => checkSet(b), e => e.status === 400, JSON.stringify(b)?.slice(0, 120))
 })

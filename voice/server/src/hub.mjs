@@ -80,13 +80,14 @@ const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().repla
  * `mind`: the chief's status for the Mind view (src/chief-mind.mjs, DECISIONS 95), or null: what his machine PUTs at /chief/mind.
  * `phoneKeys`: the phones' own keys (src/phone-keys.mjs, DECISIONS 80), or null: then no phone-only action is taken.
  * `feeds`: the chief's project feeds (src/chief-feeds.mjs, DECISIONS 87), or null: what he PUTs at /chief/feeds/<name>.
+ * `assets`: assets review (src/assets-review.mjs, request 36), or null: the sets the chief PUTs at /chief/assets/<set>.
  * `uploadsDir`: where files are kept (src/uploads.mjs), or null: then a reply's files are refused. `imageUrl(path)`: a
  * file kept there → the address the phones fetch it from (/upload/<session>/<file>), or null.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null, phoneKeys = null, feeds = null, mind = null,
+  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null, phoneKeys = null, feeds = null, mind = null, assets = null,
   uploadsDir = null, imageUrl = defaultImageUrl }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
@@ -921,6 +922,33 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     return true
   }
 
+  /** Assets review (request 36): every set's {set, title, generated, receivedAt, counts}; none without a chief. */
+  const assetSetsFrame = () => ({ type: 'assetSets', sets: chief && assets ? assets.list() : [] })
+
+  /** A whole set the chief PUT (src/http.mjs): kept, and the phones told. Throws with `status` (400, 409, 413). */
+  function putAssets(set, body) {
+    if (!chief || !assets) throw Object.assign(new Error('This hub keeps no assets for the chief.'), { status: 404 })
+    const r = assets.put(set, body)
+    toPhones(assetSetsFrame())
+    log(`${chief}'s assets ${set}: ${r.counts.critic_passed} waiting for a look`)
+    return r
+  }
+
+  /**
+   * The owner's verdict on an asset (the phone's POST): logged and the asset marked (src/assets-review.mjs), the phones
+   * told, and the chief told in his own words through his bridge: "Asset <name>: approved" or "Asset <name>: changes
+   * requested: <note>" (as typed words from his page, so never a command; kept for him while his bridge is away).
+   */
+  function assetVerdict(set, body) {
+    if (!chief || !assets) throw Object.assign(new Error('This hub keeps no assets for the chief.'), { status: 404 })
+    const r = assets.verdict(set, body ?? {})
+    toPhones(assetSetsFrame())
+    const text = r.entry.verdict === 'approved' ? `Asset ${r.asset.name}: approved`
+      : `Asset ${r.asset.name}: changes requested${r.entry.note ? `: ${r.entry.note}` : ''}`
+    try { say(text, null, [], { typed: true, session: chief }) } catch (e) { log(`assets verdict for ${chief}: ${e.message}`) }
+    return r
+  }
+
   /** A session the chief may address (ask, propose, nudge): on the list and not himself; else an error naming those there are. */
   function chiefTarget(session) {
     const name = typeof session === 'string' ? session.trim() : ''
@@ -1165,6 +1193,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, { type: 'chiefMind', mind: chief && mind ? mind.get() : null })
             // his project feeds (DECISIONS 87), all of them (an empty list too: the app forgets deleted ones)
             send(ws, { type: 'chiefFeeds', feeds: chief && feeds ? feeds.all() : [] })
+            // assets review (request 36): each set's title and counts (an empty list too: the app forgets removed ones)
+            send(ws, assetSetsFrame())
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
             // Claude usage (src/usage.mjs), when the hub has a source and a reading
             if (usage?.enabled && usage.frame) send(ws, usage.frame)
@@ -1433,7 +1463,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, putMind, putFeed, removeFeed, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, putMind, putFeed, removeFeed, putAssets, assetVerdict, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice, known,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,
@@ -1445,6 +1475,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     /** The chief's project feeds, for the owner's GET (src/http.mjs); null without a chief. */
     get feeds() { return chief ? feeds : null },
     get phoneKeys() { return phoneKeys },
+    /** Assets review (request 36), for the routes (src/http.mjs); null without a chief. */
+    get assets() { return chief ? assets : null },
     /** The chief's status for the Mind view, for the owner's GET (src/http.mjs); null without a chief. */
     get mind() { return chief ? mind : null },
   }
