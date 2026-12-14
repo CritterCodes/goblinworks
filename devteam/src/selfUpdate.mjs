@@ -35,7 +35,8 @@ const need = (r, what) => {
 }
 
 /** What the runner runs: a change to any of these on main is a change to the runner (docs, tests and other pieces are not). */
-export const RUNNER_CODE = [/^devteam\/(?:bin|src)\//, /^devteam\/package(?:-lock)?\.json$/, /^harness\/src\//, /^harness\/package(?:-lock)?\.json$/]
+// voice/server/src/usage.mjs: the usage reader the runner shares with the hub's dashboard (DECISIONS 88)
+export const RUNNER_CODE = [/^devteam\/(?:bin|src)\//, /^devteam\/package(?:-lock)?\.json$/, /^harness\/src\//, /^harness\/package(?:-lock)?\.json$/, /^voice\/server\/src\/usage\.mjs$/]
 export const runnerCodeChanged = (files) => (files ?? []).some((f) => RUNNER_CODE.some((r) => r.test(f)))
 
 export const DRAIN_SAY_MIN = 20

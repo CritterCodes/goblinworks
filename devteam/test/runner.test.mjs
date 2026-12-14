@@ -78,6 +78,8 @@ function world(o = {}) {
     copyEnvFiles: (x) => { calls.push(['envFiles', x.files, x.dir]); if (o.envFails) throw new Error(o.envFails) },
     runSetup: async (x) => { calls.push(['setup', x.command, x.minutes, x.env, x.cwd]); return o.setupResult ?? { ok: true, code: 0 } },
     pullsNaming: async (p, only) => { calls.push(['pulls', p, only?.id ?? null]); const f = o.pullsFail?.(); if (f) throw Object.assign(new Error(typeof f === 'string' ? f : 'gh pr list: HTTP 502'), f === 'many' ? { tooMany: true } : {}); return o.pulls ?? { ids: ['req_000000000009'], ns: [9] } },
+    // DECISIONS 88: Claude Swap's listing, one per read (an Error: the read fails); absent: no Claude Swap here
+    ...(o.usage ? { usageListing: async () => { calls.push(['usage']); const x = o.usage.shift(); if (x instanceof Error) throw x; return x } } : {}),
     githubToken: () => { calls.push(['github']); return o.gh ?? { token: 'ghp_good', from: 'GH_TOKEN', login: 'bot' } },
     sessionDeps: (p, job, log) => (calls.push(['deps', job.n, log]), { tail:async () => o.tail ?? 'Done.', pushedSha: async () => null, pullCount: async () => 0, newestPull: async () => null, savedBody: async () => null, openPull: async (x) => { calls.push(['openPull', x.base]); return { number: 9 } }, ...(o.deps?.(job) ?? {}) }),
   }
@@ -86,7 +88,7 @@ function world(o = {}) {
   const clock = { t: Date.parse(o.now ?? NOW) }
   const logs = []
   const beats = []
-  const runner = createRunner({ machine: 'bench', beat: (what) => beats.push(what), projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host' }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, runnerRoot: o.runnerRoot ?? '/opt/gw', holdNew: o.holdNew, log: (m) => logs.push(m) })
+  const runner = createRunner({ machine: 'bench', beat: (what) => beats.push(what), projects: [{ name: 'demo', dir: join(TOP, 'demo') }], stateDir, hubUrl: 'http://hub:8790/', reportCommand: 'node /opt/gw/devteam/bin/report.mjs', hub, sys, env: { PATH: '/bin', GOBLIN_RUNNER_TOKEN: 'secret', GIT_AUTHOR_EMAIL: 'runner@host', ...(o.env ?? {}) }, now: () => new Date(clock.t), maxSessions: o.max, watchEveryMs: o.watchEveryMs, runnerRoot: o.runnerRoot ?? '/opt/gw', holdNew: o.holdNew, log: (m) => logs.push(m) })
   return { runner, calls, children, stateDir, clock, o, logs, beats, reports: () => calls.filter((x) => x[0] === 'report') }
 }
 
@@ -557,7 +559,81 @@ test('A4: each session is noted on its request — the model named at its start;
   const end = notes()[1][3]
   assert.deepEqual(end, { key: c.marker.nonce, model: 'claude-opus-5-5', endedAt: NOW.replace('Z', '.000Z'), exitCode: 0, tokens: STREAM.tokens, costUsd: 0.5, turns: 3 })
   assert.ok(w.calls.some((x) => x[0] === 'readStream' && x[1] === c.log))
-  assert.match(w.logs.join('\n'), /request 1 in demo: session ended \(exit code 0, claude-opus-5-5, 10 in \/ 20 out tokens\)/)
+  assert.match(w.logs.join('\n'), /request 1 in demo: session ended \(exit code 0, claude-opus-5-5, 10 in \/ 20 out tokens, API-equivalent \$0\.50\)/)
+})
+
+/** A made-up `claude-swap list --json` with one active account. */
+const swap = (five, week, { email = 'pat@example.com', alias = 'work' } = {}) => ({ accounts: [{ number: 1, email, alias, active: true, usage: { fiveHour: { pct: five, resetsAt: '2026-12-10T23:30:00Z' }, sevenDay: { pct: week, resetsAt: '2026-12-15T09:00:00Z' } } }] })
+const HOUR = 3600_000
+
+test('DECISIONS 88: usage is read at a job\'s start and end and noted on its end; dollars from GOBLIN_SUBSCRIPTIONS, the API price second', async () => {
+  const w = world({ stream: STREAM, usage: [swap(10, 20), swap(22, 30)], env: { GOBLIN_SUBSCRIPTIONS: '3x40' } })
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'usage').length, 1) // read before the session started
+  w.clock.t += HOUR
+  w.children[0].emit('close', 0); await tick()
+  const end = w.calls.filter((x) => x[0] === 'note')[1][3]
+  assert.deepEqual(end.usage, { account: 'Account 1', fiveHourPts: 12, weekPts: 10, dollars: 0.92 })
+  assert.equal(end.costUsd, 0.5)
+  assert.match(w.logs.join('\n'), /session ended \(exit code 0, claude-opus-5-5, 10 in \/ 20 out tokens, 10 weekly points \(\$0\.92\), 12 5-hour points, API-equivalent \$0\.50\)/)
+  assert.deepEqual(w.runner.mem.usage, { readings: [], spans: {} }) // nothing kept once no session runs
+})
+
+test('DECISIONS 88: no setting, only points; a failed read is said; no Claude Swap, no usage at all', async () => {
+  const a = world({ stream: STREAM, usage: [swap(10, 20), swap(12, 23)] })
+  await a.runner.pass(); a.clock.t += HOUR; a.children[0].emit('close', 0); await tick()
+  assert.deepEqual(a.calls.filter((x) => x[0] === 'note')[1][3].usage, { account: 'Account 1', fiveHourPts: 2, weekPts: 3, dollars: null })
+  const b = world({ stream: STREAM, usage: [new Error('cswap: not signed in'), swap(12, 23)] })
+  await b.runner.pass(); b.clock.t += HOUR; b.children[0].emit('close', 0); await tick()
+  assert.equal(b.calls.filter((x) => x[0] === 'note')[1][3].usage.note, 'unknown: usage was not read at the job\'s start')
+  const c = world({ stream: STREAM })
+  await c.runner.pass(); c.children[0].emit('close', 0); await tick()
+  assert.equal('usage' in c.calls.filter((x) => x[0] === 'note')[1][3], false)
+})
+
+test('review 1 of #23: the account noted and kept is "Account <n>"; a failed read is logged in fixed words, never claude-swap\'s text', async () => {
+  const w = world({ stream: STREAM, usage: [new Error('cswap: pat@example.com is not signed in {"email":"pat@example.com"'), swap(12, 23)] })
+  await w.runner.pass()
+  assert.ok(!JSON.stringify(w.runner.mem.usage).includes('@'))
+  w.clock.t += HOUR; w.children[0].emit('close', 0); await tick()
+  const logs = w.logs.filter((l) => /usage|session ended/.test(l)).join('\n') // (the session's git identity is the test's own)
+  assert.ok(!logs.includes('@') && !logs.includes('pat'), logs)
+  assert.match(logs, /the Claude account's usage was not read \(it could not be read\)/)
+  const kept = readFileSync(join(w.stateDir, 'runner-state.json'), 'utf8')
+  assert.ok(!kept.includes('@') && !kept.includes('work'))
+  const x = world({ stream: STREAM, usage: [swap(10, 20), swap(10, 20)] })
+  await x.runner.pass()
+  assert.deepEqual(x.runner.mem.usage.readings.map((r) => [r.key, r.label]), [['Account 1', 'Account 1']])
+})
+
+test('review 1 of #23: readings kept by the version before (keyed by email) are dropped when the state is read', async () => {
+  const at = Date.parse(NOW) - HOUR
+  const win = { fiveHour: { pct: 1, resetsAt: null }, week: { pct: 2, resetsAt: null } }
+  const mem = { usage: { readings: [{ at, key: 'pat@example.com|', label: 'pat', ...win }, { at: at + 1, key: 'Account 2', label: 'Account 2', ...win }, { at: at + 2, failed: true }], spans: {} } }
+  const w = world({ mem })
+  assert.deepEqual(w.runner.mem.usage.readings.map((r) => r.key ?? 'failed'), ['Account 2', 'failed'])
+})
+
+test('DECISIONS 88: a session that never started leaves no span to share a later job\'s usage', async () => {
+  const w = world({ startFails: true, usage: [swap(0, 10)] })
+  await w.runner.pass()
+  assert.equal(w.children.length, 0)
+  assert.deepEqual(w.runner.mem.usage.spans, {})
+})
+
+test('DECISIONS 88: two sessions at once share the rise over their overlap evenly', async () => {
+  const queue = [req(1), req(2)]
+  const w = world({ max: 2, queue, stream: STREAM, usage: [swap(0, 10), swap(4, 12), swap(10, 18), swap(12, 19)] })
+  await w.runner.pass()                    // request 1 at 18:00
+  queue.shift()                            // claimed: no longer filed
+  w.clock.t += HOUR; await w.runner.pass() // request 2 at 19:00
+  assert.deepEqual(w.children.map((c) => c.args.cwd), [join(TOP, 'wt1'), join(TOP, 'wt2')])
+  w.clock.t += HOUR; w.children[0].emit('close', 0); await tick() // 1 ends at 20:00
+  assert.equal(Object.keys(w.runner.mem.usage.spans).length, 2) // 1's span kept: 2 still runs beside it
+  w.clock.t += HOUR; w.children[1].emit('close', 0); await tick() // 2 ends at 21:00
+  const ends = Object.fromEntries(w.calls.filter((x) => x[0] === 'note' && x[3].endedAt).map((x) => [x[2], x[3].usage]))
+  assert.deepEqual(ends[req(1).id], { account: 'Account 1', fiveHourPts: 7, weekPts: 5, dollars: null })
+  assert.deepEqual(ends[req(2).id], { account: 'Account 1', fiveHourPts: 5, weekPts: 4, dollars: null })
 })
 
 test('A4: no model named by the project: Claude Code\'s own, named from its stream once it starts', async () => {

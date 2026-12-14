@@ -267,7 +267,22 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     pays flat subscriptions. The chief proposed (p-e723e3ac) showing a job's cost as subscription usage, the API figure
     only as a labelled "API-equivalent", and, on the owner's word, in dollars first. The owner, through the chief:
     *"our subscriptions cost $40 each, we have 3"* — one weekly point of one account is about $40 × 12 ÷ 52 ÷ 100 ≈
-    $0.09; the price and the count are one setting he can change.
+    $0.09; the price and the count are one setting he can change. What
+    was built: one setting, `GOBLIN_SUBSCRIPTIONS` (e.g. `3x40`, the number of Claude accounts and the monthly
+    price of each; unset: usage points only, no dollars); the runner reads the active account's 5-hour and weekly
+    percent at each build session's start and end; a job's usage is the change in each window, the change over an
+    overlap with other sessions on the machine split evenly; an account switch or a window reset is said ("unknown:
+    the window reset"), never a wrong number; dollars = weekly points × monthly price × 12 ÷ 52 ÷ 100 (≈ $0.09 a point
+    at $40), 5-hour points as usage only; recorded on the session next to `costUsd`, which stays, renamed
+    "API-equivalent" wherever shown and shown second; readable through the API for the chief's briefs. Built
+    2026-12-13 (devteam/README.md, *What a job cost the subscription*). Claude's choices, not the owner's: a bad
+    setting stops the runner at its start, saying why; the account is named `Account <number>` (Claude Swap's number),
+    never by its email, any part of it, or its alias (review 1 of #23, 2026-12-13; at first its alias or its email's
+    part before the @); Claude Swap's last good reading counts only at a job's end and only if fetched after the job
+    started, else the job's usage is unknown; a read takes at most 5 s and a failed one is logged in fixed words; a
+    reading that failed at a job's start or end is said as unknown; a stretch whose readings are
+    missing is split by the time each session ran; the event history's `session.end` (82) is not built yet, so it
+    carries nothing yet. The app's part is built separately.
 89. **Merge once no review finds a must-fix** (2026-12-13, by voice). The owner: *"I feel like were moving really
     slow"*. Nothing had merged since the morning: each pull request was held until a review came back fully clean, and
     each round of should-fix items and nits was a new request in the queue (the MCP's OAuth took four rounds). Claude

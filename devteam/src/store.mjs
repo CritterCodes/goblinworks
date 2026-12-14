@@ -90,11 +90,25 @@ function entryProblem(r) {
 
 // A4: a build session noted on its request by the runner — which model ran, how many tokens, how it ended. Never a move.
 export const MAX_SESSIONS = 20
-const SESSION_FIELDS = new Set(['key', 'model', 'modelFrom', 'fallbackFrom', 'kind', 'startedAt', 'endedAt', 'exitCode', 'tokens', 'costUsd', 'turns'])
+const SESSION_FIELDS = new Set(['key', 'model', 'modelFrom', 'fallbackFrom', 'kind', 'startedAt', 'endedAt', 'exitCode', 'tokens', 'costUsd', 'usage', 'turns'])
 const MODEL_NAME = /^[A-Za-z0-9][\w.:@/\[\]-]{0,199}$/ // as launch.mjs MODEL: any provider's id
 const KIND_NAME = /^[a-z][a-z0-9-]{0,31}$/
 const TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite']
 const count = (v) => Number.isSafeInteger(v) && v >= 0
+// DECISIONS 88: what the subscription paid for the session's job (devteam/src/jobUsage.mjs); null points: not known (its note says why)
+const USAGE_FIELDS = new Set(['account', 'fiveHourPts', 'weekPts', 'dollars', 'note'])
+const amountOrNull = (v) => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0)
+const ACCOUNT = /^Account \d{1,6}( → Account \d{1,6})?$/
+const line = (v, max) => typeof v === 'string' && v.length <= max && !/[\x00-\x1f]/.test(v)
+function usageProblem(u) {
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return 'usage: { account, fiveHourPts, weekPts, dollars, note? }'
+  for (const k of Object.keys(u)) if (!USAGE_FIELDS.has(k)) return `usage: ${k} is not part of it`
+  // review 1 of #23: filers and proposers read this: "Account <n>" (a switch: "Account <n> → Account <m>"), never an address or its part
+  if (u.account !== null && !(typeof u.account === 'string' && ACCOUNT.test(u.account))) return 'usage: account, "Account <number>" (a switch: "Account <n> → Account <m>"), or null'
+  for (const k of ['fiveHourPts', 'weekPts', 'dollars']) if (!amountOrNull(u[k])) return `usage: ${k}, a number or null`
+  if (u.note !== undefined && !line(u.note, 300)) return 'usage: note, one short line'
+  return null
+}
 /** What is wrong with a session note (one or a part of one, merged by its key), or null. */
 function sessionNoteProblem(s) {
   if (!s || typeof s !== 'object' || Array.isArray(s)) return 'not an object'
@@ -108,6 +122,7 @@ function sessionNoteProblem(s) {
   if (s.tokens !== undefined && (!s.tokens || typeof s.tokens !== 'object' || Object.keys(s.tokens).length !== TOKEN_FIELDS.length || !TOKEN_FIELDS.every((k) => count(s.tokens[k])))) return `tokens: { ${TOKEN_FIELDS.join(', ')} }, each a count`
   if (s.costUsd !== undefined && s.costUsd !== null && !(typeof s.costUsd === 'number' && Number.isFinite(s.costUsd) && s.costUsd >= 0)) return 'costUsd: a number'
   if (s.turns !== undefined && !count(s.turns)) return 'turns: a count'
+  if (s.usage !== undefined) { const why = usageProblem(s.usage); if (why) return why }
   return null
 }
 

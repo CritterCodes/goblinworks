@@ -131,7 +131,8 @@ updating the unit file: `systemctl --user daemon-reload && systemctl --user rest
 
 Its settings are in `.env` (see [../.env.example](../.env.example)): `GOBLIN_RUNNER_HUB` (scheme, host and port only),
 `GOBLIN_RUNNER_TOKEN`, `GOBLIN_RUNNER_PROJECTS` (`name=/path,…`), and optionally `GOBLIN_RUNNER_MACHINE`,
-`GOBLIN_RUNNER_STATE` (default `~/.local/state/goblinworks-runner`: worktrees, logs, its state) and `GOBLIN_RUNNER_MAX`.
+`GOBLIN_RUNNER_STATE` (default `~/.local/state/goblinworks-runner`: worktrees, logs, its state), `GOBLIN_RUNNER_MAX`
+and `GOBLIN_SUBSCRIPTIONS` (what each job cost the subscription, below).
 
 ### Its own code: a pinned copy of main, updated by itself
 
@@ -141,7 +142,7 @@ naming the one the service starts (`--install` makes the first, from origin's ma
 The service starts `bin/runner-start.mjs` from that copy, a small launcher that starts the runner beside it.
 
 - **When the runner's own code changes on main** (`devteam/bin`, `devteam/src`, the harness's `src`, or their package
-  files; docs and tests do not count), looked at after each pass with main fetched at most every five minutes: nothing
+  files, and the usage reader it shares with the hub, `voice/server/src/usage.mjs`; docs and tests do not count), looked at after each pass with main fetched at most every five minutes: nothing
   new is claimed, its sessions finish, and then it installs that commit in a new copy (`git worktree add`, `npm ci
   --ignore-scripts` without the runner's secrets in its environment, the new copy's `--self-test`), points `current` at
   it and exits; `Restart=always` starts it on the new code. The copy it ran from is kept as the way back; older ones are
@@ -376,12 +377,37 @@ session starts) grows as the session works: one JSON event per line. To read it 
 the last 20, by the runner that holds it: `POST /projects/<p>/requests/<n>/session`): at its start the model asked for
 (`null` when the project names none: Claude Code's own default, named from the stream at the end), and at its end the
 model that ran, its tokens (input, output, cache read and written, the session's own count from its last event), its
-cost as Claude Code reckons it, its turns and its exit code. A note the hub did not take at the end is tried again each
+subscription usage (below), its API-equivalent cost (`costUsd`: what Claude Code reckons the API would have charged,
+not what the subscription paid), its turns and its exit code. A note the hub did not take at the end is tried again each
 pass with the session's end, never holding the end up (a refusal — the request no longer this runner's — is nothing
 to note). Each session runs under a small shell that, when it ends, writes its exit
 code and a random word the runner keeps to `<log>.end`. A session that ended while no runner was running reports its
 real exit code when the runner starts again (a marker with another word is someone else's and is not read). A session
 stopped with its whole process group leaves no marker; its end is said as not known.
+
+**What a job cost the subscription** (DECISIONS 88, 2026-12-13; `src/jobUsage.mjs`). With Claude Swap on the runner's
+machine (`claude-swap` or `cswap` on PATH or in `~/.local/bin`, or `GOBLIN_USAGE_CMD`, read as the hub's usage card
+reads it: `voice/server/src/usage.mjs`), the runner reads the active account's usage — 5-hour and weekly percent, and
+which account — just before a build session starts and when it ends. The job's usage is the rise in each window's
+points from its start to its end; where other sessions of this runner ran at the same time, the rise over that time is
+split evenly between them (each start and end is a reading; a reading that failed leaves a longer stretch, split by
+the time each ran). An account switch or a window reset during the job is said rather than a wrong number ("unknown:
+the account switched during the job", "5-hour: unknown: the window reset"), and so is a reading that failed at the
+start or the end. When Claude Swap has no fresh reading, only its last good one, that one counts at a job's end only if
+it was fetched after the job started, and never at its start (else the same old reading at both ends would say 0
+points and $0): the job's usage is said as unknown. A read takes at most 5 seconds; one that fails is logged in fixed
+words (Claude Swap's exit status), never Claude Swap's own text, which can carry the accounts' addresses. The runner's
+state keeps readings by the same `Account <number>`. With `GOBLIN_SUBSCRIPTIONS` set (`<accounts>x<monthly dollars>`, e.g. `3x40`), weekly points are
+also dollars: points × monthly × 12 ÷ 52 ÷ 100 (about $0.09 a point at $40); 5-hour points are usage only. It is
+noted on the session's end as `usage: { account, fiveHourPts, weekPts, dollars, note? }` (`dollars` null without the
+setting; `account` is `Account <number>`, Claude Swap's number for it — never its email, any part of it, or its alias,
+since filers and proposers read it; the hub refuses anything else), beside `costUsd`, and is readable
+with the rest of the request: `GET /projects/<p>/requests/<n>` → `request.sessions[].usage` (the chief reads it there
+for briefs). The runner's log says it first and the API-equivalent second: `session ended (exit code 0, <model>, …
+tokens, 10 weekly points ($0.92), 12 5-hour points, API-equivalent $1.25)`. What it cannot tell apart: sessions the
+runner did not start (your own, the voice session) on the same account count in the job's rise, and Claude Swap serves
+readings up to a few minutes old, so a short job's numbers are rough. Without Claude Swap nothing is noted. The event
+history (DECISIONS 82) is not built yet; its `session.end` is to carry the same `usage` when it is.
 
 **One runner per machine, and a gentle stop.** A runner first takes the runner turn (the harness's heavy-turn code; the
 file `runner-turn.json` in its state folder, so two runners sharing one folder can never both run) and beats it every
