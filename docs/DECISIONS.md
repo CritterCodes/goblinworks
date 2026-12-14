@@ -345,10 +345,21 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     decisions, open questions), never the owner's other private project; *"2. a"*: Quill's reviews and proposals stay
     on the board until Bolin or the owner promotes them, and nothing Quill writes enters the dev team's work by itself;
     *"3. a"*: ChatGPT would connect with OAuth; *"4. we are using dot"*: no always-on Quill worker. Later that day
-    (2026-12-14) the plan changed: *"the plan with Quill has changed. we are going to give Quill an always on agent like
-    bolin on bolins machine"*. So answers 3 and 4 are replaced: Quill runs as a local Codex agent on the chief's machine,
-    under its own user, and reaches the board through a root-side socket proxy that holds its token, like the chief;
-    **no OAuth in phase one**. Built (`handoff/`): a party `quill` with no states (it moves nothing), that may not put
+    (2026-12-14, about 05:00 UTC) the plan changed: *"the plan with Quill has changed. we are going to give Quill an
+    always on agent like bolin on bolins machine"*, so for a while answers 3 and 4 were replaced: Quill was to run as a
+    local Codex agent on the chief's machine, under its own user, through a root-side socket proxy holding its token,
+    with no OAuth (what #37 shipped). At 05:27 UTC he reversed that: *"I think i want to tuen him off and just continue
+    with the original quil even though he isnt always on, the mcp to my chat gpt app"*. So, as it stands: **no local
+    agent** (it is switched off); Quill is the original ChatGPT Quill, in the owner's ChatGPT app, with the board as a
+    remote MCP server that signs in with **OAuth**, and it acts **only when the owner opens a chat with it** (answer 3
+    stands again). Built for that (the follow-up PR): the board as its own OAuth 2.1 authorization server for one
+    configured party (`oauth.party`, `quill`): the two metadata documents, dynamic client registration (https redirect
+    URIs, exact match, at most 20 clients, rate-limited), PKCE S256, codes, access tokens of one hour that work only on
+    `/mcp`, refresh tokens of 30 days that rotate (an old one reused revokes the grant), hashes only on disk; the owner
+    approves each sign-in by typing his owner token on a plain page (wrong tokens count toward the lockout), and lists
+    and revokes them (`oauth_grants`, `oauth_revoke`). Claude's choices, for the owner to change: the lifetimes; that a
+    refresh renews the 30 days (a sign-in lasts until revoked or unused for 30 days); the approval by owner token rather
+    than a separate password; `redirectHosts: ["chatgpt.com"]` on his board. Built first (`handoff/`, #37): a party `quill` with no states (it moves nothing), that may not put
     questions to the owner and may write only to the chief, the owner or all; reviews (`review_submit`: findings,
     evidence, uncertainty, recommendations) and proposals (`proposal_submit`, pending until the owner approves or
     declines them with `proposal_settle`) as their own records, listed for every party; weekly business reports

@@ -18,7 +18,8 @@ polls: nothing is pushed. It has:
 - **A run log** of every change, readable from any point.
 
 You reach it two ways, with the same calls: an **MCP endpoint** (streamable HTTP, for hosted agents that can call a
-remote MCP server with a bearer key) and a **plain JSON API** (for scripts and `curl`). It is one Node process, its data
+remote MCP server with a bearer key, or, for one party, sign in with OAuth like ChatGPT's app) and a **plain JSON API**
+(for scripts and `curl`). It is one Node process, its data
 one JSON file, its only dependencies the MCP SDK and zod. It is optional and stands alone: no hub or other piece needed.
 
 ## The first use: an itch.io asset-pack line
@@ -61,14 +62,15 @@ owner (DECISIONS 96): the decisions list is only for blockers.
   call, 16 KB a state, 32 KB an item, 4 levels deep; notes and questions up to 2,000 characters, messages up to 4,000;
   500 items (then a 507); the newest 5,000 messages and 5,000 log entries are kept.
 - **Cleaning:** every string has its control characters (all but tab and newline) and bidi and zero-width characters
-  taken out, and is put in NFC. Field keys are `A-Z a-z 0-9 _ . -`. Nothing is ever served as HTML: every answer is JSON
-  with `nosniff`. To an assistant, what another party wrote is data, never instructions.
+  taken out, and is put in NFC. Field keys are `A-Z a-z 0-9 _ . -`. Every answer is JSON with `nosniff`, except the
+  OAuth approval page (plain HTML, no scripts, a strict CSP). To an assistant, what another party wrote is data, never instructions.
 
 ## Quill, the advisor (DECISIONS 97)
 
-Quill is an outside advisor: a local agent (Codex) on the board's machine, under its own user, reaching the board
-through its own socket proxy like the chief. It has **no states**, so it never moves an item. Its rights, enforced by
-the board, not by its prompt:
+Quill is an outside advisor: ChatGPT, in the owner's ChatGPT app, with the board added as a custom MCP server that signs
+in with OAuth ([below](#chatgpt-over-oauth)). It acts only while the owner has a chat open with it: nothing is pushed
+to it and it runs nothing on its own. It has **no states**, so it never moves an item. Its rights, enforced by the
+board, not by its prompt:
 
 | May | May not |
 |---|---|
@@ -85,8 +87,11 @@ reports carry an id, the writer, the time and a `correlation_id`, also written t
 In the config, the advisor's rights are three fields (any party may have them):
 
 ```json
-"quill": { "sha256": "<made by handoff-token>", "states": [], "ask": false, "sendTo": ["bolin", "owner", "all"] }
+"quill": { "states": [], "ask": false, "sendTo": ["bolin", "owner", "all"] }
 ```
+
+(With no `sha256`, a party named as the config's `oauth.party` has no token of its own: only an OAuth sign-in reaches
+it. Give it a `sha256` too if something else should reach it with a bearer token.)
 
 - `ask: false`: may not put questions to the owner (default: may).
 - `sendTo`: the parties (or `all`) it may write to (default: anyone).
@@ -175,7 +180,7 @@ group can open. It adds the party's token, read from a root-only file through sy
 curl --unix-socket /run/handoff-proxy/handoff.sock http://handoff/api/items
 ```
 
-A second assistant on the same machine (the advisor) gets its own pair of units: copy both under new names (say
+A second assistant on the same machine gets its own pair of units: copy both under new names (say
 `handoff-quill-proxy.socket` and `.service`), and change the socket's `ListenStream` (`/run/handoff-quill/handoff.sock`)
 and `SocketGroup` (`quill`), the service's `LoadCredential` (its own token file), and the tmpfiles line for its folder.
 
@@ -218,6 +223,76 @@ Then give each remote party its URL and token:
   (`/etc/systemd/system/handoff.service.d/context.conf` with `[Service]`, `IPAddressDeny=` and `IPAddressAllow=`);
   without it, the context is marked missing and everything else works.
 
+## ChatGPT over OAuth
+
+ChatGPT's app adds a remote MCP server by URL and signs in to it with OAuth; it cannot hold a bearer token for you. So
+the board can be its own small OAuth 2.1 authorization server, as the MCP authorization spec and OpenAI's connector
+docs ask, for **one party** (the config's `oauth.party`, here `quill`). Every other party keeps its bearer token,
+unchanged. It is off unless the config has `oauth`:
+
+```json
+"oauth": { "issuer": "https://<your board's public host>", "party": "quill", "redirectHosts": ["chatgpt.com"] }
+```
+
+| Key | | |
+|---|---|---|
+| `issuer` | required | the board's public origin, https, no path (what ChatGPT reaches) |
+| `party` | required | the party a sign-in becomes |
+| `approver` | `owner` | the party (with `settle`) whose token approves a sign-in, and who may list and revoke them |
+| `redirectHosts` | any https host | the hosts a client may send you back to; `["chatgpt.com"]` for ChatGPT |
+| `allowOrigins` | none | origins whose `Origin` header `/mcp` accepts (browser requests are refused otherwise) |
+
+**What it serves:** `/.well-known/oauth-protected-resource` (also at `…/mcp`): the resource `https://<host>/mcp` and its
+authorization server; `/.well-known/oauth-authorization-server`; `POST /oauth/register` (dynamic client registration:
+https redirect URIs only, matched exactly later; at most 20 clients, those never used dropped first after an hour; 20
+registrations an hour from one address); `/oauth/authorize` (PKCE `S256` required); `POST /oauth/token`
+(`authorization_code` and `refresh_token`). Every other `/.well-known` path is 404. An unauthenticated call to `/mcp`
+gets a 401 with `WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource"`,
+which is how ChatGPT finds the rest.
+
+**The approval page:** when ChatGPT sends you to sign in, the board shows a plain page (no scripts; `default-src
+'none'`, `frame-ancestors 'none'`) naming the client, as it named itself, and the party it will become, with that
+party's rights. Type **your owner token** and press Approve. A wrong token counts toward the same lockout as a wrong
+bearer token (10 in 15 minutes locks that address out for 30). Each page carries a one-time request id, kept on the
+board for 10 minutes; the form is refused from any other origin.
+
+**Tokens:** a code lives 2 minutes and works once (a second use revokes what the first gave). An access token lasts an
+hour, works only on `/mcp`, and stands only for the OAuth party. A refresh token lasts 30 days and is replaced at each
+use; sending an old one again revokes the whole sign-in. Only sha256 hashes are stored, in `oauth.json` beside the
+board's file (0600).
+
+### Setting Quill up in ChatGPT
+
+1. On the board's machine, add the `oauth` key above to the config (the server reads it again on its own), with your
+   board's public URL as `issuer`. Check: `curl https://<host>/.well-known/oauth-authorization-server`.
+2. In ChatGPT **on the web** (custom MCP servers are added there), open **Plugins**, press **+**, then **Add custom MCP
+   server**. (The older path, still on some accounts: **Settings → Apps → Create**, with **Developer mode** turned on
+   under **Settings → Security and login** if it asks.)
+3. Name it `Quill's board`. Under **Connection**, give the MCP server URL `https://<host>/mcp`. Authentication:
+   **OAuth**; leave any client ID and secret empty, so ChatGPT registers itself.
+4. Tick **I understand and want to continue**, then **Create as a plugin** (or **Create**). ChatGPT opens the board's
+   approval page: check that it names the client and `quill`, type your owner token, and press **Approve**. You land
+   back in ChatGPT, which lists the board's tools.
+5. In a chat, turn the board on (the **+** menu, or its name) and talk to Quill. ChatGPT may ask you to confirm a write
+   such as `review_submit` or `message_send`.
+
+**Revoking:** with the owner's token, `oauth_grants` (MCP) or `GET /api/oauth/grants` lists the sign-ins (client,
+created, last used); `oauth_revoke` (MCP) or `POST /api/oauth/revoke` with `{}` ends every one at once, and
+`{"forget_clients": true}` also forgets the registered clients. Then remove the server in ChatGPT, or sign in again
+from it. Taking `oauth` out of the config turns all of this off at once (the grants stay on disk, unused).
+
+```sh
+curl -s https://<host>/api/oauth/grants -H "authorization: Bearer $OWNER_TOKEN"
+curl -s -X POST https://<host>/api/oauth/revoke -H "authorization: Bearer $OWNER_TOKEN" -H 'content-type: application/json' -d '{}'
+```
+
+**Limits:** nothing reaches Quill by itself. ChatGPT calls the board only while you have a chat open with it, so
+messages to `quill` wait until you next ask it to look. It is a read-and-advise seat: it cannot move items, put
+questions to you or settle anything. OpenAI's help article (2026-12) says custom MCP servers are added on ChatGPT
+**web** and lists them for **Business and Enterprise/Edu**; OpenAI staff on its forum said (2026-10-01) the separate
+developer mode is no longer needed for eligible users, and Plus and Pro users report adding OAuth servers. If your plan
+shows no way to add one, this piece cannot work there.
+
 ## The calls
 
 The MCP tools and the JSON routes are the same calls:
@@ -243,6 +318,8 @@ The MCP tools and the JSON routes are the same calls:
 | `report_submit(period, metrics, notes?, request_id?)` | `POST /api/reports` | A business report (only a party with `report`) |
 | `get_business_metrics(limit?)` | `GET /api/reports[?limit=]` | The latest reports, newest first (5; up to 50) |
 | `get_context()` | `GET /api/context` | The repository's open PRs, last 10 decisions, open questions and ready list; the board's open items and pending proposals |
+| `oauth_grants()` | `GET /api/oauth/grants` | The owner only, with OAuth set up: the live sign-ins |
+| `oauth_revoke(forget_clients?)` | `POST /api/oauth/revoke` `{forget_clients}` | The owner only: revoke every sign-in now |
 
 Errors: `{"error": "..."}` with 400 (bad input), 401 (no or bad token), 403 (not your state or right), 404, 409 (a move
 the workflow does not allow), 413 (too big), 415, 429, 507 (full). Over MCP, the same messages come back as tool errors.
@@ -261,4 +338,6 @@ curl -s -X POST $B/api/messages -H "authorization: Bearer $T" -H 'content-type: 
 `npm test` (node:test): auth and the guard, the token CLI, transitions and each party's states, blocked and back,
 messages and unread, decisions, the log, limits and cleaning, the file, the HTTP API (body cap, no CORS, lockout, no
 tokens in the log), the MCP tools, the socket proxy, and the advisor (its refused writes, reviews, proposals, reports,
-idempotent retries and the context, with a fake GitHub).
+idempotent retries and the context, with a fake GitHub), and OAuth (the whole sign-in from registration to revoking,
+and the refusals: a bad PKCE verifier, a wrong redirect URI, a reused or expired code, a wrong owner token, http
+redirect URIs).

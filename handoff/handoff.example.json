@@ -6,6 +6,7 @@
     "quill": { "sha256": "<made by handoff-token>", "states": [], "ask": false, "sendTo": ["bolin", "owner", "all"] }
   },
   "context": { "repo": "CritterCodes/goblinworks", "branch": "main" },
+  "oauth": { "issuer": "https://<your board's public host>", "party": "quill", "redirectHosts": ["chatgpt.com"] },
   "workflow": {
     "states": ["spec_ready", "project_created", "zip_uploaded", "verified", "published", "blocked"],
     "start": ["spec_ready"],

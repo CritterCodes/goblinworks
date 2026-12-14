@@ -18,9 +18,11 @@ const REQ = z.string().max(100).optional().describe('Your own id for this write 
 const PROSE = z.union([z.string().max(4000), z.array(z.string().max(2000)).max(50)])
 
 /** An McpServer bound to `party` on `board`. */
-export function buildMcp({ board, party, workflow, log = () => {}, context = async () => ({}) }) {
+export function buildMcp({ board, party, workflow, log = () => {}, context = async () => ({}), oauth = null }) {
   const server = new McpServer({ name: 'handoff', version: '0.1.0' }, { instructions: INSTRUCTIONS })
-  const tool = (name, config, fn) => server.registerTool(name, config, async (args) => {
+  // with OAuth set up, each tool says it takes either sign-in (OpenAI's connector docs ask for per-tool securitySchemes)
+  const schemes = oauth ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['board'] }] } } : {}
+  const tool = (name, config, fn) => server.registerTool(name, { ...config, ...schemes }, async (args) => {
     try { return ok(await fn(args ?? {})) } catch (e) {
       if (e instanceof BoardError) return failed(e.message)
       log(`mcp ${name}: ${e.stack ?? e}`)
@@ -130,6 +132,19 @@ export function buildMcp({ board, party, workflow, log = () => {}, context = asy
     title: 'Approve or decline a proposal', description: 'The owner\'s answer to a pending proposal (only a party allowed to settle). The proposer gets it as a message.',
     inputSchema: { id: z.string().max(20), approve: z.boolean(), note: z.string().max(2000).optional() },
   }, ({ id, approve, note }) => ({ proposal: board.settleProposal(party, id, { approve, note }) }))
+
+  // --- DECISIONS 97: OAuth sign-ins (ChatGPT's app), only when the config has "oauth"; the owner only ---
+  if (oauth) {
+    tool('oauth_grants', {
+      title: 'OAuth sign-ins', description: 'The owner only: every live OAuth sign-in (e.g. ChatGPT as quill): client name, party, when made, when last used, when its refresh token runs out.',
+      inputSchema: {}, annotations: { readOnlyHint: true },
+    }, () => oauth.grants(party))
+
+    tool('oauth_revoke', {
+      title: 'Revoke OAuth sign-ins', description: 'The owner only: revokes every OAuth sign-in at once; their tokens stop working now. forget_clients also forgets the registered clients (the app must then be added again).',
+      inputSchema: { forget_clients: z.boolean().optional() }, annotations: { destructiveHint: true, idempotentHint: true },
+    }, (a) => oauth.revoke(party, a))
+  }
 
   return server
 }
