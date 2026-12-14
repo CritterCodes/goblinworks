@@ -69,13 +69,21 @@ export function chiefUploadPath(method, path, session) {
 }
 
 /**
+ * His project feeds (DECISIONS 87, src/chief-feeds.mjs): PUT /chief/feeds/<one path segment>; the name's own rule is
+ * checked by the route (src/http.mjs), so a bad name is said (400), not taken for a bad sign-in.
+ */
+export function chiefFeedPath(method, path) {
+  return method === 'PUT' && typeof path === 'string' && /^\/chief\/feeds\/[^/]+$/.test(path)
+}
+
+/**
  * The chief's hooks run on his machine (DECISIONS 74: his live line): true when this HTTP request may go on as theirs —
- * a chief is set, it comes from one of his listed addresses (never this machine), on a route in CHIEF_HTTP_ROUTES or a
- * picture of his own (chiefUploadPath), with his own token. The body must then name his own session (src/http.mjs); anything else stays 401.
+ * a chief is set, it comes from one of his listed addresses (never this machine), on a route in CHIEF_HTTP_ROUTES, a
+ * picture of his own (chiefUploadPath) or one of his project feeds (chiefFeedPath), with his own token. The body must then name his own session (src/http.mjs); anything else stays 401.
  */
 export function chiefHttpAccess({ address, authorization, method, path }, chief) {
   if (!chief?.session || !chief.token || !chief.from?.length) return false
   if (LOOPBACK.includes(address) || !chief.from.includes(plainAddress(address))) return false
-  if (!CHIEF_HTTP_ROUTES.includes(`${method} ${path}`) && !chiefUploadPath(method, path, chief.session)) return false
+  if (!CHIEF_HTTP_ROUTES.includes(`${method} ${path}`) && !chiefUploadPath(method, path, chief.session) && !chiefFeedPath(method, path)) return false
   return checkBearer(authorization, chief.token)
 }

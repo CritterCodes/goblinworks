@@ -65,6 +65,7 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.NotificationImportant
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.HelpOutline
@@ -187,6 +188,7 @@ import dev.crittercodes.goblinworks.voice.core.ChatText
 import dev.crittercodes.goblinworks.voice.core.Briefs
 import dev.crittercodes.goblinworks.voice.core.ChiefDay
 import dev.crittercodes.goblinworks.voice.core.ChiefMind
+import dev.crittercodes.goblinworks.voice.core.ChiefFeeds
 import dev.crittercodes.goblinworks.voice.core.NavLayout
 import dev.crittercodes.goblinworks.voice.core.Overview
 import dev.crittercodes.goblinworks.voice.core.Inbox
@@ -1109,6 +1111,19 @@ class MainActivity : ComponentActivity() {
                 for (g in groups) SwitcherProject(ProjectHome.find(all, g.dir) ?: ProjectRef(ProjectKey.of(g.dir), projectName(g.dir), g.dir, null), g.sessions, ProjectKey.of(g.dir) == current?.key)
                 for (r in all.filter { r -> groups.none { ProjectKey.of(it.dir) == r.key } }) SwitcherProject(r, emptyList(), r.key == current?.key)
                 SheetItem(Icons.Outlined.Add, "New project", muted = true) { service?.loadProjects(); go(Page.NewProject) }
+                // Bolin's projects (DECISIONS 87): one row per feed of his; a tap opens his tab on that card
+                if (AppState.chief.value != null && AppState.chiefFeeds.isNotEmpty()) {
+                    Text("Bolin's projects", style = MaterialTheme.typography.labelMedium, color = p.mutedForeground,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 2.dp))
+                    val feedNow = Instant.ofEpochMilli(now)
+                    for (f in AppState.chiefFeeds.toList()) {
+                        val stale = ChiefFeeds.stale(f, feedNow)
+                        SheetItem(Icons.Outlined.Storefront, f.title, trailing = {
+                            Text(if (stale) "stale" else ChiefFeeds.money(f.week.earned), style = MaterialTheme.typography.bodySmall,
+                                color = if (stale) p.amber else p.mutedForeground, modifier = Modifier.padding(end = 4.dp))
+                        }) { openFeed(f.name) }
+                    }
+                }
 
                 // The footer: settings and the toggles.
                 HorizontalDivider(color = p.border, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
@@ -1626,14 +1641,40 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun RemotePicture(path: String, size: Int) {
         val p = LocalPalette.current
+        if (!Pictures.isPicturePath(path)) {   // a file (2026-12-14): its name, not a picture; a tap opens it
+            val name = Pictures.shownName(path)
+            Box(Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)).clickable { openRemote(path) }.background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(8.dp),
+                contentAlignment = Alignment.Center) {
+                Text(name, style = MaterialTheme.typography.labelMedium, color = p.foreground, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+            return
+        }
         var bmp by remember(path) { mutableStateOf<android.graphics.Bitmap?>(null) }
         LaunchedEffect(path) { bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Pictures.load(this@MainActivity, path) } }
-        Box(Modifier.size(size.dp).background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+        Box(Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)).clickable { openRemote(path) }.background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center) {
             val b = bmp
             if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop)
             else Icon(Icons.Outlined.Image, null, Modifier.size(20.dp), tint = p.mutedForeground)
+        }
+    }
+
+    /**
+     * A file or picture on the hub, opened in another app (2026-12-14): fetched with the token into the cache, handed over
+     * through the FileProvider (read only), its type from its extension. Nothing that opens it, or no fetch: the toast.
+     */
+    private fun openRemote(path: String) {
+        val name = Pictures.shownName(path)
+        lifecycleScope.launch {
+            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Pictures.download(this@MainActivity, path) }
+            if (file == null) { AppState.error.value = "Could not fetch $name"; return@launch }
+            val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
+            val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (packageManager.queryIntentActivities(view, 0).isEmpty()) { AppState.error.value = "Nothing on this phone opens $name"; return@launch }
+            try { startActivity(Intent.createChooser(view, name)) }
+            catch (e: android.content.ActivityNotFoundException) { AppState.error.value = "Nothing on this phone opens $name" }
         }
     }
 
@@ -1648,6 +1689,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** C4: the avatar, then the answer full width, markdown rendered. */
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     @Composable
     private fun ClaudeMessage(m: Protocol.HistoryItem, time: String = "") {
         val p = LocalPalette.current
@@ -1657,6 +1699,11 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.weight(1f)) {
                 // Long-press selects the words, code blocks included (and offers Copy).
                 androidx.compose.foundation.text.selection.SelectionContainer { MessageBody(m.text) }
+                // files the session sent with it (2026-12-14): pictures as pictures, others by name; a tap opens one
+                if (m.images.isNotEmpty()) androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (path in m.images) RemotePicture(path, 96)
+                }
                 Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.VolumeUp, "Read this aloud", Modifier.size(32.dp).clip(CircleShape).clickable { service?.playText(m.text) }.padding(7.dp),
                         tint = p.mutedForeground)
@@ -1768,6 +1815,11 @@ class MainActivity : ComponentActivity() {
         val pick = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
             picked.addAll(uris.filter { it !in picked }.take(6 - picked.size))
         }
+        // any file (2026-12-14, the owner: "no files, like an md"): the system's file picker; kept readable for sending
+        val pickFiles = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            picked.addAll(uris.filter { it !in picked }.take(6 - picked.size))
+        }
+        var addMenu by remember { mutableStateOf(false) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val listening = AppState.listening.value
         val calling = AppState.conversation.value
@@ -1780,6 +1832,8 @@ class MainActivity : ComponentActivity() {
                         runCatching { contentResolver.loadThumbnail(u, android.util.Size(240, 240), null) }.getOrNull() } }
                     Box(Modifier.size(64.dp).background(p.muted, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))) {
                         thumb?.let { androidx.compose.foundation.Image(it.asImageBitmap(), null, Modifier.size(64.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+                            ?: Text(remember(u) { Pictures.nameOf(this@MainActivity, u) }, style = MaterialTheme.typography.labelSmall, color = p.foreground,
+                                maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.Center).padding(4.dp))
                     }
                     Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).background(p.background.copy(alpha = 0.8f), CircleShape)
                         .clickable { picked.remove(u) }, contentAlignment = Alignment.Center) {
@@ -1818,8 +1872,15 @@ class MainActivity : ComponentActivity() {
                 })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).clip(CircleShape).border(1.dp, p.border, CircleShape)
-                    .clickable(enabled = picked.size < 6 && !sending) { pick.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Add, "Add pictures", Modifier.size(22.dp), tint = p.foreground) }
+                    .clickable(enabled = picked.size < 6 && !sending) { addMenu = true },
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Add, "Add pictures or files", Modifier.size(22.dp), tint = p.foreground)
+                    androidx.compose.material3.DropdownMenu(addMenu, { addMenu = false }) {
+                        androidx.compose.material3.DropdownMenuItem({ Text("Pictures") }, {
+                            addMenu = false; pick.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                        androidx.compose.material3.DropdownMenuItem({ Text("Files") }, { addMenu = false; pickFiles.launch(arrayOf("*/*")) })
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
                 Row(Modifier.weight(1f).heightIn(min = 52.dp).background(p.card, RoundedCornerShape(26.dp)).border(1.dp, p.border, RoundedCornerShape(26.dp))
                     .padding(start = 18.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2379,7 +2440,7 @@ class MainActivity : ComponentActivity() {
         }
         BolinViews()
         val view = AppState.chiefView.value
-        if (view == "today") BolinDay(now) else if (view == "briefs") BolinBriefs() else ChatThread(c.name, working = false, activity = null, tab = Tab.BOLIN, top = 8, empty = {
+        if (view == "today") BolinDay(now) else if (view == "briefs") BolinBriefs() else if (view == "projects") BolinProjects(now) else ChatThread(c.name, working = false, activity = null, tab = Tab.BOLIN, top = 8, empty = {
             Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Your Chief of Staff", style = MaterialTheme.typography.headlineSmall, color = p.foreground, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
@@ -2404,7 +2465,10 @@ class MainActivity : ComponentActivity() {
             if (view == "briefs") service?.loadBriefs()
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((label, key) in listOf("Chat" to "chat", "Today" to "today", "Briefs" to "briefs")) {
+            // Projects (DECISIONS 87): his project feeds, once he has one
+            val views = listOf("Chat" to "chat", "Today" to "today", "Briefs" to "briefs") +
+                (if (AppState.chiefFeeds.isNotEmpty() || view == "projects") listOf("Projects" to "projects") else emptyList())
+            for ((label, key) in views) {
                 val on = view == key
                 Box(Modifier.clip(RoundedCornerShape(50)).background(if (on) p.accent else p.card).border(1.dp, if (on) p.accent else p.border, RoundedCornerShape(50))
                     .clickable { AppState.chiefView.value = key; AppState.briefOpen.value = null; AppState.briefFrom.value = null }.padding(horizontal = 14.dp, vertical = 6.dp)) {
@@ -2459,6 +2523,122 @@ class MainActivity : ComponentActivity() {
                     Text(st.text, style = MaterialTheme.typography.bodySmall, color = p.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+        }
+    }
+
+    /** His tab, on his Projects view, scrolled to feed [name] (the switcher's "Bolin's projects"). */
+    private fun openFeed(name: String) {
+        AppState.chiefView.value = "projects"; AppState.feedShown.value = name
+        AppState.briefOpen.value = null; AppState.briefFrom.value = null
+        goTab(Tab.BOLIN)
+    }
+
+    /**
+     * His project feeds (DECISIONS 87; the owner, 2026-12-13: "dashboard needs to be in goblinworks somewhere"): a card
+     * each, by title. Opened from the switcher, scrolled to the one tapped.
+     */
+    @Composable
+    private fun ColumnScope.BolinProjects(now: Instant) {
+        val p = LocalPalette.current
+        val list = AppState.chiefFeeds.toList()
+        if (list.isEmpty()) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("No projects yet", style = MaterialTheme.typography.titleMedium, color = p.foreground, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text("When Bolin sends a feed for a project of his, its numbers show here.",
+                    style = MaterialTheme.typography.bodyMedium, color = p.mutedForeground, textAlign = TextAlign.Center)
+            }
+            return
+        }
+        val state = rememberLazyListState()
+        val target = AppState.feedShown.value
+        LaunchedEffect(target, list.size) {
+            val i = list.indexOfFirst { it.name == target }
+            if (target != null && i >= 0) { state.scrollToItem(i); AppState.feedShown.value = null }
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = state, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(list, key = { it.name }) { f -> FeedCard(f, now) }
+        }
+    }
+
+    /** One feed: the week, the bet, the team, the products, and how fresh it is. Anything missing is "—". */
+    @Composable
+    private fun FeedCard(f: ChiefFeeds.Feed, now: Instant) {
+        val p = LocalPalette.current
+        val stale = ChiefFeeds.stale(f, now)
+        KCard(f.title, action = {
+            Text(ChiefFeeds.updated(f, now), style = MaterialTheme.typography.bodySmall, color = if (stale) p.amber else p.mutedForeground,
+                fontWeight = if (stale) FontWeight.SemiBold else FontWeight.Normal)
+        }) {
+            FeedLabel("This week")
+            Row(Modifier.fillMaxWidth()) {
+                FeedStat("Views", ChiefFeeds.count(f.week.views)); FeedStat("Downloads", ChiefFeeds.count(f.week.downloads))
+                FeedStat("Purchases", ChiefFeeds.count(f.week.purchases))
+            }
+            Row(Modifier.fillMaxWidth()) {
+                FeedStat("Earned", ChiefFeeds.money(f.week.earned)); FeedStat("Cost", ChiefFeeds.money(f.week.cost))
+                FeedStat("Margin", ChiefFeeds.money(f.week.margin), if ((f.week.margin ?: 0.0) < 0) p.red else p.foreground)
+            }
+            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+            FeedLabel("Current bet")
+            val b = f.bet
+            Text(ChiefFeeds.text(b?.name), style = MaterialTheme.typography.bodyMedium, color = p.foreground, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 6.dp))
+            FeedLine("Price", ChiefFeeds.text(b?.price)); FeedLine("State", ChiefFeeds.text(b?.state)); FeedLine("Success", ChiefFeeds.text(b?.success))
+            if (b?.pieces != null) FeedLine("Pieces", ChiefFeeds.text(b.pieces))
+            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+            FeedLabel("Team")
+            if (f.team.isEmpty()) FeedDash()
+            for (r in f.team) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Dot(when (ChiefFeeds.dot(r.state)) { ChiefFeeds.Dot.RUNNING -> p.green; ChiefFeeds.Dot.PARTIAL -> p.amber; ChiefFeeds.Dot.OTHER -> p.mutedForeground }, 7)
+                Spacer(Modifier.width(8.dp))
+                Text(r.name, style = MaterialTheme.typography.bodyMedium, color = p.foreground, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(r.state, style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+            FeedLabel("Products")
+            if (f.products.isEmpty()) FeedDash()
+            f.products.forEachIndexed { i, pr ->
+                Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(ChiefFeeds.productName(pr, i), style = MaterialTheme.typography.bodyMedium, color = p.foreground, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(ChiefFeeds.visibility(pr), style = MaterialTheme.typography.labelSmall, color = if (pr.public == true) p.accentInk else p.mutedForeground,
+                            modifier = Modifier.background(p.muted, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 1.dp))
+                    }
+                    Text("${ChiefFeeds.count(pr.views)} views · ${ChiefFeeds.count(pr.downloads)} downloads · ${ChiefFeeds.count(pr.purchases)} purchases",
+                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${ChiefFeeds.money(pr.earned)} earned · ${ChiefFeeds.money(pr.cost)} cost · ${ChiefFeeds.money(pr.margin)} margin",
+                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("24 h ${ChiefFeeds.change(pr.delta24h)} · 7 d ${ChiefFeeds.change(pr.delta7d)}",
+                        style = MaterialTheme.typography.bodySmall, color = p.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun FeedLabel(text: String) = Text(text, style = MaterialTheme.typography.labelMedium, color = LocalPalette.current.mutedForeground,
+        modifier = Modifier.padding(horizontal = 6.dp))
+
+    @Composable
+    private fun FeedDash() = Text(ChiefFeeds.DASH, style = MaterialTheme.typography.bodyMedium, color = LocalPalette.current.mutedForeground,
+        modifier = Modifier.padding(horizontal = 6.dp))
+
+    @Composable
+    private fun RowScope.FeedStat(label: String, value: String, color: Color = LocalPalette.current.foreground) {
+        Column(Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 2.dp)) {
+            Text(value, style = MaterialTheme.typography.titleMedium, color = color, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, style = MaterialTheme.typography.bodySmall, color = LocalPalette.current.mutedForeground, maxLines = 1)
+        }
+    }
+
+    @Composable
+    private fun FeedLine(label: String, value: String) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = LocalPalette.current.mutedForeground, modifier = Modifier.width(72.dp))
+            Text(value, style = MaterialTheme.typography.bodySmall, color = LocalPalette.current.foreground, modifier = Modifier.weight(1f))
         }
     }
 

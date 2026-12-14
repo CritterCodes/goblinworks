@@ -90,10 +90,14 @@ object AppState {
     val chiefDay = mutableStateListOf<Protocol.DayEntry>()
     /** His status for the Mind view (DECISIONS 95), from the hub's `chiefMind` frame: null until one came. */
     val chiefMind = mutableStateOf<Protocol.Mind?>(null)
-    /** What his tab shows: "chat", "today" (his day) or "briefs" (DECISIONS 76). */
+    /** What his tab shows: "chat", "today" (his day), "briefs" (DECISIONS 76) or "projects" (his feeds, DECISIONS 87). */
     val chiefView = mutableStateOf("chat")
     /** Bolin's briefs (DECISIONS 76), newest first: asked for at each connect, grown as he sends them. */
     val briefs = mutableStateListOf<Protocol.Brief>()
+    /** His project feeds (DECISIONS 87), by title: the whole list after each connect, then each change. */
+    val chiefFeeds = mutableStateListOf<dev.crittercodes.goblinworks.voice.core.ChiefFeeds.Feed>()
+    /** A feed to scroll to when his Projects view opens (tapped in the switcher), or null. */
+    val feedShown = mutableStateOf<String?>(null)
     /** The brief open in full on his tab, by id, or null. */
     val briefOpen = mutableStateOf<String?>(null)
     /** Where the open brief was opened from ("today": its card; back returns there), or null (the list). */

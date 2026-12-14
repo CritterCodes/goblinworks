@@ -8,6 +8,8 @@ import { PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { releaseRoutes } from './app-release.mjs'
 import { saveImages, MAX_BYTES, IMAGE_TYPES } from './uploads.mjs'
 import { MIND_MAX_BYTES } from './chief-mind.mjs'
+import { saveImages, saveFiles, MAX_BYTES, MAX_FILES, IMAGE_TYPES } from './uploads.mjs'
+import { FEED_NAME, FEED_MAX_BYTES } from './chief-feeds.mjs'
 import { createReadStream, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -21,6 +23,34 @@ function readJson(req, limit = 16_384) {
     let body = ''
     req.on('data', c => { body += c; if (body.length > limit) { reject(new Error('too large')); req.destroy() } })
     req.on('end', () => { try { resolve(JSON.parse(body || '{}')) } catch { reject(new Error('not JSON')) } })
+    req.on('error', reject)
+  })
+}
+
+/** Past a body's limit, this much more is read and dropped (so a 413 still reaches the sender); past that, the stream is cut. */
+export const DRAIN_MAX_BYTES = 1024 * 1024
+
+/**
+ * A body of at most `limit` bytes, as parsed JSON. Over it: an error with status 413, the rest read and dropped (so
+ * the answer still reaches the sender) up to DRAIN_MAX_BYTES, past which the request is destroyed (one endless stream
+ * no longer ties the hub up to its timeout: review 1 of #25, 2026-12-13); not JSON: status 400. Numbers too big for a
+ * double parse as Infinity: the caller's checks refuse them.
+ */
+function readJsonBytes(req, limit) {
+  return new Promise((resolve, reject) => {
+    const parts = []
+    let size = 0, dropped = 0, over = Number(req.headers['content-length'] ?? 0) > limit
+    const tooLarge = () => Object.assign(new Error(`too large (at most ${limit} bytes)`), { status: 413 })
+    req.on('data', c => {
+      if (!over) { size += c.length; if (size <= limit) return parts.push(c); over = true; parts.length = 0; dropped = size - limit }
+      else dropped += c.length
+      if (dropped > DRAIN_MAX_BYTES) { reject(tooLarge()); req.destroy() }
+    })
+    req.on('end', () => {
+      if (over) return reject(tooLarge())
+      try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8') || 'null')) }
+      catch { reject(Object.assign(new Error('not JSON'), { status: 400 })) }
+    })
     req.on('error', reject)
   })
 }
@@ -59,7 +89,7 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         const session = typeof b.session === 'string' && b.session ? b.session : hub.active
         if (!session) return json(res, 409, { error: 'no session to send to' })
         if (hub.known && !hub.known(session)) return json(res, 400, { error: `There's no session called ${session}.` })
-        const paths = saveImages(uploadsDir, session, b.images)
+        const paths = [...saveImages(uploadsDir, session, b.images), ...saveFiles(uploadsDir, session, b.docs)]
         const text = typeof b.text === 'string' ? b.text.trim() : ''
         if (!text && !paths.length) return json(res, 400, { error: 'nothing to send' })
         return json(res, 200, { ok: true, message: hub.say(text, typeof b.id === 'string' ? b.id : null, paths, b.session ? { session } : undefined) })
@@ -75,8 +105,12 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         try { st = lstatSync(file) } catch {}
         if (!st?.isFile()) return json(res, 404, { error: 'not found' })
         if (st.size > MAX_BYTES) return json(res, 413, { error: 'too large' })
-        const type = IMAGE_TYPES[file.split('.').pop()] || 'application/octet-stream'
-        res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' })
+        const ext = file.split('.').pop()
+        // own keys only: a file named a.toString or b.__proto__ is a file, not a picture (review of #34)
+        const type = Object.hasOwn(IMAGE_TYPES, ext) ? IMAGE_TYPES[ext] : 'application/octet-stream'
+        // a file that is not a picture is only ever downloaded, never shown as a page (2026-12-14)
+        const disposition = type === 'application/octet-stream' ? { 'content-disposition': 'attachment' } : {}
+        res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', ...disposition })
         return createReadStream(file).pipe(res)
       }
       if (url.pathname === '/state' && req.method === 'POST') {
@@ -120,6 +154,27 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         }
         if (req.method === 'GET') return json(res, 200, { mind: kept ? kept.get() : null })
       }
+      // The chief's project feeds (DECISIONS 87, src/chief-feeds.mjs): he PUTs (his token, from his address: src/auth.mjs
+      // chiefFeedPath); the owner's token lists, reads and deletes. No chief on this hub: none, and nothing to write.
+      const feed = url.pathname.match(/^\/chief\/feeds(?:\/([^/]+))?$/)
+      if (feed) {
+        const name = feed[1] ?? null
+        const kept = hub.feeds ?? null
+        if (req.method === 'PUT' && name) {
+          if (!asChief) return json(res, 403, { error: 'only the chief writes his feeds' })
+          if (!FEED_NAME.test(name)) return json(res, 400, { error: 'a feed\'s name is lowercase letters, digits and dashes (at most 40), starting with a letter or digit' })
+          if (!kept) return json(res, 404, { error: 'this hub keeps no feeds for the chief' })
+          let body
+          try { body = await readJsonBytes(req, FEED_MAX_BYTES) } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+          try {
+            const { feed: f, trimmed } = hub.putFeed(name, body)
+            return json(res, 200, { ok: true, name: f.name, receivedAt: f.receivedAt, trimmed })
+          } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+        }
+        if (req.method === 'GET' && !name) return json(res, 200, { feeds: kept ? kept.list() : [] })
+        if (req.method === 'GET') { const f = kept?.get(name); return f ? json(res, 200, { feed: f }) : json(res, 404, { error: 'not found' }) }
+        if (req.method === 'DELETE' && name) return hub.removeFeed(name) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'not found' })
+      }
       if (url.pathname === '/notify' && req.method === 'POST') {
         const b = await readJson(req)
         return json(res, 200, { ok: true, message: hub.notice(b) })
@@ -131,11 +186,16 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
   }
 }
 
+/** The largest frame a bridge may send: 6 files of 10 MB in base64, and room for the words. */
+export const BRIDGE_MAX_PAYLOAD = Math.ceil(MAX_FILES * MAX_BYTES * 4 / 3) + 1024 * 1024
+
 /** `chief`: the chief's settings (src/config.mjs loadChief), or null: his bridge alone may connect from off this machine. */
 /** `phoneKeys`: the phones' own keys (src/phone-keys.mjs, DECISIONS 80); the hub's own when not given. */
 export async function startHttp({ hub, store, token, chief = null, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null, phoneKeys = hub.phoneKeys ?? null, log = () => {} }) {
   const handler = createHttpHandler({ hub, store, token, chief, appDir, sessions, uploadsDir, requestsApi, usage, crashes, watch })
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
+  // a bridge's reply may carry files (2026-12-14): up to 6 of 10 MB, base64 (4/3), and the words around them
+  const bridges = new WebSocketServer({ noServer: true, maxPayload: BRIDGE_MAX_PAYLOAD })
   const servers = []
   for (const host of hosts) {
     const server = http.createServer(handler)
@@ -159,7 +219,8 @@ export async function startHttp({ hub, store, token, chief = null, hosts, port, 
       // a phone's own key (DECISIONS 80), beside the token: which key, if the hub holds it; `offered`: one was sent at all
       const offered = !bridge && typeof req.headers[PHONE_KEY_HEADER] === 'string' && req.headers[PHONE_KEY_HEADER] !== ''
       const keyed = offered ? phoneKeys?.check(req.headers[PHONE_KEY_HEADER]) ?? null : null
-      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts, started, access: bridge }) : hub.attachPhone(ws, { phoneKey: keyed?.id ?? null, offered })))
+      const into = bridge ? bridges : wss
+      into.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts, started, access: bridge }) : hub.attachPhone(ws, { phoneKey: keyed?.id ?? null, offered })))
     })
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
     servers.push(server)
@@ -168,7 +229,7 @@ export async function startHttp({ hub, store, token, chief = null, hosts, port, 
   return {
     port: servers[0]?.address().port,
     close: () => Promise.all([
-      ...[...wss.clients].map(c => c.terminate()),
+      ...[...wss.clients, ...bridges.clients].map(c => c.terminate()),
       ...servers.map(s => new Promise(r => { s.closeAllConnections?.(); s.close(r) })),
     ]),
   }

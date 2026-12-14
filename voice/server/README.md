@@ -409,6 +409,15 @@ and the `[Images attached …]` line Claude gets names those copies. One that co
 picture, over 10 MB) is said in a line of its own, never dropped. The hub serves only a plain file directly in a
 session's folder (no dot names, links or folders), at most 10 MB, with its picture type.
 
+**Files for the owner** (the owner, 2026-12-14): any session, Bolin too, can send files with an answer: `reply`'s
+`files`, absolute paths on the session's own machine (at most 6, 10 MB each). The bridge reads them there
+(`src/reply-files.mjs`: a regular file only, opened without following a link; a missing, linked or too-big one fails
+the reply with a line saying which) and sends their bytes as `attachments`; the hub keeps them in `uploads/<session>/`
+as `<stamp>-f<i>-<name>`, owner-only, and lists them on the answer (`images`, hub addresses, as the owner's own). A
+bridge's socket takes frames up to `BRIDGE_MAX_PAYLOAD` (about 81 MB; a phone's stays 64 KB). In the app the answer
+shows pictures as pictures and other files by name; a tap fetches one with the token and opens it in another app.
+Tests: `test/reply-files.test.mjs`.
+
 **His hooks** (DECISIONS 74, his live line): nothing more to set. His machine runs his session with the same launcher
 (`bin/voice-session.sh`, unchanged), whose settings already pass the hook commands (`bin/turn-start.mjs`,
 `bin/activity.mjs`, `bin/speak-turn.mjs`); with `GOBLIN_VOICE_HUB_URL` set they post to that hub's base address
@@ -469,9 +478,10 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   `test/chief-live.test.mjs`): `POST /state` (`CHIEF_HTTP_ROUTES`), only from an address in `GOBLIN_CHIEF_FROM` (never
   from this machine), and only when the body names his own session (`session` = `GOBLIN_CHIEF_SESSION`); a `prompt` in
   it is dropped; and **pictures delivered to him** (2026-12-13, `chiefUploadPath`, tests in
-  `test/chief-pictures.test.mjs`): `GET /upload/<his session>/<file>`, from the same addresses; and **his status**
-  (DECISIONS 95, `CHIEF_HTTP_ROUTES`, tests in `test/chief-mind.test.mjs`): `PUT /chief/mind`. Every other HTTP route,
-  another session's name, or another address: 401.
+  `test/chief-pictures.test.mjs`): `GET /upload/<his session>/<file>`, from the same addresses; and **his project
+  feeds** (DECISIONS 87, `chiefFeedPath`, tests in `test/chief-feeds.test.mjs`): `PUT /chief/feeds/<name>`, from the
+  same addresses; and **his status** (DECISIONS 95, `CHIEF_HTTP_ROUTES`, tests in `test/chief-mind.test.mjs`):
+  `PUT /chief/mind`. Every other HTTP route, another session's name, or another address: 401.
 
 **What the hub does with him** (`src/hub.mjs`):
 - He is **never in the sessions list** (not the sidebar, not Projects). Phones get a `chief` frame instead —
@@ -598,6 +608,47 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   opens the full text (markdown) and marks it opened; the newest brief, while unopened, is pinned as a card at the top
   of Today (never an older one), and back from a brief opened there returns to Today (app 0.26.0).
 
+- **His project feeds** (DECISIONS 87, item 4: his money project as a Goblinworks project; the owner, 2026-12-13:
+  *"dashboard needs to be in goblinworks somewhere"*; `src/chief-feeds.mjs`, tests `test/chief-feeds.test.mjs`). He
+  runs a small project of his own and writes a compact JSON feed for it, hourly, with **`PUT /chief/feeds/<name>`**:
+  his token, from an address in `GOBLIN_CHIEF_FROM` only. The name is `^[a-z0-9][a-z0-9-]{0,39}$`; the body a JSON
+  object of at most 32 KB (413 over it; past about 1 MB more the hub stops reading and cuts the stream); at most 8 feeds (a ninth new name: 409; one kept may always change). `title`
+  in the body is the card's title (at most 60 characters; none: made from the name, `goblin-goods` → "Goblin Goods");
+  the rest is kept **as data only**: strings cleaned of tags, control characters, bidi overrides and zero-width
+  characters and cut at 300 characters (never inside one), lists cut at 50, numbers finite (else 400), at most 5 levels
+  deep and 50 keys an object; keys cleaned the same way (one empty, clashing or `__proto__`-like after that: 400). What
+  was cut is named in the answer (`{ok, name, receivedAt, trimmed:[paths]}`). Unknown fields are kept (the shape may
+  grow). Nothing from him is ever rendered as HTML. Kept in `chief-feeds.json` beside his briefs (0600; a file that
+  can't be read is set aside, said once in the log; none without a chief). The shape the app reads:
+
+  ```json
+  {"title": "Goblin Goods", "updatedAt": "2026-12-13T19:47:31+00:00",
+   "week": {"views": 0, "downloads": 0, "purchases": 0, "earned": 0.0, "cost": 0.0, "margin": 0.0},
+   "products": [{"name": "optional", "views": 0, "downloads": 0, "purchases": 0, "earned": 0.0, "public": false,
+                 "cost": 0.0, "margin": 0.0, "delta_24h": null, "delta_7d": null}],
+   "bet": {"name": "…", "pieces": "…", "price": "…", "state": "…", "success": "…"},
+   "team": {"scout": "running", "critic": "partial"}}
+  ```
+
+  From his machine, with the token and hub address from his own environment (never typed into a chat). The base
+  address is his bridge's `GOBLIN_VOICE_HUB_URL` made HTTP, as his hooks do (`ws://h:8790/bridge` → `http://h:8790`):
+
+  ```sh
+  HUB="$(printf %s "$GOBLIN_VOICE_HUB_URL" | sed -e 's#^ws#http#' -e 's#/bridge$##')"
+  curl -fsS -X PUT "$HUB/chief/feeds/goblin-goods" \
+    -H "Authorization: Bearer $GOBLIN_CHIEF_TOKEN" -H 'Content-Type: application/json' \
+    --data-binary @feed.json
+  ```
+
+  The owner's token (the phones') reads and deletes: `GET /chief/feeds` (`{feeds:[{name, title, updatedAt,
+  receivedAt}]}`, times in ms; `updatedAt` is the feed's own when from 30 days before it came to 5 minutes after, else when it
+  came), `GET /chief/feeds/<name>`
+  (`{feed:{name, title, updatedAt, receivedAt, data}}`), `DELETE /chief/feeds/<name>`. The owner's token cannot write
+  one (403); his token cannot read or delete (401). Phones get `{type:"chiefFeeds", feeds}` after `hello` (all, an
+  empty list too), `{type:"chiefFeed", feed}` on each PUT and `{type:"chiefFeed", name, removed:true}` on a delete.
+  The app (0.31.0; 0.31.1 clamps a feed's time before reading its age) shows a card per feed on his tab's Projects view, and lists them under "Bolin's projects" in the
+  switcher.
+
 - **`usage`** (the owner, 2026-12-13: *"also bolin needs access to usage data"*): his bridge only, no arguments,
   read-only. The hub answers with exactly what the phones' usage page gets (`src/usage.mjs` `UsageMonitor.ask`, the
   same once-a-minute reading): per account its label (alias, or the email before the @), plan, in use or not, the
@@ -609,6 +660,22 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   itself must add `mcp__goblin-voice__usage`.
 
 Restart needed: the hub (for the settings), and each session (for the tools).
+
+## Answering with Codex (optional, DECISIONS 94, 2026-12-13)
+
+When Claude Code is out of usage, OpenAI's Codex CLI can answer a voice session instead (it runs on a ChatGPT plan;
+install it and sign in with `codex login` first):
+
+    node bin/codex-bridge.mjs --session <name> --cwd <the session's directory>
+
+It reads the same `.env` as the Claude bridge (the session name, `GOBLIN_VOICE_TOKEN` or the chief's settings, the hub
+URL) and connects as that session's bridge, so it **takes the session over**: the hub closes the Claude bridge, which
+stops for good. To hand back, stop the Codex bridge and start or restart the Claude Code session. Each message (and
+its pictures) runs one `codex exec` turn in `--cwd`, resuming one Codex conversation per session (kept in
+`~/.local/state/goblinworks-voice/codex-<name>.json`); Codex reads the directory's `AGENTS.md`. Its final message is
+the reply: the first paragraph spoken, the rest shown on the phone. "Still working on it." is said after a minute.
+Settings: `GOBLIN_CODEX_ARGS` (Codex `-c` overrides; default no approval prompts and writes inside the directory, e.g.
+add `-c sandbox_workspace_write.network_access=true` for network), `GOBLIN_CODEX_TIMEOUT_MIN` (default 15).
 
 ## Tests
 

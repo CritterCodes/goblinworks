@@ -27,6 +27,7 @@ import { startWatch } from './watch.mjs'
 import { ChiefDay } from './chief-day.mjs'
 import { ChiefBriefs } from './chief-briefs.mjs'
 import { ChiefMind } from './chief-mind.mjs'
+import { ChiefFeeds } from './chief-feeds.mjs'
 import { PhoneKeys, PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { homedir } from 'node:os'
 
@@ -149,6 +150,8 @@ else log(`phone keys: ${phoneKeys.count} held`)
 hub = createHub({
   phoneKeys,
   store, registry, log, rcUrl, chat, usage, crashes, chief: chiefName,
+  // files a session sends with its reply (2026-12-14): kept beside the owner's, served at /upload/<session>/<file>
+  uploadsDir, imageUrl,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
   // prompts open in each session, kept on disk so a restart keeps their buttons and the words held behind them (round 4)
@@ -161,6 +164,8 @@ hub = createHub({
   briefs: chiefName ? new ChiefBriefs({ file: join(config.stateDir, 'chief-briefs.json'), log }) : null,
   // his status for the Mind view (DECISIONS 95): the latest his machine PUT at /chief/mind, on disk beside his day
   mind: chiefName ? new ChiefMind({ file: join(config.stateDir, 'chief-mind.json'), log }) : null,
+  // his project feeds (DECISIONS 87): the latest of each he PUT at /chief/feeds/<name>, on disk beside his briefs
+  feeds: chiefName ? new ChiefFeeds({ file: join(config.stateDir, 'chief-feeds.json'), log }) : null,
   // say ids already handled, kept on disk: a phone re-sending one after a restart does not run it again (2026-12-11)
   seen: new SeenIds({ file: join(config.stateDir, 'said-ids.json') }),
   // Claude Code's own word on whether the session is mid-turn, for the "thinking" watchdog (item 3)

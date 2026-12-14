@@ -3,7 +3,7 @@
 // session; the hub remembers which other session answered last, so "go there" (or a double tap) jumps to it.
 import { parseClientFrame, normalizeReply, firstSentences, MAX_TEXT } from './protocol.mjs'
 import { parseCommand } from './commands.mjs'
-import { withAttachments } from './uploads.mjs'
+import { withAttachments, saveFiles } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
 import { Outbox, SeenIds, SavedPrompts, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
@@ -59,6 +59,8 @@ export const MAX_WHY = 300
 const DOING = { coding: 'Editing code', testing: 'Running tests', reading: 'Reading files', searching: 'Searching the code',
   terminal: 'Running a command', git_commit: 'Committing', git_merge: 'Merging', agent_spawn: 'Sending out a helper',
   needs_approval: 'Waiting for the owner\'s OK', needs_input: 'Waiting for the owner' }
+/** A kept file's address on the hub, from the last two parts of its path (hubd passes its own, which checks the folder). */
+const defaultImageUrl = p => { const m = String(p).match(/\/([a-z0-9-]{1,24})\/([\w.-]{1,80})$/); return m ? `/upload/${m[1]}/${m[2]}` : null }
 /** An answer's first line, without markdown's marks at its start (the app's core/Overview.kt `firstLine`). */
 const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().replace(/^[#>*\- ]+/, '')).find(Boolean)?.slice(0, 200) ?? ''
 
@@ -76,11 +78,15 @@ const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().repla
  * `briefs`: the chief's briefs (src/chief-briefs.mjs, DECISIONS 76), or null: what he sends with his `brief` tool.
  * `mind`: the chief's status for the Mind view (src/chief-mind.mjs, DECISIONS 95), or null: what his machine PUTs at /chief/mind.
  * `phoneKeys`: the phones' own keys (src/phone-keys.mjs, DECISIONS 80), or null: then no phone-only action is taken.
+ * `feeds`: the chief's project feeds (src/chief-feeds.mjs, DECISIONS 87), or null: what he PUTs at /chief/feeds/<name>.
+ * `uploadsDir`: where files are kept (src/uploads.mjs), or null: then a reply's files are refused. `imageUrl(path)`: a
+ * file kept there → the address the phones fetch it from (/upload/<session>/<file>), or null.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null, phoneKeys = null, mind = null }) {
+  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null, phoneKeys = null, feeds = null, mind = null,
+  uploadsDir = null, imageUrl = defaultImageUrl }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -701,7 +707,13 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function reply(name, args, replyId = null, { brief = null } = {}) {
     const seen = replyId ? store.messages.find(m => m.src === replyId && m.session === name) : null
     if (seen) { log(`→ ${name}: a repeat of ${replyId}, ignored`); return seen }
-    const r = { ...normalizeReply(args), ...(brief ? { brief } : {}) }
+    const { attachments, ...words } = args ?? {}
+    const r = { ...normalizeReply(words), ...(brief ? { brief } : {}) }
+    // files sent with it (2026-12-14, src/reply-files.mjs): kept in the session's upload folder, shown on the phones as
+    // the owner's are (`images`, hub addresses); the bytes themselves are never stored with the message
+    if (Array.isArray(attachments) && attachments.length && !uploadsDir) throw new Error('this hub does not keep files')
+    const files = Array.isArray(attachments) && attachments.length ? saveFiles(uploadsDir, name, attachments) : []
+    const images = files.map(imageUrl).filter(Boolean)
     // In a call its words may have been heard already as Claude wrote them: shown, not said again (`said`).
     // Matched as Claude wrote them: the transcript holds the words before they were shaped for the ear (src/ear.mjs).
     const written = (typeof args?.speak === 'string' && args.speak.trim()) || firstSentences(r.text)
@@ -710,9 +722,10 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // said now (not before): the row that will hold these words must not say them again
     spokenBy.get(name)?.add({ id: replyId })
     if (!heard) spokenBy.get(name)?.addSaid(written, r.text)
-    const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}) })
+    const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}),
+      ...(files.length ? { files } : {}), ...(images.length ? { images } : {}) })
     recordAnswer(name, m)
-    toChat(name, { id: replyId || `r-${m.seq}`, role: 'claude', text: m.text, ts: m.ts })
+    toChat(name, { id: replyId || `r-${m.seq}`, role: 'claude', text: m.text, ts: m.ts, ...(images.length ? { images } : {}) })
     // his answer to the owner, its first line, in his day (DECISIONS 74); a brief is written down as one (DECISIONS 76)
     if (chief && name === chief && !brief) dayAdd('reply', firstLine(m.text) || m.speak)
     log(`→ ${name}: ${m.speak.slice(0, 80)}`)
@@ -884,6 +897,27 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     const m = mind.put(body)
     toPhones({ type: 'chiefMind', mind: m })
     return m
+  }
+
+  /**
+   * His project feeds (DECISIONS 87): one he PUT (src/http.mjs: his token, from his address), kept and sent to the
+   * phones ({type:"chiefFeed", feed}). Throws with `status` (400, 409) on a bad name or body, or too many. Returns
+   * {feed, trimmed}.
+   */
+  function putFeed(name, body) {
+    if (!chief || !feeds) throw Object.assign(new Error('This hub keeps no feeds for the chief.'), { status: 404 })
+    const r = feeds.put(name, body)
+    toPhones({ type: 'chiefFeed', feed: r.feed })
+    log(`${chief}'s feed ${name} updated${r.trimmed.length ? ` (cut: ${r.trimmed.slice(0, 5).join(', ')})` : ''}`)
+    return r
+  }
+
+  /** The owner deleted one: gone from the phones too ({type:"chiefFeed", name, removed:true}). False: there was none. */
+  function removeFeed(name) {
+    if (!chief || !feeds || !feeds.remove(name)) return false
+    toPhones({ type: 'chiefFeed', name, removed: true })
+    log(`${chief}'s feed ${name} deleted`)
+    return true
   }
 
   /** A session the chief may address (ask, propose, nudge): on the list and not himself; else an error naming those there are. */
@@ -1128,6 +1162,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
             send(ws, proposalsFrame())
             // his status for the Mind view (DECISIONS 95): the latest, or null (none yet, or no chief)
             send(ws, { type: 'chiefMind', mind: chief && mind ? mind.get() : null })
+            // his project feeds (DECISIONS 87), all of them (an empty list too: the app forgets deleted ones)
+            send(ws, { type: 'chiefFeeds', feeds: chief && feeds ? feeds.all() : [] })
             send(ws, { type: 'ready', lastSeq: store.lastSeq, state: stateOf(registry.active), active: registry.active, log: store.logId })
             // Claude usage (src/usage.mjs), when the hub has a source and a reading
             if (usage?.enabled && usage.frame) send(ws, usage.frame)
@@ -1396,7 +1432,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, putMind, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, putMind, putFeed, removeFeed, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice, known,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,
@@ -1405,6 +1441,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     get lastAnswered() { return lastAnswered },
     get inCall() { return inCall.size > 0 },
     get chief() { return chief },
+    /** The chief's project feeds, for the owner's GET (src/http.mjs); null without a chief. */
+    get feeds() { return chief ? feeds : null },
     get phoneKeys() { return phoneKeys },
     /** The chief's status for the Mind view, for the owner's GET (src/http.mjs); null without a chief. */
     get mind() { return chief ? mind : null },
