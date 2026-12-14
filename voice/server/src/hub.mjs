@@ -15,6 +15,7 @@ import { fromSession } from './delivery.mjs'
 import { wire } from './chat.mjs'
 import { samePrompt, wirePrompt, spokenPrompt, paneShows, parsePane, keysFor, dialogText } from './approvals.mjs'
 import { PHONE_KEY_NEEDED } from './phone-keys.mjs'
+import { since } from './clock.mjs'
 
 /** A prompt the pane has stopped showing this many looks in a row (one every few seconds) was answered elsewhere. */
 export const PROMPT_MISSES = 2
@@ -337,7 +338,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     if (!control.pane) return
     for (const [name, q] of prompts) {
       const p = q[0]
-      if (!p || p.busy || p.looking || now() - p.since < PROMPT_LOOK_AFTER_MS) continue
+      if (!p || p.busy || p.looking || since(now(), p.since) < PROMPT_LOOK_AFTER_MS) continue
       p.looking = true
       paneOf(name).then(pane => {
         p.looking = false
@@ -529,7 +530,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       const ws = bridges.get(name)
       // held behind a prompt: not sent, so not counted as failing to go in
       if (ws?.readyState !== 1 || !receipts.has(ws) || holding(name)) continue
-      const failing = d => d.tries >= MAX_TRIES && now() - d.sent >= RESEND_MS
+      const failing = d => d.tries >= MAX_TRIES && since(now(), d.sent) >= RESEND_MS
       for (const d of outbox.of(name).filter(d => d.kind === 'approved' && failing(d))) undelivered(name, d, 'never confirmed')
       const failed = outbox.removeWhere(name, failing)
       if (failed) {
@@ -539,7 +540,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
         if (!outbox.has(name) && stateOf(name) === 'thinking' && [null, 'idle'].includes(statusOf(name) ?? null)) setState(name, 'idle')
       }
       const d = outbox.of(name)[0]                 // only the first: the rest wait for it (pump)
-      if (d && d.tries && now() - d.sent >= RESEND_MS) { send(ws, { type: 'deliver', ...payload(d) }); outbox.update(name, d.id, { tries: d.tries + 1, sent: now() }) }
+      if (d && d.tries && since(now(), d.sent) >= RESEND_MS) { send(ws, { type: 'deliver', ...payload(d) }); outbox.update(name, d.id, { tries: d.tries + 1, sent: now() }) }
       else pump(name)
     }
   }
@@ -547,7 +548,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   const statusOf = name => { try { return liveStatus(name) } catch { return null } }
 
   /** Claude Code says busy while the hub shows idle, and the hub did not just end a turn: show thinking (item 1). */
-  const busyButIdle = name => stateOf(name) === 'idle' && statusOf(name) === 'busy' && now() - (idleAt.get(name) ?? -Infinity) >= IDLE_GRACE_MS
+  const busyButIdle = name => stateOf(name) === 'idle' && statusOf(name) === 'busy' && since(now(), idleAt.get(name) ?? -Infinity) >= IDLE_GRACE_MS
 
   /**
    * The owner's approved message for `name` (DECISIONS 66) never got in: the chief hears "[undelivered] <session>: …"
@@ -1079,7 +1080,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     tendOutbox()
     checkPrompts()
     tendProposals()
-    if (chief && stateOf(chief) === 'thinking' && chiefHookAt != null && now() - chiefHookAt > CHIEF_QUIET_MS) {
+    if (chief && stateOf(chief) === 'thinking' && chiefHookAt != null && since(now(), chiefHookAt) > CHIEF_QUIET_MS) {
       log(`${chief}: no word from his hooks in ${CHIEF_QUIET_MS / 60_000} min; his turn is taken as over`)
       setState(chief, 'idle')
     }
@@ -1088,7 +1089,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       // Idle on the phone while Claude Code works (a missed turn start): thinking, after two looks (item 1, test drive).
       if (busyButIdle(name)) {
         if (!busySeen.has(name)) busySeen.set(name, now())
-        else if (now() - busySeen.get(name) >= BUSY_MS) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking', { found: true }) }
+        else if (since(now(), busySeen.get(name)) >= BUSY_MS) { log(`${name}: Claude Code is busy; a turn is on`); setState(name, 'thinking', { found: true }) }
         continue
       }
       busySeen.delete(name)
@@ -1099,7 +1100,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
       const over = status === 'idle' || (!bridges.has(name) && status !== 'busy')
       if (!over) { idleSeen.delete(name); continue }
       if (!idleSeen.has(name)) { idleSeen.set(name, now()); continue }
-      if (now() - idleSeen.get(name) >= STUCK_MS) { log(`${name}: Claude Code is idle; the turn is over`); setState(name, 'idle') }
+      if (since(now(), idleSeen.get(name)) >= STUCK_MS) { log(`${name}: Claude Code is idle; the turn is over`); setState(name, 'idle') }
     }
   }
 

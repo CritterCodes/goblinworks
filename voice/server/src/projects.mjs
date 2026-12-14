@@ -4,6 +4,7 @@
 import { readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { since } from './clock.mjs'
 
 export const PROJECTS_DIR = join(homedir(), '.claude', 'projects')
 
@@ -112,7 +113,7 @@ export async function listProjectsAsync(root = PROJECTS_DIR) {
 export function cachedProjects({ root = PROJECTS_DIR, ttlMs = 30_000, now = Date.now } = {}) {
   let at = -Infinity, list = null, reading = null
   return () => {
-    if (list && now() - at < ttlMs) return Promise.resolve(list)
+    if (list && since(now(), at) < ttlMs) return Promise.resolve(list)
     return reading ??= listProjectsAsync(root).then(l => { list = l; at = now(); return l }).finally(() => { reading = null })
   }
 }

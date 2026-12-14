@@ -3,6 +3,7 @@
 // PreCompact and PostCompact bracket a compaction (item 9, 2026-12-11); PermissionRequest says a permission dialog (or
 // one of Claude's questions) opened, and what it is about (src/approvals.mjs, DECISIONS 56).
 import { readFileSync, writeFileSync, unlinkSync } from 'node:fs'
+import { since } from './clock.mjs'
 
 /** PostCompact: the compaction is over, so "compacting" goes (the next tool says what follows). */
 export const clearsActivity = h => h?.hook_event_name === 'PostCompact'
@@ -20,7 +21,7 @@ export function forgetPosted(file) { try { unlinkSync(file) } catch {} }
 export function shouldPost(file, activity, now = Date.now()) {
   let last = null
   try { last = readFileSync(file, 'utf8').trim().split(' ') } catch {}
-  if (last && last[0] === String(activity) && now - Number(last[1]) < REPOST_MS) return false
+  if (last && last[0] === String(activity) && since(now, Number(last[1])) < REPOST_MS) return false
   try { writeFileSync(file, `${activity} ${now}\n`) } catch {}
   return true
 }

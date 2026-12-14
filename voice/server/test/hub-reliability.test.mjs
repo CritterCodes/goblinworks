@@ -290,6 +290,20 @@ test('review: an unconfirmed delivery is sent again every 30 s, three times; the
   p.close(); await srv.close()
 })
 
+// Bug, 2026-12-14: a send stamped on a clock 6 hours fast must not hold the resend back until real time passes it.
+test('the clock jumps back 6 hours after a send: the unconfirmed delivery is still sent again', async () => {
+  let t = 6 * 3600_000
+  const { srv, base, hub } = await setup({ now: () => t, liveStatus: () => 'idle' })
+  const b = await bridge(base, 'demo', { confirm: false })
+  const p = await phone(base)
+  p.send(JSON.stringify({ type: 'say', id: 'c-1', text: 'hello?' }))
+  await p.next(f => f.type === 'ack' && f.id === 'c-1')
+  await until(() => b.delivered.length === 1, 'the first send')
+  t -= 6 * 3600_000                                                                        // NTP sets the clock right
+  hub.checkStuck(); await until(() => b.delivered.length === 2, 'sent again after the clock went back')
+  p.close(); await srv.close()
+})
+
 test('review: just after a hub start, a missing session is "reconnecting", not "not running"', async () => {
   let t = 1000
   const { srv, base } = await setup({ now: () => t })

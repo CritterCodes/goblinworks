@@ -8,6 +8,7 @@ import { open, readFile, stat, readdir } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join, dirname, basename } from 'node:path'
+import { since } from './clock.mjs'
 
 const KINDS = ['command', 'file-age', 'file-match', 'repeat', 'memory']
 const NUMBERS = ['minutes', 'count', 'distinct', 'swapPercent', 'memPercent']
@@ -242,7 +243,7 @@ export class Watcher {
       let changed = false
       for (const rule of this.rules) {
         const s = this.state[rule.id] ??= { state: 'ok' }
-        if (s.lastCheck && this.now() - s.lastCheck < rule.every * 1000) continue
+        if (s.lastCheck && since(this.now(), s.lastCheck) < rule.every * 1000) continue
         if (await this.checkRule(rule, s)) changed = true
       }
       if (changed) this.save()
@@ -273,7 +274,7 @@ export class Watcher {
         this.log(`watch: ${rule.id} cleared`)
         return true
       }
-      if (now - s.alertedAt >= rule.remindAfter * 1000) {
+      if (since(now, s.alertedAt) >= rule.remindAfter * 1000) {
         s.alertedAt = now
         this.tell({ speak: `Still: ${rule.title}`, text: `Still (since ${clock(s.since)}): ${this.text(rule, r)}` })
         return true
@@ -287,7 +288,7 @@ export class Watcher {
     }
     if (!s.badSince || s.state === 'ok' || s.state === 'error') s.badSince = now
     const forMs = (Number(rule.fire.for) || 0) * 1000
-    if (now - s.badSince < forMs) {
+    if (since(now, s.badSince) < forMs) {
       const changed = s.state !== 'pending'
       if (changed) { s.state = 'pending'; s.since = now }
       return changed
