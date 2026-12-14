@@ -20,6 +20,11 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <!-- A file a session sent (2026-12-14): is there an app that opens it? -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
     </queries>
 
     <!-- Cleartext (ws://) is allowed so the app can reach the server over Tailscale, which encrypts it.
@@ -54,6 +59,14 @@
             android:name=".VoiceService"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+        <!-- Files from the hub, opened in another app (2026-12-14): cache/shared only, read-only grants per tap. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+        </provider>
         <receiver android:name=".InstallResultReceiver" android:exported="false" />
         <!-- An answer's notification read (Mark as read) or swiped away. -->
         <receiver android:name=".NotificationReceiver" android:exported="false" />

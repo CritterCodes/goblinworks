@@ -6,7 +6,7 @@ import { WebSocketServer } from 'ws'
 import { checkBearer, bridgeAccess, chiefHttpAccess, UPLOAD_FILE } from './auth.mjs'
 import { PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { releaseRoutes } from './app-release.mjs'
-import { saveImages, MAX_BYTES, IMAGE_TYPES } from './uploads.mjs'
+import { saveImages, saveFiles, MAX_BYTES, MAX_FILES, IMAGE_TYPES } from './uploads.mjs'
 import { FEED_NAME, FEED_MAX_BYTES } from './chief-feeds.mjs'
 import { createReadStream, lstatSync } from 'node:fs'
 import { join } from 'node:path'
@@ -87,7 +87,7 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         const session = typeof b.session === 'string' && b.session ? b.session : hub.active
         if (!session) return json(res, 409, { error: 'no session to send to' })
         if (hub.known && !hub.known(session)) return json(res, 400, { error: `There's no session called ${session}.` })
-        const paths = saveImages(uploadsDir, session, b.images)
+        const paths = [...saveImages(uploadsDir, session, b.images), ...saveFiles(uploadsDir, session, b.docs)]
         const text = typeof b.text === 'string' ? b.text.trim() : ''
         if (!text && !paths.length) return json(res, 400, { error: 'nothing to send' })
         return json(res, 200, { ok: true, message: hub.say(text, typeof b.id === 'string' ? b.id : null, paths, b.session ? { session } : undefined) })
@@ -103,8 +103,12 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         try { st = lstatSync(file) } catch {}
         if (!st?.isFile()) return json(res, 404, { error: 'not found' })
         if (st.size > MAX_BYTES) return json(res, 413, { error: 'too large' })
-        const type = IMAGE_TYPES[file.split('.').pop()] || 'application/octet-stream'
-        res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' })
+        const ext = file.split('.').pop()
+        // own keys only: a file named a.toString or b.__proto__ is a file, not a picture (review of #34)
+        const type = Object.hasOwn(IMAGE_TYPES, ext) ? IMAGE_TYPES[ext] : 'application/octet-stream'
+        // a file that is not a picture is only ever downloaded, never shown as a page (2026-12-14)
+        const disposition = type === 'application/octet-stream' ? { 'content-disposition': 'attachment' } : {}
+        res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', ...disposition })
         return createReadStream(file).pipe(res)
       }
       if (url.pathname === '/state' && req.method === 'POST') {
@@ -161,11 +165,16 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
   }
 }
 
+/** The largest frame a bridge may send: 6 files of 10 MB in base64, and room for the words. */
+export const BRIDGE_MAX_PAYLOAD = Math.ceil(MAX_FILES * MAX_BYTES * 4 / 3) + 1024 * 1024
+
 /** `chief`: the chief's settings (src/config.mjs loadChief), or null: his bridge alone may connect from off this machine. */
 /** `phoneKeys`: the phones' own keys (src/phone-keys.mjs, DECISIONS 80); the hub's own when not given. */
 export async function startHttp({ hub, store, token, chief = null, hosts, port, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null, phoneKeys = hub.phoneKeys ?? null, log = () => {} }) {
   const handler = createHttpHandler({ hub, store, token, chief, appDir, sessions, uploadsDir, requestsApi, usage, crashes, watch })
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
+  // a bridge's reply may carry files (2026-12-14): up to 6 of 10 MB, base64 (4/3), and the words around them
+  const bridges = new WebSocketServer({ noServer: true, maxPayload: BRIDGE_MAX_PAYLOAD })
   const servers = []
   for (const host of hosts) {
     const server = http.createServer(handler)
@@ -189,7 +198,8 @@ export async function startHttp({ hub, store, token, chief = null, hosts, port, 
       // a phone's own key (DECISIONS 80), beside the token: which key, if the hub holds it; `offered`: one was sent at all
       const offered = !bridge && typeof req.headers[PHONE_KEY_HEADER] === 'string' && req.headers[PHONE_KEY_HEADER] !== ''
       const keyed = offered ? phoneKeys?.check(req.headers[PHONE_KEY_HEADER]) ?? null : null
-      wss.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts, started, access: bridge }) : hub.attachPhone(ws, { phoneKey: keyed?.id ?? null, offered })))
+      const into = bridge ? bridges : wss
+      into.handleUpgrade(req, socket, head, ws => (bridge ? hub.attachBridge(ws, name, { withReceipts, started, access: bridge }) : hub.attachPhone(ws, { phoneKey: keyed?.id ?? null, offered })))
     })
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
     servers.push(server)
@@ -198,7 +208,7 @@ export async function startHttp({ hub, store, token, chief = null, hosts, port, 
   return {
     port: servers[0]?.address().port,
     close: () => Promise.all([
-      ...[...wss.clients].map(c => c.terminate()),
+      ...[...wss.clients, ...bridges.clients].map(c => c.terminate()),
       ...servers.map(s => new Promise(r => { s.closeAllConnections?.(); s.close(r) })),
     ]),
   }

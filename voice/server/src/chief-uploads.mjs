@@ -6,13 +6,13 @@
 import { mkdirSync, chmodSync, writeFileSync, rmSync } from 'node:fs'
 import { join, basename } from 'node:path'
 import { UPLOAD_FILE } from './auth.mjs'
-import { MAX_BYTES, IMAGE_TYPES, splitAttachments, withAttachments } from './uploads.mjs'
+import { MAX_BYTES, IMAGE_TYPES, splitAttachments, withAttachments, isPicture } from './uploads.mjs'
 import { validName } from './sessions.mjs'
 
 const TYPES = new Set(Object.values(IMAGE_TYPES))
 
 /** One picture from the hub, as bytes; throws with a short reason. */
-async function fetchOne(url, token, timeoutMs) {
+async function fetchOne(url, token, timeoutMs, picture = true) {
   let res
   try {
     res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
@@ -22,7 +22,7 @@ async function fetchOne(url, token, timeoutMs) {
   const drop = reason => { res.body?.cancel().catch(() => {}); throw new Error(reason) }
   if (res.status !== 200) drop(String(res.status))
   const type = String(res.headers.get('content-type') ?? '').split(';')[0].trim()
-  if (!TYPES.has(type)) drop('not a picture')
+  if (picture ? !TYPES.has(type) : type !== 'application/octet-stream') drop(picture ? 'not a picture' : 'not a file')
   if (Number(res.headers.get('content-length') ?? 0) > MAX_BYTES) drop('too big')
   const parts = []
   let size = 0
@@ -50,7 +50,7 @@ export async function fetchAttachments(msg, { base, token, session, dir, timeout
     const name = basename(String(hubPath))
     if (!UPLOAD_FILE.test(name)) { failed.push(`${name} (bad name)`); continue }
     try {
-      const bytes = await fetchOne(`${base}/upload/${session}/${name}`, token, timeoutMs)
+      const bytes = await fetchOne(`${base}/upload/${session}/${name}`, token, timeoutMs, isPicture(name))
       const path = join(folder, name)
       rmSync(path, { force: true })                       // review 1: a file or link already there is not written through
       writeFileSync(path, bytes, { mode: 0o600, flag: 'wx' })

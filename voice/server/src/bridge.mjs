@@ -16,6 +16,7 @@ import { hubLink } from './link.mjs'
 import { toolsFor, extraInstructions } from './bridge-tools.mjs'
 import { fetchAttachments } from './chief-uploads.mjs'
 import { randomUUID } from 'node:crypto'
+import { readReplyFiles } from './reply-files.mjs'
 
 loadEnvFile()
 const settings = bridgeSettings()
@@ -38,6 +39,8 @@ what he meant, ask. Answer them with the \`reply\` tool (your transcript text is
 - text: the full answer, shown on his phone: the details, paths, links, code, lists (markdown is fine). Leave it out
   if speak says it all.
 - in_reply_to: the message_id you are answering.
+- files: absolute paths of files to send him with it (an md, a pdf, a picture; at most 6, 10 MB each): he sees them
+  with the answer on his phone and opens them there. Send a file when he asks for one or would rather read it whole.
 After \`reply\`, end the turn: don't restate the answer in your transcript text (it shows twice on his phone).
 
 Typed messages: answer normally, without \`reply\`. When the turn ends, the first one or two sentences of your final
@@ -137,7 +140,11 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
   // Claude Code gives each tool call its tool-use id; the history finds the same id in the transcript. One id per call,
   // kept when the link sends it again, so the hub stores it once.
   const replyId = String(req.params._meta?.['claudecode/toolUseId'] || '') || `r-${randomUUID()}`
-  const r = await link.reply(req.params.arguments ?? {}, replyId)
+  // files (2026-12-14): read here, on the session's machine, and sent as attachments; a bad one fails the reply
+  let args
+  try { args = readReplyFiles(req.params.arguments ?? {}) }
+  catch (e) { return { content: [{ type: 'text', text: `reply: not sent: ${e.message}` }], isError: true } }
+  const r = await link.reply(args, replyId)
   // Kept, never lost (item 4): said so, and that sending it again would double it.
   if (r.queued === 'down') return { content: [{ type: 'text', text: 'kept: the voice hub is restarting or not running; this reply is sent when it is back, and the owner hears it then. Do not send it again.' }] }
   if (r.queued === 'slow') return { content: [{ type: 'text', text: 'kept: the voice hub was slow to answer; this reply is sent again if it did not arrive. Do not send it again.' }] }

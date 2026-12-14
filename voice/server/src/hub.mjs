@@ -3,7 +3,7 @@
 // session; the hub remembers which other session answered last, so "go there" (or a double tap) jumps to it.
 import { parseClientFrame, normalizeReply, firstSentences, MAX_TEXT } from './protocol.mjs'
 import { parseCommand } from './commands.mjs'
-import { withAttachments } from './uploads.mjs'
+import { withAttachments, saveFiles } from './uploads.mjs'
 import { randomUUID } from 'node:crypto'
 import { Outbox, SeenIds, SavedPrompts, payload } from './outbox.mjs'
 import { SpokenBlocks, TranscriptTail, textBlocks } from './follow.mjs'
@@ -59,6 +59,8 @@ export const MAX_WHY = 300
 const DOING = { coding: 'Editing code', testing: 'Running tests', reading: 'Reading files', searching: 'Searching the code',
   terminal: 'Running a command', git_commit: 'Committing', git_merge: 'Merging', agent_spawn: 'Sending out a helper',
   needs_approval: 'Waiting for the owner\'s OK', needs_input: 'Waiting for the owner' }
+/** A kept file's address on the hub, from the last two parts of its path (hubd passes its own, which checks the folder). */
+const defaultImageUrl = p => { const m = String(p).match(/\/([a-z0-9-]{1,24})\/([\w.-]{1,80})$/); return m ? `/upload/${m[1]}/${m[2]}` : null }
 /** An answer's first line, without markdown's marks at its start (the app's core/Overview.kt `firstLine`). */
 const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().replace(/^[#>*\- ]+/, '')).find(Boolean)?.slice(0, 200) ?? ''
 
@@ -76,11 +78,14 @@ const firstLine = text => String(text ?? '').split('\n').map(l => l.trim().repla
  * `briefs`: the chief's briefs (src/chief-briefs.mjs, DECISIONS 76), or null: what he sends with his `brief` tool.
  * `phoneKeys`: the phones' own keys (src/phone-keys.mjs, DECISIONS 80), or null: then no phone-only action is taken.
  * `feeds`: the chief's project feeds (src/chief-feeds.mjs, DECISIONS 87), or null: what he PUTs at /chief/feeds/<name>.
+ * `uploadsDir`: where files are kept (src/uploads.mjs), or null: then a reply's files are refused. `imageUrl(path)`: a
+ * file kept there → the address the phones fetch it from (/upload/<session>/<file>), or null.
  */
 export function createHub({ store, registry, log = () => {}, control = {}, rcUrl = () => null,
   outbox = new Outbox(), liveStatus = () => null, now = Date.now, startGraceMs = 5000,
   transcriptOf = () => null, followEveryMs = FOLLOW_MS, seen = new SeenIds(), chat = null, usage = null,
-  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null, phoneKeys = null, feeds = null }) {
+  savedPrompts = new SavedPrompts(), crashes = null, chief = null, savedProposals = new SavedPrompts(), day = null, briefs = null, phoneKeys = null, feeds = null,
+  uploadsDir = null, imageUrl = defaultImageUrl }) {
   const startedAt = now()      // just after a start, a missing bridge is reconnecting, not "not running"
   const madeAt = new Map()     // session name → when it was made from the phone, until its bridge is first up (round 3)
   const seenSays = new Map()   // say ids already handled (commands too, which are not stored), oldest first
@@ -701,7 +706,13 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function reply(name, args, replyId = null, { brief = null } = {}) {
     const seen = replyId ? store.messages.find(m => m.src === replyId && m.session === name) : null
     if (seen) { log(`→ ${name}: a repeat of ${replyId}, ignored`); return seen }
-    const r = { ...normalizeReply(args), ...(brief ? { brief } : {}) }
+    const { attachments, ...words } = args ?? {}
+    const r = { ...normalizeReply(words), ...(brief ? { brief } : {}) }
+    // files sent with it (2026-12-14, src/reply-files.mjs): kept in the session's upload folder, shown on the phones as
+    // the owner's are (`images`, hub addresses); the bytes themselves are never stored with the message
+    if (Array.isArray(attachments) && attachments.length && !uploadsDir) throw new Error('this hub does not keep files')
+    const files = Array.isArray(attachments) && attachments.length ? saveFiles(uploadsDir, name, attachments) : []
+    const images = files.map(imageUrl).filter(Boolean)
     // In a call its words may have been heard already as Claude wrote them: shown, not said again (`said`).
     // Matched as Claude wrote them: the transcript holds the words before they were shaped for the ear (src/ear.mjs).
     const written = (typeof args?.speak === 'string' && args.speak.trim()) || firstSentences(r.text)
@@ -710,9 +721,10 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
     // said now (not before): the row that will hold these words must not say them again
     spokenBy.get(name)?.add({ id: replyId })
     if (!heard) spokenBy.get(name)?.addSaid(written, r.text)
-    const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}) })
+    const m = store.append({ ...r, session: name, ...(replyId ? { src: replyId } : {}), ...(said ? { said: true } : {}),
+      ...(files.length ? { files } : {}), ...(images.length ? { images } : {}) })
     recordAnswer(name, m)
-    toChat(name, { id: replyId || `r-${m.seq}`, role: 'claude', text: m.text, ts: m.ts })
+    toChat(name, { id: replyId || `r-${m.seq}`, role: 'claude', text: m.text, ts: m.ts, ...(images.length ? { images } : {}) })
     // his answer to the owner, its first line, in his day (DECISIONS 74); a brief is written down as one (DECISIONS 76)
     if (chief && name === chief && !brief) dayAdd('reply', firstLine(m.text) || m.speak)
     log(`→ ${name}: ${m.speak.slice(0, 80)}`)

@@ -149,6 +149,8 @@ else log(`phone keys: ${phoneKeys.count} held`)
 hub = createHub({
   phoneKeys,
   store, registry, log, rcUrl, chat, usage, crashes, chief: chiefName,
+  // files a session sends with its reply (2026-12-14): kept beside the owner's, served at /upload/<session>/<file>
+  uploadsDir, imageUrl,
   // words on their way to a session, kept on disk until its bridge confirms them (items 2 and 10, 2026-12-11)
   outbox: new Outbox({ file: join(config.stateDir, 'outbox.json') }),
   // prompts open in each session, kept on disk so a restart keeps their buttons and the words held behind them (round 4)

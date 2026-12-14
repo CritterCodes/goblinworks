@@ -310,3 +310,8 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     root can read it; root fills it into the chief's browser, only on the stored site. Limit, as with Muse: a password
     typed into the chief's browser could be read from the page by him; the design keeps it out of chats, transcripts
     and files. Decision 92's viewer stays for two-factor codes and captchas.
+94. **A voice session can be answered by Codex** (2026-12-13, by voice). With the Claude accounts nearly spent, after
+    *"add codex to bolin"* the owner chose *"codex chat"*, then *"speed run it yourself we dont have time to wait for
+    runners"*. Built that day by Claude directly (`voice/server/bin/codex-bridge.mjs`): it connects to the hub as a
+    session's bridge, hands each message to OpenAI's Codex CLI (on the user's ChatGPT plan), and sends its final message
+    back as the reply. Taking over replaces the Claude bridge; handing back is restarting the Claude Code session.

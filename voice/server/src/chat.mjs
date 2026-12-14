@@ -214,7 +214,8 @@ export class ChatLog {
       // Claude Code's tool-use id makes its own), or the other way round: the same words, close by.
       const recent = s.items.slice(-RECENT)
       it = recent.findLast(x => x.role === 'claude' && (from === 'transcript' ? x.hub : !x.hub) && sameWords(x.text, item.text)) || null
-      if (it && from === 'hub') return false            // already there from the transcript
+      // already there from the transcript; a reply's files (2026-12-14) are only in the hub's copy
+      if (it && from === 'hub') return item.images?.length && !it.images?.length ? Object.assign(it, { images: item.images }) : false
       if (it) { (it.aliases ||= []).push(item.id); s.byId.set(item.id, it) }
     }
     if (!it) {
@@ -233,6 +234,9 @@ export class ChatLog {
     } else if (it.hub) {
       // A second hub write of the same thing (a resend): fill in only what is missing.
       for (const [k, v] of Object.entries(item)) if (it[k] == null && v != null) it[k] = v
+    } else if (item.images?.length && !it.images?.length) {
+      // the hub's copy of a reply after the transcript's: its files are only in the hub's (2026-12-14)
+      it.images = item.images
     }
     return JSON.stringify(it) !== before ? it : false
   }
