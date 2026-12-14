@@ -79,7 +79,9 @@ the board, not by its prompt:
 
 Nothing Quill writes becomes work by itself: its reviews and proposals stay on the board until the chief or the owner
 promotes them (files a request). Every write takes an optional `request_id` of the writer's own; a retry with the same
-one returns the first record and adds nothing (the same id for another kind of write is a 409). Reviews, proposals and
+one returns the first record and adds nothing (the same id for another kind of write is a 409). Each party's
+request_ids are kept for 24 hours, whatever the others write; a party that has used 5000 in that time is refused a new
+one (429: send again later, or without one) rather than having a recent one forgotten. Reviews, proposals and
 reports carry an id, the writer, the time and a `correlation_id`, also written to the log.
 
 In the config, the advisor's rights are three fields (any party may have them):

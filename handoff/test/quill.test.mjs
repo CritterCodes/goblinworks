@@ -135,8 +135,8 @@ test('request_ids are kept per party for a day, not by count: a burst never evic
   let board = open()
   const quill = cfg.parties.get('quill'), bolin = cfg.parties.get('bolin')
   const first = board.send(quill, 'bolin', 'first', undefined, 'q-first')
-  // another party's burst, past the old count: quill's request_id stays
-  for (let i = 0; i < 20; i++) { t += 1000; board.send(bolin, 'quill', `b${i}`, undefined, `b-${i}`) }
+  // another party's burst: with quill's below, past the old shared count of 5; quill's request_id stays
+  for (let i = 0; i < 5; i++) { t += 1000; board.send(bolin, 'quill', `b${i}`, undefined, `b-${i}`) }
   // quill's own writes up to its limit within the day: still kept
   for (let i = 0; i < 4; i++) { t += 1000; board.send(quill, 'bolin', `q${i}`, undefined, `q-${i}`) }
   t += 3_600_000
