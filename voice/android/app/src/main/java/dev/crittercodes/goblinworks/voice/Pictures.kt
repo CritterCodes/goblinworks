@@ -28,6 +28,19 @@ object Pictures {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
 
+    /** Whether a picked file is a picture (sent made small) or another file (sent as it is). */
+    fun isPicture(context: Context, uri: Uri): Boolean = context.contentResolver.getType(uri)?.startsWith("image/") == true
+
+    /** A picked file's name, as the phone shows it. */
+    fun nameOf(context: Context, uri: Uri): String = runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+
+    /** A saved attachment's path on the hub names a picture (by its extension). */
+    fun isPicturePath(path: String) = path.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif")
+
     /** A picture from the phone, made small enough to send: the longest side at most 1600 px, JPEG. */
     fun shrink(context: Context, uri: Uri): ByteArray {
         val src = ImageDecoder.createSource(context.contentResolver, uri)
@@ -47,9 +60,18 @@ object Pictures {
     fun send(context: Context, text: String, uris: List<Uri>, session: String? = null): String {
         val server = Settings(context).server ?: error("Not connected to a server")
         val images = JSONArray()
-        for (u in uris) images.put(JSONObject().put("mime", "image/jpeg").put("data", Base64.encodeToString(shrink(context, u), Base64.NO_WRAP)))
+        val docs = JSONArray()
+        for (u in uris) {
+            // a picture is made small as before; any other file (an md, a pdf, 2026-12-14) goes as it is, 10 MB at most
+            if (isPicture(context, u)) images.put(JSONObject().put("mime", "image/jpeg").put("data", Base64.encodeToString(shrink(context, u), Base64.NO_WRAP)))
+            else {
+                val bytes = context.contentResolver.openInputStream(u)?.use { it.readBytes() } ?: error("Could not read ${nameOf(context, u)}")
+                if (bytes.size > 10 * 1024 * 1024) error("${nameOf(context, u)} is too big (10 MB at most)")
+                docs.put(JSONObject().put("name", nameOf(context, u)).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+            }
+        }
         val id = dev.crittercodes.goblinworks.voice.core.Protocol.sayId()
-        val body = JSONObject().put("text", text).put("id", id).put("images", images).apply { if (session != null) put("session", session) }.toString()
+        val body = JSONObject().put("text", text).put("id", id).put("images", images).put("docs", docs).apply { if (session != null) put("session", session) }.toString()
         val req = Request.Builder().url("${server.httpBase}/upload").header("Authorization", server.authHeader)
             .post(body.toRequestBody("application/json".toMediaType())).build()
         http.newCall(req).execute().use { res ->

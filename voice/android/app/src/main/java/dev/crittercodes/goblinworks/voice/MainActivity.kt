@@ -1640,6 +1640,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun RemotePicture(path: String, size: Int) {
         val p = LocalPalette.current
+        if (!Pictures.isPicturePath(path)) {   // a file (2026-12-14): its name, not a picture
+            val name = path.substringAfterLast('/').replace(Regex("^\\d+-f\\d+-"), "")
+            Box(Modifier.size(size.dp).background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(8.dp),
+                contentAlignment = Alignment.Center) {
+                Text(name, style = MaterialTheme.typography.labelMedium, color = p.foreground, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+            return
+        }
         var bmp by remember(path) { mutableStateOf<android.graphics.Bitmap?>(null) }
         LaunchedEffect(path) { bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Pictures.load(this@MainActivity, path) } }
         Box(Modifier.size(size.dp).background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
@@ -1782,6 +1790,11 @@ class MainActivity : ComponentActivity() {
         val pick = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
             picked.addAll(uris.filter { it !in picked }.take(6 - picked.size))
         }
+        // any file (2026-12-14, the owner: "no files, like an md"): the system's file picker; kept readable for sending
+        val pickFiles = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            picked.addAll(uris.filter { it !in picked }.take(6 - picked.size))
+        }
+        var addMenu by remember { mutableStateOf(false) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val listening = AppState.listening.value
         val calling = AppState.conversation.value
@@ -1794,6 +1807,8 @@ class MainActivity : ComponentActivity() {
                         runCatching { contentResolver.loadThumbnail(u, android.util.Size(240, 240), null) }.getOrNull() } }
                     Box(Modifier.size(64.dp).background(p.muted, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))) {
                         thumb?.let { androidx.compose.foundation.Image(it.asImageBitmap(), null, Modifier.size(64.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+                            ?: Text(remember(u) { Pictures.nameOf(this@MainActivity, u) }, style = MaterialTheme.typography.labelSmall, color = p.foreground,
+                                maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.Center).padding(4.dp))
                     }
                     Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).background(p.background.copy(alpha = 0.8f), CircleShape)
                         .clickable { picked.remove(u) }, contentAlignment = Alignment.Center) {
@@ -1832,8 +1847,15 @@ class MainActivity : ComponentActivity() {
                 })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).clip(CircleShape).border(1.dp, p.border, CircleShape)
-                    .clickable(enabled = picked.size < 6 && !sending) { pick.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Add, "Add pictures", Modifier.size(22.dp), tint = p.foreground) }
+                    .clickable(enabled = picked.size < 6 && !sending) { addMenu = true },
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Add, "Add pictures or files", Modifier.size(22.dp), tint = p.foreground)
+                    androidx.compose.material3.DropdownMenu(addMenu, { addMenu = false }) {
+                        androidx.compose.material3.DropdownMenuItem({ Text("Pictures") }, {
+                            addMenu = false; pick.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                        androidx.compose.material3.DropdownMenuItem({ Text("Files") }, { addMenu = false; pickFiles.launch(arrayOf("*/*")) })
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
                 Row(Modifier.weight(1f).heightIn(min = 52.dp).background(p.card, RoundedCornerShape(26.dp)).border(1.dp, p.border, RoundedCornerShape(26.dp))
                     .padding(start = 18.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
