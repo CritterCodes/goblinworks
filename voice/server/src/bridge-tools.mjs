@@ -14,13 +14,19 @@ const title = name => name[0].toUpperCase() + name.slice(1)
 const REPLY = {
   name: 'reply',
   description: 'Speak to the owner through his glasses and show the full answer on his phone. ' +
-    'Use it to answer a goblin-voice message (with in_reply_to) or to tell him something first (without).',
+    'Use it to answer a goblin-voice message (with in_reply_to) or to tell him something first (without). ' +
+    'Files given in `files` (an md, a pdf, a picture) are shown on his phone with the answer; he opens them there.',
   inputSchema: {
     type: 'object',
     properties: {
       speak: { type: 'string', description: 'What he hears: the outcome first, one or two short spoken sentences. Plain words; no markdown, paths, links or ids.' },
       text: { type: 'string', description: 'The full answer for the phone screen (optional).' },
       in_reply_to: { type: 'string', description: 'The message_id being answered; leave out to speak first.' },
+      files: {
+        type: 'array', items: { type: 'string' }, maxItems: 6,
+        description: 'Files to send him with the answer (optional): absolute paths on this machine, at most 6, each at most 10 MB, ' +
+          'regular files (not links). They are shown on his phone (pictures as pictures, others by name) and open there.',
+      },
     },
     required: ['speak'],
   },

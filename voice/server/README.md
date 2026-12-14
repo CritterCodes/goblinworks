@@ -409,6 +409,15 @@ and the `[Images attached …]` line Claude gets names those copies. One that co
 picture, over 10 MB) is said in a line of its own, never dropped. The hub serves only a plain file directly in a
 session's folder (no dot names, links or folders), at most 10 MB, with its picture type.
 
+**Files for the owner** (the owner, 2026-12-14): any session, Bolin too, can send files with an answer: `reply`'s
+`files`, absolute paths on the session's own machine (at most 6, 10 MB each). The bridge reads them there
+(`src/reply-files.mjs`: a regular file only, opened without following a link; a missing, linked or too-big one fails
+the reply with a line saying which) and sends their bytes as `attachments`; the hub keeps them in `uploads/<session>/`
+as `<stamp>-f<i>-<name>`, owner-only, and lists them on the answer (`images`, hub addresses, as the owner's own). A
+bridge's socket takes frames up to `BRIDGE_MAX_PAYLOAD` (about 81 MB; a phone's stays 64 KB). In the app the answer
+shows pictures as pictures and other files by name; a tap fetches one with the token and opens it in another app.
+Tests: `test/reply-files.test.mjs`.
+
 **His hooks** (DECISIONS 74, his live line): nothing more to set. His machine runs his session with the same launcher
 (`bin/voice-session.sh`, unchanged), whose settings already pass the hook commands (`bin/turn-start.mjs`,
 `bin/activity.mjs`, `bin/speak-turn.mjs`); with `GOBLIN_VOICE_HUB_URL` set they post to that hub's base address

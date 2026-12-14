@@ -109,7 +109,8 @@ export function hubLink({ url, headers = {}, deliver, log = () => {}, backoff = 
       const call = ++calls
       waiting.set(call, resolve)
       sendReply(call, replyId, args)
-      setTimeout(() => { if (waiting.delete(call)) resolve({ queued: 'slow' }) }, replyTimeoutMs)
+      // files take longer to send (up to 6 of 10 MB, the chief's over the network): a minute before "slow"
+      setTimeout(() => { if (waiting.delete(call)) resolve({ queued: 'slow' }) }, args?.attachments?.length ? Math.max(replyTimeoutMs, 60_000) : replyTimeoutMs)
     })
   }
 
