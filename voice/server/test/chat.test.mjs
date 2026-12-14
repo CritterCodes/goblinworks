@@ -367,7 +367,7 @@ test('settings: files unless a database is set; a database that cannot be used f
   assert.equal((await chatAdapterFromEnv({}, dir)).kind, 'files')
   assert.equal((await chatAdapterFromEnv({ GOBLIN_STORE: 'files', GOBLIN_MONGO_URI: 'mongodb://x' }, dir)).kind, 'files')
   const logs = []
-  const a = await chatAdapterFromEnv({ GOBLIN_MONGO_URI: 'mongodb://user:secret@127.0.0.1:1/x?serverSelectionTimeoutMS=200' }, dir, l => logs.push(l))
+  const a = await chatAdapterFromEnv({ GOBLIN_MONGO_URI: 'mongodb://user:secret@127.0.0.1:1/x?serverSelectionTimeoutMS=200' }, dir, l => logs.push(l), { waitMs: 0 })
   assert.equal(a.kind, 'files')
   assert.match(logs.join(), /kept on files/)
   assert.doesNotMatch(logs.join(), /secret/)
@@ -385,4 +385,71 @@ test('a session\'s line (the chief\'s question) shows in the chat as a note, not
 test('a reply with blank text shows what it said (main\'s fix, 2026-12-10)', () => {
   const items = chatItemsFrom([voice('p-1', 'go', 0), tool('u-1', 'toolu_1', 'mcp__goblin-voice__reply', { text: '  ', speak: 'Going.' }, 1)])
   assert.deepEqual(shown(items), [['you', 'go'], ['claude', 'Going.']])
+})
+
+// Bug, 2026-12-14: BenchGoblin rebooted, the hub started before the network and kept the day's chat on files; a later
+// restart went back to the database, which had nothing since. Now: wait for the database at the start, and merge what
+// a fallback left on files into it.
+test('the start: a database not reachable yet is tried again with backoff before files (bug, 2026-12-14)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chatwait-'))
+  const db = fakeDb()
+  let t = 0, tries = 0
+  const sleeps = [], logs = []
+  const connect = async () => { if (++tries < 3) throw new Error('connect ENETUNREACH 10.0.0.1:27017'); return { db: () => db, close: async () => {} } }
+  const a = await chatAdapterFromEnv({ GOBLIN_MONGO_URI: 'mongodb://user:secret@db/x' }, dir, l => logs.push(l),
+    { connect, sleep: async ms => { sleeps.push(ms); t += ms }, now: () => t })
+  assert.equal(a.kind, 'mongo')
+  assert.equal(tries, 3)
+  assert.equal(sleeps.length, 2)
+  assert.ok(sleeps[1] > sleeps[0])                   // backoff
+  assert.match(logs.join('\n'), /not reachable yet.*trying again/)
+  assert.match(logs.join('\n'), /in the database/)
+  assert.doesNotMatch(logs.join(), /secret/)
+
+  // Never reachable: gives up after the wait (2 minutes by default) and keeps the history on files, saying so.
+  t = 0; logs.length = 0
+  const never = await chatAdapterFromEnv({ GOBLIN_MONGO_URI: 'mongodb://db/x' }, dir, l => logs.push(l),
+    { connect: async () => { throw new Error('connect ENETUNREACH') }, sleep: async ms => { t += ms }, now: () => t })
+  assert.equal(never.kind, 'files')
+  assert.ok(t >= 60_000 && t <= 120_000, `waited ${t} ms`)
+  assert.match(logs.join('\n'), /kept on files/)
+})
+
+test('the start: what a fallback kept on files is merged into the database, in order, once (bug, 2026-12-14)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chatmerge-'))
+  const db = fakeDb()
+  const inDb = mongoAdapter(db)
+  // The database: the morning, up to seq 3.
+  for (let i = 1; i <= 3; i++) await inDb.put('bolin', { id: `m${i}`, seq: i, role: 'claude', text: `morning ${i}`, ts: T(i) })
+  await inDb.putMeta('bolin', { file: '/t/a.jsonl', offset: 100, newest: T(3) })
+  // The files the fallback wrote: a backfill that repeats the last of the morning (m3, its own seq), then the day.
+  const onFiles = filesAdapter(dir)
+  await onFiles.put('bolin', { id: 'm2', seq: 1, role: 'claude', text: 'morning 2', ts: T(2) })
+  await onFiles.put('bolin', { id: 'm3', seq: 2, role: 'claude', text: 'morning 3', ts: T(3) })
+  await onFiles.put('bolin', { id: 'd1', seq: 3, role: 'you', text: 'day 1', ts: T(10) })
+  await onFiles.put('bolin', { id: 'd2', seq: 4, role: 'claude', text: 'day 2', ts: T(11) })
+  await onFiles.put('bolin', { id: 'd3', seq: 5, role: 'tools', text: 'ran 1 command', ts: null })
+  await onFiles.put('bolin', { id: 'd4', seq: 6, role: 'claude', text: 'day 4', ts: T(12) })
+  await onFiles.put('fresh', { id: 'f1', seq: 1, role: 'claude', text: 'only on files', ts: T(5) })
+  await onFiles.putMeta('bolin', { file: '/t/a.jsonl', offset: 900, newest: T(12) })
+  const logs = []
+  const start = () => chatAdapterFromEnv({ GOBLIN_MONGO_URI: 'mongodb://db/x' }, dir, l => logs.push(l),
+    { connect: async () => ({ db: () => db, close: async () => {} }) })
+
+  const a = await start()
+  assert.equal(a.kind, 'mongo')
+  const { items, meta } = await a.load('bolin')
+  assert.deepEqual(items.map(i => [i.id, i.seq]), [['m1', 1], ['m2', 2], ['m3', 3], ['d1', 4], ['d2', 5], ['d3', 6], ['d4', 7]])
+  assert.equal(items[0].text, 'morning 1')
+  assert.equal(meta.offset, 900)                                 // where the fallback had read the transcript to
+  assert.deepEqual((await a.load('fresh')).items.map(i => [i.id, i.seq]), [['f1', 1]])
+  assert.match(logs.join('\n'), /merged 4 items .*bolin/)
+  // The merged files are put aside: not merged again, not read as a session.
+  assert.deepEqual(await filesAdapter(dir).sessions(), [])
+  assert.ok(readdirSync(dir).some(f => f.startsWith('bolin.merged-')))
+
+  await start()
+  assert.equal(db.collection('voice_chat').all().filter(d => d.session === 'bolin').length, 7)
+  // the ChatLog reads it as one list
+  assert.deepEqual((await new ChatLog({ adapter: mongoAdapter(db) }).page('bolin')).items.map(i => i.text).slice(-2), ['ran 1 command', 'day 4'])
 })

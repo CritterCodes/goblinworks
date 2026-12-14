@@ -170,7 +170,11 @@ later … Tool activity shows as one folded line per turn"*). What the code does
   with many old versions is written again whole when next opened) and `chat/index.json` (where each transcript was
   read to). With `GOBLIN_MONGO_URI` in the `.env` (and the `mongodb` driver, an optional dependency `npm install`
   brings), in the database instead: collections `voice_chat` and `voice_chat_meta`. `GOBLIN_STORE=files` keeps files
-  anyway. A database that can't be reached at the start leaves the history on files (said in the log). This is the
+  anyway. A database that can't be reached at the start (a reboot: the hub up before the network) is tried again with
+  backoff for up to 2 minutes, then the history is kept on files (said in the log). The next start with the database
+  merges those files into it: per session, the items newer than its last one, renumbered after its last `seq`, ids
+  already there skipped; then the files are renamed `<session>.merged-<time>.jsonl` so they are never merged twice
+  (bug, 2026-12-14). This is the
   voice piece's own small store, so the voice piece works alone; it does not use the dev team's storage.
 - **A removed session's list** is put aside (`<name>.removed-<time>.jsonl`, or renamed in the database), not deleted.
 - **To the phone**: `history {session, beforeSeq?, fromSeq?, limit?}` answers from the list (`store: true`, items with
