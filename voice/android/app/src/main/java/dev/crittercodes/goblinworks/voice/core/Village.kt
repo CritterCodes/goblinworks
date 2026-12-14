@@ -29,11 +29,14 @@ object Village {
      * The bundle the page turns into a snapshot (TownAdapters.fromHub): the founder's name (the app's setting), the
      * chief's name (the hub's), the projects in the app's order, the voice sessions by project, the requests being built
      * and their machines, the open pull requests (red or held, safe), and the usage reading. Only these plain fields: no
-     * request's words, no token, no address.
+     * request's words, no token, no address. And the chief's two village feeds ([FEEDS]: his shop's market stall and
+     * Quill's Scribe's Hall, 2026-12-14) as the hub sent them ({name, updatedAt, receivedAt, data}): the page reads them
+     * as untrusted text (TownAdapters.fromFeeds). His other feeds stay out.
      */
     fun bundle(
         founder: String?, chief: String?, projects: List<ProjectRef>, sessions: List<Protocol.Session>,
         requests: Map<String, List<Requests.Request>>, pulls: Map<String, List<Ship.Pull>>, usage: Protocol.Frame.Usage?,
+        feeds: List<ChiefFeeds.Feed> = emptyList(),
     ): String {
         // the hub's name for a project → the name the app shows (requests and pulls are kept by the hub's name)
         fun shown(hub: String) = projects.firstOrNull { it.hub == hub }?.name ?: projects.firstOrNull { it.key == ProjectKey.of(hub) }?.name ?: hub
@@ -64,8 +67,18 @@ object Village {
                     .put("fiveHour", window(a.fiveHour)).put("sevenDay", window(a.sevenDay)))
             }).put("autoSwitch", u.autoSwitch?.let { JSONObject().put("threshold", it.threshold) } ?: JSONObject.NULL)
         } ?: JSONObject.NULL)
+        o.put("feeds", JSONArray().apply {
+            if (chief != null) for (f in feeds) if (f.name in FEEDS) {
+                val data = f.data?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+                put(JSONObject().put("name", f.name).put("updatedAt", f.updatedAt ?: JSONObject.NULL)
+                    .put("receivedAt", f.receivedAt ?: JSONObject.NULL).put("title", f.title).put("data", data))
+            }
+        })
         return o.toString()
     }
+
+    /** The chief's feeds the village shows: his shop (the market stall) and Quill (the Scribe's Hall). */
+    val FEEDS = setOf("goblin-goods", "quill")
 
     private fun window(w: Protocol.UsageWindow?): Any = w?.let {
         JSONObject().put("pct", it.pct ?: JSONObject.NULL).put("resetsAt", it.resetsAt ?: JSONObject.NULL)

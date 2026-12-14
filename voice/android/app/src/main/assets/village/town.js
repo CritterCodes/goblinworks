@@ -6,8 +6,19 @@ const KINDS=Object.freeze({
  merge:'dock',closed:'dock',runner:'works',red:'dock','deploy-failed':'dock',
  fix:'hall',brief:'tower',usage:'granary',ask:'tower',found:'hall',restart:'hall'
 });
+// The demo's market and scholar: made-up numbers, times from when the page opened (Quill's desk lit for ten minutes).
+const demoOpened=Date.now(),demoIso=ago=>new Date(demoOpened-ago*60e3).toISOString();
+const demoFeeds=TownAdapters.fromFeeds([
+ {name:'goblin-goods',title:'Goblin Goods',updatedAt:demoOpened,data:{asOf:demoIso(20),listings:{etsy:12,itch:4},favorites:9,
+  orders:{month:3},revenueCents:{month:1850},fees:{spentCents:420,budgetCents:1500},
+  lastSale:{at:demoIso(35),what:'Swamp tiles',where:'itch'},experiment:'A free sampler beside each pack',
+  team:[{role:'scout',state:'working',doing:'reading the market'},{role:'maker',state:'working',doing:'a new pack'},
+   {role:'critic',state:'idle'},{role:'publisher',state:'idle'},{role:'bookkeeper',state:'working',doing:'the hourly books'},
+   {role:'marketer',state:'idle'}]}},
+ {name:'quill',updatedAt:demoOpened,data:{connected:true,lastCallAt:demoIso(0),unreadForQuill:2,lastLetter:null}}
+]);
 const demoState={
- brief:WORLD.brief,founder:WORLD.founder,projects:WORLD.projects.slice(),machines:WORLD.machines.map(m=>({...m})),
+ brief:WORLD.brief,goods:demoFeeds.goods,quill:demoFeeds.quill,founder:WORLD.founder,projects:WORLD.projects.slice(),machines:WORLD.machines.map(m=>({...m})),
  builders:WORLD.builders.map(b=>({...b})),sessions:WORLD.sessions.slice(),
  usage:sampleUsage,launches:projectLaunches(WORLD.projects),queue:{open:[]}
 };
@@ -18,7 +29,7 @@ const taps=new Set();
 const embedMode=/[?&]embed=1(&|$)/.test(window.location?.search||'')||window.location?.hash==='#embed';
 // A live world in embed mode starts from nothing: only the host's projects, machines and people appear.
 const EMPTY=Object.freeze({brief:null,founder:{name:'Founder'},chief:null,projects:[],sessions:[],machines:[],builders:[],
- usage:{accounts:[]},launches:[],queue:{open:[]}});
+ usage:{accounts:[]},launches:[],queue:{open:[]},goods:null,quill:null});
 // What a tap tells the host: plain fields only (no live objects, nothing circular).
 function hostCard(card){
  const out={type:card.type};
@@ -56,7 +67,8 @@ function mergeWorld(patch,whole=false){
   projectLaunches(patch.projects||[]),patch.launches);
  const projects=combine('name',current.projects,patch.projects,launches.map(launch=>({name:launch.project,launch})));
  return {brief:current.brief,founder:current.founder,chief:current.chief,sessions:current.sessions,builders:current.builders,
-  usage:(embedMode||whole)&&!liveSnapshot?EMPTY.usage:WORLD.usage,queue:current.queue||demoState.queue,...patch,projects,launches,
+  usage:(embedMode||whole)&&!liveSnapshot?EMPTY.usage:WORLD.usage,queue:current.queue||demoState.queue,
+  goods:current.goods??null,quill:current.quill??null,...patch,projects,launches,
   machines:combine('name',current.machines,patch.machines),
   houses:WORLD.plots.filter(p=>p.id.startsWith('bunks')).length};
 }
@@ -70,7 +82,9 @@ function installSnapshot(s){
  for(const district in WORLD.districts)WORLD.districts[district]=basePlots.filter(p=>p.district===district);
  Object.assign(WORLD,{brief:s.brief,founder:s.founder,chief:s.chief,projects:s.projects.slice(),sessions:s.sessions.slice(),
   machines:s.machines.map(m=>({...m})),queue:s.queue,launches:s.launches,
-  builders:s.builders.map((b,i)=>({role:'builder',color:demoState.builders[i%16].color,...b}))});
+  builders:s.builders.map((b,i)=>({role:'builder',color:demoState.builders[i%16].color,...b})),
+  goods:s.goods||null,quill:s.quill||null});
+ market();
  liveUsage=false;
  WORLD.writeAt=-Infinity;
  if(demo){resetTown();computeTroubles();return}
@@ -114,6 +128,20 @@ function installSnapshot(s){
  layout();
  computeTroubles();
  updateLive();
+}
+// The chief's market stall and Scribe's Hall: named for his shop's feed (its title); in the app's world only with a
+// chief (no chief, no feeds: the plots go, as a festival ground without a launch). A new letter sends the courier.
+let letterSeen;
+function market(){
+ const stall=WORLD.plots.find(p=>p.id==='goods');
+ if(stall)stall.name=WORLD.goods?.title||'Market stall';
+ if(embedMode&&!WORLD.chief){
+  WORLD.plots=WORLD.plots.filter(p=>p.id!=='goods'&&p.id!=='scribe');
+  delete WORLD.buildings.goods;delete WORLD.buildings.scribe;
+ }
+ const r=TownAdapters.courier(letterSeen,WORLD.quill);
+ letterSeen=r.seen;
+ if(r.due)WORLD.courier={start:null,toStall:r.toStall};
 }
 // Embed mode: the demo's project halls and festivals go; the host's projects take their plots in order, the rest are free.
 function freeDemoHalls(){

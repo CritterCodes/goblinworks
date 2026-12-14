@@ -443,7 +443,7 @@ function start(){
     continue;
    }
    if(fade<.5){
-    label(names[p.id]||(p.id==='founder'?founderHall():null)||(building.machine?(building.machine.spare?'Spare':building.machine.name)+(wingWord[p.id]||''):null)||(building.color?p.name+' hall':p.name),x+a/2,y+b*.55,12);
+    label(building.title?.()||names[p.id]||(p.id==='founder'?founderHall():null)||(building.machine?(building.machine.spare?'Spare':building.machine.name)+(wingWord[p.id]||''):null)||(building.color?p.name+' hall':p.name),x+a/2,y+b*.55,12);
     continue;
    }
    building.labels(label,z,t);
@@ -457,6 +457,7 @@ function start(){
    if(near||!inside)actor(x,y,i,action,near);
   }
   WORLD.buildings.tower.signals(c,t);
+  courierWalk(c,t,label,near,visible);
   if(!day&&!night()){
   founderMail(c,loop,label,near,visible);
   festivalBuilders(c,loop,visible);
