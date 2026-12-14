@@ -52,7 +52,8 @@ export function bridgeAccess({ address, authorization, name }, { token, chief = 
 }
 
 /** The HTTP routes the chief's hooks use (bin/turn-start.mjs, activity.mjs, speak-turn.mjs): his token opens these only. */
-export const CHIEF_HTTP_ROUTES = ['POST /state']
+/** His routes: his hooks' state (DECISIONS 74) and his status for the Mind view (DECISIONS 95, src/chief-mind.mjs). */
+export const CHIEF_HTTP_ROUTES = ['POST /state', 'PUT /chief/mind']
 
 /**
  * A picture's file name in a session's upload folder (src/uploads.mjs names them <stamp>-<n>.<ext>): letters, digits, -,

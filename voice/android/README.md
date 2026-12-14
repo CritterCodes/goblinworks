@@ -4,7 +4,7 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-**Version 0.31.1** (2026-12-13; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
+**Version 0.32.0** (2026-12-13; 0.32.0: Bolin's *Now* card, below; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
 owner's surface for the other pieces: every session's chat, Bolin the chief, the questions board, the runner's
 requests and Ship.
 
@@ -30,6 +30,12 @@ code it is still `Desk`, its label the one constant `Desk.LABEL`.)
   (Open in Claude, Remove session). No session-name pill at the top (0.29.0, the owner, 2026-12-13: *"remove this"*):
   switch sessions with the swipe up on the bar; the selected session is the goblin with the white ring in the world.
 - **Bolin** (the raised goblin): his Chat | Today | Briefs, as before.
+  **Now** (0.32.0, DECISIONS 95; the owner: *"its still hard to see in bolins mind"*): a card at the top of his
+  Today — a dot (green working, blue Codex, grey idle, red out of Claude usage, a hollow ring when stale) and what he
+  is doing in words ("Working: listing Winter on Etsy", "2 Codex jobs: …", "Idle 18 min"), the steps of the last 15
+  minutes (his own and his Today entries, newest first, at most 8), and "No update for 12 min: this may be out of
+  date" once nothing has come for 10 minutes. From the hub's `chiefMind` frame (`voice/server/README.md`, *His Mind*);
+  the words in `core/ChiefMind.kt`, tested in `ChiefMindTest`.
 - **Ops** (an inbox tray; its badge is the count of what needs you): **Needs you** — 77's Inbox, all of it:
   one list, newest first, of everything that needs you across projects (sessions asking, answered on their cards;
   Bolin's proposals, Approve / Deny on their cards; answers you haven't heard; open questions on a board you haven't

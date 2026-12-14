@@ -430,6 +430,33 @@ why in `hooks.log` in the state folder. His Stop hook **speaks nothing** there (
 allowed without a prompt by default (`GOBLIN_VOICE_ALLOWED_TOOLS`; a `.env` that sets the list itself must add
 `mcp__goblin-voice__note_day` and `mcp__goblin-voice__brief`).
 
+**His Mind** (DECISIONS 95, 2026-12-13; the owner: *"its still hard to see in bolins mind, I still feel like hes idle
+a lot but there's no way to know"*): a timer on **his** machine collects what he is doing and sends it, about once a
+minute, with his token from his address (`src/chief-mind.mjs`, tests in `test/chief-mind.test.mjs`):
+
+```
+PUT /chief/mind            Authorization: Bearer <GOBLIN_CHIEF_TOKEN>      (at most 8 KB of JSON)
+{ "state": "working",                  // working | codex | idle | out of usage | codex-chat   (required)
+  "since": "2026-12-13T17:50:00Z",     // when this state began (ISO time or ms)
+  "step": "listing Winter on Etsy",    // his current tool step in plain words, from his session's activity
+  "codexJobs": [ { "started": 1765648200000, "what": "goblin-goods: product photos" } ],
+  "idleMinutes": 18,                   // minutes since his last turn ended
+  "inProgress": 2,                     // his jobs in progress
+  "at": "2026-12-13T18:00:00Z" }       // when the timer collected it
+→ 200 {ok, state, receivedAt}   400 a bad body (said why)   413 over 8 KB   403 any token but his   401 not from his address
+```
+
+Only `state` is required; unknown fields are dropped. Cleaned like his other words: tags removed, control, line and
+paragraph separators and bidi overrides made spaces, zero-width characters gone; `step` cut at 200 characters, a job's
+`what` at 160, at most 10 jobs; `idleMinutes` rounded, `inProgress` a whole number, both 0 or more; times in ms (a
+`since` or `started` in the future or older than 30 days: null; `at` outside 30 days before to 5 minutes after it came:
+when it came). The hub keeps the latest and the distinct steps of the last 15 minutes in memory and in
+`chief-mind.json` in its state folder (0600; a file that can't be read is set aside). The owner's token reads it:
+`GET /chief/mind` → `{mind: {state, since, step, codexJobs, idleMinutes, inProgress, at, receivedAt, recent: [{at,
+step}] (newest first), stale} | null}`; `stale`: nothing for 10 minutes. Phones get the same as `{type:"chiefMind",
+mind}` after `hello` and on each PUT; the app's *Now* card above his Today shows it (`voice/android/README.md`). The
+timer itself lives on his machine, not in this repository.
+
 **A dead link is noticed both ways:** the hub pings every bridge every 20 s and drops one that missed a pong (a
 half-open socket: his machine off the tailnet), so he shows away and lines for him are kept; his link drops a hub it
 has heard nothing from (no words, no ping) for 65 s and connects again.
@@ -453,7 +480,8 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   it is dropped; and **pictures delivered to him** (2026-12-13, `chiefUploadPath`, tests in
   `test/chief-pictures.test.mjs`): `GET /upload/<his session>/<file>`, from the same addresses; and **his project
   feeds** (DECISIONS 87, `chiefFeedPath`, tests in `test/chief-feeds.test.mjs`): `PUT /chief/feeds/<name>`, from the
-  same addresses. Every other HTTP route, another session's name, or another address: 401.
+  same addresses; and **his status** (DECISIONS 95, `CHIEF_HTTP_ROUTES`, tests in `test/chief-mind.test.mjs`):
+  `PUT /chief/mind`. Every other HTTP route, another session's name, or another address: 401.
 
 **What the hub does with him** (`src/hub.mjs`):
 - He is **never in the sessions list** (not the sidebar, not Projects). Phones get a `chief` frame instead —

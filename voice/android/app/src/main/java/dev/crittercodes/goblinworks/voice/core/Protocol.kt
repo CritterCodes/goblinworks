@@ -71,6 +71,15 @@ object Protocol {
      */
     data class Chief(val name: String, val connected: Boolean, val lastActivity: String?,
                      val state: String? = null, val activity: String? = null, val activityAt: String? = null)
+    /**
+     * His status for the Mind view (DECISIONS 95), from the hub's `chiefMind` frame: [state] working | codex | idle |
+     * out of usage | codex-chat; times in ms ([since], a job's [CodexJob.started]: null when unknown; [receivedAt]: when
+     * the hub got it, for staleness); [recent] the steps of the last 15 minutes, newest first.
+     */
+    data class Mind(val state: String, val since: Long?, val step: String, val codexJobs: List<CodexJob>, val idleMinutes: Int?,
+                    val inProgress: Int?, val at: Long, val receivedAt: Long, val recent: List<MindStep>)
+    data class CodexJob(val started: Long?, val what: String)
+    data class MindStep(val at: Long, val step: String)
     /** One entry of Bolin's day (DECISIONS 74): [at] ISO; [kind] alert, tell, ask, nudge, proposal, outcome, reply, looked, quiet, built, other. */
     data class DayEntry(val id: String, val at: String, val kind: String, val text: String, val session: String?)
     /**
@@ -150,6 +159,8 @@ object Protocol {
         data class Chief(val chief: Protocol.Chief?) : Frame
         /** Bolin's day (DECISIONS 74): the answer to [chiefDay] (newest first), or one entry just written ([added]). */
         data class ChiefDay(val entries: List<DayEntry>, val added: Boolean) : Frame
+        /** Bolin's status for the Mind view (DECISIONS 95): after hello and on each change; null: none yet, or no chief. */
+        data class ChiefMind(val mind: Protocol.Mind?) : Frame
         /** Bolin's briefs (DECISIONS 76): the answer to [briefs] (newest first), or one just sent ([added]). */
         data class Briefs(val list: List<Brief>, val added: Boolean) : Frame
         /** A brief was opened on one of his phones: opened here too. */
@@ -230,6 +241,7 @@ object Protocol {
                 val at = time(e, "at") ?: return@items null
                 DayEntry(id, at, e.str("kind") ?: "other", e.optString("text"), e.str("session"))
             }, j.optBoolean("added", false))
+            "chiefMind" -> Frame.ChiefMind(j.optJSONObject("mind")?.let(::mind))
             "briefs" -> Frame.Briefs(j.optJSONArray("list").items(::brief), j.optBoolean("added", false))
             "brief" -> j.str("id")?.let { id -> Frame.BriefFull(id, j.optJSONObject("brief")?.let(::brief)) }
             "briefOpened" -> j.str("id")?.let { Frame.BriefOpened(it) }
@@ -239,6 +251,18 @@ object Protocol {
             else -> null
         }
     }
+
+    private fun mind(m: JSONObject): Mind? {
+        val state = m.str("state") ?: return null
+        val receivedAt = m.ms("receivedAt") ?: return null
+        return Mind(state, m.ms("since"), m.optString("step"),
+            m.optJSONArray("codexJobs").items { c -> CodexJob(c.ms("started"), c.optString("what")) },
+            m.ms("idleMinutes")?.toInt(), m.ms("inProgress")?.toInt(), m.ms("at") ?: receivedAt, receivedAt,
+            m.optJSONArray("recent").items { r -> r.ms("at")?.let { at -> r.str("step")?.let { MindStep(at, it) } } })
+    }
+
+    /** A whole number (ms, minutes, a count), or null when absent or not a number. */
+    private fun JSONObject.ms(k: String): Long? = if (!has(k) || isNull(k)) null else (opt(k) as? Number)?.toLong()
 
     private fun brief(b: JSONObject): Brief? {
         val id = b.str("id") ?: return null

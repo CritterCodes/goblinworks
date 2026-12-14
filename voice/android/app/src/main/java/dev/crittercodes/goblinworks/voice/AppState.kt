@@ -88,6 +88,8 @@ object AppState {
     val chief = mutableStateOf<Protocol.Chief?>(null)
     /** Bolin's day (DECISIONS 74), today's and newer, newest first: asked for when his "Today" opens, grown as entries come. */
     val chiefDay = mutableStateListOf<Protocol.DayEntry>()
+    /** His status for the Mind view (DECISIONS 95), from the hub's `chiefMind` frame: null until one came. */
+    val chiefMind = mutableStateOf<Protocol.Mind?>(null)
     /** What his tab shows: "chat", "today" (his day), "briefs" (DECISIONS 76) or "projects" (his feeds, DECISIONS 87). */
     val chiefView = mutableStateOf("chat")
     /** Bolin's briefs (DECISIONS 76), newest first: asked for at each connect, grown as he sends them. */

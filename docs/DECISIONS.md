@@ -315,6 +315,15 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     runners"*. Built that day by Claude directly (`voice/server/bin/codex-bridge.mjs`): it connects to the hub as a
     session's bridge, hands each message to OpenAI's Codex CLI (on the user's ChatGPT plan), and sends its final message
     back as the reply. Taking over replaces the Claude bridge; handing back is restarting the Claude Code session.
+95. **A "Mind" view of the chief** (2026-12-13, by voice). The owner: *"its still hard to see in bolins mind, I still
+    feel like hes idle a lot but there's no way to know"*; asked whether he wanted a live view of what the chief is
+    doing this minute, *"i want it"*. Built (app 0.32.0): a timer on the chief's machine PUTs a small status to the hub
+    (`PUT /chief/mind`, his token from his address: state working | codex | idle | out of usage | codex-chat, since,
+    the current step in plain words, his Codex jobs, minutes idle, jobs in progress); the hub keeps it with the steps
+    of the last 15 minutes and sends it to the phones; his tab shows a *Now* card above Today, a coloured dot and the
+    state in words, those steps, and "stale" after 10 minutes without a status (voice/server/README.md, *His Mind*).
+    The timer on his machine is built there after this merges. Claude's choices, not the owner's: the route's name,
+    the card's words and colours, the 15 and 10 minutes as given in the request.
 96. **A hand-off board between the chief and Muse, outside [another project]** (2026-12-14, by chat). The owner sent
     Muse's (Meta's hosted agent) PROTOCOL.md proposal: one record per asset pack moving `spec_ready → project_created →
     zip_uploaded → verified → published` (plus `blocked`), each state with free fields, messages with unread flags per
