@@ -4,7 +4,7 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-**Version 0.32.0** (2026-12-13; 0.32.0: Bolin's *Now* card, below; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
+**Version 0.33.0** (2026-12-14; 0.33.0: the village's market stall and Scribe's Hall, *The chief's market* below; 0.32.0: Bolin's *Now* card, below; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
 owner's surface for the other pieces: every session's chat, Bolin the chief, the questions board, the runner's
 requests and Ship.
 
@@ -127,6 +127,25 @@ the watchdog, a notice or a memory alert → the watchtower flashes. Filed reque
 next bundle. A request, pull request or session event also asks for a fresh read of the hub's side (at most every
 15 s). **A hub without the event history yet** (404) is no events, quietly: asked again every 5 minutes; the bundle
 alone keeps the village right.
+
+**The chief's market** (0.33.0; the owner, 2026-12-14: *"Quill wants in the village too … bolin was working on an
+update to the village to get goblin Goods on the map"*). Below the dock, two buildings from two of the chief's project
+feeds (`PUT /chief/feeds/<name>`, the server's README; the app passes only these two into the bundle, as the hub sent
+them, and only with a chief): **an open market stall** from `goblin-goods` (its title names it): his team (from `team[]`:
+`{role, state, doing}`) works behind the counter or waits on the crates in front; a buyer and jumping coins while a sale
+is under two hours old (`lastSale.at`); a sign when close: listings (Etsy · itch), orders in the last 30 days (and today,
+when sent), revenue, fees of the budget, the current experiment. A missing value is "—", never 0. No feed, or one over
+3 hours old (`asOf`, else when the hub got it): a cloth over the counter, everyone idle, "No news". **The Scribe's
+Hall**, a small stone hall with a lantern and an inkwell sign, for **Quill**, a visiting scholar and outside advisor on
+the hand-off board, from `quill` (`{connected, lastCallAt, unreadForQuill, lastLetter:{at, from, to}}`, pushed by root
+on the chief's machine): its desk, candle, windows and lantern lit only while `connected` with a call in the last 10
+minutes; otherwise dark, with "letters waiting: N" and the letters in the box by the door. Never shown as always
+working. **The courier**: when `lastLetter.at` is newer than the last one seen (or, when the page has just opened, under
+10 minutes old), a goblin walks the letter between the hall and the stall (from Quill: to the stall; else back). Every
+string from a feed is untrusted: tags, control, bidi and zero-width characters out, capped, drawn as canvas text only
+(`TownAdapters.fromFeeds`, `goodsView`, `quillView`, `courier`; tests in `village-test/adapters.test.js` and
+`embed.test.js`). Without a chief neither building is there. Taps on them open nothing in the app yet. The look is a
+default: the owner chooses later.
 
 **Taps** come back through one bridge method (`GoblinBridge.tap(json)`, a small card of plain fields;
 `Village.tap` reads it): a project's hall → that project on Ops; the watchtower → the chief's sheet; the dock → the

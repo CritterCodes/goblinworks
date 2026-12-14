@@ -591,7 +591,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun VillageFeed(running: Boolean) {
         val bundle = Village.bundle(founderName.value, AppState.chief.value?.name, allProjects(), AppState.sessions.toList(),
-            AppState.requests.toMap(), AppState.pulls.toMap(), AppState.usage.value)
+            AppState.requests.toMap(), AppState.pulls.toMap(), AppState.usage.value, AppState.chiefFeeds.toList())
         LaunchedEffect(bundle) { village.bundle(bundle) }
         LaunchedEffect(running) {
             village.running(running)

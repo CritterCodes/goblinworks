@@ -65,6 +65,10 @@ const quay=[2470,180];
 cottage('gate','plaques','Hall of Plaques',2440,2230,1100,672,[2440,1894],[east,quay,[2470,1450]]);
 cottage('gate','dock','Shipping Dock',3200,685,1100,672,[2650,809],[east,quay,[2460,740]]);
 cottage(null,"founder","Founder’s Hall",3500,-690,1040,720,[3500,-330],[east,[2900,100]]);
+// The chief's market (2026-12-14): Goblin Goods' stall below the dock, Quill's Scribe's Hall beside it, one lane between.
+const marketLane=[2470,1150];
+cottage(null,'goods','Goblin Goods',3720,1630,720,480,[3720,1390],[east,quay,marketLane]);
+cottage(null,'scribe','Scribe’s Hall',3640,2460,560,440,[3640,2240],[east,quay,marketLane,[3150,1700],[3250,2150]]);
 cottage(null,'festival','Example festival',1980,960,600,1120,[1980,400],[east,[1980,230]]);
 cottage(null,'festival-works','Goblinworks festival',1890,-3240,1000,520,[1890,-2980],[west,fork,north,cross,[2620,-1530],[2620,-2780],[1890,-2810]]);
 WORLD.exit=[4220,809];

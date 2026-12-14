@@ -53,6 +53,25 @@ class VillageTest {
         assertEquals(90.0, o.getJSONObject("usage").getJSONObject("autoSwitch").getDouble("threshold"), 0.0)
     }
 
+    @Test fun `the village's two feeds ride in the bundle as the hub sent them, his others stay out`() {
+        val feeds = ChiefFeeds.parseAll(org.json.JSONArray("""[
+            {"name":"goblin-goods","title":"Goblin Goods","updatedAt":1000,"receivedAt":1000,
+             "data":{"asOf":"2026-12-14T04:55:19Z","listings":{"etsy":3},"team":[{"role":"scout","state":"working"}]}},
+            {"name":"quill","updatedAt":2000,"receivedAt":2000,"data":{"connected":true,"unreadForQuill":2}},
+            {"name":"other","updatedAt":3000,"data":{"week":{"views":1}}}]"""))
+        val o = JSONObject(Village.bundle("Ada", "chief", projects, emptyList(), emptyMap(), emptyMap(), null, feeds))
+        val f = o.getJSONArray("feeds")
+        assertEquals(listOf("goblin-goods", "quill"), (0 until f.length()).map { f.getJSONObject(it).getString("name") }.sorted())
+        val goods = (0 until f.length()).map { f.getJSONObject(it) }.first { it.getString("name") == "goblin-goods" }
+        assertEquals(1000L, goods.getLong("updatedAt"))
+        assertEquals("scout", goods.getJSONObject("data").getJSONArray("team").getJSONObject(0).getString("role"))
+        assertEquals(3, goods.getJSONObject("data").getJSONObject("listings").getInt("etsy"))
+        // no chief: no feeds
+        assertEquals(0, JSONObject(Village.bundle("Ada", null, projects, emptyList(), emptyMap(), emptyMap(), null, feeds)).getJSONArray("feeds").length())
+        // before any feed: an empty list
+        assertEquals(0, JSONObject(Village.bundle("Ada", "chief", projects, emptyList(), emptyMap(), emptyMap(), null)).getJSONArray("feeds").length())
+    }
+
     @Test fun `no name, no chief, no usage - the page's defaults`() {
         val o = JSONObject(Village.bundle(" ", null, emptyList(), emptyList(), emptyMap(), emptyMap(), Protocol.Frame.Usage(false, emptyList())))
         assertEquals(Village.FOUNDER, o.getJSONObject("founder").getString("name"))

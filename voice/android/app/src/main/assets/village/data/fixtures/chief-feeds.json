@@ -1,0 +1,16 @@
+{"feeds":[
+ {"name":"goblin-goods","title":"Goblin Goods","updatedAt":1797224120000,"receivedAt":1797224120000,
+  "data":{"asOf":"2026-12-14T04:55:19+00:00","favorites":7,"listings":{"etsy":21,"itch":5},
+   "orders":{"month":3},"revenueCents":{"month":123456},"fees":{"spentCents":680,"budgetCents":1500},
+   "lastSale":{"at":"2026-12-14T04:10:00Z","what":"Swamp tiles","where":"itch"},
+   "experiment":"A free sampler beside each pack",
+   "team":[{"role":"chief","state":"working","doing":"running the shop"},{"role":"maker","state":"idle","doing":"waiting"},
+    {"role":"scout","state":"idle","doing":"a daily market scan"},{"role":"critic","state":"idle"},
+    {"role":"publisher","state":"working","doing":"listings"},{"role":"bookkeeper","state":"idle","doing":"hourly books"},
+    {"role":"marketer","state":"idle","doing":"devlogs"}],
+   "missing":["orders.today"]}},
+ {"name":"quill","title":"Quill","updatedAt":1797224120000,"receivedAt":1797224120000,
+  "data":{"connected":true,"lastCallAt":"2026-12-14T04:52:00Z","unreadForQuill":2,
+   "lastLetter":{"at":"2026-12-14T04:50:00Z","from":"quill","to":"bolin"}}},
+ {"name":"other-project","title":"Other","updatedAt":1797224120000,"data":{"week":{"views":3}}}
+]}

@@ -90,6 +90,7 @@ function lightMap(c,w,h,z,t,fade,visible){
   if(!b||b.opens>previous||!visible(p.x-400,p.y-400,p.w+800,p.h+800))continue;
   const pool=(x,y,r)=>glow(c,...point(b,[x,y]),r*(b.scale||4));
   if(b.id==='tower')pool(154,21,106);
+  if(b.lights)for(const [x,y,r] of b.lights())pool(x,y,r);
   if(b.id==='bunks'&&night())pool(235,144,55);
   if(b.machine&&memory(b.id,t)!=='dark'){
    if(b.id==='bench')pool(266,146,85);

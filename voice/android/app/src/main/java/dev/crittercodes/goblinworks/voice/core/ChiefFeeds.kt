@@ -21,9 +21,12 @@ object ChiefFeeds {
     data class Bet(val name: String?, val pieces: String?, val price: String?, val state: String?, val success: String?)
     /** One of his project's roles (scout, critic …) and its state ("running", "partial", anything else). */
     data class Role(val name: String, val state: String)
-    /** [updatedAt], [receivedAt]: ms (the feed's own time, else when the hub got it; when the hub got it). */
+    /**
+     * [updatedAt], [receivedAt]: ms (the feed's own time, else when the hub got it; when the hub got it). [data]: the
+     * feed's data as the hub sent it (JSON text), for the village's market stall and Scribe's Hall (Village.bundle).
+     */
     data class Feed(val name: String, val title: String, val updatedAt: Long?, val receivedAt: Long?, val week: Week,
-                    val products: List<Product>, val bet: Bet?, val team: List<Role>)
+                    val products: List<Product>, val bet: Bet?, val team: List<Role>, val data: String? = null)
 
     enum class Dot { RUNNING, PARTIAL, OTHER }
 
@@ -58,7 +61,8 @@ object ChiefFeeds {
                 Role(k, state)
             }.sortedBy { it.name }.toList()
         } ?: emptyList()
-        return Feed(name, title, j.ms("updatedAt") ?: j.ms("receivedAt"), j.ms("receivedAt"), week, products, bet, team)
+        return Feed(name, title, j.ms("updatedAt") ?: j.ms("receivedAt"), j.ms("receivedAt"), week, products, bet, team,
+            j.optJSONObject("data")?.toString())
     }
 
     fun parseAll(a: JSONArray?): List<Feed> = a.objects().mapNotNull(::parse).sortedWith(order)

@@ -35,7 +35,7 @@ function snowRoof(c,b){
  const [x,y,w,eave]=b.machine?[0,0,360,129]:b.color?[10,0,254,80]:
   b.id.startsWith('bunks')?[12,0,251,40]:({
    rec:[68,3,46,99],mess:[0,0,275,106],dock:[22,0,258,87],
-   plaques:[50,49,175,152],founder:[32,8,196,76]
+   plaques:[50,49,175,152],founder:[32,8,196,76],goods:[0,0,180,28],scribe:[-4,-4,148,48]
   })[b.id];
  drift(x,y,w);
  const edge={rec:2,plaques:3}[b.id]??x;

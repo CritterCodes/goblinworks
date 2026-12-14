@@ -88,6 +88,56 @@ tap(...centre('project-Workshop'));
 assert.equal(bridged.length,n,'a free plot opens nothing: '+JSON.stringify(bridged.at(-1)));
 assert.equal(dialogs,0);
 
+// the chief's market stall and Scribe's Hall, from his feeds in the bundle
+{
+ const now=Date.now(),iso=ms=>new Date(ms).toISOString();
+ const goods={name:'goblin-goods',title:'Goblin Goods',updatedAt:now,receivedAt:now,data:{asOf:iso(now-5*60e3),
+  listings:{etsy:3},team:[{role:'scout',state:'working',doing:'<b>scan</b>'},{role:'critic',state:'idle'}]}};
+ const quill=(data)=>({name:'quill',updatedAt:now,receivedAt:now,data});
+ const ids=()=>world.plots.map(p=>p.id);
+ // no chief: no feeds, so no stall or hall
+ api.hub({...fixture('hub-bundle'),chief:null,feeds:[goods]});
+ assert.ok(!ids().includes('goods')&&!ids().includes('scribe')&&!world.buildings.goods);
+ frame(3200);
+ // with the chief and no feed: a quiet stall with no news, a hall with Quill away
+ api.hub(fixture('hub-bundle'));
+ assert.ok(ids().includes('goods')&&ids().includes('scribe'));
+ assert.equal(world.buildings.goods.view().state,'none');
+ assert.equal(world.buildings.goods.title(),'Market stall · no news');
+ assert.equal(world.buildings.scribe.view().lit,false);
+ assert.equal(world.courier??null,null);
+ // his feeds: the stall takes the feed's title, its team and sign; Quill's desk lit by a recent call
+ const letter={at:iso(now-60e3),from:'quill',to:'bolin'};
+ api.hub({...fixture('hub-bundle'),feeds:[goods,quill({connected:true,lastCallAt:iso(now-60e3),unreadForQuill:1,lastLetter:letter})]});
+ assert.equal(world.plots.find(p=>p.id==='goods').name,'Goblin Goods');
+ assert.equal(world.buildings.goods.view().lines[0],'Listings: Etsy 3 · itch —');
+ assert.equal(world.goods.team[0].doing,'scan','markup taken out');
+ assert.equal(world.buildings.scribe.view().lit,true);
+ assert.equal(world.buildings.scribe.title(),'Scribe’s Hall · Quill in');
+ assert.deepEqual(plain(world.courier),{start:null,toStall:true},'a fresh letter sends the courier from the hall');
+ for(let i=0;i<5;i++)frame(3300+i*40);
+ assert.equal(world.courier.start,3300);
+ frame(3300+14100);
+ assert.equal(world.courier,null,'the walk ends');
+ // the same letter in the next bundle: no second walk; Quill gone quiet: the desk dark, letters waiting
+ api.hub({...fixture('hub-bundle'),feeds:[goods,quill({connected:true,lastCallAt:iso(now-30*60e3),unreadForQuill:3,lastLetter:letter})]});
+ assert.equal(world.courier,null);
+ assert.equal(world.buildings.scribe.view().lit,false);
+ assert.equal(world.buildings.scribe.title(),'Scribe’s Hall · letters waiting: 3');
+ // a newer letter, from the chief: the courier walks back to the hall
+ api.hub({...fixture('hub-bundle'),feeds:[goods,quill({connected:false,unreadForQuill:4,lastLetter:{at:iso(now),from:'bolin',to:'quill'}})]});
+ assert.deepEqual(plain(world.courier),{start:null,toStall:false});
+ // a feed over three hours old: no news
+ api.hub({...fixture('hub-bundle'),feeds:[{...goods,updatedAt:now-4*3600e3,receivedAt:now-4*3600e3,data:{...goods.data,asOf:iso(now-4*3600e3)}}]});
+ assert.equal(world.buildings.goods.view().state,'stale');
+ assert.equal(world.buildings.goods.title(),'Goblin Goods · no news');
+ for(let i=0;i<20;i++)frame(17500+i*40);
+ // a tap on either opens nothing in the app (no card yet)
+ const before=bridged.length;
+ tap(...centre('goods'));tap(...centre('scribe'));
+ assert.equal(bridged.length,before);
+ api.hub(fixture('hub-bundle'));
+}
 // the frame loop: at most 30 a second, none at all while paused
 const drawn=()=>run('nowMs');
 frame(5000);assert.equal(drawn(),5000);
