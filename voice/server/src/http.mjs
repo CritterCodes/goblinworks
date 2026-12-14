@@ -6,7 +6,7 @@ import { WebSocketServer } from 'ws'
 import { checkBearer, bridgeAccess, chiefHttpAccess, UPLOAD_FILE } from './auth.mjs'
 import { PHONE_KEY_HEADER } from './phone-keys.mjs'
 import { releaseRoutes } from './app-release.mjs'
-import { saveImages, MAX_BYTES, IMAGE_TYPES } from './uploads.mjs'
+import { saveImages, saveFiles, MAX_BYTES, IMAGE_TYPES } from './uploads.mjs'
 import { FEED_NAME, FEED_MAX_BYTES } from './chief-feeds.mjs'
 import { createReadStream, lstatSync } from 'node:fs'
 import { join } from 'node:path'
@@ -87,7 +87,7 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         const session = typeof b.session === 'string' && b.session ? b.session : hub.active
         if (!session) return json(res, 409, { error: 'no session to send to' })
         if (hub.known && !hub.known(session)) return json(res, 400, { error: `There's no session called ${session}.` })
-        const paths = saveImages(uploadsDir, session, b.images)
+        const paths = [...saveImages(uploadsDir, session, b.images), ...saveFiles(uploadsDir, session, b.docs)]
         const text = typeof b.text === 'string' ? b.text.trim() : ''
         if (!text && !paths.length) return json(res, 400, { error: 'nothing to send' })
         return json(res, 200, { ok: true, message: hub.say(text, typeof b.id === 'string' ? b.id : null, paths, b.session ? { session } : undefined) })
@@ -104,7 +104,9 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         if (!st?.isFile()) return json(res, 404, { error: 'not found' })
         if (st.size > MAX_BYTES) return json(res, 413, { error: 'too large' })
         const type = IMAGE_TYPES[file.split('.').pop()] || 'application/octet-stream'
-        res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' })
+        // a file that is not a picture is only ever downloaded, never shown as a page (2026-12-14)
+        const disposition = type === 'application/octet-stream' ? { 'content-disposition': 'attachment' } : {}
+        res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', ...disposition })
         return createReadStream(file).pipe(res)
       }
       if (url.pathname === '/state' && req.method === 'POST') {
