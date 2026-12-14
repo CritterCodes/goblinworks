@@ -1640,14 +1640,40 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun RemotePicture(path: String, size: Int) {
         val p = LocalPalette.current
+        if (!Pictures.isPicturePath(path)) {   // a file (2026-12-14): its name, not a picture; a tap opens it
+            val name = Pictures.shownName(path)
+            Box(Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)).clickable { openRemote(path) }.background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(8.dp),
+                contentAlignment = Alignment.Center) {
+                Text(name, style = MaterialTheme.typography.labelMedium, color = p.foreground, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+            return
+        }
         var bmp by remember(path) { mutableStateOf<android.graphics.Bitmap?>(null) }
         LaunchedEffect(path) { bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Pictures.load(this@MainActivity, path) } }
-        Box(Modifier.size(size.dp).background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+        Box(Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)).clickable { openRemote(path) }.background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center) {
             val b = bmp
             if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop)
             else Icon(Icons.Outlined.Image, null, Modifier.size(20.dp), tint = p.mutedForeground)
+        }
+    }
+
+    /**
+     * A file or picture on the hub, opened in another app (2026-12-14): fetched with the token into the cache, handed over
+     * through the FileProvider (read only), its type from its extension. Nothing that opens it, or no fetch: the toast.
+     */
+    private fun openRemote(path: String) {
+        val name = Pictures.shownName(path)
+        lifecycleScope.launch {
+            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Pictures.download(this@MainActivity, path) }
+            if (file == null) { AppState.error.value = "Could not fetch $name"; return@launch }
+            val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
+            val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (packageManager.queryIntentActivities(view, 0).isEmpty()) { AppState.error.value = "Nothing on this phone opens $name"; return@launch }
+            try { startActivity(Intent.createChooser(view, name)) }
+            catch (e: android.content.ActivityNotFoundException) { AppState.error.value = "Nothing on this phone opens $name" }
         }
     }
 
@@ -1662,6 +1688,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** C4: the avatar, then the answer full width, markdown rendered. */
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     @Composable
     private fun ClaudeMessage(m: Protocol.HistoryItem, time: String = "") {
         val p = LocalPalette.current
@@ -1671,6 +1698,11 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.weight(1f)) {
                 // Long-press selects the words, code blocks included (and offers Copy).
                 androidx.compose.foundation.text.selection.SelectionContainer { MessageBody(m.text) }
+                // files the session sent with it (2026-12-14): pictures as pictures, others by name; a tap opens one
+                if (m.images.isNotEmpty()) androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (path in m.images) RemotePicture(path, 96)
+                }
                 Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Outlined.VolumeUp, "Read this aloud", Modifier.size(32.dp).clip(CircleShape).clickable { service?.playText(m.text) }.padding(7.dp),
                         tint = p.mutedForeground)
@@ -1782,6 +1814,11 @@ class MainActivity : ComponentActivity() {
         val pick = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
             picked.addAll(uris.filter { it !in picked }.take(6 - picked.size))
         }
+        // any file (2026-12-14, the owner: "no files, like an md"): the system's file picker; kept readable for sending
+        val pickFiles = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            picked.addAll(uris.filter { it !in picked }.take(6 - picked.size))
+        }
+        var addMenu by remember { mutableStateOf(false) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val listening = AppState.listening.value
         val calling = AppState.conversation.value
@@ -1794,6 +1831,8 @@ class MainActivity : ComponentActivity() {
                         runCatching { contentResolver.loadThumbnail(u, android.util.Size(240, 240), null) }.getOrNull() } }
                     Box(Modifier.size(64.dp).background(p.muted, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))) {
                         thumb?.let { androidx.compose.foundation.Image(it.asImageBitmap(), null, Modifier.size(64.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+                            ?: Text(remember(u) { Pictures.nameOf(this@MainActivity, u) }, style = MaterialTheme.typography.labelSmall, color = p.foreground,
+                                maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.Center).padding(4.dp))
                     }
                     Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).background(p.background.copy(alpha = 0.8f), CircleShape)
                         .clickable { picked.remove(u) }, contentAlignment = Alignment.Center) {
@@ -1832,8 +1871,15 @@ class MainActivity : ComponentActivity() {
                 })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).clip(CircleShape).border(1.dp, p.border, CircleShape)
-                    .clickable(enabled = picked.size < 6 && !sending) { pick.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Add, "Add pictures", Modifier.size(22.dp), tint = p.foreground) }
+                    .clickable(enabled = picked.size < 6 && !sending) { addMenu = true },
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Add, "Add pictures or files", Modifier.size(22.dp), tint = p.foreground)
+                    androidx.compose.material3.DropdownMenu(addMenu, { addMenu = false }) {
+                        androidx.compose.material3.DropdownMenuItem({ Text("Pictures") }, {
+                            addMenu = false; pick.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                        androidx.compose.material3.DropdownMenuItem({ Text("Files") }, { addMenu = false; pickFiles.launch(arrayOf("*/*")) })
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
                 Row(Modifier.weight(1f).heightIn(min = 52.dp).background(p.card, RoundedCornerShape(26.dp)).border(1.dp, p.border, RoundedCornerShape(26.dp))
                     .padding(start = 18.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {

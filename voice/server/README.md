@@ -409,6 +409,15 @@ and the `[Images attached …]` line Claude gets names those copies. One that co
 picture, over 10 MB) is said in a line of its own, never dropped. The hub serves only a plain file directly in a
 session's folder (no dot names, links or folders), at most 10 MB, with its picture type.
 
+**Files for the owner** (the owner, 2026-12-14): any session, Bolin too, can send files with an answer: `reply`'s
+`files`, absolute paths on the session's own machine (at most 6, 10 MB each). The bridge reads them there
+(`src/reply-files.mjs`: a regular file only, opened without following a link; a missing, linked or too-big one fails
+the reply with a line saying which) and sends their bytes as `attachments`; the hub keeps them in `uploads/<session>/`
+as `<stamp>-f<i>-<name>`, owner-only, and lists them on the answer (`images`, hub addresses, as the owner's own). A
+bridge's socket takes frames up to `BRIDGE_MAX_PAYLOAD` (about 81 MB; a phone's stays 64 KB). In the app the answer
+shows pictures as pictures and other files by name; a tap fetches one with the token and opens it in another app.
+Tests: `test/reply-files.test.mjs`.
+
 **His hooks** (DECISIONS 74, his live line): nothing more to set. His machine runs his session with the same launcher
 (`bin/voice-session.sh`, unchanged), whose settings already pass the hook commands (`bin/turn-start.mjs`,
 `bin/activity.mjs`, `bin/speak-turn.mjs`); with `GOBLIN_VOICE_HUB_URL` set they post to that hub's base address
@@ -623,6 +632,22 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   itself must add `mcp__goblin-voice__usage`.
 
 Restart needed: the hub (for the settings), and each session (for the tools).
+
+## Answering with Codex (optional, DECISIONS 94, 2026-12-13)
+
+When Claude Code is out of usage, OpenAI's Codex CLI can answer a voice session instead (it runs on a ChatGPT plan;
+install it and sign in with `codex login` first):
+
+    node bin/codex-bridge.mjs --session <name> --cwd <the session's directory>
+
+It reads the same `.env` as the Claude bridge (the session name, `GOBLIN_VOICE_TOKEN` or the chief's settings, the hub
+URL) and connects as that session's bridge, so it **takes the session over**: the hub closes the Claude bridge, which
+stops for good. To hand back, stop the Codex bridge and start or restart the Claude Code session. Each message (and
+its pictures) runs one `codex exec` turn in `--cwd`, resuming one Codex conversation per session (kept in
+`~/.local/state/goblinworks-voice/codex-<name>.json`); Codex reads the directory's `AGENTS.md`. Its final message is
+the reply: the first paragraph spoken, the rest shown on the phone. "Still working on it." is said after a minute.
+Settings: `GOBLIN_CODEX_ARGS` (Codex `-c` overrides; default no approval prompts and writes inside the directory, e.g.
+add `-c sandbox_workspace_write.network_access=true` for network), `GOBLIN_CODEX_TIMEOUT_MIN` (default 15).
 
 ## Tests
 
