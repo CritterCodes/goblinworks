@@ -674,7 +674,9 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   verdict?, updated}]}` (`title` is what the app's entry says; none: made from the set's name). Checked whole: set
   names and ids `[a-z0-9_-]{1,64}`; paths relative, segments of letters, digits, `_`, `-` and dots, none starting with a
   dot (so no `..`); `.gif`, `.png`, `.jpg`/`.jpeg` or `.webp` only, and the bytes must begin as that type does; each
-  picture at most 5 MB (413), all at most 50 MB (413); every picture an asset names must be sent. It is kept under the
+  picture at most 5 MB (413), all at most 50 MB (413), and at most 4096 pixels on a side, read from its header (PNG,
+  GIF, WebP, JPEG; one whose size cannot be read: 400); no picture's path may be a folder of another's; every picture an
+  asset names must be sent. A failure writing it is a plain 500 (the details in the hub's log, no path in the answer). It is kept under the
   hub's state (`assets/<set>/`, the owner's only) and replaces the one before atomically (a new version folder, then
   `current.json` renamed into place). Claude's choices: at most 8 sets, 500 assets, 20 pictures an asset, a critic's
   notes of 20,000 characters.
@@ -687,10 +689,12 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   counts}]}`), `GET /chief/assets/<set>` (`{set, manifest}`, with `revision` and each asset's `rev`), and `GET
   /chief/assets/<set>/files/<path>?rev=<revision>` (inline, its type, `nosniff`; a `..` in the path is refused, never
   resolved; a `rev` that is not the set's now: 404, so an old revision's name never gets the new picture). It gives a
-  verdict with `POST /chief/assets/<set>/verdicts` `{id, verdict: approved|changes, note?, rev?}` (note at most 2000
-  characters; `rev`, the asset's revision looked at: not the one stored now, 409): the hub appends `{id, verdict, note, at, rev}` to
+  verdict with `POST /chief/assets/<set>/verdicts` `{id, verdict: approved|changes, note?, rev}` (note at most 2000
+  characters; `rev`, the asset's revision looked at, required (400): not the one stored now, 409): the hub appends `{id, verdict, note, at, rev}` to
   the set's `verdicts.jsonl`, shows the asset as `owner_approved` / `changes_requested` at once, and tells him through
-  his bridge, as typed words from his page: "Asset <name>: approved" or "Asset <name>: changes requested: <note>". He
+  his bridge as a hub notice (kind `outcome`, never the owner's typed words): `Asset "<name>" (<id>): approved` or
+  `Asset "<name>" (<id>): changes requested. The owner's note: "<note>"` (the name, his own data, quoted and defanged;
+  only the note is the owner's). He
   pulls them with `GET /chief/assets/<set>/verdicts?since=<at>` (`{verdicts:[…]}` after that time, oldest first). A
   verdict stays shown over his status while the asset's revision is the one it was given on (sent again unchanged, it
   stands; new artwork or words, his status shows), whatever either machine's clock says. His

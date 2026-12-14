@@ -408,12 +408,13 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     manifest and its pictures in base64, checked whole and replaced atomically under the hub's state); the phone reads
     it and its pictures (inline, nosniff) with its own token and gives a verdict (`POST /chief/assets/<set>/verdicts`);
     the hub appends `{id, verdict, note, at}` to the set's `verdicts.jsonl`, shows the asset as owner-approved or
-    changes-requested at once, and tells Bolin through his bridge ("Asset <name>: approved" / "Asset <name>: changes
-    requested: <note>"); he pulls them with `GET /chief/assets/<set>/verdicts?since=<at>`. On Ops, a chip per set after
+    changes-requested at once, and tells Bolin through his bridge, as a hub notice, not the owner's words ('Asset
+    "<name>" (<id>): approved' / '… changes requested. The owner's note: "<note>"'); he pulls them with `GET /chief/assets/<set>/verdicts?since=<at>`. On Ops, a chip per set after
     the project's sections, named by its title with the number waiting. Claude's choices, for the owner to change: the
     POST names its set in the path (a `set` in the body must match it); a verdict stays shown over the chief's status
     while the asset's revision is the one it was given on (a hash of its pictures' bytes, words and `updated`, not of
     the clocks: after Codex's review of #44, 2026-12-14, which also had the set's revision key the app's pictures and a
     verdict on a revision no longer stored refused, 409); the bytes of each picture must
-    begin as its type does; the owner's token may read the verdicts too; at most 8 sets, 500 assets, 20 pictures an
+    begin as its type does, and it may be at most 4096 pixels on a side (read from its header; the app decodes it no
+    bigger than the screen: a fresh review of #44, 2026-12-14, which also had a verdict always name its revision); the owner's token may read the verdicts too; at most 8 sets, 500 assets, 20 pictures an
     asset, a critic's notes of 20,000 characters; the critic's notes shown as plain text (markdown not drawn).

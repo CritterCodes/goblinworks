@@ -106,6 +106,19 @@ class AssetsReviewTest {
         assertFalse(AssetsReview.verdictBody("goblin-goods", "slime-idle", true, null, null).has("rev"))
     }
 
+    // The second review of #44 (2026-12-14): a 6000 x 6000 contact sheet decoded whole is about 144 MB and crashes the
+    // app when drawn; every picture is decoded at most about the screen's width on its longer side.
+    @Test fun `pictures are decoded no bigger than the screen, keeping their shape`() {
+        assertEquals(1440 to 1440, AssetsReview.decodeSize(6000, 6000, 1440))
+        assertEquals(1440 to 360, AssetsReview.decodeSize(4096, 1024, 1440))
+        assertEquals(360 to 1440, AssetsReview.decodeSize(1024, 4096, 1440))
+        assertNull("one that fits is decoded as it is", AssetsReview.decodeSize(64, 64, 1440))
+        assertNull(AssetsReview.decodeSize(1440, 900, 1440))
+        assertEquals("never 0 on a side", 1440 to 1, AssetsReview.decodeSize(4000, 1, 1440))
+        assertNull("an unknown size is left to the decoder", AssetsReview.decodeSize(0, 0, 1440))
+        assertEquals("never under 256 on the longer side, whatever the screen says", 256 to 256, AssetsReview.decodeSize(1000, 1000, 10))
+    }
+
     @Test fun `chips and addresses`() {
         val sets = listOf(AssetsReview.SetInfo("goblin-goods", "Goblin Goods", 1, null, null))
         assertEquals(listOf("assets:goblin-goods"), AssetsReview.chips(sets))

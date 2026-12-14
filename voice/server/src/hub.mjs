@@ -936,16 +936,24 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
 
   /**
    * The owner's verdict on an asset (the phone's POST): logged and the asset marked (src/assets-review.mjs), the phones
-   * told, and the chief told in his own words through his bridge: "Asset <name>: approved" or "Asset <name>: changes
-   * requested: <note>" (as typed words from his page, so never a command; kept for him while his bridge is away).
+   * told, and the chief told by a hub notice through his bridge (kind 'outcome', like a proposal's: never the owner's
+   * typed words; kept for him while his bridge is away): 'Asset "<name>" (<id>): approved' or '… changes requested.
+   * The owner's note: "<note>"'. The name is the chief's own data: quoted, on one line, the owner's approval mark and a
+   * message's envelope defanged (chiefLine), so it cannot pass for the owner; only the note is his words, marked so
+   * (the second review of #44, 2026-12-14).
    */
   function assetVerdict(set, body) {
     if (!chief || !assets) throw Object.assign(new Error('This hub keeps no assets for the chief.'), { status: 404 })
     const r = assets.verdict(set, body ?? {})
     toPhones(assetSetsFrame())
-    const text = r.entry.verdict === 'approved' ? `Asset ${r.asset.name}: approved`
-      : `Asset ${r.asset.name}: changes requested${r.entry.note ? `: ${r.entry.note}` : ''}`
-    try { say(text, null, [], { typed: true, session: chief }) } catch (e) { log(`assets verdict for ${chief}: ${e.message}`) }
+    const what = `Asset ${JSON.stringify(chiefLine(r.asset.name))} (${r.asset.id})`
+    const text = r.entry.verdict === 'approved' ? `${what}: approved`
+      : `${what}: changes requested${r.entry.note ? `. The owner's note: ${JSON.stringify(oneLine(r.entry.note))}` : ''}`
+    try {
+      const id = `o-${randomUUID().slice(0, 8)}`
+      deliver(chief, { id, text, kind: 'outcome', from: 'assets' })
+      toChat(chief, { id, role: 'note', text })
+    } catch (e) { log(`assets verdict for ${chief}: ${e.message}`) }
     return r
   }
 

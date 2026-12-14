@@ -104,7 +104,8 @@ chip for it after the project's sections, named by the set's title (from its dat
 how many wait for him. Its page: **Needs your eye** on top (each critic-passed asset with its pictures, the critic's
 notes behind a tap, **Approve**, and **Request changes** with an optional note), then the **gallery** (every asset as a
 card, its pictures inline, a status chip: draft, critic-passed, owner-approved, changes requested). GIFs and animated
-WebPs play (`AnimatedImageDrawable`); a contact sheet shows whole. Everything is read from the hub with the phone's
+WebPs play (`AnimatedImageDrawable`); a contact sheet shows whole. Every picture is decoded no bigger than about the
+screen's width (a large one whole would run the app out of memory). Everything is read from the hub with the phone's
 token (`Assets.kt`), never an outside link; the rules are in `core/AssetsReview.kt` (`AssetsReviewTest`). Pictures are
 read and kept by the set's revision, so new artwork the chief sends under the same paths is fetched anew; a verdict names
 the asset's revision and the hub refuses one on artwork it no longer keeps. A verdict marks the card at once (on the

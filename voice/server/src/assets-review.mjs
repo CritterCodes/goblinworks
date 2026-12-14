@@ -27,6 +27,8 @@ export const VERDICTS = { approved: 'owner_approved', changes: 'changes_requeste
 export const IMAGE_MAX_BYTES = 5 * 1024 * 1024
 export const SET_MAX_BYTES = 50 * 1024 * 1024
 export const NOTE_MAX = 2000
+/** The most pixels a picture may have on either side (the second review of #44): bigger ones crash the phone. */
+export const PIXELS_MAX = 4096
 /** The largest PUT body: all the pictures in base64 (4/3) and room for the manifest. */
 export const BODY_MAX_BYTES = Math.ceil(SET_MAX_BYTES * 4 / 3) + 2 * 1024 * 1024
 // Claude's choices, for the owner to change: how many sets, assets, pictures an asset, and how long the words.
@@ -45,6 +47,40 @@ export const IMAGE_TYPES = {
   webp: { type: 'image/webp', is: b => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' },
 }
 IMAGE_TYPES.jpeg = IMAGE_TYPES.jpg
+
+/**
+ * A picture's size in pixels from its header ({width, height}), or null when it cannot be read: PNG's IHDR, GIF's
+ * logical screen, WebP's VP8 / VP8L / VP8X chunk, a JPEG's frame (SOFn) marker.
+ */
+export function imageSize(type, b) {
+  try {
+    if (type === 'image/png') return b.subarray(12, 16).toString('latin1') === 'IHDR' ? { width: b.readUInt32BE(16), height: b.readUInt32BE(20) } : null
+    if (type === 'image/gif') return { width: b.readUInt16LE(6), height: b.readUInt16LE(8) }
+    if (type === 'image/webp') {
+      const chunk = b.subarray(12, 16).toString('latin1')
+      if (chunk === 'VP8 ') return b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a ? { width: b.readUInt16LE(26) & 0x3fff, height: b.readUInt16LE(28) & 0x3fff } : null
+      if (chunk === 'VP8L') { if (b[20] !== 0x2f) return null; const v = b.readUInt32LE(21); return { width: (v & 0x3fff) + 1, height: ((v >>> 14) & 0x3fff) + 1 } }
+      if (chunk === 'VP8X') return { width: b.readUIntLE(24, 3) + 1, height: b.readUIntLE(27, 3) + 1 }
+      return null
+    }
+    if (type === 'image/jpeg') {
+      let i = 2
+      while (i + 4 <= b.length) {
+        if (b[i] !== 0xff) return null
+        const marker = b[i + 1]
+        if (marker === 0xff) { i++; continue }                       // fill
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue }
+        if (marker === 0xda || marker === 0xd9) return null           // the image data, or its end, before any frame
+        const len = b.readUInt16BE(i + 2)
+        if (len < 2) return null
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: b.readUInt16BE(i + 7), height: b.readUInt16BE(i + 5) }
+        i += 2 + len
+      }
+      return null
+    }
+  } catch {}
+  return null
+}
 
 /** One segment of a picture's path: letters, digits, _, - and dots, never starting with a dot (so never "." or ".."). */
 const SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/
@@ -110,7 +146,19 @@ export function checkSet(body) {
     if (total > SET_MAX_BYTES) throw fail(413, `all the pictures: over ${SET_MAX_BYTES / 1024 / 1024} MB`)
     const bytes = Buffer.from(data, 'base64')
     if (!kind.is(bytes)) throw fail(400, `${path}: its bytes are not a ${kind.type}`)
+    // too many pixels and the phone runs out of memory drawing it (the second review of #44)
+    const px = imageSize(kind.type, bytes)
+    if (!px || !(px.width > 0) || !(px.height > 0)) throw fail(400, `${path}: its size in pixels cannot be read`)
+    if (px.width > PIXELS_MAX || px.height > PIXELS_MAX) throw fail(400, `${path}: ${px.width} × ${px.height} pixels, over ${PIXELS_MAX} on a side`)
     files.set(path, bytes)
+  }
+  // a picture's path that is a folder of another's ("a.png" and "a.png/b.png") could not be written
+  for (const path of files.keys()) {
+    const parts = path.split('/')
+    for (let i = 1; i < parts.length; i++) {
+      const folder = parts.slice(0, i).join('/')
+      if (files.has(folder)) throw fail(400, `${folder} is a picture and a folder of ${path}`)
+    }
   }
   if (!Array.isArray(m.assets)) throw fail(400, 'manifest.assets is a list')
   if (m.assets.length > ASSETS_MAX) throw fail(400, `at most ${ASSETS_MAX} assets`)
@@ -195,12 +243,12 @@ export class AssetsReview {
     const { manifest, files } = checkSet(body)
     for (const a of manifest.assets) a.rev = assetRev(a, p => files.get(p))
     const base = join(this.dir, set)
-    mkdirSync(base, { recursive: true, mode: 0o700 })
-    chmodSync(this.dir, 0o700); chmodSync(base, 0o700)
     const receivedAt = this.now()
     const version = `v-${receivedAt.toString(36)}-${randomBytes(4).toString('hex')}`
     const tmp = join(base, `.tmp-${randomBytes(6).toString('hex')}`)
     try {
+      mkdirSync(base, { recursive: true, mode: 0o700 })
+      chmodSync(this.dir, 0o700); chmodSync(base, 0o700)
       mkdirSync(join(tmp, 'files'), { recursive: true, mode: 0o700 })
       for (const [path, bytes] of files) {
         const file = join(tmp, 'files', path)
@@ -211,8 +259,10 @@ export class AssetsReview {
       renameSync(tmp, join(base, version))
       writeAtomic(join(base, 'current.json'), JSON.stringify({ version, receivedAt }))
     } catch (e) {
-      rmSync(tmp, { recursive: true, force: true })
-      throw e
+      try { rmSync(tmp, { recursive: true, force: true }) } catch {}
+      // the hub's log has the whole error; the answer names no path on the hub's disk
+      this.log(`assets ${set}: ${e.message}`)
+      throw fail(500, 'the hub could not store the set')
     }
     const old = this.sets.get(set)
     this.sets.set(set, { set, version, manifest, receivedAt, verdicts: old?.verdicts ?? [] })
@@ -265,8 +315,8 @@ export class AssetsReview {
   }
 
   /**
-   * The owner's verdict on an asset: {id, verdict: approved|changes, note?, rev?}. `rev`: the asset's revision he looked
-   * at; not the one stored now: refused (409). Appended to the set's log as {id, verdict, note, at, rev} (`at`: an ISO
+   * The owner's verdict on an asset: {id, verdict: approved|changes, note?, rev}. `rev`: the asset's revision he looked
+   * at (required, 400; the app always sends it); not the one stored now: refused (409). Appended to the set's log as {id, verdict, note, at, rev} (`at`: an ISO
    * time, each later than the one before; `rev`: the revision stored now). Returns {entry, asset} (as now shown).
    */
   verdict(set, { id, verdict, note, rev } = {}) {
@@ -275,7 +325,8 @@ export class AssetsReview {
     if (!Object.hasOwn(VERDICTS, verdict)) throw fail(400, 'verdict is approved or changes')
     const a = s.manifest.assets.find(x => x.id === id)
     if (!a) throw fail(404, `no asset ${id} in ${set}`)
-    if (rev !== undefined && rev !== null && rev !== a.rev) throw fail(409, `${a.name} was sent again since you looked: look at it again`)
+    if (typeof rev !== 'string' || !rev) throw fail(400, 'rev is the asset\'s revision you looked at')
+    if (rev !== a.rev) throw fail(409, `${a.name} was sent again since you looked: look at it again`)
     const said = optionalString(note, NOTE_MAX, 'note', { lines: true })
     const last = s.verdicts.length ? Date.parse(s.verdicts.at(-1).at) : -Infinity
     const entry = { id, verdict, note: said || null, at: new Date(Math.max(this.now(), last + 1)).toISOString(), rev: a.rev }

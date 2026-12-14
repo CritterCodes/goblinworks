@@ -105,6 +105,20 @@ object AssetsReview {
     fun fileUrl(set: String, path: String, revision: String?): String =
         "/chief/assets/$set/files/" + path.split('/').joinToString("/") { enc(it) } + (revision?.let { "?rev=" + enc(it) } ?: "")
 
+    /**
+     * The size to decode a picture of `width` x `height` at, so its longer side is at most `maxSide` (about the screen's
+     * width; never under 256), its shape kept and no side 0; null when it fits as it is or its size is unknown. A large
+     * contact sheet decoded whole runs the app out of memory when drawn (the second review of #44, 2026-12-14).
+     */
+    fun decodeSize(width: Int, height: Int, maxSide: Int): Pair<Int, Int>? {
+        if (width <= 0 || height <= 0) return null
+        val max = maxSide.coerceAtLeast(256)
+        val longer = maxOf(width, height)
+        if (longer <= max) return null
+        val scale = max.toDouble() / longer
+        return (Math.round(width * scale).toInt().coerceAtLeast(1)) to (Math.round(height * scale).toInt().coerceAtLeast(1))
+    }
+
     fun isGif(path: String) = path.substringAfterLast('.').lowercase() == "gif"
 
     /** The Desk's chips for the sets, after the project's sections. */

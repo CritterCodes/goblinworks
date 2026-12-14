@@ -47,7 +47,13 @@ object Assets {
             val req = Request.Builder().url(server.httpBase + url).header("Authorization", server.authHeader).build()
             runCatching { http.newCall(req).execute().use { if (it.isSuccessful) it.body?.bytes() else null } }.getOrNull()?.also { cache.put(url, it) }
         } ?: return null
-        return runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) }.getOrNull()
+        // decoded no bigger than about the screen's width (AssetsReview.decodeSize): a GIF still animates at that size
+        val maxSide = context.resources.displayMetrics.widthPixels.coerceIn(256, 2048)
+        return runCatching {
+            ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                AssetsReview.decodeSize(info.size.width, info.size.height, maxSide)?.let { (w, h) -> decoder.setTargetSize(w, h) }
+            }
+        }.getOrNull()
             ?.also { (it as? AnimatedImageDrawable)?.apply { repeatCount = AnimatedImageDrawable.REPEAT_INFINITE } }
     }
 
