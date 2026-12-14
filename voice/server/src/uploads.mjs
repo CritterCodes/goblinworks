@@ -30,7 +30,7 @@ export function saveImages(root, session, images) {
 }
 
 /** Whether a saved attachment is a picture (by its extension). */
-export const isPicture = path => Boolean(IMAGE_TYPES[String(path).split('.').pop()])
+export const isPicture = path => Object.hasOwn(IMAGE_TYPES, String(path).split('.').pop())
 
 export const MAX_FILES = 6
 /** A file's name, made safe to keep (letters, digits, . _ -; at most 60), with its extension. */

@@ -30,3 +30,10 @@ test('the attachment line says Files when any is not a picture, and splits back 
   assert.deepEqual(splitAttachments(both), { text: 'look', images: ['/u/s/1-0.jpg', '/u/s/1-f0-a.md'] })
   assert.match(withAttachments('', ['/u/s/1-0.png']), /^\[Images attached/)
 })
+
+test('review of #34: an extension like toString or __proto__ is a file, never a picture', () => {
+  assert.equal(isPicture('/u/s/1-f0-a.toString'), false)
+  assert.equal(isPicture('/u/s/1-f0-b.__proto__'), false)
+  assert.equal(isPicture('/u/s/1-f0-c.constructor'), false)
+  assert.match(withAttachments('', ['/u/s/1-f0-a.toString']), /^\[Files attached/)
+})
