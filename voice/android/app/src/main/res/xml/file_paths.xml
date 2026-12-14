@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the FileProvider may hand to another app: files fetched from the hub into cache/shared (Pictures.download). -->
+<paths>
+    <cache-path name="shared" path="shared/" />
+</paths>
