@@ -30,7 +30,8 @@ const CHIEF = { session: 'bolin', token: CHIEF_TOKEN, from: ['127.0.0.2'] }
 const may = (over = {}, chief = CHIEF) => chiefHttpAccess({ address: '127.0.0.2', authorization: `Bearer ${CHIEF_TOKEN}`, method: 'POST', path: '/state', ...over }, chief)
 
 test('the chief\'s token is taken on the hooks\' route only: POST /state, from his address', () => {
-  assert.deepEqual(CHIEF_HTTP_ROUTES, ['POST /state'])
+  // and his status for the Mind view (DECISIONS 95, test/chief-mind.test.mjs): nothing else
+  assert.deepEqual(CHIEF_HTTP_ROUTES, ['POST /state', 'PUT /chief/mind'])
   assert.equal(may(), true)
   assert.equal(may({ address: '::ffff:127.0.0.2' }), true)
 })
