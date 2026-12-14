@@ -103,7 +103,9 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         try { st = lstatSync(file) } catch {}
         if (!st?.isFile()) return json(res, 404, { error: 'not found' })
         if (st.size > MAX_BYTES) return json(res, 413, { error: 'too large' })
-        const type = IMAGE_TYPES[file.split('.').pop()] || 'application/octet-stream'
+        const ext = file.split('.').pop()
+        // own keys only: a file named a.toString or b.__proto__ is a file, not a picture (review of #34)
+        const type = Object.hasOwn(IMAGE_TYPES, ext) ? IMAGE_TYPES[ext] : 'application/octet-stream'
         // a file that is not a picture is only ever downloaded, never shown as a page (2026-12-14)
         const disposition = type === 'application/octet-stream' ? { 'content-disposition': 'attachment' } : {}
         res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', ...disposition })
