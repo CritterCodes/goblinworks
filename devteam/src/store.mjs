@@ -50,6 +50,8 @@ const MACHINE = /^[A-Za-z0-9][\w.-]{0,63}$/
 const REQ_ID = /^req_[0-9a-f]{12}$/
 const KEY = /^[\w.:-]{1,128}$/
 const QUESTION = /^Q[1-9]\d{0,8}$/
+/** DECISIONS 99: the kinds a request may be filed as (runnerRules.mjs kindOf; none named: a build). */
+export const FILED_KINDS = ['build', 'check', 'text', 'ready']
 /** How long a reservation naming a request not (yet) written holds: the filing hub may still be writing it. */
 export const RESERVE_GRACE_MS = 5 * 60_000
 
@@ -83,6 +85,8 @@ function entryProblem(r) {
   if (r.waitsOn !== undefined && r.waitsOn !== null && (!Array.isArray(r.waitsOn) || !r.waitsOn.length || !r.waitsOn.every((q) => typeof q === 'string' && QUESTION.test(q)))) return 'bad waitsOn'
   if (r.startedAt !== undefined && r.startedAt !== null && (typeof r.startedAt !== 'string' || !Number.isFinite(Date.parse(r.startedAt)))) return 'bad startedAt'
   if (r.editedOnMain !== undefined && r.editedOnMain !== null && (typeof r.editedOnMain !== 'string' || !KEY.test(r.editedOnMain))) return 'bad editedOnMain'
+  if (r.kind !== undefined && (typeof r.kind !== 'string' || !KIND_NAME.test(r.kind))) return 'bad kind'
+  if (r.model !== undefined && (typeof r.model !== 'string' || !MODEL_NAME.test(r.model))) return 'bad model'
   if (r.sessions !== undefined && (!Array.isArray(r.sessions) || r.sessions.some((s) => sessionNoteProblem(s)))) return 'bad sessions'
   for (const k of ['proposedBy', 'approvedBy', 'declinedBy']) if (r[k] !== undefined && r[k] !== null && typeof r[k] !== 'string') return `bad ${k}`
   return null
@@ -290,7 +294,7 @@ export class RequestStore {
     return this.#add(a, { replacing: { id: first.id, rule, why: said, check } })
   }
 
-  #checkNew({ words, byName, via = null, key = null, openKey = null, waiting = null, waitsOn = null, proposed = false } = {}) {
+  #checkNew({ words, byName, via = null, key = null, openKey = null, waiting = null, waitsOn = null, proposed = false, kind = null, model = null } = {}) {
     const by = text(byName, MAX_NAME, 'Who asked')
     const said = text(words, MAX_WORDS, 'What to build')
     const how = via === null || via === undefined || via === '' ? null : text(via, MAX_NAME, 'How it came')
@@ -300,7 +304,10 @@ export class RequestStore {
     if (marks && !wait) fail('invalid', 'waitsOn goes with the words of its stop (waiting).')
     if (proposed !== false && proposed !== true) fail('invalid', 'proposed: true or false.')
     if (proposed && (key !== null || openKey !== null || wait)) fail('invalid', 'A proposal is not a ready-list row.')
-    return { by, said, how, key, openKey, wait, marks, proposed }
+    // DECISIONS 99: a kind (its model is the project's for that kind) and a model (only when the filer names one: it wins)
+    if (kind !== null && kind !== undefined && (typeof kind !== 'string' || !KIND_NAME.test(kind) || !FILED_KINDS.includes(kind))) fail('invalid', `kind: one of ${FILED_KINDS.join(', ')} (none: a build).`)
+    if (model !== null && model !== undefined && (typeof model !== 'string' || !MODEL_NAME.test(model))) fail('invalid', 'model: a model\'s name, e.g. claude-fable-5-2 (none: the one for its kind).')
+    return { by, said, how, key, openKey, wait, marks, proposed, kind: kind ?? null, model: model ?? null }
   }
 
   /**
@@ -309,7 +316,7 @@ export class RequestStore {
    * then its reservations marked stored. A failure before the request is written undoes what was done (the old request
    * put back, the reservations given back), by compare-and-set: what another hub moved meanwhile is left as it is.
    */
-  async #add({ by, said, how, key, openKey, wait, marks, proposed = false }, { replacing = null } = {}) {
+  async #add({ by, said, how, key, openKey, wait, marks, proposed = false, kind = null, model = null }, { replacing = null } = {}) {
     const { storage, c } = await this.#parts()
     const id = `req_${randomBytes(6).toString('hex')}`
     const now = () => this.now().getTime()
@@ -340,6 +347,8 @@ export class RequestStore {
       if (n === null) fail('broken', `No free number for a request of ${this.project}; look at its request_numbers.`)
       const at = iso(this.now())
       r = { id, project: this.project, n, byName: by, words: said, via: how, key, openKey, waitsOn: null, startedAt: null, editedOnMain: null, state: 'filed', updates: [], commit: null, stop: null, shipBy: null, shipAt: null, withdrawnBy: null, proposedBy: null, createdAt: at, updatedAt: at }
+      if (kind !== null) r.kind = kind // only when named: a hub before DECISIONS 99 reads the request as it was
+      if (model !== null) r.model = model
       if (proposed) { r.state = 'proposed'; r.proposedBy = by; r.updates.push({ at, state: 'proposed', words: `Proposed by ${by}; it waits for the owner's yes.` }) }
       if (wait) { r.stop = stopWhen(null, { for: 'owner', why: 'waiting' }, wait, at); r.state = 'blocked'; r.updates.push({ at, state: 'blocked', words: wait }); r.waitsOn = marks }
       r = await guard(() => c.insert(r))

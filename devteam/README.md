@@ -195,7 +195,7 @@ cannot be reached, the runner says so once in its log (and once when it is back)
 |---|---|---|
 | `permissionMode` | How build sessions run: `acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk` or `plan` | Required: nothing is built |
 | `model` | Any model name or alias Claude Code takes: the default for every kind of job `models` does not name | Claude Code's default (the model it ran on is still named, from its stream) |
-| `models` | A model per job kind, e.g. `{ "ready": "sonnet", "build": "opus" }`. A filed request is a `build`, a ready-list row a `ready` | Every kind on `model` |
+| `models` | A model per job kind, e.g. `{ "build": "opus", "check": "sonnet", "ready": "sonnet", "text": "haiku" }`. A filed request is a `build` unless it was filed with its own `kind` (`build`, `check`: review, verify or test only, `text`: small text, docs or formatting, `ready`; DECISIONS 99), a ready-list row a `ready`. A request filed with its own `model` runs on that one (`modelFrom`: `the request`) | Every kind on `model` |
 | `fallbackModel` | A model to start a session on again when it failed before any output (it ended with an error before a model answered or a tool ran, and not on usage): once, and never after any output, so no work is thrown away | No fallback: the request is handed back as usual |
 | `base` | The branch builds start from and pull requests go into | `main` |
 | `identity` | Who build sessions commit as. Hosts that deploy on a push (Vercel, say) may refuse commits whose email is not a member's, so set the one your deploys accept | The project's own git config on that machine (`git -C <project> config user.email …`), then the machine's. With none at all the request is stopped and says so; no address is made up |
@@ -236,7 +236,7 @@ project's own rules stay in its `CLAUDE.md`. No session or setup ever runs in th
 (`GOBLIN_RUNNER_STATE`) inside it stops every job for its user, saying so.
 
 The model is always named: the runner's log says which model a session starts on and where that came from
-(`runner.json models.ready`, `runner.json model`, `runner.json fallbackModel`, or Claude Code's default), and the request
+(`the request`, `runner.json models.ready`, `runner.json model`, `runner.json fallbackModel`, or Claude Code's default), and the request
 keeps the same in its `sessions` (below), with `fallbackFrom` on a session started again on the fallback. Claude Code's own
 `--fallback-model` is not used: it may switch models in the middle of a session, after work was done.
 
@@ -267,7 +267,7 @@ The steps the first end-to-end run took (A10, 2026-12-13, on a throwaway reposit
    `.claude/settings.local.json`.
 5. **The runner:** its token for that project and `GOBLIN_RUNNER_PROJECTS` (above), then `systemctl --user restart
    goblinworks-runner` (it reads its projects at its start).
-6. **A request:** `POST /projects/<p>/requests` with `{"words": "…"}` and a filer's token (`bin/hub.mjs token issue
+6. **A request:** `POST /projects/<p>/requests` with `{"words": "…"}` (optionally `"kind"`: `build`, `check`, `text` or `ready`, and `"model"`: a model's name, only when the filer names one — DECISIONS 99; anything else is refused, 400) and a filer's token (`bin/hub.mjs token issue
    <name> --filer --project <p>`) as `Authorization: Bearer …`; or the [MCP](../mcp/README.md)'s `request_build`, or
    the phone app. Load the token in code, never by sourcing the `.env` in a shell.
 7. **Watching it:** `journalctl --user -u goblinworks-runner -f` (claim, worktree, session start with its log's path,

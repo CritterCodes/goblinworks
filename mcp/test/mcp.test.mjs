@@ -199,7 +199,19 @@ test('role checks are the hub\'s: a filer reads and files as itself but does not
   assert.equal(no.error, true); assert.match(no.text, /^Not for this token: Answering is not for a filer token/)
   const filed = (await c.call('request_build', { project: 'demo', words: 'Fix the login page' })).value
   assert.equal(filed.request.by, 'Sam')
+  // DECISIONS 99: a kind and a model may be named; a bad one is refused before the hub
+  const checked = (await c.call('request_build', { project: 'demo', words: 'Review the login page', kind: 'check', model: 'claude-fable-5-2' })).value
+  assert.equal(checked.request.kind, 'check'); assert.equal(checked.request.model, 'claude-fable-5-2')
+  assert.equal((await c.call('request_build', { project: 'demo', words: 'x', kind: 'deploy' })).error, true)
+  assert.equal((await c.call('request_build', { project: 'demo', words: 'x', model: 'two words' })).error, true)
   assert.match((await c.call('build_status', { project: 'other' })).text, /^Not for this token: .*not for other/)
+  // DECISIONS 99: a request's detail says which model each session ran on, and where that came from
+  const bench = hubClient({ url: hub })
+  const rt = (await book.issue({ name: 'bench runner 99', role: 'runner', machine: 'bench99' })).token
+  await bench.call(rt, 'POST', `/projects/demo/requests/${checked.request.n}/claim`, {})
+  await bench.call(rt, 'POST', `/projects/demo/requests/${checked.request.n}/session`, { key: '0123456789abcdef', model: 'claude-fable-5-2', modelFrom: 'the request', kind: 'check', startedAt: '2026-12-14T20:00:00.000Z' })
+  const shown = (await c.call('build_status', { project: 'demo', request: checked.request.n })).value.request
+  assert.deepEqual(shown.sessions, [{ model: 'claude-fable-5-2', modelFrom: 'the request', kind: 'check', started: '2026-12-14T20:00:00.000Z', ended: null }])
 
   // the owner's answer is not a filer's to take back
   const o = await connect(OWNER)

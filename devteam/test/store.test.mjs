@@ -24,6 +24,20 @@ for (const [kind, openKind] of storageKinds(TOP)) {
     return { s: new RequestStore({ storage, project: o.project ?? 'demo', now: c.now }), storage, c }
   }
 
+  test(`${kind}: DECISIONS 99: a request may name its kind and its model; a bad one is refused, none stays a build`, async (t) => {
+    const { s } = await open(t)
+    const plain = await s.file({ words: 'Bigger buttons', byName: 'The owner' })
+    assert.equal(plain.kind, undefined); assert.equal(plain.model, undefined) // none named: the runner's default (a build)
+    const check = await s.file({ words: 'Check the sign-in', byName: 'The owner', kind: 'check' })
+    assert.equal(check.kind, 'check'); assert.equal((await s.get(check.n)).kind, 'check')
+    const fable = await s.file({ words: 'Fix the typo', byName: 'The owner', kind: 'text', model: 'claude-fable-5-2' })
+    assert.equal(fable.kind, 'text'); assert.equal(fable.model, 'claude-fable-5-2')
+    assert.equal((await s.file({ words: 'x', byName: 'y', kind: null, model: null })).kind, undefined)
+    for (const bad of [{ kind: 'records' }, { kind: 'Build' }, { kind: 3 }, { kind: '' }, { model: 'a b' }, { model: '' }, { model: 7 }, { model: 'x'.repeat(201) }])
+      await code(s.file({ words: 'x', byName: 'y', ...bad }), 'invalid')
+    assert.equal((await s.list()).length, 4) // nothing refused was filed
+  })
+
   test(`${kind}: a request is filed numbered, seen by a second store on the same storage, and listed newest first`, async (t) => {
     const { s, storage } = await open(t)
     const a = await s.file({ words: '  Bigger buttons  ', byName: 'The owner', via: 'voice' })
