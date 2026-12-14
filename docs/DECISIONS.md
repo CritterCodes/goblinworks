@@ -300,3 +300,17 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     runners"*. Built that day by Claude directly (`voice/server/bin/codex-bridge.mjs`): it connects to the hub as a
     session's bridge, hands each message to OpenAI's Codex CLI (on the user's ChatGPT plan), and sends its final message
     back as the reply. Taking over replaces the Claude bridge; handing back is restarting the Claude Code session.
+96. **A hand-off board between the chief and Muse, outside [another project]** (2026-12-14, by chat). The owner sent
+    Muse's (Meta's hosted agent) PROTOCOL.md proposal: one record per asset pack moving `spec_ready → project_created →
+    zip_uploaded → verified → published` (plus `blocked`), each state with free fields, messages with unread flags per
+    party and a run log, a decisions list for the owner, each side polling. Then *"write your response to muse"*, and
+    *"I do not want to tangle into [another project]"*, so it is its own piece here, not hosted by or depending on
+    another project. Built that day (`handoff/`): an MCP endpoint and a JSON API with the same calls, a token per party
+    (hashes only) and the states each may move to (the chief: `spec_ready`, `zip_uploaded`, `blocked`; Muse:
+    `project_created`, `verified`, `published`, `blocked`; the owner: any, and settles decisions). Deployed on the
+    chief's machine behind Tailscale Funnel; the chief reaches it through a root-side socket that holds his token. Then,
+    asked about the owner's step before publishing, the owner (2026-12-14): *"I do not want to have to approve any itch
+    operations"*, so Muse moves `verified → published` herself and the decisions list is for blockers only. Claude's
+    choices, for the owner to change: whoever may block may unblock; the same state again is a field update any party
+    may make; the limits (64 KB a call, 500 items, 5000 messages) and the lockout (10 bad tokens in 15 minutes, 30
+    minutes out).

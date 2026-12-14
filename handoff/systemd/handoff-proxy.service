@@ -1,0 +1,41 @@
+# Adds the assistant's token (a root-only file, handed over by systemd's LoadCredential) to each call it forwards.
+[Unit]
+Description=Hand-off board proxy: adds a party's token to calls from the local socket
+Requires=handoff-proxy.socket
+After=handoff-proxy.socket handoff.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/bin/node /opt/handoff/bin/handoff-socket-proxy.mjs
+LoadCredential=token:/etc/handoff/proxy.token
+Environment=HANDOFF_UPSTREAM=http://127.0.0.1:8787
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressAllow=localhost
+IPAddressDeny=any
+MemoryMax=256M
+
+[Install]
+Also=handoff-proxy.socket
