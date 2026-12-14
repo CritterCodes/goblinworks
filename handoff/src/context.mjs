@@ -26,11 +26,17 @@ const cut = (s) => (s.length > MAX_DOC ? { value: s.slice(0, MAX_DOC), truncated
 
 /** A reader for `context` ({ repo, branch } | null), using `fetch` and `now` (both injectable for tests). */
 export function contextReader({ context, fetch = globalThis.fetch, now = Date.now, log = () => {} }) {
-  const cache = new Map()   // key → { at, value }
+  const cache = new Map()   // key → { at, out }
+  const pending = new Map() // key → the fetch in flight, shared by every caller (review of #37)
 
-  async function get(key, url, parse) {
+  function get(key, url, parse) {
     const hit = cache.get(key)
-    if (hit && now() - hit.at < CACHE_MS) return hit.out
+    if (hit && now() - hit.at < CACHE_MS) return Promise.resolve(hit.out)
+    if (!pending.has(key)) pending.set(key, fetchOne(key, url, parse, hit).finally(() => pending.delete(key)))
+    return pending.get(key)
+  }
+
+  async function fetchOne(key, url, parse, hit) {
     let out
     try {
       const r = await fetch(url, { headers: { accept: key === 'pulls' ? 'application/vnd.github+json' : 'text/plain', 'user-agent': 'goblinworks-handoff' }, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' })
@@ -58,7 +64,7 @@ export function contextReader({ context, fetch = globalThis.fetch, now = Date.no
       get('pulls', `https://api.github.com/repos/${repo}/pulls?state=open&per_page=30`, (body) => {
         const list = JSON.parse(body)
         if (!Array.isArray(list)) throw new Error('not a list')
-        return { value: list.map((p) => ({ number: p.number, title: clean(String(p.title ?? '')).slice(0, 300), url: String(p.html_url ?? ''), updated: String(p.updated_at ?? '') })) }
+        return { value: list.filter((p) => Number.isInteger(p?.number)).map((p) => ({ number: p.number, title: clean(String(p.title ?? '')).slice(0, 300), url: clean(String(p.html_url ?? '')).slice(0, 300), updated: clean(String(p.updated_at ?? '')).slice(0, 40) })) }
       }),
       get('decisions', raw('docs/DECISIONS.md'), (body) => ({ value: lastDecisions(clean(body), 10).map((e) => ({ ...e, heading: e.heading.slice(0, 300) })) })),
       get('openQuestions', raw('docs/OPEN-QUESTIONS.md'), doc),

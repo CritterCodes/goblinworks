@@ -93,6 +93,7 @@ function load(file) {
   const out = { ...empty(), ...d, items }
   for (const k of ['reviews', 'proposals', 'reports']) if (!Array.isArray(out[k])) out[k] = []
   if (!out.requests || typeof out.requests !== 'object' || Array.isArray(out.requests)) out.requests = {}
+  for (const [k, r] of Object.entries(out.requests)) if (typeof r?.kind !== 'string' || typeof r?.id !== 'string') delete out.requests[k]
   return out
 }
 
@@ -319,12 +320,12 @@ export function openBoard({ file, workflow = ITCH_WORKFLOW, parties = () => [], 
     const was = earlier(key, 'proposal', () => d.proposals)
     if (was) return copy(was)
     const p = bounded({ id: `p${d.nextProposal}`, at: now(), by: party.name, title: text(a.title, 'title', L.title), body: text(a.body, 'body', L.body), status: 'pending', correlation_id: randomUUID() }, 'proposal')
-    d.nextProposal += 1
     if (d.proposals.length >= L.maxProposals) {
       const i = d.proposals.findIndex((x) => x.status !== 'pending')
       if (i < 0) throw new BoardError(507, `The proposals list is full (${L.maxProposals} pending).`)
       d.proposals.splice(i, 1)
     }
+    d.nextProposal += 1
     d.proposals.push(p)
     remember(key, 'proposal', p.id)
     commit({ what: 'proposal', by: party.name, id: p.id, correlation_id: p.correlation_id })

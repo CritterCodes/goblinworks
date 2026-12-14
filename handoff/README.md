@@ -213,7 +213,10 @@ Then give each remote party its URL and token:
 - **No CORS:** no `Access-Control-*` headers, and preflights are refused.
 - **`/health`:** no token needed, and it answers `{"ok":true}` and nothing more.
 - **The log:** one line a call: method, path (never the query), status, party and time. Never a token, header or body.
-- **The service:** sandboxed by systemd, with no capabilities, a read-only system and only local network.
+- **The service:** sandboxed by systemd, with no capabilities, a read-only system and only local network. With a
+  `context` in the config, `get_context` needs to reach GitHub: lift the network rule with a drop-in
+  (`/etc/systemd/system/handoff.service.d/context.conf` with `[Service]`, `IPAddressDeny=` and `IPAddressAllow=`);
+  without it, the context is marked missing and everything else works.
 
 ## The calls
 

@@ -81,7 +81,8 @@ export function createHandoff({ configFile, dataFile, trustProxy = false, guard 
   let ctx = { of: null, read: null }
   const readContext = () => {
     const c = config().context
-    if (ctx.of !== c) ctx = { of: c, read: contextReader({ context: c, fetch, log }) }
+    const key = c ? `${c.repo}@${c.branch}` : null   // a config re-read keeps the cache unless the repo changed
+    if (ctx.of !== key) ctx = { of: key, read: contextReader({ context: c, fetch, log }) }
     return ctx.read()
   }
   const context = async (party) => ({ goblinworks: await readContext(), board: board.openWork(), you: { name: party.name, unread: board.unread(party).length } })

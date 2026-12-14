@@ -290,3 +290,18 @@ test('get_context when GitHub cannot be reached: marked missing, no failure', as
     assert.ok(Array.isArray(r.json.board.openItems))
   } finally { await s.close() }
 })
+
+test('review of #37: callers at once share one fetch; a board file with an odd request entry still loads', async () => {
+  const gh = fakeGitHub()
+  const { contextReader } = await import('../src/context.mjs')
+  const read = contextReader({ context: { repo: 'CritterCodes/goblinworks', branch: 'main' }, fetch: gh.f })
+  await Promise.all([read(), read(), read()])
+  assert.equal(gh.calls.length, 4)
+  const { dir, cfg, board, quill } = setup()
+  board.send(quill, 'bolin', 'hi', undefined, 'q-1')
+  const f = join(dir, 'board.json')
+  const raw = JSON.parse(readFileSync(f, 'utf8')); raw.requests['quill:q-2'] = null
+  const { writeFileSync } = await import('node:fs'); writeFileSync(f, JSON.stringify(raw))
+  const again = openBoard({ file: f, workflow: cfg.workflow, parties: () => [...cfg.parties.keys()] })
+  assert.equal(again.send(quill, 'bolin', 'x', undefined, 'q-2').text, 'x')
+})
