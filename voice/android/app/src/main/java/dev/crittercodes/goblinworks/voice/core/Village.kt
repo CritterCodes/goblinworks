@@ -69,9 +69,8 @@ object Village {
         } ?: JSONObject.NULL)
         o.put("feeds", JSONArray().apply {
             if (chief != null) for (f in feeds) if (f.name in FEEDS) {
-                val data = f.data?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
                 put(JSONObject().put("name", f.name).put("updatedAt", f.updatedAt ?: JSONObject.NULL)
-                    .put("receivedAt", f.receivedAt ?: JSONObject.NULL).put("title", f.title).put("data", data))
+                    .put("receivedAt", f.receivedAt ?: JSONObject.NULL).put("title", f.title).put("data", f.json))
             }
         })
         return o.toString()

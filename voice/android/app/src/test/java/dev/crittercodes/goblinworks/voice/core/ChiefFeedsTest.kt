@@ -35,8 +35,8 @@ class ChiefFeedsTest {
     @Test fun `a feed - the week, the bet, the team and the products read`() {
         val f = (Protocol.parse("""{"type":"chiefFeed","feed":$sample}""") as Protocol.Frame.ChiefFeed).feed!!
         assertEquals(at.toEpochMilli(), f.updatedAt)
-        assertEquals(1234.0, f.week.views!!, 0.0)
-        assertEquals(-1.5, f.week.margin!!, 0.0)
+        assertEquals(1234.0, f.week!!.views!!, 0.0)
+        assertEquals(-1.5, f.week!!.margin!!, 0.0)
         assertEquals("A bundle", f.bet?.name)
         assertEquals("5 sales in 7 days", f.bet?.success)
         assertEquals(listOf("critic" to "partial", "maker" to "off", "odd" to "running", "scout" to "running"), f.team.map { it.name to it.state })
@@ -52,13 +52,13 @@ class ChiefFeedsTest {
     @Test fun `nothing there, or the wrong kind of thing - never a crash, shown as a dash`() {
         val bare = ChiefFeeds.parse(org.json.JSONObject("""{"name":"x","data":{"week":"nope","products":{"a":1},"bet":[1],"team":5}}"""))!!
         assertEquals("X", bare.title)
-        assertNull(bare.week.views)
+        assertNull(bare.week)
         assertTrue(bare.products.isEmpty())
         assertNull(bare.bet)
         assertTrue(bare.team.isEmpty())
         val strings = ChiefFeeds.parse(org.json.JSONObject("""{"name":"y","data":{"week":{"views":"12","earned":"x"},"products":[{"name":"  ","views":true}]}}"""))!!
-        assertEquals(12.0, strings.week.views!!, 0.0)
-        assertNull(strings.week.earned)
+        assertEquals(12.0, strings.week!!.views!!, 0.0)
+        assertNull(strings.week!!.earned)
         assertNull(strings.products[0].name)
         assertNull(strings.products[0].views)
         assertNull(ChiefFeeds.parse(org.json.JSONObject("""{"title":"no name"}""")))
@@ -143,7 +143,7 @@ class ChiefFeedsTest {
     /** The village's fixture (assets/village/data/fixtures/chief-feeds.json): one file both readers are tested on. */
     private val fixture: List<ChiefFeeds.Feed> by lazy {
         val f = listOf("src/main/assets/village/data/fixtures/chief-feeds.json", "app/src/main/assets/village/data/fixtures/chief-feeds.json")
-            .map(::java.io.File).first { it.exists() }
+            .map { java.io.File(it) }.first { it.exists() }
         ChiefFeeds.parseAll(org.json.JSONObject(f.readText()).getJSONArray("feeds"))
     }
     private fun named(n: String) = fixture.first { it.name == n }

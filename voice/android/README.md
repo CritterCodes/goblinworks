@@ -4,7 +4,7 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-**Version 0.33.0** (2026-12-14; 0.33.0: the village's market stall and Scribe's Hall, *The chief's market* below; 0.32.0: Bolin's *Now* card, below; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
+**Version 0.34.0** (2026-12-14; 0.34.0: the stall and hall only with their feeds, the Projects card on the shop's live shape (DECISIONS 98); 0.33.0: the village's market stall and Scribe's Hall, *The chief's market* below; 0.32.0: Bolin's *Now* card, below; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
 owner's surface for the other pieces: every session's chat, Bolin the chief, the questions board, the runner's
 requests and Ship.
 
@@ -144,7 +144,9 @@ working. **The courier**: when `lastLetter.at` is newer than the last one seen (
 10 minutes old), a goblin walks the letter between the hall and the stall (from Quill: to the stall; else back). Every
 string from a feed is untrusted: tags, control, bidi and zero-width characters out, capped, drawn as canvas text only
 (`TownAdapters.fromFeeds`, `goodsView`, `quillView`, `courier`; tests in `village-test/adapters.test.js` and
-`embed.test.js`). Without a chief neither building is there. Taps on them open nothing in the app yet. The look is a
+`embed.test.js`). Each building is there only once its feed has been sent (0.34.0: the village is general, and most
+users have neither), and without a chief neither is; without both no courier walks. Counts below zero read as 0, more
+than 99 letters waiting as "99+". Taps on them open nothing in the app yet. The look is a
 default: the owner chooses later.
 
 **Taps** come back through one bridge method (`GoblinBridge.tap(json)`, a small card of plain fields;

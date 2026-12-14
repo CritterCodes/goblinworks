@@ -619,16 +619,22 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   deep and 50 keys an object; keys cleaned the same way (one empty, clashing or `__proto__`-like after that: 400). What
   was cut is named in the answer (`{ok, name, receivedAt, trimmed:[paths]}`). Unknown fields are kept (the shape may
   grow). Nothing from him is ever rendered as HTML. Kept in `chief-feeds.json` beside his briefs (0600; a file that
-  can't be read is set aside, said once in the log; none without a chief). The shape the app reads:
+  can't be read is set aside, said once in the log; none without a chief). The shape the app reads, as his shop's feed
+  sends it (money in cents; `orders.month` is the last 30 days; `today` only when known):
 
   ```json
-  {"title": "Goblin Goods", "updatedAt": "2026-12-13T19:47:31+00:00",
-   "week": {"views": 0, "downloads": 0, "purchases": 0, "earned": 0.0, "cost": 0.0, "margin": 0.0},
-   "products": [{"name": "optional", "views": 0, "downloads": 0, "purchases": 0, "earned": 0.0, "public": false,
-                 "cost": 0.0, "margin": 0.0, "delta_24h": null, "delta_7d": null}],
-   "bet": {"name": "…", "pieces": "…", "price": "…", "state": "…", "success": "…"},
-   "team": {"scout": "running", "critic": "partial"}}
+  {"title": "Goblin Goods", "asOf": "2026-12-14T04:55:19+00:00",
+   "listings": {"etsy": 21, "itch": 5}, "orders": {"month": 3, "today": 0},
+   "revenueCents": {"month": 123456}, "fees": {"spentCents": 680, "budgetCents": 1500},
+   "lastSale": {"at": "2026-12-14T04:10:00Z", "what": "Swamp tiles", "where": "itch"},
+   "experiment": "A free sampler beside each pack",
+   "team": [{"role": "scout", "state": "working", "doing": "a daily market scan"}, {"role": "critic", "state": "idle"}]}
   ```
+
+  Also read, from the first shape (0.31.0): `week` `{views, downloads, purchases, earned, cost, margin}`, `products[]`,
+  `bet` `{name, pieces, price, state, success}` and `team` as `{role: state}`. A card shows only the sections its feed
+  has; a feed with none of them (Quill's `quill`, for the village) is not a project: not on the Projects view or in
+  the switcher (app 0.34.0).
 
   From his machine, with the token and hub address from his own environment (never typed into a chat). The base
   address is his bridge's `GOBLIN_VOICE_HUB_URL` made HTTP, as his hooks do (`ws://h:8790/bridge` → `http://h:8790`):
