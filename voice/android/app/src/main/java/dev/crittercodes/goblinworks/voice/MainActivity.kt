@@ -2998,7 +2998,7 @@ class MainActivity : ComponentActivity() {
                     Icon(Icons.Outlined.Refresh, "Read the requests again", Modifier.clip(CircleShape).clickable { loadInbox() }.padding(4.dp).size(18.dp), tint = p.mutedForeground)
                 }) {
                     if (sorted.isEmpty()) CardEmpty("Nothing filed or being built")
-                    for (r in sorted) KRow("#${r.n} · ${Requests.stateWord(r.state)}", listOf(Board.brief(r.words, 160), "${r.byName} · ${ago(r.updatedAt)}", Requests.modelLine(r) ?: "")
+                    for (r in sorted) KRow("#${r.n} · ${Requests.stateLine(r)}", listOf(Board.brief(r.words, 160), "${r.byName} · ${ago(r.updatedAt)}", Requests.modelLine(r) ?: "")
                         .filter { it.isNotBlank() }.joinToString("\n"),
                         trailing = { if (Requests.needsOwner(r)) Dot(p.accent) else if (r.state == "working") Dot(p.amber) })
                 }

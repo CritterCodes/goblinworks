@@ -167,6 +167,34 @@ export function pullHead({ repo, pull, repository = null, run = exec }) {
   return { number: v.number, state: String(v.state ?? '').toUpperCase(), headRefName: typeof v.headRefName === 'string' ? v.headRefName : null, isCrossRepository: v.isCrossRepository === true ? true : v.isCrossRepository === false ? false : null, baseRefName: typeof v.baseRefName === 'string' ? v.baseRefName : null }
 }
 
+/**
+ * Request 41: pull request `pull`'s state as GitHub has it — OPEN, MERGED or CLOSED — or null when there is none. Not
+ * read: a throw (a wait is never released on a failed look). Never blocks the runner's loop.
+ */
+export async function pullState({ repo, pull, repository = null, run = execAsync }) {
+  if (!Number.isSafeInteger(pull) || pull < 1) throw new Error('Which pull request: its number.')
+  const what = `gh pr view ${pull}`
+  const r = await run(repo, 'gh', ['pr', 'view', String(pull), '--json', 'number,state', ...(repository ? ['--repo', repository] : [])], 60_000)
+  if (r.code !== 0 && NO_SUCH_PULL.test(String(r.err ?? ''))) return null
+  const v = jsonOf(need(r, what), what)
+  if (!v || typeof v !== 'object' || v.number !== pull) throw new Error(`${what} answered something that is not that pull request`)
+  return String(v.state ?? '').toUpperCase()
+}
+
+/**
+ * Request 41: the pull requests (any state) that name request `id` by their body's own `Request: <id>` line (as
+ * `requestsPulled` reads them) — [{ number, state }]. Not read: a throw.
+ */
+export async function pullsOfRequest({ repo, id, repository = null, run = execAsync }) {
+  if (typeof id !== 'string' || !/^req_[0-9a-f]{12}$/.test(id)) throw new Error('Which request: its id.')
+  const what = `gh pr list --search ${id}`
+  const r = await run(repo, 'gh', ['pr', 'list', '--state', 'all', '--limit', '100', '--search', id, '--json', 'number,state,body', ...(repository ? ['--repo', repository] : [])], 60_000)
+  const v = jsonOf(need(r, what), what)
+  if (!Array.isArray(v)) throw new Error(`${what} answered something that is not a list`)
+  const line = new RegExp(`^Request: ${id}\\s*$`, 'm')
+  return v.filter((p) => Number.isSafeInteger(p?.number) && line.test(String(p?.body ?? ''))).map((p) => ({ number: p.number, state: String(p.state ?? '').toUpperCase() }))
+}
+
 /** afterSession's reads and GitHub calls for `job` of `project`, whose checkout is `repo` (afterSession.mjs `deps`, less hub, pause and now). `repository`: owner/name from the project's settings (A6), named on every gh call. */
 export function sessionDeps({ repo, project, job, log, stateDir, run = exec, repository = null }) {
   const gh = (args, what) => need(run(repo, 'gh', [...args, ...(repository ? ['--repo', repository] : [])]), what)

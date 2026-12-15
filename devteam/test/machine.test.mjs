@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { sessionDeps, liveSessions, tail, logAt, bytesOf, githubToken, latestLog, bytesOfAsync, execAsync, pullsNaming } from '../src/machine.mjs'
+import { sessionDeps, liveSessions, tail, logAt, bytesOf, githubToken, latestLog, bytesOfAsync, execAsync, pullsNaming, pullState, pullsOfRequest } from '../src/machine.mjs'
 
 const TOP = mkdtempSync(join(tmpdir(), 'gw-machine-'))
 after(() => rmSync(TOP, { recursive: true, force: true }))
@@ -134,4 +134,18 @@ test('A7 re-review: the worktrees\' root is resolved, as /proc gives resolved pa
   symlinkSync(join(real, 'demo', 'request-6'), join(proc, '4343', 'cwd'))
   writeFileSync(join(proc, '4343', 'stat'), `4343 (claude) S 1 4343 4343 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0`)
   assert.deepEqual(liveSessions(join(link, 'worktrees'), { proc, bootMs: 0, now: 0 }).map((s) => [s.project, s.n]), [['demo', 6]])
+})
+
+test('request 41: a waited pull request\'s state, and the pull requests naming a request by its Request line, read from GitHub', async () => {
+  const asked = []
+  const answer = (v, code = 0, err = '') => async (cwd, cmd, args) => { asked.push(args); return { code, out: JSON.stringify(v), err } }
+  assert.equal(await pullState({ repo: TOP, pull: 40, repository: 'owner/project', run: answer({ number: 40, state: 'merged' }) }), 'MERGED')
+  assert.deepEqual(asked.at(-1), ['pr', 'view', '40', '--json', 'number,state', '--repo', 'owner/project'])
+  assert.equal(await pullState({ repo: TOP, pull: 41, run: answer(null, 1, 'GraphQL: Could not resolve to a PullRequest') }), null)
+  await assert.rejects(pullState({ repo: TOP, pull: 42, run: answer(null, 1, 'HTTP 502') }), /HTTP 502/) // not read: never "none"
+  await assert.rejects(pullState({ repo: TOP, pull: 43, run: answer({ number: 7, state: 'MERGED' }) }), /not that pull request/)
+  const prs = [{ number: 47, state: 'MERGED', body: 'Fixes it.\n\nRequest: req_0123456789ab\n' }, { number: 48, state: 'OPEN', body: 'Mentions req_0123456789ab in a sentence.' }]
+  assert.deepEqual(await pullsOfRequest({ repo: TOP, id: 'req_0123456789ab', run: answer(prs) }), [{ number: 47, state: 'MERGED' }])
+  assert.deepEqual(asked.at(-1).slice(0, 7), ['pr', 'list', '--state', 'all', '--limit', '100', '--search'])
+  await assert.rejects(pullsOfRequest({ repo: TOP, id: 'nope', run: answer([]) }), /its id/)
 })

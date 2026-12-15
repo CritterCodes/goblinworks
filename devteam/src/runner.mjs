@@ -29,8 +29,10 @@ import { buildPrompt, sessionEnv } from './session.mjs'
 import { sessionMayStart, diskPlan, sessionsOnRestart, workingOrphans, sessionOverdue, DISK_MIN_BYTES, ADOPT_MAX_MIN, kindOf, modelFor, fallbackModelFor } from './runnerRules.mjs'
 import { afterSession, outcomeWords } from './afterSession.mjs'
 import { insideRunner, jobEnvOf } from './launch.mjs'
+import { waitsToLook } from './requests.mjs'
 import { parseSubscriptions, readingOf, jobUsage, pruneUsage, usageWords, usageFailure, ACCOUNT_LABEL } from './jobUsage.mjs'
 
+const WAIT_LOOK_MS = 5 * 60_000 // request 41: a wait still open is looked up on GitHub again this long after
 const FINISH_TRIES = 1440 // a day of passes; then it is said and left to the orphan check
 const STOP_AGAIN_MS = 5 * 60_000 // a hung session still running this long after its stop is stopped again (A3)
 const STARTS_WINDOW_MS = 15 * 60_000, STARTS_SAID = 3 // a runner started this often in the window is starting over and over (A3)
@@ -43,12 +45,13 @@ const told = (r) => { if (r?.status !== 200 && r?.status !== 409 && r?.status !=
  *        hub, sys, now = () => new Date(), log, beat(what) — a long step begins: the loop is alive (bin/runner.mjs: its stall timer and watchdog),
  *        holdNew() — why nothing new may start now (A9: the runner's own code waits to be installed), or null }
  * hub (as this machine's runner): queue(p), list(p), claim(p, n) → { status, request?, sessionToken? },
- *   report(p, id, body) → { status }, hold(p, n, reason) → { status } (review 2 of #18: POST …/ship/<n>/hold), tidy(p, { usagePaused }), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
+ *   report(p, id, body) → { status }, hold(p, n, reason) → { status } (review 2 of #18: POST …/ship/<n>/hold), tidy(p, { usagePaused, merged? }) → { done } (request 41: merged — what the waits were on, merged or closed), fileRow(p, row id) → { status, request?, did? }, rowCheck(p, n) → { status, go, did?, file? } (api.mjs)
  * env.GOBLIN_SUBSCRIPTIONS (DECISIONS 88): "<accounts>x<monthly dollars>"; a bad one throws here (bin/runner.mjs says it).
  * sys: usageListing() → Claude Swap's `list --json`, parsed (jobUsage.mjs readListing; absent: no Claude Swap here, no usage noted), freeBytes(root), folders(root) → [{ name, project, dir, running, settled, bytes, at }], removeFolder(project, f),
  *   trees(root) → [{ project, n }], runnerSettings(dir), identity(dir, settings) → { name, email } | { problem },
  *   worktreeFor(o), startSession(o) → child, procStart(pid) → its start (text) or null when gone, logAt(file) → ms,
  *   stop(pid, start) — the session and every process under it, each only while it is still the same process, readyList(dir) → { file, commit, rows } | { problem },
+ *   pullState(project, n) → OPEN | MERGED | CLOSED | null, pullsOfRequest(project, id) → [{ number, state }] (request 41: what a wait is on; absent: not looked up),
  *   pullHead(project, n) → pull request n { number, state, headRefName, isCrossRepository } | null (DECISIONS 85: a fix's), sessionDeps(project, job, log) → afterSession's
  *   deps less hub, pause and now
  */
@@ -190,6 +193,32 @@ export function createRunner(o) {
       return false
     }
   }
+  /**
+   * Request 41 (2026-12-15): which of the project's waits ended — each stopped request waiting on a pull request, or on a
+   * request whose pull request is found by its id, looked up on GitHub: { requests, pulls } merged, { closedRequests,
+   * closedPulls } closed without merging (a request withdrawn the hub reads itself). Each wait is looked up at most every
+   * WAIT_LOOK_MS while it stays open; one not read is said once and asked again next pass, never released on a guess.
+   */
+  async function waitsEnded(project, list, t) {
+    const out = { requests: [], pulls: [], closedRequests: [], closedPulls: [] }
+    if (!sys.pullState || !sys.pullsOfRequest) return out
+    const now = new Set()
+    for (const w of waitsToLook(list)) {
+      const k = `wait:${project}:${w.pull ? `#${w.pull}` : `request ${w.request}`}`
+      now.add(k)
+      if (t < (lookedAt.get(k) ?? 0) + WAIT_LOOK_MS) continue
+      try {
+        if (w.pull) {
+          const st = await sys.pullState(project, w.pull)
+          if (st === 'MERGED') out.pulls.push(w.pull); else if (st === 'CLOSED') out.closedPulls.push(w.pull)
+        } else if ((await sys.pullsOfRequest(project, w.id)).some((p) => p.state === 'MERGED')) out.requests.push(w.request)
+        lookedAt.set(k, t); said.delete(k)
+      } catch (e) { sayOnce(k, `${project}: request ${w.n} waits on ${w.pull ? `pull request #${w.pull}` : `request ${w.request}`}, which GitHub did not show (${e.message}); asked again next pass`) }
+    }
+    for (const k of lookedAt.keys()) if (k.startsWith(`wait:${project}:`) && !now.has(k)) lookedAt.delete(k)
+    return out
+  }
+  const lookedAt = new Map() // request 41: a wait's key → when it was last read open
   const swept = new Set() // A7: the projects swept since this runner started
   const sweepAt = new Map() // A7 re-review: a project whose sweep failed → when it is tried again (an hour on, not each pass)
   const closeSoon = new Map() // request id → { project, job }: a session's end that said done, looked at next pass
@@ -577,8 +606,14 @@ export function createRunner(o) {
     const usagePaused = !sessionMayStart(t, mem.pausedUntil)
     const lists = new Map()
     for (const p of projects) {
-      try { await hub.tidy(p.name, { usagePaused }) } catch (e) { log(`${p.name}: tidy failed: ${e.message}`) }
-      try { lists.set(p.name, await hub.list(p.name)) } catch (e) { log(`${p.name}: the hub did not answer: ${e.message}`) }
+      // request 41: the list first, so the tidy is told which waits' pull requests merged or closed (else none was ever released)
+      let list = null
+      try { list = await hub.list(p.name) } catch (e) { log(`${p.name}: the hub did not answer: ${e.message}`) }
+      const merged = list ? await waitsEnded(p.name, list, t) : null
+      let tidied = null
+      try { tidied = await hub.tidy(p.name, { usagePaused, ...(merged ? { merged } : {}) }) } catch (e) { log(`${p.name}: tidy failed: ${e.message}`) }
+      if (list && Array.isArray(tidied?.done) && tidied.done.length) { try { list = await hub.list(p.name) } catch (e) { log(`${p.name}: the hub did not answer: ${e.message}`); list = null } }
+      if (list) lists.set(p.name, list)
     }
     endHung(lists, t)
     await takeUpOrphans(lists)

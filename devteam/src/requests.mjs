@@ -94,11 +94,14 @@ export const LATER_MS = 10 * 60_000
  * gets one rebuild, then is set aside; conflicts keep being rebuilt; a job stopped because usage ran out waits while the
  * pause is on and goes back once usage returns (else a night of them is set aside at once and filed again); any of them
  * untouched a week is set aside — never left on screen. The owner's are never touched.
- * `merged`: the request numbers and pull requests merged since. Each action: { id, n, do: 'refile' | 'setAside', words }.
+ * `merged`: the request numbers and pull requests merged since — and (request 41) `closedRequests`, `closedPulls`: those
+ * withdrawn or closed without merging, which send a wait back too (it is never coming). Each action: { id, n, do:
+ * 'refile' | 'setAside', words }.
  */
 export function stopsToTidy(rs, merged, now, o = {}) {
-  const mergedRequests = Array.isArray(merged?.requests) ? merged.requests : []
-  const mergedPulls = Array.isArray(merged?.pulls) ? merged.pulls : []
+  const nums = (v) => (Array.isArray(v) ? v : [])
+  const mergedRequests = nums(merged?.requests), mergedPulls = nums(merged?.pulls)
+  const closedRequests = nums(merged?.closedRequests), closedPulls = nums(merged?.closedPulls)
   const out = []
   const act = (r, d, words) => out.push({ id: String(r.id), n: r.n, do: d, words })
   for (const r of rs) {
@@ -123,7 +126,30 @@ export function stopsToTidy(rs, merged, now, o = {}) {
       act(r, 'refile', `${s.onRequest !== null ? `Request ${s.onRequest}` : `Pull request #${s.onPull}`} has merged; this goes back to be built.`)
       continue
     }
+    if (s && f === 'waiting' && ((s.onRequest !== null && closedRequests.includes(s.onRequest)) || (s.onPull !== null && closedPulls.includes(s.onPull)))) {
+      act(r, 'refile', `${s.onRequest !== null ? `Request ${s.onRequest} was withdrawn` : `Pull request #${s.onPull} was closed without merging`}; this goes back to be built — look first at whether it still needs what it waited for.`)
+      continue
+    }
     if (now.getTime() - time(r.updatedAt) >= WEEK_MS) act(r, 'setAside', 'Set aside: stopped a week with nothing for the owner to do; back on its list.')
+  }
+  return out
+}
+
+/**
+ * Request 41 (2026-12-15): the waits the runner looks up on GitHub at each tidy, from the project's list `rs` — each
+ * request stopped waiting (`for: 'waiting'`) on a pull request ({ n, pull }), or on a request on the list ({ n, request,
+ * id }: its pull requests are found by its id). A waited request not on the list (shipped long ago, withdrawn) the hub
+ * reads itself (store.mjs tidy). The owner's stops are never looked up.
+ */
+export function waitsToLook(rs) {
+  const list = Array.isArray(rs) ? rs.filter((r) => r && typeof r === 'object') : []
+  const out = []
+  for (const r of list) {
+    if (stopFor(r) !== 'waiting') continue
+    const s = storedStop(r.stop)
+    if (s?.onPull) { out.push({ n: r.n, pull: s.onPull }); continue }
+    const target = s?.onRequest ? list.find((x) => x.n === s.onRequest) : null
+    if (target && typeof target.id === 'string') out.push({ n: r.n, request: s.onRequest, id: target.id })
   }
   return out
 }
