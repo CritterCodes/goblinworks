@@ -224,4 +224,22 @@ class AppMapTest {
         assertNull(Requests.modelLine(list[1]))
         assertNull(list[2].model); assertNull(Requests.modelLine(list[2]))
     }
+
+    @Test fun `request 41 - a request stopped waiting on another job says which, so a stuck one is seen`() {
+        val raw = """{"requests":[
+            {"id":"r1","n":32,"words":"Needs #40","state":"blocked","stop":{"for":"waiting","why":"waiting","onRequest":null,"onPull":40},"byName":"Owner","updatedAt":"2026-12-14T10:00:00Z"},
+            {"id":"r2","n":33,"words":"Needs 20","state":"blocked","stop":{"for":"waiting","why":"waiting","onRequest":20,"onPull":null},"byName":"Owner","updatedAt":"2026-12-14T10:00:00Z"},
+            {"id":"r3","n":34,"words":"Asks","state":"blocked","stop":{"for":"owner","why":"asked","onRequest":null,"onPull":null},"byName":"Owner","updatedAt":"2026-12-14T10:00:00Z"},
+            {"id":"r4","n":35,"words":"Was waiting","state":"filed","stop":{"for":"waiting","why":"waiting","onRequest":null,"onPull":40},"byName":"Owner","updatedAt":"2026-12-14T10:00:00Z"},
+            {"id":"r5","n":36,"words":"Waits","state":"blocked","stop":{"for":"waiting","why":"waiting"},"byName":"Owner","updatedAt":"2026-12-14T10:00:00Z"}
+        ]}"""
+        val list = Requests.parse(raw)!!
+        assertEquals(40, list[0].onPull); assertNull(list[0].onRequest)
+        assertEquals("waiting on #40", Requests.stateLine(list[0]))
+        assertEquals("waiting on request 20", Requests.stateLine(list[1]))
+        assertEquals("stuck — it needs an answer", Requests.stateLine(list[2]))
+        assertEquals("waiting to be picked up", Requests.stateLine(list[3])) // filed again: no longer waiting
+        assertEquals("waiting on another job", Requests.stateLine(list[4]))
+        assertFalse(Requests.needsOwner(list[0]))
+    }
 }

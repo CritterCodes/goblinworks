@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  STATES, STATE_WORD, reportProblem, stopGivenFrom, stopWhen, stopFor, stopsToTidy, stopBadge, movesOnWithPull,
+  STATES, STATE_WORD, reportProblem, stopGivenFrom, stopWhen, stopFor, stopsToTidy, waitsToLook, stopBadge, movesOnWithPull,
   closesWithoutPull, NO_PULL_SETTLE_MS, branchOf, cutAtWord, requestTitle, statusText, requestText, pickedUpOn,
   leftPullPlan, leftPullNote, requestsPulled,
 } from '../src/requests.mjs'
@@ -104,6 +104,29 @@ test('a job waiting on another goes back to be built when that one merges', () =
   assert.deepEqual(plan.map((a) => [a.n, a.do]), [[7, 'refile'], [8, 'refile']])
   assert.match(plan[0].words, /Request 128 has merged/)
   assert.match(plan[1].words, /Pull request #269 has merged/)
+})
+
+test('request 41 (2026-12-15): a job waiting on a pull request closed without merging, or a request withdrawn, goes back too — saying so', () => {
+  const plan = stopsToTidy([
+    blocked(30, stop({ for: 'waiting', why: 'waiting', onPull: 40 })),
+    blocked(31, stop({ for: 'waiting', why: 'waiting', onRequest: 12 })),
+    blocked(32, stop({ for: 'waiting', why: 'waiting', onPull: 41 })), // still open: stays
+  ], { requests: [], pulls: [], closedPulls: [40], closedRequests: [12] }, now)
+  assert.deepEqual(plan.map((a) => [a.n, a.do]), [[30, 'refile'], [31, 'refile']])
+  assert.match(plan[0].words, /Pull request #40 was closed without merging/)
+  assert.match(plan[1].words, /Request 12 was withdrawn/)
+})
+
+test('request 41: the waits a runner looks up on GitHub — a pull request, or a request by its id', () => {
+  const list = [
+    blocked(30, stop({ for: 'waiting', why: 'waiting', onPull: 40 })),
+    blocked(31, stop({ for: 'waiting', why: 'waiting', onRequest: 12 })),
+    blocked(33, stop({ for: 'waiting', why: 'waiting', onRequest: 99 })), // not on the list: the hub reads it itself
+    blocked(34, stop({ for: 'owner', why: 'asked', onPull: 7 })), // the owner's: never looked up
+    { ...blocked(35, stop({ for: 'waiting', why: 'waiting', onPull: 8 })), state: 'filed' }, // not stopped
+    { ...blocked(12, null), id: 'req_0000000000cc', state: 'ready' },
+  ]
+  assert.deepEqual(waitsToLook(list), [{ n: 30, pull: 40 }, { n: 31, request: 12, id: 'req_0000000000cc' }])
 })
 
 test('a job stopped because usage ran out goes back once usage returns — never while the pause is on', () => {

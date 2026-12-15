@@ -535,11 +535,23 @@ export class RequestStore {
   /**
    * The runner's own stops, handled (requests.mjs `stopsToTidy`): refiled, or set aside (withdrawn, saying why, by nobody).
    * `merged`: { requests: [n], pulls: [n] } merged since. Returns the actions taken — each request its own compare-and-set,
-   * planned again on the request as it is then: one another hub moved meanwhile is left out.
+   * planned again on the request as it is then: one another hub moved meanwhile is left out. Request 41: a request
+   * waiting on another the hub reads itself as well — that one shipped counts as merged, withdrawn as closed — so a wait
+   * is released even when no runner said so.
    */
   async tidy({ merged = { requests: [], pulls: [] }, usagePaused = false } = {}) {
     const now = this.now()
-    const plan = stopsToTidy(await this.#inStates(['blocked'], { sort: [['n', 1]] }), merged, now, { usagePaused })
+    const blocked = await this.#inStates(['blocked'], { sort: [['n', 1]] })
+    const nums = (v) => (Array.isArray(v) ? v : [])
+    merged = { ...(merged && typeof merged === 'object' ? merged : {}) }
+    merged.requests = [...nums(merged.requests)]; merged.closedRequests = [...nums(merged.closedRequests)]
+    const waited = new Set(blocked.filter((r) => stopFor(r) === 'waiting' && Number.isSafeInteger(r.stop?.onRequest) && r.stop.onRequest > 0).map((r) => r.stop.onRequest))
+    for (const n of waited) {
+      const t = await this.get(n).catch((e) => { if (e instanceof RequestError && e.code === 'missing') return null; throw e })
+      if (t?.state === 'shipped') merged.requests.push(n)
+      else if (t?.state === 'withdrawn') merged.closedRequests.push(n)
+    }
+    const plan = stopsToTidy(blocked, merged, now, { usagePaused })
     const done = []
     for (const a of plan) {
       const out = await this.#change(a.id, (r) => {

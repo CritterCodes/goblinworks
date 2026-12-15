@@ -81,7 +81,9 @@ object Requests {
                        /** The machine whose runner holds it (its claim), while it is held; the village seats it there. */
                        val machine: String? = null,
                        /** DECISIONS 99: the model its last session ran on, and where that came from (the request, or runner.json for its kind). */
-                       val model: String? = null, val modelFrom: String? = null)
+                       val model: String? = null, val modelFrom: String? = null,
+                       /** Request 41: the job a stop waiting on another names — a request's number, or a pull request's. */
+                       val onRequest: Int? = null, val onPull: Int? = null)
 
     /** DECISIONS 99: "on <model> · from <where>", the model its last session ran on; null before any session. */
     fun modelLine(r: Request): String? = r.model?.let { m -> "on $m" + (r.modelFrom?.let { " · from $it" } ?: "") }
@@ -92,10 +94,23 @@ object Requests {
     fun stateWord(state: String) = WORDS[state] ?: state
 
     /**
+     * Request 41 (2026-12-15): where it stands, as its row says it — a request stopped waiting on another job says which
+     * ("waiting on #40", "waiting on request 20"), so one stuck waiting is seen (requests.mjs stopBadge); else its state.
+     */
+    fun stateLine(r: Request): String = when {
+        r.state != "blocked" || r.stopFor != "waiting" -> stateWord(r.state)
+        r.onPull != null -> "waiting on #${r.onPull}"
+        r.onRequest != null -> "waiting on request ${r.onRequest}"
+        else -> "waiting on another job"
+    }
+
+    /**
      * It needs the owner: ready to ship (his "ship it"; the closest the hub has to "a pull request to merge"), or stopped
      * with a stop that is his (a question, a decision). Claude's reading of requests.mjs, not the owner's ruling.
      */
     fun needsOwner(r: Request) = r.state == "ready" || (r.state == "blocked" && r.stopFor == "owner")
+
+    private fun positive(o: JSONObject, k: String): Int? = if (o.isNull(k)) null else o.optInt(k, 0).takeIf { it > 0 }
 
     private fun lastSession(o: JSONObject): JSONObject? = o.optJSONArray("sessions")?.let { a -> if (a.length() == 0) null else a.optJSONObject(a.length() - 1) }
 
@@ -108,7 +123,8 @@ object Requests {
                 o.optJSONObject("stop")?.optString("for")?.ifEmpty { null }, o.optString("byName"), o.optString("updatedAt"),
                 o.optJSONObject("claim")?.optString("machine")?.ifEmpty { null },
                 lastSession(o)?.let { s -> s.optString("model").takeIf { !s.isNull("model") && it.isNotEmpty() } },
-                lastSession(o)?.let { s -> s.optString("modelFrom").takeIf { !s.isNull("modelFrom") && it.isNotEmpty() } })
+                lastSession(o)?.let { s -> s.optString("modelFrom").takeIf { !s.isNull("modelFrom") && it.isNotEmpty() } },
+                o.optJSONObject("stop")?.let { s -> positive(s, "onRequest") }, o.optJSONObject("stop")?.let { s -> positive(s, "onPull") })
         }
     }
 }

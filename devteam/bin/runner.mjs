@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { createRunner } from '../src/runner.mjs'
 import { runnerSettings, repositoryOf, worktreeFor, startSession, gitIdentity, unsavedInAsync, endMarker, copyEnvFiles, runSetup, stopSetups } from '../src/launch.mjs'
 import { runnerStalled, hubAddressOk } from '../src/runnerRules.mjs'
-import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, sessionDeps, logText, githubToken, pullsNaming, pullHead } from '../src/machine.mjs'
+import { bootMsOf, liveSessions, logAt, bytesOfAsync, execAsync, sessionDeps, logText, githubToken, pullsNaming, pullHead, pullState, pullsOfRequest } from '../src/machine.mjs'
 import { parseSubscriptions, readListing } from '../src/jobUsage.mjs'
 import { usageCommand } from '../../voice/server/src/usage.mjs'
 import { readStream } from '../src/stream.mjs'
@@ -83,7 +83,7 @@ const hub = {
   // a ready-list row, named by its id: the hub reads its words from main (api.mjs fileRow)
   fileRow: (p, row) => call('POST', `${P(p)}/requests`, { row }),
   rowCheck: (p, n) => call('POST', `${P(p)}/requests/${n}/row-check`, {}),
-  tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused })),
+  tidy: async (p, o) => ok(await call('POST', `${P(p)}/runner/tidy`, { usagePaused: o.usagePaused, ...(o.merged ? { merged: o.merged } : {}) })), // request 41: what the waits were on, merged or closed
   noteSession: (p, id, body) => call('POST', `${P(p)}/requests/${id}/session`, body), // A4
   notice: (p, body) => call('POST', `${P(p)}/runner/notice`, body), // A6: what a person must fix here, told to the owner
   hold: (p, n, reason) => call('POST', `${P(p)}/ship/${n}/hold`, { reason }), // review 2 of #18: after a fix push; never unheld by the runner
@@ -165,6 +165,9 @@ const sys = {
   // A7: the requests the project's pull requests name (all of them for the sweep at start; a job's own at its end)
   pullsNaming: async (project, only) => { const repo = projects.find((p) => p.name === project).dir; return pullsNaming({ repo, repository: repositoryOf(runnerSettings(repo)), only }) },
   // DECISIONS 85: the pull request a fix request names — its state, head branch and whether that is a fork's
+  // request 41: what a stopped request waits on, read from GitHub
+  pullState: async (project, pull) => { const repo = projects.find((p) => p.name === project).dir; return pullState({ repo, repository: repositoryOf(runnerSettings(repo)), pull }) },
+  pullsOfRequest: async (project, id) => { const repo = projects.find((p) => p.name === project).dir; return pullsOfRequest({ repo, repository: repositoryOf(runnerSettings(repo)), id }) },
   pullHead: async (project, pull) => { const repo = projects.find((p) => p.name === project).dir; return pullHead({ repo, repository: repositoryOf(runnerSettings(repo)), pull }) },
 }
 

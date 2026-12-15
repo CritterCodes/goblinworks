@@ -283,7 +283,15 @@ The steps the first end-to-end run took (A10, 2026-12-13, on a throwaway reposit
 ### What it does each pass (once a minute)
 
 1. Tells the hub how any session ended that it could not tell before (kept in its state file, tried again each pass).
-2. Tidies each project's stops (a session that ended early is tried once more, then set aside).
+2. Tidies each project's stops (a session that ended early is tried once more, then set aside). A request stopped
+   waiting on another job (`--waiting-on`) goes back to filed — its number kept, so its place in the queue — with an
+   update saying why, once that job ends (request 41, 2026-12-15): the runner reads its project's list first, looks
+   each wait up on GitHub (a pull request's state; for a request, the pull requests whose body has its `Request:` line),
+   at most every five minutes while it stays open, and tells the tidy (`POST …/runner/tidy`, `merged: { requests,
+   pulls, closedRequests, closedPulls }`). Merged: "has merged; this goes back to be built". Closed without merging, or
+   a request withdrawn: back too, saying so, to be looked at again. The hub reads a waited request itself as well —
+   shipped counts as merged, withdrawn as closed. A wait GitHub did not show is said once and asked again next pass,
+   never released on a guess. Before this, nothing told the tidy what merged, and no wait was ever released.
 3. Ends a hung session: one running past eight hours, or silent for two (no report, no new line in its log). Its
    request is handed back, saying so. It stops the session and every process under it, found by parent id in /proc:
    each process group in that tree, SIGTERM then SIGKILL 15 seconds later, each time only what is still the same
