@@ -91,10 +91,24 @@ object AssetsReview {
      * The body of POST /chief/assets/<set>/verdicts: {set, id, verdict, note?, rev?} (a blank note left out, a long one
      * cut; `rev`: the asset's revision looked at, so the hub refuses a verdict on artwork it no longer keeps).
      */
-    fun verdictBody(set: String, id: String, approved: Boolean, note: String?, rev: String?): JSONObject = JSONObject().put("set", set).put("id", id)
+    fun verdictBody(set: String, id: String, approved: Boolean, note: String?, rev: String?, clientId: String? = null): JSONObject = JSONObject().put("set", set).put("id", id)
         .put("verdict", if (approved) "approved" else "changes")
-        .apply { note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it.take(NOTE_MAX)) } }
+        .apply { noteOf(note)?.let { put("note", it) } }
         .apply { rev?.let { put("rev", it) } }
+        .apply { clientId?.let { put("clientId", it) } }
+
+    /** A note as sent: trimmed, cut to NOTE_MAX; blank is none. */
+    private fun noteOf(note: String?): String? = note?.trim()?.takeIf { it.isNotEmpty() }?.take(NOTE_MAX)
+
+    /**
+     * Each verdict's client id (request 40: two identical POSTs made two entries and two messages to the chief): the same
+     * for the same verdict sent again (a retry, a second tap), a new one for another, so the hub takes each verdict once.
+     */
+    class ClientIds(private val make: () -> String = { "app-" + java.util.UUID.randomUUID().toString().replace("-", "") }) {
+        private val ids = HashMap<String, String>()
+        @Synchronized fun of(id: String, rev: String?, approved: Boolean, note: String?): String =
+            ids.getOrPut(listOf(id, rev ?: "", if (approved) "approved" else "changes", noteOf(note) ?: "").joinToString("\u0000")) { make() }
+    }
 
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 

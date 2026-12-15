@@ -925,13 +925,21 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   /** Assets review (request 36): every set's {set, title, generated, receivedAt, counts}; none without a chief. */
   const assetSetsFrame = () => ({ type: 'assetSets', sets: chief && assets ? assets.list() : [] })
 
-  /** A whole set the chief PUT (src/http.mjs): kept, and the phones told. Throws with `status` (400, 409, 413). */
-  function putAssets(set, body) {
+  /** A whole set the chief PUT (src/http.mjs): kept, and the phones told. Rejects with `status` (400, 409, 413, 500). */
+  async function putAssets(set, body) {
     if (!chief || !assets) throw Object.assign(new Error('This hub keeps no assets for the chief.'), { status: 404 })
-    const r = assets.put(set, body)
+    const r = await assets.put(set, body)
     toPhones(assetSetsFrame())
     log(`${chief}'s assets ${set}: ${r.counts.critic_passed} waiting for a look`)
     return r
+  }
+
+  /** A set removed by the owner (DELETE, request 40): gone with its verdicts, and the phones told. False: none such. */
+  async function removeAssets(set) {
+    if (!chief || !assets || !(await assets.remove(set))) return false
+    toPhones(assetSetsFrame())
+    log(`${chief}'s assets ${set} removed`)
+    return true
   }
 
   /**
@@ -945,6 +953,8 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   function assetVerdict(set, body) {
     if (!chief || !assets) throw Object.assign(new Error('This hub keeps no assets for the chief.'), { status: 404 })
     const r = assets.verdict(set, body ?? {})
+    // the same verdict sent again with its client id (request 40): taken once, the chief told once
+    if (r.repeat) return r
     toPhones(assetSetsFrame())
     const what = `Asset ${JSON.stringify(chiefLine(r.asset.name))} (${r.asset.id})`
     const text = r.entry.verdict === 'approved' ? `${what}: approved`
@@ -1471,7 +1481,7 @@ export function createHub({ store, registry, log = () => {}, control = {}, rcUrl
   }
 
   return {
-    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, putMind, putFeed, removeFeed, putAssets, assetVerdict, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
+    attachPhone, attachBridge, say, reply, tell, ask, nudge, propose, noteDay, brief, putMind, putFeed, removeFeed, putAssets, removeAssets, assetVerdict, answerProposal, sessionsNow, pingPhones, pingBridges, checkStuck, stateOf, forgetSession, endTurn,
     get active() { return registry.active }, notice, known,
     /** Read a followed transcript now, as a reply or the Stop hook does first (tests: no waiting on the timer). */
     catchUp: name => { if (follows.has(name)) readFollowed(name) }, publishChat, publishUsage: frame => toPhones(frame), setState, setActivity, switchTo, publishSessions, answerPrompt,

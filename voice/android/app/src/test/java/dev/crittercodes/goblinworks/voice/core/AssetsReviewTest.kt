@@ -129,4 +129,25 @@ class AssetsReviewTest {
         assertTrue(AssetsReview.isGif("a/b.GIF"))
         assertFalse(AssetsReview.isGif("a/b.png"))
     }
+
+    // Request 40 (the fresh review of #44, 2026-12-15): two identical POSTs made two entries and two messages to the
+    // chief. Each verdict carries a client id, the same when the same verdict is sent again, so the hub takes it once.
+    @Test fun `a verdict's client id - the same for the same verdict sent again, new for another, in the body`() {
+        var n = 0
+        val ids = AssetsReview.ClientIds { "app-id-" + (n++) }
+        val a = ids.of("slime-idle", "r1", true, null)
+        assertEquals("app-id-0", a)
+        assertEquals("sent again (a retry, a second tap)", a, ids.of("slime-idle", "r1", true, null))
+        assertEquals("a note the same once trimmed", ids.of("bat_fly", "r2", false, " Slower. "), ids.of("bat_fly", "r2", false, "Slower."))
+        assertEquals("a blank note is no note", ids.of("bat_fly", "r2", false, "  "), ids.of("bat_fly", "r2", false, null))
+        for (other in listOf(ids.of("slime-idle", "r1", false, null), ids.of("slime-idle", "r9", true, null), ids.of("chest", "r1", true, null),
+            ids.of("bat_fly", "r2", false, "Faster."))) assertTrue(other != a)
+        val body = AssetsReview.verdictBody("goblin-goods", "slime-idle", true, null, "r1", a)
+        assertEquals("app-id-0", body.getString("clientId"))
+        assertFalse(AssetsReview.verdictBody("goblin-goods", "slime-idle", true, null, "r1", null).has("clientId"))
+        // the default ids fit the hub's rule: 8 to 64 letters, digits, _ and -
+        val real = AssetsReview.ClientIds().of("slime-idle", "r1", true, null)
+        assertTrue(real, Regex("^[A-Za-z0-9_-]{8,64}$").matches(real))
+        assertTrue(real != AssetsReview.ClientIds().of("slime-idle", "r1", true, null))
+    }
 }

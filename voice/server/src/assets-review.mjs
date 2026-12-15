@@ -7,7 +7,11 @@
 //   current.json     {version}: which version folder is the set; written to a temporary file and renamed (atomic)
 //   v-<stamp>-<rand>/manifest.json, v-…/files/<relative path>: one whole set; a new one is written beside the old,
 //                    made current, then the old removed — a reader sees the old set or the new, never half of one
-//   verdicts.jsonl   {id, verdict, note, at, rev} per line, appended; kept across new versions of the set
+//   verdicts.jsonl   {id, verdict, note, at, rev, clientId?} per line, appended; kept across new versions of the set
+//
+// Request 40 (the fresh review of #44, 2026-12-15): a set can be removed (the owner's DELETE: src/http.mjs); a verdict
+// may carry the app's client id, and one sent again with it is taken once; PUTs and removals run one at a time, their
+// files written asynchronously; what a crash left (.tmp-* folders, current.json.tmp-* files) goes when the hub starts.
 //
 // Revisions (Codex on #44, 2026-12-14): the set's `revision` is its version folder's name, new with every PUT (the phone
 // keys its pictures by it, and asks for a picture of that revision only). Each asset's `rev` is a hash of what the
@@ -17,7 +21,8 @@
 // the same asset again before pulling it, and new artwork (even under the same paths) is shown as he says — whatever
 // the clocks on either machine say. A verdict naming a revision that is no longer stored is refused (409).
 import { createHash, randomBytes } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, lstatSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, lstatSync } from 'node:fs'
+import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 /** An asset's id and a set's name: lowercase letters, digits, _ and -, 1 to 64 (the request's rule). */
@@ -90,10 +95,22 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 const sha = b => createHash('sha256').update(b).digest('hex')
 /** An asset's revision: what the owner sees of it (not its status or verdict), its pictures by their bytes. */
 export function assetRev(a, bytesOf) {
+  return revOf(a, p => sha(bytesOf(p) ?? Buffer.alloc(0)))
+}
+/** The same, from each picture's hash (`hashOf`: path → sha-256 hex of its bytes). */
+function revOf(a, hashOf) {
   const h = createHash('sha256').update(JSON.stringify([a.id, a.name, a.images, a.critic ?? null, a.updated ?? null]))
-  for (const p of a.images) h.update(`\0${p}\0${sha(bytesOf(p) ?? Buffer.alloc(0))}`)
+  for (const p of a.images) h.update(`\0${p}\0${hashOf(p)}`)
   return h.digest('hex').slice(0, 32)
 }
+/** The event loop's turn: other requests are answered between the pictures of a large set. */
+const yieldNow = () => new Promise(r => setImmediate(r))
+/** A verdict's client id (the app's, so one sent twice is taken once): 8 to 64 letters, digits, _ and -. */
+export const CLIENT_ID = /^[A-Za-z0-9_-]{8,64}$/
+/** `?since=`: the time of a verdict exactly as the hub writes it (`at`: ISO 8601, UTC, milliseconds). */
+export const SINCE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+/** True when `s` is such a time, and a real one. */
+export const isSince = s => typeof s === 'string' && SINCE.test(s) && Number.isFinite(Date.parse(s)) && new Date(Date.parse(s)).toISOString() === s
 
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -195,14 +212,26 @@ export function checkSet(body) {
   return { manifest, files }
 }
 
+/** The verdicts by their client ids (the first with each). */
+function byClient(verdicts) {
+  const m = new Map()
+  for (const v of verdicts) if (typeof v.clientId === 'string' && !m.has(v.clientId)) m.set(v.clientId, v)
+  return m
+}
+
 /** "goblin-goods" → "Goblin Goods": a set's title when its manifest has none. */
 export const titleOf = set => set.split(/[-_]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ') || set
 
-function writeAtomic(file, data) {
+async function writeAtomic(file, data) {
   const tmp = `${file}.tmp-${randomBytes(4).toString('hex')}`
-  writeFileSync(tmp, data, { mode: 0o600 })
-  renameSync(tmp, file)
+  try {
+    await writeFile(tmp, data, { mode: 0o600 })
+    await rename(tmp, file)
+  } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e }
 }
+
+/** What a crash left in a set's folder: a temporary version folder, or current.json's temporary file. */
+const isLeftover = n => n.startsWith('.tmp-') || n.startsWith('current.json.tmp-')
 
 export class AssetsReview {
   /** `dir`: where the sets are kept (<stateDir>/assets). */
@@ -210,12 +239,23 @@ export class AssetsReview {
     this.dir = dir
     this.now = now
     this.log = log
-    this.sets = new Map()   // set → {set, version, manifest, receivedAt, verdicts: [...]}
+    this.sets = new Map()   // set → {set, version, manifest, receivedAt, verdicts: [...], byClient: Map<clientId, entry>}
+    this.chain = Promise.resolve()   // PUTs and removals, one at a time
     if (!existsSync(dir)) return
     for (const set of readdirSync(dir)) {
       if (!ASSET_ID.test(set)) continue
+      try {
+        for (const n of readdirSync(join(dir, set))) if (isLeftover(n)) rmSync(join(dir, set, n), { recursive: true, force: true })
+      } catch {}
       try { this.load(set) } catch (e) { log(`assets ${set}: ${e.message}`) }
     }
+  }
+
+  /** `work` run after every PUT and removal before it (each sees the store as the one before left it). */
+  serial(work) {
+    const run = this.chain.then(work)
+    this.chain = run.catch(() => {})
+    return run
   }
 
   load(set) {
@@ -233,44 +273,69 @@ export class AssetsReview {
         try { const v = JSON.parse(line); if (v && typeof v.id === 'string' && Object.hasOwn(VERDICTS, v.verdict) && Number.isFinite(Date.parse(v.at))) verdicts.push(v) } catch {}
       }
     } catch {}
-    this.sets.set(set, { set, version, manifest, receivedAt: Number(receivedAt) || 0, verdicts })
+    this.sets.set(set, { set, version, manifest, receivedAt: Number(receivedAt) || 0, verdicts, byClient: byClient(verdicts) })
   }
 
-  /** The set whole, from a PUT's body: checked (checkSet), written beside the old, made current, the old removed. */
+  /**
+   * The set whole, from a PUT's body: checked (checkSet), written beside the old, made current, the old removed. A
+   * promise (of the set's summary): one PUT or removal at a time, the pictures hashed and written without holding the
+   * event loop (request 40).
+   */
   put(set, body) {
-    if (typeof set !== 'string' || !ASSET_ID.test(set)) throw fail(400, 'a set\'s name is [a-z0-9_-], 1 to 64')
-    if (!this.sets.has(set) && this.sets.size >= SETS_MAX) throw fail(409, `at most ${SETS_MAX} sets`)
+    if (typeof set !== 'string' || !ASSET_ID.test(set)) return Promise.reject(fail(400, 'a set\'s name is [a-z0-9_-], 1 to 64'))
+    return this.serial(() => this.putNow(set, body))
+  }
+
+  async putNow(set, body) {
+    if (!this.sets.has(set) && this.sets.size >= SETS_MAX) throw fail(409, `at most ${SETS_MAX} sets: remove one first (DELETE /chief/assets/<set>)`)
     const { manifest, files } = checkSet(body)
-    for (const a of manifest.assets) a.rev = assetRev(a, p => files.get(p))
+    const hashes = new Map()
+    for (const [path, bytes] of files) { hashes.set(path, sha(bytes)); await yieldNow() }
+    for (const a of manifest.assets) a.rev = revOf(a, p => hashes.get(p))
     const base = join(this.dir, set)
     const receivedAt = this.now()
     const version = `v-${receivedAt.toString(36)}-${randomBytes(4).toString('hex')}`
     const tmp = join(base, `.tmp-${randomBytes(6).toString('hex')}`)
     try {
-      mkdirSync(base, { recursive: true, mode: 0o700 })
-      chmodSync(this.dir, 0o700); chmodSync(base, 0o700)
-      mkdirSync(join(tmp, 'files'), { recursive: true, mode: 0o700 })
+      await mkdir(base, { recursive: true, mode: 0o700 })
+      await chmod(this.dir, 0o700); await chmod(base, 0o700)
+      await mkdir(join(tmp, 'files'), { recursive: true, mode: 0o700 })
       for (const [path, bytes] of files) {
         const file = join(tmp, 'files', path)
-        mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-        writeFileSync(file, bytes, { mode: 0o600 })
+        await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+        await writeFile(file, bytes, { mode: 0o600 })
       }
-      writeFileSync(join(tmp, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
-      renameSync(tmp, join(base, version))
-      writeAtomic(join(base, 'current.json'), JSON.stringify({ version, receivedAt }))
+      await writeFile(join(tmp, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
+      await rename(tmp, join(base, version))
+      await writeAtomic(join(base, 'current.json'), JSON.stringify({ version, receivedAt }))
     } catch (e) {
-      try { rmSync(tmp, { recursive: true, force: true }) } catch {}
+      await rm(tmp, { recursive: true, force: true }).catch(() => {})
       // the hub's log has the whole error; the answer names no path on the hub's disk
       this.log(`assets ${set}: ${e.message}`)
       throw fail(500, 'the hub could not store the set')
     }
+    // the verdicts as they are now: one given while the set was being written is kept
     const old = this.sets.get(set)
-    this.sets.set(set, { set, version, manifest, receivedAt, verdicts: old?.verdicts ?? [] })
-    // the old versions (and any temporary folder a crash left) go
+    this.sets.set(set, { set, version, manifest, receivedAt, verdicts: old?.verdicts ?? [], byClient: old?.byClient ?? new Map() })
+    // the old versions (and any temporary folder or file a crash left) go
     for (const n of readdirSync(base)) {
-      if ((n.startsWith('v-') && n !== version) || n.startsWith('.tmp-')) rmSync(join(base, n), { recursive: true, force: true })
+      if ((n.startsWith('v-') && n !== version) || isLeftover(n)) await rm(join(base, n), { recursive: true, force: true }).catch(() => {})
     }
     return this.summary(set)
+  }
+
+  /**
+   * A set removed whole (the owner's DELETE, request 40): its versions, pictures and verdicts. A promise: true, or false
+   * when there is no such set. Its slot is free again (at most SETS_MAX).
+   */
+  remove(set) {
+    return this.serial(async () => {
+      if (typeof set !== 'string' || !ASSET_ID.test(set) || !this.sets.has(set)) return false
+      this.sets.delete(set)
+      try { await rm(join(this.dir, set), { recursive: true, force: true }) }
+      catch (e) { this.log(`assets ${set}: removing: ${e.message}`) }
+      return true
+    })
   }
 
   /** An asset's status as shown: its manifest's, or that of the last verdict given on the revision stored now. */
@@ -315,14 +380,23 @@ export class AssetsReview {
   }
 
   /**
-   * The owner's verdict on an asset: {id, verdict: approved|changes, note?, rev}. `rev`: the asset's revision he looked
+   * The owner's verdict on an asset: {id, verdict: approved|changes, note?, rev, clientId?}. `rev`: the asset's revision he looked
    * at (required, 400; the app always sends it); not the one stored now: refused (409). Appended to the set's log as {id, verdict, note, at, rev} (`at`: an ISO
-   * time, each later than the one before; `rev`: the revision stored now). Returns {entry, asset} (as now shown).
+   * time, each later than the one before; `rev`: the revision stored now). Returns {entry, asset, repeat} (the asset as
+   * now shown). `clientId` (request 40): the app's id for this verdict; one already taken with it is not taken again —
+   * {entry: the first, repeat: true}, nothing logged; the same id for another asset or verdict is refused (409).
    */
-  verdict(set, { id, verdict, note, rev } = {}) {
+  verdict(set, { id, verdict, note, rev, clientId } = {}) {
     const s = this.sets.get(set)
     if (!s) throw fail(404, `no set ${set}`)
     if (!Object.hasOwn(VERDICTS, verdict)) throw fail(400, 'verdict is approved or changes')
+    if (clientId !== undefined && clientId !== null && (typeof clientId !== 'string' || !CLIENT_ID.test(clientId))) throw fail(400, 'clientId is 8 to 64 letters, digits, _ and -')
+    const first = clientId ? s.byClient.get(clientId) : undefined
+    if (first) {
+      if (first.id !== id || first.verdict !== verdict) throw fail(409, 'that clientId was used for another verdict')
+      const now = s.manifest.assets.find(x => x.id === id)
+      return { entry: first, asset: now ? { ...now, status: this.statusOf(s, now) } : null, repeat: true }
+    }
     const a = s.manifest.assets.find(x => x.id === id)
     if (!a) throw fail(404, `no asset ${id} in ${set}`)
     if (typeof rev !== 'string' || !rev) throw fail(400, 'rev is the asset\'s revision you looked at')
@@ -330,17 +404,23 @@ export class AssetsReview {
     const said = optionalString(note, NOTE_MAX, 'note', { lines: true })
     const last = s.verdicts.length ? Date.parse(s.verdicts.at(-1).at) : -Infinity
     const entry = { id, verdict, note: said || null, at: new Date(Math.max(this.now(), last + 1)).toISOString(), rev: a.rev }
+    if (clientId) entry.clientId = clientId
     const file = join(this.dir, set, 'verdicts.jsonl')
     appendFileSync(file, JSON.stringify(entry) + '\n', { mode: 0o600 })
     s.verdicts.push(entry)
-    return { entry, asset: { ...a, status: this.statusOf(s, a) } }
+    if (clientId) s.byClient.set(clientId, entry)
+    return { entry, asset: { ...a, status: this.statusOf(s, a) }, repeat: false }
   }
 
-  /** The verdicts of a set after `since` (an ISO time or ms; none: all), oldest first. Null: no such set. */
+  /**
+   * The verdicts of a set after `since` (none: all), oldest first; null: no such set. `since` is a verdict's `at` as
+   * the hub writes it (isSince: ISO 8601, UTC, milliseconds) and nothing else: anything else throws (400, request 40).
+   */
   verdicts(set, since = null) {
+    if (since !== null && since !== undefined && !isSince(since)) throw fail(400, 'since is a verdict\'s time as the hub writes it: 2026-12-15T10:00:00.000Z')
     const s = this.sets.get(set)
     if (!s) return null
-    const t = since == null ? -Infinity : typeof since === 'number' ? since : Date.parse(since)
+    const t = since == null ? -Infinity : Date.parse(since)
     return s.verdicts.filter(v => Date.parse(v.at) > t)
   }
 }

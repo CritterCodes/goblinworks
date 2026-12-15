@@ -58,9 +58,9 @@ object Assets {
     }
 
     /** The owner's verdict on an asset; an error for the owner when it was not taken. */
-    fun verdict(context: Context, set: String, id: String, approved: Boolean, note: String?, rev: String?): Result<Unit> = runCatching {
+    fun verdict(context: Context, set: String, id: String, approved: Boolean, note: String?, rev: String?, clientId: String? = null): Result<Unit> = runCatching {
         val server = Settings(context).server ?: error("Not connected to a server")
-        val body = AssetsReview.verdictBody(set, id, approved, note, rev).toString()
+        val body = AssetsReview.verdictBody(set, id, approved, note, rev, clientId).toString()
         val req = Request.Builder().url("${server.httpBase}/chief/assets/$set/verdicts").header("Authorization", server.authHeader)
             .post(body.toRequestBody("application/json".toMediaType())).build()
         http.newCall(req).execute().use { res ->

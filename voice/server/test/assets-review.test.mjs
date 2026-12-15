@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import WebSocket from 'ws'
-import { mkdtempSync, statSync, readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, statSync, readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MessageStore } from '../src/store.mjs'
@@ -132,10 +132,10 @@ test('the manifest: its shape, ids unique, statuses known, every picture sent', 
   for (const b of bad) assert.throws(() => checkSet(b), e => e.status === 400, JSON.stringify(b)?.slice(0, 120))
 })
 
-test('the store: put whole, read, replace atomically (the old pictures gone), on disk 0600', () => {
+test('the store: put whole, read, replace atomically (the old pictures gone), on disk 0600', async () => {
   const dir = tmp()
   const a = new AssetsReview({ dir, now: () => Date.parse('2026-12-14T22:10:00Z') })
-  a.put('goblin-goods', BODY)
+  await a.put('goblin-goods', BODY)
   assert.deepEqual(a.list().map(s => [s.set, s.title, s.counts.critic_passed]), [['goblin-goods', 'Goblin Goods', 1]])
   assert.equal(a.get('goblin-goods').assets.length, 3)
   assert.deepEqual(a.file('goblin-goods', 'anim/slime-idle.gif').bytes, GIF)
@@ -145,11 +145,11 @@ test('the store: put whole, read, replace atomically (the old pictures gone), on
   const m = statSync(join(dir, 'goblin-goods')).mode & 0o777
   assert.equal(m & 0o077, 0, `the set's folder is the owner's only (${m.toString(8)})`)
   // a new set replaces the old whole: a picture no longer sent is gone
-  a.put('goblin-goods', { manifest: { generated: 'x', assets: [MANIFEST.assets[2]] }, files: { 'chest.jpg': b64(JPG) } })
+  await a.put('goblin-goods', { manifest: { generated: 'x', assets: [MANIFEST.assets[2]] }, files: { 'chest.jpg': b64(JPG) } })
   assert.equal(a.get('goblin-goods').assets.length, 1)
   assert.equal(a.file('goblin-goods', 'anim/slime-idle.gif'), null)
   // one that fails leaves the one before as it was, and nothing half-written
-  assert.throws(() => a.put('goblin-goods', { manifest: MANIFEST, files: {} }), e => e.status === 400)
+  await assert.rejects(a.put('goblin-goods', { manifest: MANIFEST, files: {} }), e => e.status === 400)
   assert.equal(a.get('goblin-goods').assets.length, 1)
   const again = new AssetsReview({ dir })
   assert.equal(again.get('goblin-goods').assets[0].id, 'chest')
@@ -157,11 +157,11 @@ test('the store: put whole, read, replace atomically (the old pictures gone), on
   assert.ok(readdirSync(join(dir, 'goblin-goods')).every(n => !n.startsWith('.tmp')), 'no temporary folder left')
 })
 
-test('a verdict: appended to the set\'s log, the asset marked at once, read back since a time', () => {
+test('a verdict: appended to the set\'s log, the asset marked at once, read back since a time', async () => {
   const dir = tmp()
   let t = Date.parse('2026-12-14T22:20:00Z')
   const a = new AssetsReview({ dir, now: () => t })
-  a.put('goblin-goods', BODY)
+  await a.put('goblin-goods', BODY)
   const v1 = a.verdict('goblin-goods', { id: 'slime-idle', verdict: 'approved', rev: revOf(a, 'slime-idle') })
   assert.equal(v1.asset.status, 'owner_approved')
   assert.equal(a.get('goblin-goods').assets[0].status, 'owner_approved')
@@ -190,17 +190,17 @@ test('a verdict: appended to the set\'s log, the asset marked at once, read back
   assert.throws(() => a.verdict('goblin-goods', { id: 'chest', verdict: 'changes', note: 5, rev: revOf(a, 'chest') }), e => e.status === 400)
 })
 
-test('a set put again keeps the owner\'s verdicts made after the asset\'s own `updated`', () => {
+test('a set put again keeps the owner\'s verdicts made after the asset\'s own `updated`', async () => {
   let t = Date.parse('2026-12-14T22:20:00Z')
   const a = new AssetsReview({ dir: tmp(), now: () => t })
-  a.put('goblin-goods', BODY)
+  await a.put('goblin-goods', BODY)
   a.verdict('goblin-goods', { id: 'slime-idle', verdict: 'approved', rev: revOf(a, 'slime-idle') })
   // the chief sends the same manifest again before pulling the verdicts: the owner's verdict stands
-  a.put('goblin-goods', BODY)
+  await a.put('goblin-goods', BODY)
   assert.equal(a.get('goblin-goods').assets[0].status, 'owner_approved')
   // a newer version of it, made after the verdict: his status stands
   const newer = { ...MANIFEST, assets: [{ ...MANIFEST.assets[0], status: 'critic_passed', updated: new Date(t + 60_000).toISOString() }] }
-  a.put('goblin-goods', { manifest: newer, files: FILES })
+  await a.put('goblin-goods', { manifest: newer, files: FILES })
   assert.equal(a.get('goblin-goods').assets[0].status, 'critic_passed')
 })
 
@@ -223,18 +223,18 @@ test('pictures over 4096 pixels on either side are refused (400), read from each
   }
 })
 
-test('a picture\'s path that is a folder of another\'s is refused; a file-system error on put is a plain 500 naming no path', () => {
+test('a picture\'s path that is a folder of another\'s is refused; a file-system error on put is a plain 500 naming no path', async () => {
   const both = { manifest: { ...MANIFEST, assets: [{ ...MANIFEST.assets[0], images: ['a.png', 'a.png/b.png'] }] }, files: { 'a.png': b64(PNG), 'a.png/b.png': b64(PNG) } }
   assert.throws(() => checkSet(both), e => e.status === 400 && /a\.png/.test(e.message))
   const dir = tmp()
   const a = new AssetsReview({ dir })
   writeFileSync(join(dir, 'goblin-goods'), 'in the way')
-  assert.throws(() => a.put('goblin-goods', BODY), e => e.status === 500 && !e.message.includes(dir) && !e.message.includes('/'), 'a plain 500')
+  await assert.rejects(a.put('goblin-goods', BODY), e => e.status === 500 && !e.message.includes(dir) && !e.message.includes('/'), 'a plain 500')
 })
 
-test('a verdict must name the revision looked at (400 without one)', () => {
+test('a verdict must name the revision looked at (400 without one)', async () => {
   const a = new AssetsReview({ dir: tmp() })
-  a.put('goblin-goods', BODY)
+  await a.put('goblin-goods', BODY)
   for (const rev of [undefined, null, '', 5]) {
     assert.throws(() => a.verdict('goblin-goods', { id: 'chest', verdict: 'approved', rev }), e => e.status === 400, String(rev))
   }
@@ -243,22 +243,22 @@ test('a verdict must name the revision looked at (400 without one)', () => {
 
 // Codex on #44 (2026-12-14): a revision for the set and each asset, so a picture re-sent under the same path is never
 // taken for the old one, and a verdict is tied to the revision it was given on, not to clock times.
-test('a verdict on the asset as stored now takes effect, even when its `updated` is ahead of the hub\'s clock', () => {
+test('a verdict on the asset as stored now takes effect, even when its `updated` is ahead of the hub\'s clock', async () => {
   const t = Date.parse('2026-12-14T22:20:00Z')
   const a = new AssetsReview({ dir: tmp(), now: () => t })
   // the chief's machine runs an hour fast
   const fast = { ...MANIFEST, assets: [{ ...MANIFEST.assets[0], updated: new Date(t + 3_600_000).toISOString() }] }
-  a.put('goblin-goods', { manifest: fast, files: FILES })
+  await a.put('goblin-goods', { manifest: fast, files: FILES })
   const v = a.verdict('goblin-goods', { id: 'slime-idle', verdict: 'approved', rev: revOf(a, 'slime-idle') })
   assert.equal(v.asset.status, 'owner_approved')
   assert.equal(a.get('goblin-goods').assets[0].status, 'owner_approved')
   assert.equal(a.list()[0].counts.critic_passed, 0)
 })
 
-test('revisions: the set\'s is new with each PUT; an asset\'s changes with its pictures\' bytes, and a verdict stays with its own', () => {
+test('revisions: the set\'s is new with each PUT; an asset\'s changes with its pictures\' bytes, and a verdict stays with its own', async () => {
   let t = Date.parse('2026-12-14T22:20:00Z')
   const a = new AssetsReview({ dir: tmp(), now: () => t })
-  a.put('goblin-goods', BODY)
+  await a.put('goblin-goods', BODY)
   const first = a.get('goblin-goods')
   assert.equal(typeof first.revision, 'string')
   assert.ok(first.revision.length > 0)
@@ -269,7 +269,7 @@ test('revisions: the set\'s is new with each PUT; an asset\'s changes with its p
   assert.equal(a.verdicts('goblin-goods')[0].rev, rev0, 'the log says which revision it was given on')
   // the same set again (the chief has not pulled yet): a new set revision, the same asset revision, the verdict stands
   t += 1000
-  a.put('goblin-goods', BODY)
+  await a.put('goblin-goods', BODY)
   const again = a.get('goblin-goods')
   assert.notEqual(again.revision, first.revision)
   assert.equal(again.assets[0].rev, rev0)
@@ -277,7 +277,7 @@ test('revisions: the set\'s is new with each PUT; an asset\'s changes with its p
   // new artwork under the same paths and the same `updated`: a new revision, shown as the chief says, waiting again
   t += 1000
   const GIF2 = Buffer.concat([GIF, Buffer.from([0])])
-  a.put('goblin-goods', { manifest: MANIFEST, files: { ...FILES, 'anim/slime-idle.gif': b64(GIF2) } })
+  await a.put('goblin-goods', { manifest: MANIFEST, files: { ...FILES, 'anim/slime-idle.gif': b64(GIF2) } })
   const redone = a.get('goblin-goods')
   assert.notEqual(redone.assets[0].rev, rev0)
   assert.equal(redone.assets[0].status, 'critic_passed')
@@ -382,8 +382,12 @@ test('the chief PUTs a set; the phone lists it, reads the manifest and gets each
     assert.equal(img.headers['content-disposition'], 'inline')
     assert.deepEqual(img.bytes, bytes)
   }
-  for (const path of ['nope.png', '..%2f..%2fsessions.json', '%2e%2e/x.png', 'anim/../chest.jpg']) {
+  for (const path of ['nope.png', '..%2f..%2fsessions.json']) {
     assert.equal((await phone(port, 'GET', `/chief/assets/goblin-goods/files/${path}`)).status, 404, path)
+  }
+  // dotted segments: refused before the route (request 40)
+  for (const path of ['%2e%2e/x.png', 'anim/../chest.jpg']) {
+    assert.equal((await phone(port, 'GET', `/chief/assets/goblin-goods/files/${path}`)).status, 400, path)
   }
   assert.equal((await phone(port, 'GET', '/chief/assets/nope')).status, 404)
   p.close()
@@ -528,4 +532,164 @@ test('kept across a hub restart; with no chief there are no assets', async () =>
   assert.equal((await request(c.port, { body: BODY })).status, 401)
   assert.deepEqual((await phone(c.port, 'GET', '/chief/assets')).body.sets, [])
   assert.equal((await phone(c.port, 'POST', '/chief/assets/goblin-goods/verdicts', { id: 'chest', verdict: 'approved' })).status, 404)
+})
+
+// ---- request 40: the follow-ups from the fresh review of #44 (2026-12-15) ----
+
+test('a set can be removed: its folder and verdicts gone, its slot free again (the 9th set no longer 409 for good)', async () => {
+  const dir = tmp()
+  const a = new AssetsReview({ dir })
+  for (let i = 0; i < 8; i++) await a.put(`set-${i}`, BODY)
+  await assert.rejects(a.put('set-8', BODY), e => e.status === 409)
+  a.verdict('set-3', { id: 'chest', verdict: 'approved', rev: revOf(a, 'chest', 'set-3') })
+  assert.equal(await a.remove('set-3'), true)
+  assert.equal(a.get('set-3'), null)
+  assert.equal(a.verdicts('set-3'), null)
+  assert.ok(!existsSync(join(dir, 'set-3')), 'its folder is gone')
+  assert.equal(await a.remove('set-3'), false, 'none to remove')
+  assert.equal(await a.remove('../x'), false)
+  await a.put('set-8', BODY)
+  assert.deepEqual(new AssetsReview({ dir }).list().map(s => s.set), ['set-0', 'set-1', 'set-2', 'set-4', 'set-5', 'set-6', 'set-7', 'set-8'])
+  // put again under the old name: new, with no verdicts from before
+  await a.remove('set-8'); await a.put('set-3', BODY)
+  assert.deepEqual(a.verdicts('set-3'), [])
+})
+
+test('DELETE /chief/assets/<set>: the owner\'s token removes it and the phones are told; the chief\'s cannot', async () => {
+  const { port, base } = await setup()
+  const p = await phoneSocket(base)
+  assert.equal((await request(port, { body: BODY })).status, 200)
+  await until(() => p.frames.some(f => f.type === 'assetSets' && f.sets.length === 1), 'the set listed')
+  assert.equal((await request(port, { method: 'DELETE' })).status, 401, 'not one of the chief\'s routes')
+  assert.equal((await request(port, { method: 'DELETE', token: OTHER_TOKEN, from: '127.0.0.1' })).status, 401)
+  assert.equal((await phone(port, 'DELETE', '/chief/assets/Bad.Name')).status, 400)
+  const r = await phone(port, 'DELETE', '/chief/assets/goblin-goods')
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  await until(() => p.frames.at(-1)?.type === 'assetSets' && p.frames.at(-1).sets.length === 0, 'the phones told it is gone')
+  assert.equal((await phone(port, 'GET', '/chief/assets/goblin-goods')).status, 404)
+  assert.equal((await phone(port, 'DELETE', '/chief/assets/goblin-goods')).status, 404)
+  assert.equal((await phone(port, 'DELETE', '/chief/assets')).status, 404)
+  p.close()
+})
+
+test('under /chief/assets the path as sent must be the path as read: one with "." or ".." segments is refused (400)', async () => {
+  const { port } = await setup()
+  assert.equal((await request(port, { body: BODY })).status, 200)
+  for (const path of ['/chief/assets/goblin-goods/files/anim/../chest.jpg', '/chief/assets/goblin-goods/files/%2e%2e/chest.jpg',
+    '/chief/assets/x/../goblin-goods', '/chief/assets/goblin-goods/./verdicts', '/chief/x/../assets/goblin-goods', '/x/../chief/assets']) {
+    assert.equal((await phone(port, 'GET', path)).status, 400, `GET ${path}`)
+  }
+  // the chief's token is decided on the same string the route is: a dotted path is refused before either
+  for (const path of ['/chief/assets/x/../goblin-goods', '/x/../chief/assets/goblin-goods', '/chief/assets/./goblin-goods']) {
+    assert.equal((await request(port, { path, body: BODY })).status, 400, `PUT ${path}`)
+  }
+  assert.equal((await request(port, { method: 'GET', path: '/chief/assets/goblin-goods/x/../verdicts' })).status, 400)
+  assert.equal((await request(port, { method: 'GET', path: '/chief/assets/goblin-goods/verdicts' })).status, 200)
+})
+
+test('a verdict sent twice with one client id is taken once: the repeat returns the first entry, logs and tells nothing', async () => {
+  const dir = tmp()
+  let t = Date.parse('2026-12-15T10:00:00Z')
+  const a = new AssetsReview({ dir, now: () => t })
+  await a.put('goblin-goods', BODY)
+  const v = { id: 'bat_fly', verdict: 'changes', note: 'Slower.', rev: revOf(a, 'bat_fly'), clientId: 'c-0123456789abcdef' }
+  const first = a.verdict('goblin-goods', v)
+  assert.equal(first.repeat, false)
+  assert.equal(first.entry.clientId, 'c-0123456789abcdef')
+  t += 5000
+  const again = a.verdict('goblin-goods', v)
+  assert.equal(again.repeat, true)
+  assert.deepEqual(again.entry, first.entry)
+  assert.equal(again.asset.status, 'changes_requested')
+  assert.equal(a.verdicts('goblin-goods').length, 1)
+  // the same id for another verdict is a client's mistake: refused, nothing logged
+  assert.throws(() => a.verdict('goblin-goods', { ...v, verdict: 'approved' }), e => e.status === 409)
+  assert.throws(() => a.verdict('goblin-goods', { ...v, id: 'chest', rev: revOf(a, 'chest') }), e => e.status === 409)
+  // a client id is 8 to 64 of letters, digits, _ and -
+  for (const clientId of ['', 'short', 5, 'x'.repeat(65), 'a b c d e f']) {
+    assert.throws(() => a.verdict('goblin-goods', { ...v, clientId }), e => e.status === 400, String(clientId))
+  }
+  // without one, each verdict is its own (older apps)
+  a.verdict('goblin-goods', { id: 'chest', verdict: 'approved', rev: revOf(a, 'chest') })
+  a.verdict('goblin-goods', { id: 'chest', verdict: 'approved', rev: revOf(a, 'chest') })
+  assert.equal(a.verdicts('goblin-goods').length, 3)
+  // remembered across a restart, from the log
+  const b = new AssetsReview({ dir, now: () => t })
+  assert.equal(b.verdict('goblin-goods', v).repeat, true)
+  assert.equal(b.verdicts('goblin-goods').length, 3)
+})
+
+test('over the wire: two identical POSTs make one entry and one message to the chief', async () => {
+  const { port, base } = await setup()
+  const bridge = await bridgeOf(base)
+  assert.equal((await request(port, { body: BODY })).status, 200)
+  const rev = (await phone(port, 'GET', '/chief/assets/goblin-goods')).body.manifest.assets[0].rev
+  const body = { id: 'slime-idle', verdict: 'approved', rev, clientId: 'app-5f1d2c3b4a' }
+  const [r1, r2] = await Promise.all([phone(port, 'POST', '/chief/assets/goblin-goods/verdicts', body), phone(port, 'POST', '/chief/assets/goblin-goods/verdicts', body)])
+  assert.equal(r1.status, 200); assert.equal(r2.status, 200)
+  assert.deepEqual(r1.body.entry, r2.body.entry)
+  const r3 = await phone(port, 'POST', '/chief/assets/goblin-goods/verdicts', body)
+  assert.deepEqual(r3.body.entry, r1.body.entry)
+  assert.equal((await phone(port, 'GET', '/chief/assets/goblin-goods/verdicts')).body.verdicts.length, 1)
+  await until(() => bridge.frames.some(f => f.type === 'deliver' && /Slime idle/.test(f.text)), 'the chief told')
+  await new Promise(r => setTimeout(r, 200))
+  assert.equal(bridge.frames.filter(f => f.type === 'deliver' && /Slime idle/.test(f.text)).length, 1, 'told once')
+  bridge.close()
+})
+
+test('?since= is the time of a verdict as the hub writes it (ISO 8601, UTC, milliseconds), nothing else', async () => {
+  const a = new AssetsReview({ dir: tmp(), now: () => Date.parse('2026-12-15T10:00:00Z') })
+  await a.put('goblin-goods', BODY)
+  const { entry } = a.verdict('goblin-goods', { id: 'chest', verdict: 'approved', rev: revOf(a, 'chest') })
+  assert.equal(entry.at, '2026-12-15T10:00:00.000Z')
+  assert.deepEqual(a.verdicts('goblin-goods', '2026-12-15T09:59:59.999Z').map(v => v.id), ['chest'])
+  assert.deepEqual(a.verdicts('goblin-goods', entry.at), [])
+  for (const since of [Date.parse('2026-12-15T09:00:00Z'), '1765792800000', '2026-12-15', '2026-12-15T09:00:00Z', 'Mon, 15 Dec 2026 09:00:00 GMT', '2026-13-45T99:00:00.000Z', ' 2026-12-15T09:00:00.000Z']) {
+    assert.throws(() => a.verdicts('goblin-goods', since), e => e.status === 400, String(since))
+  }
+  const { port } = await setup()
+  assert.equal((await request(port, { body: BODY })).status, 200)
+  for (const since of ['2026-12-15', '1765792800000', 'Mon%2C%2015%20Dec%202026%2009%3A00%3A00%20GMT', '']) {
+    assert.equal((await request(port, { method: 'GET', path: `/chief/assets/goblin-goods/verdicts?since=${since}` })).status, 400, since)
+  }
+  assert.equal((await request(port, { method: 'GET', path: '/chief/assets/goblin-goods/verdicts?since=2026-12-15T09%3A00%3A00.000Z' })).status, 200)
+})
+
+test('what a crash left is cleaned up when the hub starts: current.json.tmp-* files and .tmp-* folders', async () => {
+  const dir = tmp()
+  await new AssetsReview({ dir }).put('goblin-goods', BODY)
+  const base = join(dir, 'goblin-goods')
+  writeFileSync(join(base, 'current.json.tmp-0a1b2c3d'), '{"version":')
+  mkdirSync(join(base, '.tmp-0a1b2c3d4e5f', 'files'), { recursive: true })
+  const a = new AssetsReview({ dir })
+  assert.equal(a.get('goblin-goods').assets.length, 3)
+  assert.deepEqual(readdirSync(base).filter(n => n.includes('tmp')), [])
+})
+
+test('one PUT at a time: a second while one is being read or stored is refused (429), and put itself is asynchronous', async () => {
+  const a = new AssetsReview({ dir: tmp() })
+  const pending = a.put('goblin-goods', BODY)
+  assert.ok(pending instanceof Promise)
+  await pending
+  const { port } = await setup()
+  // the first PUT's body arrives slowly
+  const data = JSON.stringify(BODY)
+  const slow = new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'PUT', path: '/chief/assets/goblin-goods', localAddress: '127.0.0.2',
+      headers: { authorization: `Bearer ${CHIEF_TOKEN}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, res => {
+      res.resume(); res.on('end', () => resolve(res.statusCode))
+    })
+    req.on('error', reject)
+    req.write(data.slice(0, 100))
+    setTimeout(() => req.end(data.slice(100)), 300)
+  })
+  await new Promise(r => setTimeout(r, 100))
+  const busy = await request(port, { path: '/chief/assets/other', body: BODY })
+  assert.equal(busy.status, 429, JSON.stringify(busy.body))
+  assert.ok(busy.headers['retry-after'])
+  assert.equal(await slow, 200)
+  assert.equal((await request(port, { path: '/chief/assets/other', body: BODY })).status, 200, 'free again after')
+  // a refused one frees it too
+  assert.equal((await request(port, { raw: '{not json' })).status, 400)
+  assert.equal((await request(port, { body: BODY })).status, 200)
 })

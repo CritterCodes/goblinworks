@@ -9,7 +9,7 @@ import { releaseRoutes } from './app-release.mjs'
 import { MIND_MAX_BYTES } from './chief-mind.mjs'
 import { saveImages, saveFiles, MAX_BYTES, MAX_FILES, IMAGE_TYPES } from './uploads.mjs'
 import { FEED_NAME, FEED_MAX_BYTES } from './chief-feeds.mjs'
-import { ASSET_ID, BODY_MAX_BYTES as ASSETS_BODY_MAX } from './assets-review.mjs'
+import { ASSET_ID, BODY_MAX_BYTES as ASSETS_BODY_MAX, isSince } from './assets-review.mjs'
 import { createReadStream, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -60,10 +60,18 @@ function readJsonBytes(req, limit) {
 // chief: his settings (src/config.mjs loadChief), or null: his hooks may post his own state (chiefHttpAccess).
 export function createHttpHandler({ hub, store, token, chief = null, appDir = null, sessions = null, uploadsDir = null, requestsApi = null, usage = null, crashes = null, watch = null }) {
   const app = appDir ? releaseRoutes(appDir) : null
+  let assetsPutting = false   // a PUT /chief/assets/<set> being read or stored (request 40: one at a time)
   return async (req, res) => {
     const url = new URL(req.url, 'http://x')
     // inCall: a phone is in a call, so whoever restarts the hub can wait for it to end (round 3, 2026-12-11)
     if (url.pathname === '/health') return json(res, 200, { ok: true, inCall: !!hub.inCall })
+    // Under /chief/assets the path as sent must be the path as read (request 40): access is decided on url.pathname
+    // (".", ".." and %2e resolved) and the route on the path as sent; one with such segments is refused, so both are
+    // the same string.
+    const rawPath = req.url.split('?')[0]
+    if ((rawPath.startsWith('/chief/assets') || url.pathname.startsWith('/chief/assets')) && rawPath !== url.pathname) {
+      return json(res, 400, { error: 'a path without "." or ".." segments' })
+    }
     if (requestsApi && (url.pathname === '/projects' || url.pathname.startsWith('/projects/') || url.pathname === '/events' || url.pathname === '/events/' || url.pathname.startsWith('/oauth/')) && await requestsApi(req, res, url)) return
     // The chief's hooks, from his machine (DECISIONS 74): his token on /state only, for his own session (below).
     const asChief = !checkBearer(req.headers.authorization, token)
@@ -178,8 +186,8 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
       // Assets review (request 36, src/assets-review.mjs): the chief PUTs a whole set and pulls the verdicts (his token,
       // from his address: src/auth.mjs chiefAssetsPath); the phone (the owner's token) lists the sets, reads a manifest
       // and its pictures, and gives each asset a verdict. No chief on this hub: none. The pictures' path is read from the
-      // URL as sent, so a ".." in it is refused, never resolved.
-      const rawPath = req.url.split('?')[0]
+      // URL as sent, so a ".." in it is refused, never resolved (and it is url.pathname: above). The owner's token removes
+      // a set (DELETE, request 40); only one PUT is read and stored at a time (429 while one is: about 300 MB each).
       const assets = rawPath === '/chief/assets' || rawPath.startsWith('/chief/assets/')
         ? rawPath.match(/^\/chief\/assets(?:\/([^/]+)(\/verdicts|\/files\/.+)?)?$/) : null
       if (assets) {
@@ -190,10 +198,21 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         if (set && !rest && req.method === 'PUT') {
           if (!asChief) return json(res, 403, { error: 'only the chief sends his assets' })
           if (!kept) return json(res, 404, { error: 'this hub keeps no assets for the chief' })
-          let body
-          try { body = await readJsonBytes(req, ASSETS_BODY_MAX) } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
-          try { return json(res, 200, { ok: true, ...hub.putAssets(set, body) }) }
-          catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+          if (assetsPutting) {
+            res.setHeader('retry-after', '5')
+            return json(res, 429, { error: 'another set is being stored: send again in a moment' })
+          }
+          assetsPutting = true
+          try {
+            let body
+            try { body = await readJsonBytes(req, ASSETS_BODY_MAX) } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+            try { return json(res, 200, { ok: true, ...(await hub.putAssets(set, body)) }) }
+            catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
+          } finally { assetsPutting = false }
+        }
+        if (set && !rest && req.method === 'DELETE') {
+          if (asChief) return json(res, 403, { error: 'only the owner removes a set' })
+          return (await hub.removeAssets?.(set)) ? json(res, 200, { ok: true, set }) : json(res, 404, { error: 'not found' })
         }
         if (set && !rest && req.method === 'GET') {
           const m = kept?.get(set)
@@ -201,7 +220,7 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
         }
         if (set && rest === '/verdicts' && req.method === 'GET') {
           const since = url.searchParams.get('since')
-          if (since !== null && !Number.isFinite(Date.parse(since))) return json(res, 400, { error: 'since is a time (ISO 8601)' })
+          if (since !== null && !isSince(since)) return json(res, 400, { error: 'since is a verdict\'s time as the hub writes it: 2026-12-15T10:00:00.000Z' })
           const list = kept?.verdicts(set, since)
           return list ? json(res, 200, { set, verdicts: list }) : json(res, 404, { error: 'not found' })
         }
@@ -211,7 +230,7 @@ export function createHttpHandler({ hub, store, token, chief = null, appDir = nu
           try { b = await readJsonBytes(req, 16_384) } catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
           if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: 'the body is {id, verdict, note?}' })
           if (b.set !== undefined && b.set !== set) return json(res, 400, { error: 'set is not the one in the path' })
-          try { const r = hub.assetVerdict(set, b); return json(res, 200, { ok: true, entry: r.entry, asset: r.asset }) }
+          try { const r = hub.assetVerdict(set, b); return json(res, 200, { ok: true, entry: r.entry, asset: r.asset, repeat: !!r.repeat }) }
           catch (e) { return json(res, e.status ?? 400, { error: e.message }) }
         }
         if (set && rest.startsWith('/files/') && req.method === 'GET') {
