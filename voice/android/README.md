@@ -4,7 +4,7 @@ Tap your glasses, hear a beep, talk; a live Claude Code session answers in your 
 phone. Claude can also speak first. Built for Ray-Ban Meta glasses on Android, but any Bluetooth headset with a
 play/pause button works the same way: the glasses are just the phone's headset.
 
-**Version 0.36.0** (2026-12-14; 0.36.0: assets review on Ops, a chip per set with its "Needs your eye" queue and gallery (DECISIONS 100); 0.35.0: each open request says the model its last build ran on and where that came from (DECISIONS 99); 0.34.0: the stall and hall only with their feeds, the Projects card on the shop's live shape (DECISIONS 98); 0.33.0: the village's market stall and Scribe's Hall, *The chief's market* below; 0.32.0: Bolin's *Now* card, below; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
+**Version 0.37.0** (2026-12-15; 0.37.0: Save and Share on a chat attachment, *Keeping an attachment* below; 0.36.0: assets review on Ops, a chip per set with its "Needs your eye" queue and gallery (DECISIONS 100); 0.35.0: each open request says the model its last build ran on and where that came from (DECISIONS 99); 0.34.0: the stall and hall only with their feeds, the Projects card on the shop's live shape (DECISIONS 98); 0.33.0: the village's market stall and Scribe's Hall, *The chief's market* below; 0.32.0: Bolin's *Now* card, below; 0.31.1: a feed's time far in the past never reads "just now", product lines one line each; 0.31.0: Bolin's project feeds, *Bolin's projects* below; 0.30.0: the goblin village is the world, *The village* below). Android only; side-loaded, built from this folder (*Build* below). The app is also the
 owner's surface for the other pieces: every session's chat, Bolin the chief, the questions board, the runner's
 requests and Ship.
 
@@ -342,6 +342,20 @@ the list); the voice picker's keys (a voice listed twice, or one named ""); the 
 gone; a "read up to here" mark taken from an emptied list; a notification Android refuses (it is skipped, not fatal);
 and a microphone service Android 14+ refuses from the background (a sticky restart after a crash, which made one crash
 a loop): media only then, else the service stops quietly.
+
+## Keeping an attachment (0.37.0, request 38)
+
+The owner, 2026-12-15: *"no way to download"* — a reply's files showed in chat, but none could be kept on the phone.
+Now each attachment in chat (a picture, a video, any file; the session's or his own) has a small button in its corner,
+and a long-press does the same: **Open**, **Save** or **Share**. A tap still opens it.
+
+- **Save** writes it through MediaStore, so no storage permission is asked (the app needs Android 12 anyway):
+  pictures to *Pictures*, videos to *Movies*, anything else to *Downloads*. The toast says where: *Saved to Pictures*,
+  *Saved to Movies*, *Saved to Downloads*. It is written pending, so a half-written file is never seen, and taken away
+  again if the copy fails.
+- **Share** opens the system share sheet with the file (read only, through the app's FileProvider).
+- The type and the folder come from the file's name (`core/Keep.kt`, tested in `KeepTest.kt`); a name Android knows but
+  the table doesn't is asked of Android; an unknown one goes to Downloads as `application/octet-stream`.
 
 ## Using the chat
 
