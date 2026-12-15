@@ -260,7 +260,8 @@ board for 10 minutes; the form is refused from any other origin.
 
 **Tokens:** a code lives 2 minutes and works once (a second use revokes what the first gave). An access token lasts an
 hour, works only on `/mcp`, and stands only for the OAuth party. A refresh token lasts 30 days and is replaced at each
-use; sending an old one again revokes the whole sign-in. Only sha256 hashes are stored, in `oauth.json` beside the
+use; sending an old one again revokes the whole sign-in, however many times it has been replaced since (each refresh
+token carries its sign-in's id, so no list of old tokens is kept). Only sha256 hashes are stored, in `oauth.json` beside the
 board's file (0600).
 
 ### Setting Quill up in ChatGPT
