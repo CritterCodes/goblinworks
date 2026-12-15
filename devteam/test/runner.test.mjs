@@ -21,7 +21,7 @@ function world(o = {}) {
   const queues = { demo: o.queue ?? [req(1), req(2)] }
   let nextN = 50
   const hub = {
-    tidy: async (p, x) => { calls.push(['tidy', p, x.usagePaused]) },
+    tidy: async (p, x) => { calls.push(['tidy', p, x.usagePaused]); if (x.merged) calls.push(['tidyMerged', p, x.merged]); return { status: 200, done: o.tidyDone?.() ?? [] } },
     queue: async (p) => queues[p] ?? [],
     list: async (p) => { if (o.listFails?.()) throw new Error('the hub did not answer'); return o.list ?? [] },
     claim: async (p, n) => { calls.push(['claim', p, n]); if (o.claimGate) await o.claimGate; const s = (o.claims ?? {})[n] ?? 200; return s === 200 ? { status: 200, request: { ...(o.filedReq?.[n] ?? req(n)), state: 'working', ...(o.claimAt ? { claim: { machine: 'bench', k: 1, at: o.claimAt } } : {}) }, sessionToken: `gws_tok_${n}` } : { status: s } },
@@ -77,6 +77,9 @@ function world(o = {}) {
     // A6: the env files the project lists, its setup command, the GitHub sign-in that works
     copyEnvFiles: (x) => { calls.push(['envFiles', x.files, x.dir]); if (o.envFails) throw new Error(o.envFails) },
     runSetup: async (x) => { calls.push(['setup', x.command, x.minutes, x.env, x.cwd]); return o.setupResult ?? { ok: true, code: 0 } },
+    // request 41: a pull request's state (machine.mjs pullState), and the pull requests naming a request (pullsOfRequest)
+    pullState: async (p, n) => { calls.push(['pullState', p, n]); if (o.pullStateFails) throw new Error('gh pr view: HTTP 502'); return (o.pullStates ?? {})[n] ?? 'OPEN' },
+    pullsOfRequest: async (p, id) => { calls.push(['pullsOfRequest', p, id]); return (o.requestPulls ?? {})[id] ?? [] },
     pullsNaming: async (p, only) => { calls.push(['pulls', p, only?.id ?? null]); const f = o.pullsFail?.(); if (f) throw Object.assign(new Error(typeof f === 'string' ? f : 'gh pr list: HTTP 502'), f === 'many' ? { tooMany: true } : {}); return o.pulls ?? { ids: ['req_000000000009'], ns: [9] } },
     // DECISIONS 88: Claude Swap's listing, one per read (an Error: the read fails); absent: no Claude Swap here
     ...(o.usage ? { usageListing: async () => { calls.push(['usage']); const x = o.usage.shift(); if (x instanceof Error) throw x; return x } } : {}),
@@ -1189,4 +1192,30 @@ test('review 2: a fix session that pushed its own commits — the runner puts a 
   const plain = world()
   await plain.runner.pass()
   assert.equal(plain.children[0].args.env.GOBLIN_GUARD_NO_FORCE, undefined)
+})
+
+test('request 41 (2026-12-15): a request waiting on a pull request that merged or closed, or on a request whose pull request merged, is told to the hub at tidy — looked up at most every few minutes', async () => {
+  const waiting = (n, o) => req(n, { state: 'blocked', stop: { for: 'waiting', why: 'waiting', onRequest: null, onPull: null, ...o } })
+  const list = [waiting(32, { onPull: 40 }), waiting(37, { onPull: 44 }), waiting(38, { onPull: 45 }), waiting(39, { onRequest: 20 }), req(20, { state: 'ready' }),
+    req(41, { state: 'blocked', stop: { for: 'owner', why: 'asked', onPull: 46 } })]
+  const w = world({ list, queue: [], pullStates: { 40: 'MERGED', 44: 'CLOSED' }, requestPulls: { req_000000000020: [{ number: 47, state: 'MERGED' }] } })
+  await w.runner.pass()
+  assert.deepEqual(w.calls.filter((x) => x[0] === 'tidyMerged'), [['tidyMerged', 'demo', { requests: [20], pulls: [40], closedRequests: [], closedPulls: [44] }]])
+  assert.deepEqual(w.calls.filter((x) => x[0] === 'pullState').map((x) => x[2]), [40, 44, 45]) // never the owner's stop
+  assert.ok(w.calls.findIndex((x) => x[0] === 'pullState') < w.calls.findIndex((x) => x[0] === 'tidy')) // looked up before the tidy
+  w.calls.length = 0
+  await w.runner.pass() // a minute on: #45, still open, is not asked again yet
+  assert.equal(w.calls.filter((x) => x[0] === 'pullState' && x[2] === 45).length, 0)
+  w.clock.t += 6 * 60_000
+  await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'pullState' && x[2] === 45).length, 1)
+})
+
+test('request 41: GitHub not read — said once, the tidy still runs, and it is asked again next pass', async () => {
+  const list = [req(32, { state: 'blocked', stop: { for: 'waiting', why: 'waiting', onRequest: null, onPull: 40 } })]
+  const w = world({ list, queue: [], pullStateFails: true })
+  await w.runner.pass(); await w.runner.pass()
+  assert.equal(w.calls.filter((x) => x[0] === 'tidy').length, 2)
+  assert.equal(w.calls.filter((x) => x[0] === 'pullState').length, 2)
+  assert.equal(w.logs.filter((m) => /#40/.test(m) && /HTTP 502/.test(m)).length, 1)
 })

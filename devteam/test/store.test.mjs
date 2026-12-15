@@ -171,6 +171,23 @@ for (const [kind, openKind] of storageKinds(TOP)) {
     assert.deepEqual(await s.tidy(), []) // the owner's question stays however long
   })
 
+  test(`${kind}: request 41: a request waiting on another is refiled by the hub's own read once that one shipped or was withdrawn — keeping its number, so its place`, async (t) => {
+    const { s } = await open(t)
+    const mk = async (words) => { const r = await s.file({ words, byName: 'a' }); await s.claim(r.id, { machine: 'box' }); return r }
+    const first = await mk('the base'); const other = await mk('dropped')
+    const wait = await mk('needs the base'); await s.report(wait.id, { state: 'blocked', words: 'Needs request 1 first.', stop: { for: 'waiting', onRequest: first.n } })
+    const wait2 = await mk('needs the dropped one'); await s.report(wait2.id, { state: 'blocked', words: 'Needs request 2.', stop: { for: 'waiting', onRequest: other.n } })
+    const later = await s.file({ words: 'filed after', byName: 'a' })
+    assert.deepEqual(await s.tidy(), []) // neither has landed
+    await s.report(first.id, { state: 'ready', words: 'done', commit: 'abc1234' }); await s.report(first.id, { state: 'shipped', words: 'merged', commit: 'abc1234' })
+    await s.withdraw(other.id, { by: 'The owner' })
+    const done = await s.tidy()
+    assert.deepEqual(done.map((a) => [a.n, a.do]), [[wait.n, 'refile'], [wait2.n, 'refile']])
+    assert.match((await s.get(wait.n)).updates.at(-1).words, /Request 1 has merged/)
+    assert.match((await s.get(wait2.n)).updates.at(-1).words, /Request 2 was withdrawn/)
+    assert.deepEqual((await s.queue()).map((x) => x.n), [wait.n, wait2.n, later.n]) // ahead of what was filed after it
+  })
+
   test(`${kind}: two hubs tidying at once move each request once`, async (t) => {
     const { s, storage } = await open(t)
     const hubB = new RequestStore({ storage, project: 'demo' })
