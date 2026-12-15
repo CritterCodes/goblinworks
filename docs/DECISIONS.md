@@ -418,3 +418,9 @@ All from a Claude Code session in the owner's other project, 2026-12-09, unless 
     begin as its type does, and it may be at most 4096 pixels on a side (read from its header; the app decodes it no
     bigger than the screen: a fresh review of #44, 2026-12-14, which also had a verdict always name its revision); the owner's token may read the verdicts too; at most 8 sets, 500 assets, 20 pictures an
     asset, a critic's notes of 20,000 characters; the critic's notes shown as plain text (markdown not drawn).
+    Follow-ups of a fresh review of #44 (request 40, 2026-12-15, filed by a10-filer; Claude's choices, for the owner to
+    change): the owner's token removes a set (`DELETE /chief/assets/<set>`; the chief's may not — the request said
+    *"maybe the chief's"*, left for the owner); a path under `/chief/assets` with `.`/`..` segments is refused (400); a
+    verdict carries the app's client id and one sent again is taken once; one PUT at a time (429), written
+    asynchronously; `?since=` only a verdict's `at` as the hub writes it; a crash's temporary files cleaned at start; a
+    note typed under "Request changes" kept while its card scrolls away (details: the voice server's README).

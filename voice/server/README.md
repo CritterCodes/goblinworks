@@ -701,6 +701,20 @@ has heard nothing from (no words, no ping) for 65 s and connects again.
   token reads no manifest or picture and gives no verdict (401); the owner's cannot send a set (403). Phones get
   `{type:"assetSets", sets}` after `hello` and on every change.
 
+  Request 40 (the fresh review of #44, 2026-12-15; Claude's choices, for the owner to change):
+  - **Removing a set:** `DELETE /chief/assets/<set>` with the owner's token (the chief's: 401, it is not one of
+    his routes) removes it whole, its pictures and verdicts, and frees its slot of the 8;
+    phones get the new `assetSets`. 404 when there is none.
+  - **One path string:** any request whose path as sent or as read starts `/chief/assets` must have the two the same
+    (no `.`, `..` or `%2e` segments): else 400, before the token is looked at.
+  - **A verdict once:** the app sends `clientId` (8 to 64 of `[A-Za-z0-9_-]`) with each verdict; sent again with it,
+    the hub logs nothing, tells nobody and answers the first entry (`repeat: true`); the same id for another asset or
+    verdict: 409. Without one, each verdict is its own (older apps). Kept in the log as `clientId`.
+  - **One PUT at a time:** while one is being read or stored, another gets 429 with `Retry-After: 5` (each holds up to
+    about 300 MB); the pictures are hashed and written without holding the event loop.
+  - **`?since=`** is a verdict's `at` exactly as the hub writes it (`2026-12-15T10:00:00.000Z`); anything else: 400.
+  - What a crash left in a set's folder (`.tmp-*`, `current.json.tmp-*`) is removed when the hub starts.
+
 - **`usage`** (the owner, 2026-12-13: *"also bolin needs access to usage data"*): his bridge only, no arguments,
   read-only. The hub answers with exactly what the phones' usage page gets (`src/usage.mjs` `UsageMonitor.ask`, the
   same once-a-minute reading): per account its label (alias, or the email before the @), plan, in use or not, the

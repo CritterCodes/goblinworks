@@ -382,8 +382,12 @@ test('the chief PUTs a set; the phone lists it, reads the manifest and gets each
     assert.equal(img.headers['content-disposition'], 'inline')
     assert.deepEqual(img.bytes, bytes)
   }
-  for (const path of ['nope.png', '..%2f..%2fsessions.json', '%2e%2e/x.png', 'anim/../chest.jpg']) {
+  for (const path of ['nope.png', '..%2f..%2fsessions.json']) {
     assert.equal((await phone(port, 'GET', `/chief/assets/goblin-goods/files/${path}`)).status, 404, path)
+  }
+  // dotted segments: refused before the route (request 40)
+  for (const path of ['%2e%2e/x.png', 'anim/../chest.jpg']) {
+    assert.equal((await phone(port, 'GET', `/chief/assets/goblin-goods/files/${path}`)).status, 400, path)
   }
   assert.equal((await phone(port, 'GET', '/chief/assets/nope')).status, 404)
   p.close()

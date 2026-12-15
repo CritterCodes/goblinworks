@@ -2088,6 +2088,11 @@ class MainActivity : ComponentActivity() {
         var manifest by remember(info.set) { mutableStateOf<AssetsReview.Manifest?>(null) }
         var problem by remember(info.set) { mutableStateOf<String?>(null) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
+        // kept above the list (request 40): a note typed under Request changes stays when its card scrolls away
+        val notes = remember(info.set) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+        val asking = remember(info.set) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+        // the same verdict sent again carries the same client id, so the hub takes it once (request 40)
+        val clientIds = remember(info.set) { AssetsReview.ClientIds() }
         LaunchedEffect(info.set, info.revision, info.receivedAt, info.waiting) {
             val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.manifest(this@MainActivity.applicationContext, info.set) }
             r.onSuccess { manifest = it; problem = null }.onFailure { problem = it.message ?: "Could not read the set" }
@@ -2097,15 +2102,19 @@ class MainActivity : ComponentActivity() {
         // each verdict, when taken, lands on the manifest as it is then (not on the one it was given from: Codex on #44)
         fun give(a: AssetsReview.Asset, approved: Boolean, note: String?, done: (String?) -> Unit) {
             scope.launch {
-                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.verdict(this@MainActivity.applicationContext, info.set, a.id, approved, note, a.rev) }
-                r.onSuccess { manifest = AssetsReview.afterVerdict(manifest, a, approved); done(null) }.onFailure { done(it.message ?: "Sending failed") }
+                val clientId = clientIds.of(a.id, a.rev, approved, note)
+                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Assets.verdict(this@MainActivity.applicationContext, info.set, a.id, approved, note, a.rev, clientId) }
+                r.onSuccess { manifest = AssetsReview.afterVerdict(manifest, a, approved); notes.remove(a.id); asking.remove(a.id); done(null) }
+                    .onFailure { done(it.message ?: "Sending failed") }
             }
         }
         val queue = AssetsReview.queue(m)
         PageBody(barPad = false) {
             item { SectionLabel("Needs your eye") }
             if (queue.isEmpty()) item { KCard { CardEmpty("Nothing waits for your eye") } }
-            items(queue, key = { "q-" + it.id }) { a -> AssetReviewCard(info.set, m.revision, a, ::give) }
+            items(queue, key = { "q-" + it.id }) { a ->
+                AssetReviewCard(info.set, m.revision, a, notes[a.id] ?: "", { notes[a.id] = it }, asking[a.id] == true, { asking[a.id] = it }, ::give)
+            }
             item { SectionLabel("Gallery") }
             if (m.assets.isEmpty()) item { KCard { CardEmpty("No assets yet") } }
             items(AssetsReview.gallery(m), key = { "g-" + it.id }) { a ->
@@ -2116,11 +2125,10 @@ class MainActivity : ComponentActivity() {
 
     /** One asset in Needs your eye: its pictures, the critic's notes (collapsed), Approve and Request changes. */
     @Composable
-    private fun AssetReviewCard(set: String, revision: String?, a: AssetsReview.Asset, give: (AssetsReview.Asset, Boolean, String?, (String?) -> Unit) -> Unit) {
+    private fun AssetReviewCard(set: String, revision: String?, a: AssetsReview.Asset, note: String, setNote: (String) -> Unit,
+                                asking: Boolean, setAsking: (Boolean) -> Unit, give: (AssetsReview.Asset, Boolean, String?, (String?) -> Unit) -> Unit) {
         val p = LocalPalette.current
         var notesOpen by remember(a.id) { mutableStateOf(false) }
-        var asking by remember(a.id) { mutableStateOf(false) }
-        var note by remember(a.id) { mutableStateOf("") }
         var sending by remember(a.id, a.rev) { mutableStateOf(false) }
         var problem by remember(a.id, a.rev) { mutableStateOf<String?>(null) }
         val send = { approved: Boolean -> sending = true; problem = null; give(a, approved, if (approved) null else note) { e -> sending = false; problem = e } }
@@ -2132,19 +2140,19 @@ class MainActivity : ComponentActivity() {
                 if (notesOpen) Text(critic, style = MaterialTheme.typography.bodyMedium, color = p.foreground)
             }
             if (asking) {
-                GwField(note, { note = it.take(AssetsReview.NOTE_MAX) }, Modifier.fillMaxWidth(), singleLine = false,
+                GwField(note, { setNote(it.take(AssetsReview.NOTE_MAX)) }, Modifier.fillMaxWidth(), singleLine = false,
                     placeholder = { Text("What should change? (optional)") })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f)) { LimeButton(if (sending) "Sending…" else "Send request", enabled = !sending) { send(false) } }
                     Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(22.dp)).border(1.dp, p.border, RoundedCornerShape(22.dp))
-                        .clickable(enabled = !sending) { asking = false }, contentAlignment = Alignment.Center) {
+                        .clickable(enabled = !sending) { setAsking(false) }, contentAlignment = Alignment.Center) {
                         Text("Cancel", style = MaterialTheme.typography.labelLarge, color = p.foreground)
                     }
                 }
             } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) { LimeButton(if (sending) "Sending…" else "Approve", enabled = !sending) { send(true) } }
                 Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(22.dp)).border(1.dp, p.amber, RoundedCornerShape(22.dp))
-                    .clickable(enabled = !sending) { asking = true }, contentAlignment = Alignment.Center) {
+                    .clickable(enabled = !sending) { setAsking(true) }, contentAlignment = Alignment.Center) {
                     Text("Request changes", style = MaterialTheme.typography.labelLarge, color = p.amber)
                 }
             }
