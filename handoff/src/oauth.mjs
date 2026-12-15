@@ -9,7 +9,9 @@
 //   GET  /oauth/authorize   the approval page (PKCE S256 required)        POST: the owner's answer
 //   POST /oauth/token       authorization_code and refresh_token; refresh tokens rotate, a reused one revokes the grant
 //
-// Codes live 2 minutes, access tokens 1 hour, refresh tokens 30 days (each refresh gives a new one). Only sha256
+// Codes live 2 minutes, access tokens 1 hour, refresh tokens 30 days (each refresh gives a new one). A refresh token
+// names its grant (hor_<grant id>.<random>), so any token of a grant other than its newest one is known as a reuse
+// however often it rotated, without a list of old tokens (request 39). Only sha256
 // hashes of codes, tokens and client secrets are kept: codes and pending approvals in memory, clients and grants in a
 // JSON file beside the board (0600).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -87,7 +89,6 @@ export function openOAuthStore({ file, now = Date.now }) {
     for (const [id, g] of Object.entries(d.grants)) {
       if (g.refresh.exp <= t) { delete d.grants[id]; continue }
       g.access = g.access.filter((a) => a.exp > t).slice(-5)
-      g.retired = g.retired.slice(-20)
     }
   }
   const save = () => { prune(); saveJson(file, d); lastSave = now() }
@@ -102,10 +103,10 @@ export function openOAuthStore({ file, now = Date.now }) {
   }
 
   function issue(grant) {
-    const access = secret('hoa_'), refresh = secret('hor_')
+    const access = secret('hoa_'), refresh = secret(`hor_${grant.id}.`)
     const t = now()
     grant.access.push({ hash: sha(access), exp: t + ACCESS_MS })
-    grant.refresh = { hash: sha(refresh), exp: t + REFRESH_MS }
+    grant.refresh = { hash: sha(refresh), exp: t + REFRESH_MS, family: true }
     grant.last_used = t
     save()
     return { access_token: access, token_type: 'Bearer', expires_in: ACCESS_MS / 1000, refresh_token: refresh, scope: SCOPE }
@@ -187,15 +188,22 @@ export function openOAuthStore({ file, now = Date.now }) {
 
     refresh(client, token) {
       const h = typeof token === 'string' ? sha(token) : ''
-      const g = find((x) => sameHash(x.refresh.hash, h))
+      const reused = (id) => { revokeGrant(id); throw new OAuthError(400, 'invalid_grant', 'That refresh token was already used; the grant is revoked.') }
+      // the grant a token names: one of its tokens that is not the newest was used before (or stolen), so the whole
+      // grant goes, however many times it has rotated since
+      const family = typeof token === 'string' && token.length <= 200 ? /^hor_([A-Za-z0-9_-]{12})\./.exec(token)?.[1] : undefined
+      const named = family && Object.hasOwn(d.grants, family) ? d.grants[family] : null
+      if (named && !sameHash(named.refresh.hash, h)) reused(named.id)
+      const g = named ?? find((x) => sameHash(x.refresh.hash, h))
       if (!g) {
+        // a token from before request 39 (no grant id in it): the grant's old list, at most 20, then one more
         const old = find((x) => x.retired.some((r) => sameHash(r, h)))
-        if (old) { revokeGrant(old.id); throw new OAuthError(400, 'invalid_grant', 'That refresh token was already used; the grant is revoked.') }
+        if (old) reused(old.id)
         throw new OAuthError(400, 'invalid_grant', 'Unknown or expired refresh token.')
       }
       if (g.refresh.exp <= now()) { revokeGrant(g.id); throw new OAuthError(400, 'invalid_grant', 'The refresh token has expired.') }
       if (g.client_id !== client.client_id) throw new OAuthError(400, 'invalid_grant', 'The refresh token belongs to another client.')
-      g.retired.push(g.refresh.hash)
+      if (!g.refresh.family) g.retired.push(g.refresh.hash)   // only a token without the grant's id needs the list
       return issue(g)
     },
 
