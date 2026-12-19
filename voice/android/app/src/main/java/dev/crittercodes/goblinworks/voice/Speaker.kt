@@ -86,7 +86,7 @@ class Speaker(
         var refused = false
         for (i in from..parts.lastIndex) {
             val r = tts.speak(parts[i], if (i == from) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "$id-$i")
-            if (r != TextToSpeech.SUCCESS) refused = true
+            if (i == from && r != TextToSpeech.SUCCESS) refused = true   // a later one refused: the watch after its turn catches it
         }
         main.removeCallbacks(startWatch)
         if (refused) main.post(startWatch) else main.postDelayed(startWatch, SpeechStart.WAIT_MS)
@@ -108,12 +108,23 @@ class Speaker(
                 val from = partNow
                 runCatching { tts.stop(); tts.shutdown() }
                 ready = false; voiceSet = null
-                afterBind = Runnable { if (current == id) { applyVoice(); queueFrom(id, from) } }
+                afterBind = Runnable { if (current == id && pausedAt < 0) requeue(id, from) }
+                binding = true
                 tts = newTts()
                 main.postDelayed(startWatch, SpeechStart.WAIT_MS)   // an engine that never binds counts as stuck too
             }
-            SpeechStart.Step.GIVE_UP -> { afterBind = null; problemTone(); onEngineStuck(); finished(id) }
+            SpeechStart.Step.GIVE_UP -> { afterBind = null; runCatching { tts.stop() }; problemTone(); onEngineStuck(); finished(id) }
         }
+    }
+
+    /** A rebind is waiting for the engine's answer. */
+    private var binding = false
+
+    /** After a bind: the call's or the media's audio again (setup() sets media), his voice, then the sentences. */
+    private fun requeue(id: String, from: Int) {
+        tts.setAudioAttributes(if (focus === callFocus) callAttrs else mediaAttrs)
+        applyVoice()
+        queueFrom(id, from)
     }
     private fun focusFor(attrs: AudioAttributes) = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(attrs).setOnAudioFocusChangeListener(focusListener, main).build()
@@ -132,6 +143,7 @@ class Speaker(
     private var engine = 0
     private fun newTts(): TextToSpeech { val gen = ++engine; return TextToSpeech(context) { status ->
         if (gen != engine) return@TextToSpeech
+        binding = false
         ready = status == TextToSpeech.SUCCESS
         if (ready) setup(gen)
         val then = afterBind; afterBind = null
@@ -193,11 +205,16 @@ class Speaker(
         }
         val go = Runnable {
             if (current != id) return@Runnable
-            if (!ready) { finished(id); return@Runnable }
-            applyVoice()
             // Sentence by sentence, so a pause knows where it stopped (core/Playback.kt splits the same way).
             parts = dev.crittercodes.goblinworks.voice.core.Playback.split(text)
             lastPart = parts.lastIndex
+            if (!ready && binding) {   // an engine bound again is still starting: read once it is, watched as ever
+                afterBind = Runnable { if (current == id && pausedAt < 0) requeue(id, 0) }
+                main.postDelayed(startWatch, SpeechStart.WAIT_MS)
+                return@Runnable
+            }
+            if (!ready) { finished(id); return@Runnable }
+            applyVoice()
             queueFrom(id, 0)
         }
         if (plain) go.run() else main.postDelayed(go, 350)
