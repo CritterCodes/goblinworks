@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import dev.crittercodes.goblinworks.voice.core.SpeechStart
 import dev.crittercodes.goblinworks.voice.core.TurnMachine.Cue
 import java.util.Locale
 
@@ -19,13 +20,15 @@ import java.util.Locale
  * In a call with the call link held (`overCall`), the chime and the words go over that link as call audio instead.
  */
 class Speaker(
-    context: Context,
+    private val context: Context,
     private val onDone: () -> Unit,
     private val onSpokeMs: (Long) -> Unit,
     /** The call link is held: speak over it (call audio), not as media. */
     private val overCall: () -> Boolean = { false },
     /** Another app took the audio for good (a call, a video): stop the voice. */
     private val onFocusLost: () -> Unit = {},
+    /** The phone's speech engine hung and binding it again didn't help (core/SpeechStart.kt). */
+    private val onEngineStuck: () -> Unit = {},
 ) {
     companion object {
         /** Paused by a short focus loss this long: treated as lost for good. */
@@ -60,6 +63,7 @@ class Speaker(
     private fun pause() {
         if (current == null || pausedAt >= 0 || parts.isEmpty()) return
         pausedAt = partNow
+        main.removeCallbacks(startWatch)
         tts.stop()                       // `current` stays: the machine is still "speaking"; done() ignores the stop
         main.postDelayed(pauseTooLong, PAUSE_MAX_MS)
     }
@@ -73,7 +77,43 @@ class Speaker(
         // A new id for the rest: a late callback from the stopped run can't end it.
         val id = "u${++n}"
         current = id
-        for (i in from..parts.lastIndex) tts.speak(parts[i], if (i == from) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "$id-$i")
+        queueFrom(id, from)
+    }
+
+    /** Queue the sentences from `from` on, and watch that the first of them starts (core/SpeechStart.kt). */
+    private fun queueFrom(id: String, from: Int) {
+        partNow = from
+        var refused = false
+        for (i in from..parts.lastIndex) {
+            val r = tts.speak(parts[i], if (i == from) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "$id-$i")
+            if (r != TextToSpeech.SUCCESS) refused = true
+        }
+        main.removeCallbacks(startWatch)
+        if (refused) main.post(startWatch) else main.postDelayed(startWatch, SpeechStart.WAIT_MS)
+    }
+
+    /** Rebinds of the engine for the words being read now. */
+    private var rebinds = 0
+    /** Run once the engine bound again is ready. */
+    private var afterBind: Runnable? = null
+    private val startWatch = Runnable { stuck() }
+
+    /** The engine took the words and started nothing in time (or refused them): bind it again once, then give up. */
+    private fun stuck() {
+        val id = current ?: return
+        if (pausedAt >= 0 || parts.isEmpty()) return
+        when (SpeechStart.onStuck(rebinds)) {
+            SpeechStart.Step.REBIND -> {
+                rebinds++
+                val from = partNow
+                runCatching { tts.stop(); tts.shutdown() }
+                ready = false; voiceSet = null
+                afterBind = Runnable { if (current == id) { applyVoice(); queueFrom(id, from) } }
+                tts = newTts()
+                main.postDelayed(startWatch, SpeechStart.WAIT_MS)   // an engine that never binds counts as stuck too
+            }
+            SpeechStart.Step.GIVE_UP -> { afterBind = null; problemTone(); onEngineStuck(); finished(id) }
+        }
     }
     private fun focusFor(attrs: AudioAttributes) = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(attrs).setOnAudioFocusChangeListener(focusListener, main).build()
@@ -88,20 +128,26 @@ class Speaker(
     private var startedAt = 0L
     private var n = 0
 
-    private val tts = TextToSpeech(context) { status ->
+    /** Which binding of the engine is live: a late callback from one shut down is ignored. */
+    private var engine = 0
+    private fun newTts(): TextToSpeech { val gen = ++engine; return TextToSpeech(context) { status ->
+        if (gen != engine) return@TextToSpeech
         ready = status == TextToSpeech.SUCCESS
-        if (ready) setup()
-    }
+        if (ready) setup(gen)
+        val then = afterBind; afterBind = null
+        if (then != null) { if (ready) then.run() else main.post(startWatch) }
+    } }
+    private var tts = newTts()
 
-    private fun setup() {
+    private fun setup(gen: Int) {
         tts.language = Locale.getDefault()
         tts.setAudioAttributes(mediaAttrs)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String) = main.post { started(id) }.let {}
-            override fun onDone(id: String) = main.post { done(id, last = false) }.let {}
+            override fun onStart(id: String) = main.post { if (gen == engine) started(id) }.let {}
+            override fun onDone(id: String) = main.post { if (gen == engine) done(id, last = false) }.let {}
             @Deprecated("Deprecated in Java")
-            override fun onError(id: String) = main.post { done(id, last = true) }.let {}
-            override fun onError(id: String, errorCode: Int) = main.post { done(id, last = true) }.let {}
+            override fun onError(id: String) = main.post { if (gen == engine) done(id, last = true) }.let {}
+            override fun onError(id: String, errorCode: Int) = main.post { if (gen == engine) done(id, last = true) }.let {}
         })
     }
 
@@ -128,7 +174,8 @@ class Speaker(
     fun speak(text: String, cue: Cue = Cue.ANSWER, sentence: ((Int) -> Unit)? = null, plain: Boolean = false) {
         val id = "u${++n}"
         current = id
-        pausedAt = -1; main.removeCallbacks(pauseTooLong)
+        pausedAt = -1; main.removeCallbacks(pauseTooLong); main.removeCallbacks(startWatch)
+        rebinds = 0; afterBind = null
         parts = emptyList(); partNow = 0   // a focus loss in the chime's wait has nothing to pause yet
         onSentence = sentence
         startedAt = SystemClock.elapsedRealtime()
@@ -150,9 +197,8 @@ class Speaker(
             applyVoice()
             // Sentence by sentence, so a pause knows where it stopped (core/Playback.kt splits the same way).
             parts = dev.crittercodes.goblinworks.voice.core.Playback.split(text)
-            partNow = 0
             lastPart = parts.lastIndex
-            parts.forEachIndexed { i, part -> tts.speak(part, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "$id-$i") }
+            queueFrom(id, 0)
         }
         if (plain) go.run() else main.postDelayed(go, 350)
     }
@@ -164,25 +210,28 @@ class Speaker(
     fun stop() {
         if (current == null) return
         current = null
-        pausedAt = -1; main.removeCallbacks(pauseTooLong)
+        pausedAt = -1; main.removeCallbacks(pauseTooLong); main.removeCallbacks(startWatch); afterBind = null
         tts.stop()
         release(true)
     }
 
     private fun started(part: String) {
         val (id, i) = part.substringBeforeLast('-') to (part.substringAfterLast('-').toIntOrNull() ?: return)
-        if (id == current) { partNow = i; onSentence?.invoke(i) }
+        if (id == current) { main.removeCallbacks(startWatch); partNow = i; onSentence?.invoke(i) }
     }
 
     private fun done(part: String, last: Boolean) {
         val id = part.substringBeforeLast('-')
         if (pausedAt >= 0 && id == current) return   // the pause's own stop, on an engine that reports it as done
-        if (last || part.substringAfterLast('-').toIntOrNull() == lastPart) finished(id)
+        if (last || part.substringAfterLast('-').toIntOrNull() == lastPart) { finished(id); return }
+        // the next sentence is due now: it must start, as the first one had to
+        if (id == current) { partNow = (part.substringAfterLast('-').toIntOrNull() ?: partNow) + 1; main.removeCallbacks(startWatch); main.postDelayed(startWatch, SpeechStart.WAIT_MS) }
     }
 
     private fun finished(id: String) {
         if (current != id) return
         current = null
+        main.removeCallbacks(startWatch); afterBind = null
         release(true)
         onDone()
     }
