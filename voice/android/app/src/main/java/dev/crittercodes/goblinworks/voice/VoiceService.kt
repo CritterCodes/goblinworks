@@ -253,6 +253,8 @@ class VoiceService : Service() {
             overCall = { callLink.held },
             // Another app took the audio for good: stop the voice the way a tap does (the place and the queue are kept).
             onFocusLost = { if (machine.state == TurnMachine.State.SPEAKING) feed(Input.Tap) },
+            // The phone's speech engine hung and a fresh bind didn't help (core/SpeechStart.kt): say so on screen.
+            onEngineStuck = { flash("The phone's speech engine isn't answering: Settings → Text-to-speech, or force stop it") },
         )
         buttons = ButtonClaim(this,
             onTap = { micTarget.clear(); feed(Input.Tap) },
