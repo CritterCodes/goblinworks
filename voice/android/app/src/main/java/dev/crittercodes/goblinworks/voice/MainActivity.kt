@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -102,6 +103,8 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -1640,44 +1643,78 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** A picture on the hub, loaded in the background (with the token), rounded like the bubbles. */
+    /**
+     * A picture or file on the hub, loaded in the background (with the token), rounded like the bubbles. A tap opens it;
+     * a long-press, or the small button in its corner, offers Open, Save and Share (request 38, 2026-12-15).
+     */
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable
     private fun RemotePicture(path: String, size: Int) {
         val p = LocalPalette.current
-        if (!Pictures.isPicturePath(path)) {   // a file (2026-12-14): its name, not a picture; a tap opens it
-            val name = Pictures.shownName(path)
-            Box(Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)).clickable { openRemote(path) }.background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(8.dp),
-                contentAlignment = Alignment.Center) {
-                Text(name, style = MaterialTheme.typography.labelMedium, color = p.foreground, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        var menu by remember(path) { mutableStateOf(false) }
+        val shape = RoundedCornerShape(12.dp)
+        val tile = Modifier.size(size.dp).clip(shape)
+            .combinedClickable(onClick = { remoteFile(path, RemoteAction.Open) }, onLongClick = { menu = true }, onLongClickLabel = "Save or share")
+            .background(p.muted, shape).border(1.dp, p.border.copy(alpha = 0.5f), shape)
+        Box {
+            if (!Pictures.isPicturePath(path)) {   // a file (2026-12-14): its name, not a picture
+                Box(tile.padding(8.dp), contentAlignment = Alignment.Center) {
+                    Text(Pictures.shownName(path), style = MaterialTheme.typography.labelMedium, color = p.foreground, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                }
+            } else {
+                var bmp by remember(path) { mutableStateOf<android.graphics.Bitmap?>(null) }
+                LaunchedEffect(path) { bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Pictures.load(this@MainActivity, path) } }
+                Box(tile, contentAlignment = Alignment.Center) {
+                    val b = bmp
+                    if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.size(size.dp).clip(shape),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    else Icon(Icons.Outlined.Image, null, Modifier.size(20.dp), tint = p.mutedForeground)
+                }
             }
-            return
-        }
-        var bmp by remember(path) { mutableStateOf<android.graphics.Bitmap?>(null) }
-        LaunchedEffect(path) { bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Pictures.load(this@MainActivity, path) } }
-        Box(Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)).clickable { openRemote(path) }.background(p.muted, RoundedCornerShape(12.dp)).border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center) {
-            val b = bmp
-            if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)),
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-            else Icon(Icons.Outlined.Image, null, Modifier.size(20.dp), tint = p.mutedForeground)
+            // the small button: the same menu, for whoever doesn't know the long-press
+            Icon(Icons.Outlined.Download, "Save or share ${Pictures.shownName(path)}",
+                Modifier.align(Alignment.TopEnd).padding(4.dp).size(24.dp).clip(CircleShape).background(p.card.copy(alpha = 0.85f))
+                    .clickable { menu = true }.padding(4.dp), tint = p.foreground)
+            androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
+                androidx.compose.material3.DropdownMenuItem({ Text("Open") }, { menu = false; remoteFile(path, RemoteAction.Open) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) })
+                androidx.compose.material3.DropdownMenuItem({ Text("Save") }, { menu = false; remoteFile(path, RemoteAction.Save) },
+                    leadingIcon = { Icon(Icons.Outlined.Download, null) })
+                androidx.compose.material3.DropdownMenuItem({ Text("Share") }, { menu = false; remoteFile(path, RemoteAction.Share) },
+                    leadingIcon = { Icon(Icons.Outlined.Share, null) })
+            }
         }
     }
 
+    private enum class RemoteAction { Open, Save, Share }
+
     /**
-     * A file or picture on the hub, opened in another app (2026-12-14): fetched with the token into the cache, handed over
-     * through the FileProvider (read only), its type from its extension. Nothing that opens it, or no fetch: the toast.
+     * A file or picture on the hub, fetched with the token into the cache (2026-12-14), then: opened in another app, or
+     * shared through the system's share sheet — both through the FileProvider, read only — or kept on the phone
+     * (Pictures.save: Pictures, Movies or Downloads; request 38). Its type from its name. What went wrong, or "Saved to
+     * …", in the toast.
      */
-    private fun openRemote(path: String) {
+    private fun remoteFile(path: String, action: RemoteAction) {
         val name = Pictures.shownName(path)
         lifecycleScope.launch {
             val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Pictures.download(this@MainActivity, path) }
             if (file == null) { AppState.error.value = "Could not fetch $name"; return@launch }
+            if (action == RemoteAction.Save) {
+                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { Pictures.save(this@MainActivity, file, name) } }
+                AppState.error.value = r.getOrElse { "Could not save $name" + (it.message?.let { m -> ": $m" } ?: "") }
+                return@launch
+            }
             val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
-            val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
-            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (packageManager.queryIntentActivities(view, 0).isEmpty()) { AppState.error.value = "Nothing on this phone opens $name"; return@launch }
-            try { startActivity(Intent.createChooser(view, name)) }
-            catch (e: android.content.ActivityNotFoundException) { AppState.error.value = "Nothing on this phone opens $name" }
+            val type = Pictures.mimeOf(name).let { if (it == "application/octet-stream" && action == RemoteAction.Open) "*/*" else it }
+            val intent = if (action == RemoteAction.Open) Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                else Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
+                    .apply { clipData = android.content.ClipData.newRawUri(name, uri) }
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val nothing = if (action == RemoteAction.Open) "Nothing on this phone opens $name" else "Nothing on this phone can share $name"
+            // Only for Open: the manifest makes viewers visible, not share targets, so a Share check would see none (review of #45)
+            if (action == RemoteAction.Open && packageManager.queryIntentActivities(intent, 0).isEmpty()) { AppState.error.value = nothing; return@launch }
+            try { startActivity(Intent.createChooser(intent, name)) }
+            catch (e: android.content.ActivityNotFoundException) { AppState.error.value = nothing }
         }
     }
 
