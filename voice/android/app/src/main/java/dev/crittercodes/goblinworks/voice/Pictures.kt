@@ -110,6 +110,46 @@ object Pictures {
         return if (ok) file else null
     }
 
+    /** A fetched file's type: core/Keep's table, then Android's own for what it doesn't know. */
+    fun mimeOf(name: String): String = dev.crittercodes.goblinworks.voice.core.Keep.mimeOf(name).let { m ->
+        if (m != "application/octet-stream") m
+        else android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: m
+    }
+
+    /**
+     * Keep a fetched file on the phone (request 38, 2026-12-15): pictures in Pictures, videos in Movies, the rest in
+     * Downloads, through MediaStore — no storage permission on Android 10 and later (the app's minimum is 12). Written
+     * pending, so a half-written file is never seen, and removed if the copy fails. The words for the toast. Never on the
+     * main thread; throws when it can't.
+     */
+    fun save(context: Context, file: java.io.File, name: String): String {
+        val keep = dev.crittercodes.goblinworks.voice.core.Keep
+        val mime = mimeOf(name)
+        val place = keep.placeFor(mime)
+        val volume = android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+        val collection = when (place) {
+            dev.crittercodes.goblinworks.voice.core.Keep.Place.Pictures -> android.provider.MediaStore.Images.Media.getContentUri(volume)
+            dev.crittercodes.goblinworks.voice.core.Keep.Place.Movies -> android.provider.MediaStore.Video.Media.getContentUri(volume)
+            dev.crittercodes.goblinworks.voice.core.Keep.Place.Downloads -> android.provider.MediaStore.Downloads.getContentUri(volume)
+        }
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, keep.safeName(name))
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, place.folder)
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(collection, values) ?: error("Could not save $name")
+        try {
+            (resolver.openOutputStream(uri) ?: error("Could not save $name")).use { out -> file.inputStream().use { it.copyTo(out) } }
+            resolver.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+        return keep.savedWords(place)
+    }
+
     /** A picture on the hub, for Chat; null if it can't be had. */
     fun load(context: Context, path: String): Bitmap? {
         cache.get(path)?.let { return it }
