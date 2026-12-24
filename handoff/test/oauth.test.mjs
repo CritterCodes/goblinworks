@@ -7,7 +7,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -42,7 +42,7 @@ async function start({ oauth = {}, guard, trustProxy = false, noQuillToken = fal
     return { status: r.status, json, headers: r.headers, text }
   }
   return {
-    h, url, dir, lines, call, tick: (ms) => { clock += ms },
+    h, url, dir, lines, call, tick: (ms) => { clock += ms }, now: () => clock,
     close: () => new Promise((r) => { h.server.closeAllConnections?.(); h.server.close(r) }),
   }
 }
@@ -244,7 +244,7 @@ test('grants survive a restart (only hashes on disk)', async () => {
     const client = (await register(s)).json
     const p = pkce()
     const tok = (await exchange(s, client, await codeFor(s, client, p), p.verifier)).json
-    const h2 = createHandoff({ configFile: join(s.dir, 'handoff.json'), dataFile: join(s.dir, 'board.json'), log: () => {} })
+    const h2 = createHandoff({ configFile: join(s.dir, 'handoff.json'), dataFile: join(s.dir, 'board.json'), log: () => {}, now: s.now })
     await new Promise((r) => h2.server.listen(0, '127.0.0.1', r))
     const url2 = `http://127.0.0.1:${h2.server.address().port}`
     try {
@@ -449,5 +449,74 @@ test('review fixes: no open redirect without redirectHosts, bad Basic credential
     for (let i = 0; i < 5; i++) assert.equal((await s.call('POST', '/mcp', { token: tok.json.access_token, body: {}, headers: from })).status, 401)
     assert.equal((await s.call('GET', '/api/me', { token: TOKENS.owner, headers: from })).status, 200)
     assert.equal((await s.call('GET', authorizeQuery(client, pkce()), { headers: from })).status, 200)
+  } finally { await s.close() }
+})
+
+test('reuse is caught however many times the token rotated: rotate 21 times, replay the original, the grant is revoked (request 39)', async () => {
+  const s = await start()
+  try {
+    const client = (await register(s)).json
+    const p = pkce()
+    const tok = (await exchange(s, client, await codeFor(s, client, p), p.verifier)).json
+    let rt = tok.refresh_token, last
+    for (let i = 0; i < 21; i++) {
+      last = await refresh(s, client, rt)
+      assert.equal(last.status, 200, `rotation ${i + 1}`)
+      rt = last.json.refresh_token
+    }
+    const reuse = await refresh(s, client, tok.refresh_token)
+    assert.equal(reuse.status, 400); assert.equal(reuse.json.error, 'invalid_grant')
+    assert.match(reuse.json.error_description, /revoked/)
+    assert.equal((await refresh(s, client, rt)).status, 400, 'the newest refresh token is revoked with the grant')
+    assert.equal((await s.call('POST', '/mcp', { token: last.json.access_token, body: {} })).status, 401, 'and so is the newest access token')
+  } finally { await s.close() }
+})
+
+test('reuse is caught after a restart too, and the store keeps no growing list of old tokens', async () => {
+  const s = await start()
+  try {
+    const client = (await register(s)).json
+    const p = pkce()
+    const tok = (await exchange(s, client, await codeFor(s, client, p), p.verifier)).json
+    let rt = tok.refresh_token
+    for (let i = 0; i < 30; i++) rt = (await refresh(s, client, rt)).json.refresh_token
+    const store = JSON.parse(readFileSync(join(s.dir, 'oauth.json'), 'utf8'))
+    for (const g of Object.values(store.grants)) assert.ok((g.retired ?? []).length <= 1, 'no list of every old token')
+    const h2 = createHandoff({ configFile: join(s.dir, 'handoff.json'), dataFile: join(s.dir, 'board.json'), log: () => {}, now: s.now })
+    await new Promise((r) => h2.server.listen(0, '127.0.0.1', r))
+    const url2 = `http://127.0.0.1:${h2.server.address().port}`
+    try {
+      const post = (rt2) => fetch(`${url2}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: rt2, client_id: client.client_id }).toString() })
+      assert.equal((await post(tok.refresh_token)).status, 400)
+      assert.equal((await post(rt)).status, 400, 'the grant is gone')
+    } finally { h2.server.closeAllConnections?.(); await new Promise((r) => h2.server.close(r)) }
+  } finally { await s.close() }
+})
+
+test('a grant stored before request 39 (tokens without the grant id) still rotates, and its old tokens still revoke it', async () => {
+  const s = await start()
+  try {
+    const client = (await register(s)).json
+    const file = join(s.dir, 'oauth.json')
+    const sha = (x) => createHash('sha256').update(x).digest('hex')
+    const oldest = `hor_${b64url(randomBytes(32))}`, current = `hor_${b64url(randomBytes(32))}`
+    const d = JSON.parse(readFileSync(file, 'utf8'))
+    const t = s.now()
+    d.grants.legacyGrant1 = { id: 'legacyGrant1', client_id: client.client_id, client_name: 'ChatGPT', party: 'quill', created: t, last_used: t, access: [], refresh: { hash: sha(current), exp: t + 86_400_000 }, retired: [sha(oldest)] }
+    writeFileSync(file, JSON.stringify(d))
+    const h2 = createHandoff({ configFile: join(s.dir, 'handoff.json'), dataFile: join(s.dir, 'board.json'), log: () => {}, now: s.now })
+    await new Promise((r) => h2.server.listen(0, '127.0.0.1', r))
+    const url2 = `http://127.0.0.1:${h2.server.address().port}`
+    try {
+      const post = async (rt) => { const r = await fetch(`${url2}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: rt, client_id: client.client_id }).toString() }); return { status: r.status, json: await r.json() } }
+      const r1 = await post(current)
+      assert.equal(r1.status, 200)
+      assert.ok(r1.json.refresh_token.startsWith('hor_legacyGrant1.'), 'the new token names its grant')
+      const r2 = await post(r1.json.refresh_token)
+      assert.equal(r2.status, 200)
+      const reuse = await post(current)              // the old-format token, retired on the first rotation
+      assert.equal(reuse.status, 400); assert.match(reuse.json.error_description, /revoked/)
+      assert.equal((await post(r2.json.refresh_token)).status, 400, 'the grant is gone')
+    } finally { h2.server.closeAllConnections?.(); await new Promise((r) => h2.server.close(r)) }
   } finally { await s.close() }
 })
