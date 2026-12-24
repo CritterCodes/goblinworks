@@ -1711,7 +1711,8 @@ class MainActivity : ComponentActivity() {
                     .apply { clipData = android.content.ClipData.newRawUri(name, uri) }
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             val nothing = if (action == RemoteAction.Open) "Nothing on this phone opens $name" else "Nothing on this phone can share $name"
-            if (packageManager.queryIntentActivities(intent, 0).isEmpty()) { AppState.error.value = nothing; return@launch }
+            // Only for Open: the manifest makes viewers visible, not share targets, so a Share check would see none (review of #45)
+            if (action == RemoteAction.Open && packageManager.queryIntentActivities(intent, 0).isEmpty()) { AppState.error.value = nothing; return@launch }
             try { startActivity(Intent.createChooser(intent, name)) }
             catch (e: android.content.ActivityNotFoundException) { AppState.error.value = nothing }
         }
